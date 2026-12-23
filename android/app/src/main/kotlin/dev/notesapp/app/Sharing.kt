@@ -108,7 +108,12 @@ fun SharePanel(id: String) {
         FormSection("People") {
             FormField(email, { email = it }, "Email address", keyboard = androidx.compose.ui.text.input.KeyboardType.Email)
             ChoiceRow("Access for this person", roles.first { it.first == role }.second) { close -> for ((r, l) in roles) MenuCheck(l, role == r) { role = r; close() } }
-            FormButton("Share", enabled = email.isNotBlank()) { val a = email.trim(); email = ""; change(a, role) }
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                androidx.compose.material3.Button(
+                    onClick = { val a = email.trim(); email = ""; change(a, role) },
+                    enabled = email.isNotBlank(),
+                ) { Text("Share") }
+            }
             for (p in shares?.people.orEmpty()) { FormDivider(); ShareRow(p.name.ifEmpty { p.email }, p.email, p.role, { remove("user", p.user_id) }) { change(p.email, it) } }
             for (i in shares?.invites.orEmpty()) { FormDivider(); ShareRow(i.email, "invited, sees it after signing up", i.role, { remove("invite", i.email) }) { change(i.email, it) } }
         }
@@ -119,7 +124,11 @@ fun SharePanel(id: String) {
             ChoiceRow("Access for the space's members", roles.first { it.first == vaultRole }.second) { close -> for ((r, l) in roles) MenuCheck(l, vaultRole == r) { vaultRole = r; close() } }
             if (chosen != null) {
                 FormText("This card is in ${home?.name ?: "its space"}${home?.members?.let { " (${people(it)})" } ?: ""}. Share it with ${chosen.name}${chosen.members?.let { " (${people(it)})" } ?: ""}?", muted = false)
-                FormButton("Share with ${chosen.name}") { changeVault(chosen.id, vaultRole, "Shared with ${chosen.name}"); target = "" }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                    androidx.compose.material3.Button(onClick = { changeVault(chosen.id, vaultRole, "Shared with ${chosen.name}"); target = "" }) {
+                        Text("Share with ${chosen.name}")
+                    }
+                }
             }
             for (v in shares?.vaults.orEmpty()) {
                 FormDivider()
@@ -134,7 +143,11 @@ fun SharePanel(id: String) {
         FormSection("Anyone with the link", "Read only. The link isn't listed anywhere, and you can turn it off.") {
             val labels = mapOf(0 to "Never expires", 1 to "Expires in 1 day", 7 to "Expires in 7 days", 30 to "Expires in 30 days")
             ChoiceRow("Link expiry", labels.getValue(expires)) { close -> for ((d, l) in labels) MenuCheck(l, expires == d) { expires = d; close() } }
-            FormButton("Create link") { request("Link created") { it.createLink(id, if (expires == 0) null else expires) } }
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                androidx.compose.material3.FilledTonalButton(onClick = { request("Link created") { it.createLink(id, if (expires == 0) null else expires) } }) {
+                    Text("Create link")
+                }
+            }
             for (link in shares?.links.orEmpty()) {
                 FormDivider()
                 val url = model.api.publicLink(link.token)

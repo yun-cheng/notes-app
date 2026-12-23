@@ -2135,7 +2135,7 @@ fun Reactions(card: Card, large: Boolean = false, showAdd: Boolean = true) {
         Box {
             Smiley(
                 Modifier.testTag("reaction-add")
-                    .size(if (large) 28.dp else 22.dp)
+                    .size(if (large) 30.dp else 26.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button) { picking = true }
                     .semantics { contentDescription = "Add a reaction" }
@@ -2210,7 +2210,13 @@ private fun ReactionPicker(mine: (String) -> Boolean, onDismiss: () -> Unit, pic
             }
         }
     } else {
-        Popup(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+        val liftPx = with(androidx.compose.ui.platform.LocalDensity.current) { (-48).dp.roundToPx() }
+        Popup(
+            alignment = Alignment.TopStart,
+            offset = androidx.compose.ui.unit.IntOffset(0, liftPx),
+            onDismissRequest = onDismiss,
+            properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+        ) {
             Row(
                 Modifier.width(296.dp).clip(RoundedCornerShape(14.dp)).background(Theme.raised).border(1.dp, Theme.line, RoundedCornerShape(14.dp)).padding(6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,

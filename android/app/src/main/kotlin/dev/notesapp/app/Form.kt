@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,7 +50,12 @@ import androidx.compose.ui.unit.sp
 /** Scrollable form column: applies `imePadding` before `verticalScroll` so the viewport shrinks above the keyboard and focused fields auto-scroll into view. */
 @Composable
 internal fun ColumnScope.FormScrollColumn(bottomPadding: Dp = 24.dp, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.weight(1f).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = bottomPadding), content = content)
+    Column(
+        Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = bottomPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth(), content = content)
+    }
 }
 
 /** A group of settings on a rounded card, as the web app's settings sections, with a heading and a note under it. */
@@ -71,7 +78,7 @@ fun FormField(
     BasicTextField(
         value, set,
         modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(8.dp)).background(Theme.bg)
-            .border(1.dp, if (focused) Theme.accent else Theme.line, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp).onFocusChanged { focused = it.isFocused },
+            .border(1.dp, if (focused) Theme.accent else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp).onFocusChanged { focused = it.isFocused },
         singleLine = true, textStyle = TextStyle(color = Theme.text, fontSize = 16.sp), cursorBrush = SolidColor(Theme.accent),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard, imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default, autoCorrectEnabled = !secret),

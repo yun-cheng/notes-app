@@ -96,7 +96,7 @@ private fun colorSchemeFor(p: Palette, dark: Boolean) = if (dark) {
         onSurface = p.text,
         surfaceVariant = p.sunken,
         onSurfaceVariant = p.muted,
-        outline = p.line,
+        outline = Color(0xFF64726E),
         outlineVariant = p.line,
         error = p.alert,
         surfaceContainer = p.surface,
@@ -145,14 +145,21 @@ private fun resolveTargetWindow(view: View, syncActivityBars: Boolean): Window? 
             ?.window
     } else null
 
+@Suppress("DEPRECATION")
 private fun applySystemBarAppearance(window: Window?, dark: Boolean) {
     window ?: return
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.statusBarColor = android.graphics.Color.TRANSPARENT
+    window.navigationBarColor = android.graphics.Color.TRANSPARENT
     WindowCompat.getInsetsController(window, window.decorView).apply {
         isAppearanceLightStatusBars = !dark
         isAppearanceLightNavigationBars = !dark
     }
-    // Prevent Android (API 29+) from painting a white contrast scrim over the nav bar in dark sheets.
-    window.isNavigationBarContrastEnforced = false
+    // Prevent Android (API 29+) from painting a translucent/white contrast scrim over status/nav bars.
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        window.isStatusBarContrastEnforced = false
+        window.isNavigationBarContrastEnforced = false
+    }
 }
 
 @Composable

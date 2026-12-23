@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
@@ -981,7 +982,7 @@ fun SortOrColumnsMenu(filter: StreamFilter, set: (StreamFilter) -> Unit, compact
     val board = filter.board
     if (board != null) {
         val named = if (board == "state") "By todo state" else groups.firstOrNull { it.id == board }?.let { "By ${it.title.lowercase()}" } ?: "Columns"
-        FilterRowEndButton("Columns", named, Icons.Outlined.ViewKanban, compact) {
+        FilterRowEndButton("Columns", named, Icons.Outlined.Category, compact) {
             listOf(FilterPickItem("state", "By todo state", Icons.Outlined.CheckCircle, checked = board == "state") {
                 set(filter.copy(board = "state"))
             }) + groups.filter { it.members.isNotEmpty() }.map { g ->

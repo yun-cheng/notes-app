@@ -1,5 +1,8 @@
 package dev.notesapp.app
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -572,22 +575,35 @@ private fun TextStretch(
     }
 
     val tools: @Composable () -> Unit = {
-        Row(
-            Modifier.fillMaxWidth().background(Theme.surface).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Tool(Icons.Outlined.FormatBold, "Bold") { mark({ it.bold }) { s, on -> s.copy(bold = on) } }
-            Tool(Icons.Outlined.FormatItalic, "Italic") { mark({ it.italic }) { s, on -> s.copy(italic = on) } }
-            Tool(Icons.Outlined.FormatStrikethrough, "Strikethrough") { mark({ it.strike }) { s, on -> s.copy(strike = on) } }
-            Tool(Icons.Outlined.Code, "Code") { mark({ it.code }) { s, on -> s.copy(code = on) } }
-            Tool(Icons.Outlined.VisibilityOff, "Hide") { mark({ it.hidden }) { s, on -> s.copy(hidden = on) } }
-            Tool(Icons.Outlined.Checklist, "Checklist") { toggleMarker("☐ ") }
-            Tool(Icons.Outlined.CheckBox, "Tick") { tick() }
-            Tool(Icons.AutoMirrored.Outlined.FormatListBulleted, "Bulleted list") { toggleMarker("• ") }
-            Tool(Icons.Outlined.FormatListNumbered, "Numbered list") { toggleMarker("1. ") }
-            Tool(Icons.Outlined.Title, "Heading") { toggleMarker("## ") }
-            Tool(Icons.Outlined.FormatQuote, "Quote") { toggleMarker("> ") }
-            Tool(Icons.Outlined.Visibility, if (showHidden) "Cover hidden words" else "Show hidden words") { showHidden = !showHidden }
+        val toolScroll = rememberScrollState()
+        val fadeBg = Theme.surface
+        Box(Modifier.fillMaxWidth().background(fadeBg)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(toolScroll).padding(start = 8.dp, end = 24.dp, top = 2.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Tool(Icons.Outlined.FormatBold, "Bold") { mark({ it.bold }) { s, on -> s.copy(bold = on) } }
+                Tool(Icons.Outlined.FormatItalic, "Italic") { mark({ it.italic }) { s, on -> s.copy(italic = on) } }
+                Tool(Icons.Outlined.FormatStrikethrough, "Strikethrough") { mark({ it.strike }) { s, on -> s.copy(strike = on) } }
+                Tool(Icons.Outlined.Code, "Code") { mark({ it.code }) { s, on -> s.copy(code = on) } }
+                Tool(Icons.Outlined.VisibilityOff, "Hide") { mark({ it.hidden }) { s, on -> s.copy(hidden = on) } }
+                Tool(Icons.Outlined.Checklist, "Checklist") { toggleMarker("☐ ") }
+                Tool(Icons.Outlined.CheckBox, "Tick") { tick() }
+                Tool(Icons.AutoMirrored.Outlined.FormatListBulleted, "Bulleted list") { toggleMarker("• ") }
+                Tool(Icons.Outlined.FormatListNumbered, "Numbered list") { toggleMarker("1. ") }
+                Tool(Icons.Outlined.Title, "Heading") { toggleMarker("## ") }
+                Tool(Icons.Outlined.FormatQuote, "Quote") { toggleMarker("> ") }
+                Tool(Icons.Outlined.Visibility, if (showHidden) "Cover hidden words" else "Show hidden words") { showHidden = !showHidden }
+            }
+            if (toolScroll.canScrollForward) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(24.dp)
+                        .height(36.dp)
+                        .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, fadeBg))),
+                )
+            }
         }
     }
     DisposableEffect(Unit) { onDispose { onTools(null) } }

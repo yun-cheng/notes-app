@@ -1,5 +1,8 @@
 package dev.notesapp.app
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.MaterialTheme
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -315,6 +318,7 @@ internal fun renderStickerBitmap(
 }
 
 /** On-device Photo-to-Sticker Maker dialog (accessible from Settings → Stickers and the composer Stickers tray). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StickerMakerDialog(
     submitLabel: String = "Save sticker",
@@ -370,29 +374,54 @@ fun StickerMakerDialog(
         onDismissRequest = onDismiss,
         title = { Text("Make a sticker", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(170.dp)
+                        .height(124.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Theme.sunken)
-                        .border(1.dp, Theme.line, RoundedCornerShape(12.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                         .clickable { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     contentAlignment = Alignment.Center,
                 ) {
                     val bmp = previewBmp
                     if (bmp != null) {
-                        Image(bmp.asImageBitmap(), "Sticker preview", Modifier.size(156.dp), contentScale = ContentScale.Fit)
+                        Image(bmp.asImageBitmap(), "Sticker preview", Modifier.size(112.dp), contentScale = ContentScale.Fit)
+                        Text(
+                            "Change photo",
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Theme.surface.copy(alpha = 0.9f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            color = Theme.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                     } else {
-                        Text("Tap to pick a photo", color = Theme.muted, fontSize = 14.sp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Tap to pick a photo", color = Theme.muted, fontSize = 13.sp)
+                            OutlinedButton(
+                                onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            ) { Text("Choose photo", fontSize = 13.sp) }
+                        }
                     }
                 }
-                OutlinedButton(
-                    onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (sourceBmp == null) "Choose photo" else "Change photo") }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     for (m in StickerCutoutMode.entries) {
                         val active = mode == m
                         Text(
@@ -400,6 +429,7 @@ fun StickerMakerDialog(
                             Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) Theme.accent else Theme.sunken)
+                                .border(1.dp, if (active) Theme.accent else MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
                                 .clickable { mode = m }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             fontSize = 12.sp,

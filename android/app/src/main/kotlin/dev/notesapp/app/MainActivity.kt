@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,6 +55,15 @@ class MainActivity : FragmentActivity() {
         FeedbackButton.start(this)
         if (savedInstanceState == null) handle(intent)
         setContent {
+            val dark = appDark()
+            androidx.compose.runtime.LaunchedEffect(dark) {
+                val barStyle = if (dark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
             // Keep unlocked private spaces out of Android Recents / screenshots.
             val hasUnlockedPrivate = model.openVaults.isNotEmpty()
             androidx.compose.runtime.LaunchedEffect(hasUnlockedPrivate) {

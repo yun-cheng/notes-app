@@ -1,5 +1,8 @@
 package dev.notesapp.app
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -139,7 +142,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 m
             }
             KeepPlace("${model.accountId} trash $filter", list) { rowOf[it as? String] }
-            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (attachmentsShown) item { TrashedAttachments(filter.vaultId) }
                 for ((day, cards) in days) {
                     item(key = "day:$day") { DayBadge(day, StreamFilter.Sort.Edited) {} }
@@ -202,11 +205,21 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
         if (ids == null) model.shownVaults else model.shownVaults.filter { it.id in ids }
     }
     var rawHits by remember { mutableStateOf<List<CardSearch.Hit>>(emptyList()) }
+    var searchedQuery by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     LaunchedEffect(trimmed, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto) {
         if (trimmed.isEmpty()) {
             rawHits = emptyList()
+            searchedQuery = ""
+            searching = false
         } else {
-            rawHits = model.searchAsync(trimmed).filter { hit -> model.inFolder(hit.card) }
+            searching = true
+            try {
+                rawHits = model.searchAsync(trimmed).filter { hit -> model.inFolder(hit.card) }
+                searchedQuery = trimmed
+            } finally {
+                searching = false
+            }
         }
     }
     val effectiveRawHits = if (trimmed.isEmpty()) emptyList() else rawHits
@@ -239,17 +252,23 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Search", openDrawer, filters = false, eye = false)
-        PageSearchField(query, { query = it; if (it.isBlank()) kind = SearchKind.All }, placeholder = "Search notes, todos, photos, links and spaces") { query = ""; kind = SearchKind.All }
+        PageSearchField(
+            query,
+            { query = it; if (it.isBlank()) kind = SearchKind.All },
+            placeholder = "Search notes, todos, photos…",
+            showCloseWhenEmpty = false,
+        ) { query = ""; kind = SearchKind.All }
         if (trimmed.isNotEmpty()) {
+            val visibleKinds = remember(kindCounts, kind) {
+                SearchKind.entries.filter { k -> k == SearchKind.All || (kindCounts[k] ?: 0) > 0 || kind == k }
+            }
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(SearchKind.entries, key = { it }) { k ->
+                items(visibleKinds, key = { it }) { k ->
                     val count = kindCounts[k] ?: 0
-                    if (k == SearchKind.All || count > 0 || kind == k) {
-                        SearchFilterChip(if (count > 0) "${k.label} $count" else k.label, active = kind == k) { kind = k }
-                    }
+                    SearchFilterChip(if (count > 0) "${k.label} $count" else k.label, active = kind == k) { kind = k }
                 }
                 item {
                     SearchFilterChip("Archived", active = includeArchived) { includeArchived = !includeArchived }
@@ -326,7 +345,7 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
             }
             if (trimmed.isNotEmpty() && hits.isEmpty() && !showingSpaces) item {
                 Text(
-                    if (model.readySearch == null) "Searching…" else "No results for “$trimmed”.",
+                    if (searching || searchedQuery != trimmed || model.readySearch == null) "Searching…" else "No results for “$trimmed”.",
                     Modifier.fillMaxWidth().padding(top = 60.dp),
                     color = Theme.muted,
                     textAlign = TextAlign.Center,

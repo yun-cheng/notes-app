@@ -916,7 +916,6 @@ private fun SidebarTabButton(
     cutoutColor: Color = Theme.bg,
     onClick: () -> Unit,
 ) {
-    val badgeCutout = if (selected) Theme.accentSoft else cutoutColor
     Column(
         modifier
             .clip(RoundedCornerShape(8.dp))
@@ -926,47 +925,47 @@ private fun SidebarTabButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Box(Modifier.widthIn(min = 48.dp).heightIn(min = 24.dp), contentAlignment = Alignment.BottomCenter) {
-            Box(Modifier.padding(bottom = 1.dp)) {
-                if (avatar != null) Avatar(avatar, 20.dp) else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
-            }
-            if (badge > 0) {
-                Text(
-                    if (badge > 99) "99+" else "$badge",
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(badgeCutout)
-                        .padding(1.5.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Theme.accent)
-                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
-                    color = Theme.onAccent,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 12.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            } else if (dot) {
+        Box(Modifier.widthIn(min = 48.dp).heightIn(min = 22.dp), contentAlignment = Alignment.Center) {
+            if (avatar != null) Avatar(avatar, 20.dp) else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            if (badge == 0 && dot) {
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        // The box is 48dp wide for the tap target, so the dot is pulled in onto the icon's own corner.
-                        .padding(end = 10.dp, top = 2.dp)
+                        .padding(end = 10.dp, top = 1.dp)
                         .size(6.dp)
                         .clip(CircleShape)
                         .background(Theme.accent),
                 )
             }
         }
-        Text(
-            label,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) Theme.accent else Theme.muted,
-            maxLines = 1,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                label,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) Theme.accent else Theme.muted,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (badge > 0) {
+                Text(
+                    if (badge > 99) "99+" else "$badge",
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Theme.accent)
+                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                    color = Theme.onAccent,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 11.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
     }
 }
 

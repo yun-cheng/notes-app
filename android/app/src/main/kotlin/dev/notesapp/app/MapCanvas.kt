@@ -107,6 +107,7 @@ private fun rememberMapView(): MapView {
     val view = remember {
         MapLibre.getInstance(context.applicationContext)
         // Drawn as a texture, so what's over it, and the page as it comes and goes, is drawn with it.
+        val attrMargin = (14f * context.resources.displayMetrics.density).toInt()
         MapView(
             context,
             MapLibreMapOptions.createFromAttributes(context)
@@ -116,7 +117,8 @@ private fun rememberMapView(): MapView {
                 .tiltGesturesEnabled(false)
                 .logoEnabled(false)
                 .compassEnabled(false)
-                .attributionGravity(Gravity.BOTTOM or Gravity.END),
+                .attributionGravity(Gravity.BOTTOM or Gravity.END)
+                .attributionMargins(intArrayOf(attrMargin, attrMargin, attrMargin, attrMargin)),
         ).also { it.onCreate(null) }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -308,12 +310,16 @@ private class MapDrawer(private val view: MapView, private val model: AppModel, 
         return all.copy(south = foot.latitude.coerceIn(all.south, all.north))
     }
 
-    /** The map's credits stay along the foot of what shows. */
+    /** The map's credits stay along the foot of what shows, padded clear of rounded map corners. */
     fun cover(px: Int) {
         under = px
         val ui = map?.uiSettings ?: return
-        val at = creditsAt ?: ui.attributionMarginBottom.also { creditsAt = it }
-        if (ui.attributionMarginBottom != at + px) ui.setAttributionMargins(ui.attributionMarginLeft, ui.attributionMarginTop, ui.attributionMarginRight, at + px)
+        val minMargin = (14f * view.resources.displayMetrics.density).toInt()
+        val at = creditsAt ?: maxOf(minMargin, ui.attributionMarginBottom).also { creditsAt = it }
+        val right = maxOf(minMargin, ui.attributionMarginRight)
+        if (ui.attributionMarginBottom != at + px || ui.attributionMarginRight != right) {
+            ui.setAttributionMargins(ui.attributionMarginLeft, ui.attributionMarginTop, right, at + px)
+        }
     }
 
     private fun report() {

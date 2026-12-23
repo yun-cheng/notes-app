@@ -1,5 +1,10 @@
 package dev.notesapp.app
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+
 import androidx.activity.compose.BackHandler
 import android.Manifest
 import kotlinx.coroutines.Dispatchers
@@ -222,33 +227,87 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
         if (said.isNotEmpty() || weakWarning != null) scroll.animateScrollTo(scroll.maxValue)
     }
 
+    val lockedDisplay = vault.resolveLockedDisplay(true)
+    val disguised = vault.hidden || lockedDisplay.style == "disguise"
     Column(modifier.fillMaxWidth().imePadding()) {
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (item in said) {
-                UnlockBubble(item.text, alert = item.alert)
+        if (!disguised && said.isEmpty() && weakWarning == null) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(
+                    Modifier.widthIn(max = 360.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Theme.sunken)
+                            .border(1.dp, Theme.line, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Lock, null, Modifier.size(26.dp), tint = Theme.accent)
+                    }
+                    Text(
+                        lockedDisplay.name,
+                        fontFamily = Theme.titleFont,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        color = Theme.text,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        if (vault.isEncrypted) "End-to-end encrypted" else "PIN protected",
+                        fontSize = 13.sp,
+                        color = Theme.muted,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (deviceOn && step == UnlockStep.Pin) {
+                        OutlinedButton(onClick = { useDevice() }, modifier = Modifier.padding(top = 4.dp)) {
+                            Icon(Icons.Outlined.Fingerprint, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Use fingerprint")
+                        }
+                    }
+                }
             }
-            if (weakWarning != null) {
-                UnlockBubble("Anyone with a copy of the server’s data could find a PIN like this in $weakWarning, by trying them all. A longer one, or a few words, keeps the space safe for years.")
+        } else {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (item in said) {
+                    UnlockBubble(item.text, alert = item.alert)
+                }
+                if (weakWarning != null) {
+                    UnlockBubble("Anyone with a copy of the server’s data could find a PIN like this in $weakWarning, by trying them all. A longer one, or a few words, keeps the space safe for years.")
+                }
             }
         }
 
         HorizontalDivider(color = Theme.line)
 
-        Row(
+        Box(
             Modifier
                 .fillMaxWidth()
                 .background(Theme.bg)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            contentAlignment = Alignment.Center,
         ) {
             Row(
                 Modifier
+                    .widthIn(max = 560.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
                     .background(Theme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -257,7 +316,12 @@ fun UnlockView(vault: Vault, modifier: Modifier = Modifier) {
                         onClick = { if (hasMenuOptions) menuOpen = true },
                         modifier = Modifier.size(36.dp),
                     ) {
-                        Icon(Icons.Outlined.Add, "More options", Modifier.size(20.dp), tint = Theme.muted)
+                        val leadingIcon = when {
+                            disguised -> Icons.Outlined.Add
+                            step == UnlockStep.Key -> Icons.Outlined.Key
+                            else -> Icons.Outlined.Lock
+                        }
+                        Icon(leadingIcon, "More options", Modifier.size(20.dp), tint = Theme.muted)
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         if (step == UnlockStep.Pin) {
@@ -444,33 +508,36 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Spaces and folders", openDrawer, filters = false, eye = false)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .background(Theme.sunken, RoundedCornerShape(10.dp))
-                .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
-                .padding(3.dp)
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            for (t in VaultsTab.entries) {
-                val selected = tab == t
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) Theme.surface else Color.Transparent)
-                        .selectable(selected = selected, role = Role.Tab, onClick = { tab = t })
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        t.label,
-                        fontSize = 14.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) Theme.text else Theme.muted,
-                    )
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .background(Theme.sunken, RoundedCornerShape(10.dp))
+                    .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                    .padding(3.dp)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                for (t in VaultsTab.entries) {
+                    val selected = tab == t
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) Theme.surface else Color.Transparent)
+                            .selectable(selected = selected, role = Role.Tab, onClick = { tab = t })
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            t.label,
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) Theme.text else Theme.muted,
+                        )
+                    }
                 }
             }
         }

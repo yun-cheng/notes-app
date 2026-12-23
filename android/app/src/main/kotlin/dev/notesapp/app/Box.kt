@@ -1,5 +1,7 @@
 package dev.notesapp.app
 
+import androidx.compose.material.icons.outlined.MoreVert
+
 import dev.notesapp.core.label
 import dev.notesapp.core.word
 import androidx.compose.material.icons.outlined.Repeat
@@ -1066,26 +1068,33 @@ fun JournalBox(
                             leadingIcon = { Icon(Icons.Outlined.Map, null, tint = Theme.muted) },
                             onClick = { plusOpen = false; placing = true },
                         )
-                        DropdownMenuItem(
-                            text = { Text("Share live location…") },
-                            leadingIcon = { Icon(Icons.Outlined.MyLocation, null, tint = OnlineGreen) },
-                            onClick = { plusOpen = false; liveLocDialogOpen = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("View once", color = if (viewOnce) Theme.accent else Theme.text) },
-                            leadingIcon = { Icon(Icons.Outlined.Visibility, null, tint = if (viewOnce) Theme.accent else Theme.muted) },
-                            onClick = { plusOpen = false; viewOnce = !viewOnce },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (disappearSeconds > 0) "Disappearing (${dev.notesapp.core.VaultChatSettings.formatDuration(disappearSeconds)})…" else "Disappearing timer…",
-                                    color = if (disappearSeconds > 0) Theme.accent else Theme.text,
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Outlined.HourglassBottom, null, tint = if (disappearSeconds > 0) Theme.accent else Theme.muted) },
-                            onClick = { plusOpen = false; disappearDialogOpen = true },
-                        )
+                        val isSharedChat = targetVaultObj != null && ((targetVaultObj.members ?: 1) > 1 || (targetVaultObj.isChatSpace && !targetVaultObj.isSavedMessages))
+                        if (isSharedChat) {
+                            DropdownMenuItem(
+                                text = { Text("Share live location…") },
+                                leadingIcon = { Icon(Icons.Outlined.MyLocation, null, tint = OnlineGreen) },
+                                onClick = { plusOpen = false; liveLocDialogOpen = true },
+                            )
+                        }
+                        if (isSharedChat || viewOnce) {
+                            DropdownMenuItem(
+                                text = { Text("View once", color = if (viewOnce) Theme.accent else Theme.text) },
+                                leadingIcon = { Icon(Icons.Outlined.Visibility, null, tint = if (viewOnce) Theme.accent else Theme.muted) },
+                                onClick = { plusOpen = false; viewOnce = !viewOnce },
+                            )
+                        }
+                        if (isSharedChat || disappearSeconds > 0) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (disappearSeconds > 0) "Disappearing (${dev.notesapp.core.VaultChatSettings.formatDuration(disappearSeconds)})…" else "Disappearing timer…",
+                                        color = if (disappearSeconds > 0) Theme.accent else Theme.text,
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Outlined.HourglassBottom, null, tint = if (disappearSeconds > 0) Theme.accent else Theme.muted) },
+                                onClick = { plusOpen = false; disappearDialogOpen = true },
+                            )
+                        }
                         if (targetVault.isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text("Translate on send", color = if (spaceTrCfg.sendEnabled) Theme.accent else Theme.text) },
@@ -1160,9 +1169,15 @@ fun JournalBox(
                     cursorBrush = SolidColor(Theme.accent),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
                     decorator = { inner ->
-                        val placeholder = targetVaultObj?.let { v ->
+                        val todoHint = when (filter.status) {
+                            StreamFilter.TodoStatus.today -> "Add a todo due today…"
+                            StreamFilter.TodoStatus.upcoming -> "Add an upcoming todo…"
+                            else -> if (filter.effectiveType == StreamFilter.EntryType.todo) "Add a todo…" else null
+                        }
+                        val placeholder = todoHint ?: targetVaultObj?.let { v ->
                             if (v.isChatSpace && !v.isSavedMessages) "Message ${v.resolveLockedDisplay(v.id in model.lockedVaults).name}…" else null
                         } ?: "Write a note…"
+                        val isBareTodoBox = todoHint != null && text == TodoLines.BOX
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (text.isEmpty()) {
                                 Text(
@@ -1172,6 +1187,17 @@ fun JournalBox(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            } else if (isBareTodoBox) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(TodoLines.BOX, color = Color.Transparent, fontSize = 16.sp, maxLines = 1)
+                                    Text(
+                                        todoHint!!,
+                                        color = Theme.muted.copy(alpha = 0.65f),
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             inner()
                         }
@@ -1493,84 +1519,127 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
             OutlinedButton(onClick = { due(DateKey.adding(7, today)) }) { Text("In a week") }
             TextButton(onClick = { due(null) }) { Text("No date") }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compactBar = maxWidth < 600.dp
+            var moreOpen by remember { mutableStateOf(false) }
+            val notes = editable.filter { it.type == CardType.note }
             Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    if (cards.isEmpty()) "Pick entries" else "${cards.size} selected",
-                    fontWeight = FontWeight.SemiBold,
-                    color = Theme.text,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 4.dp, end = 6.dp),
-                )
-                tool(Icons.AutoMirrored.Outlined.Label, "Tags", panel == "tags", cards.isNotEmpty()) { panel = if (panel == "tags") null else "tags" }
-                if (todos.isNotEmpty()) {
-                    OutlinedButton(onClick = {
-                        val ids = todos.filter { !it.isDone }.map { it.id }
-                        val today = model.today
-                        model.performEach(ids, "Marked ${ids.size} done") { repo, id, group -> repo.setDone(id, true, today, group) }
-                    }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Done") }
-                    TextButton(onClick = {
-                        val ids = todos.filter { it.isDone }.map { it.id }
-                        val today = model.today
-                        model.performEach(ids, "Reopened ${ids.size}") { repo, id, group -> repo.setDone(id, false, today, group) }
-                    }) { Text("Not done") }
-                    if (open.isNotEmpty()) tool(Icons.Outlined.HourglassEmpty, "Waiting", waiting) {
-                        val on = !waiting
-                        model.performEach(open.map { it.id }, if (on) "Marked ${open.size} waiting" else "${open.size} no longer waiting") { repo, id, group -> repo.update(id, group) { it.withWaiting(on) } }
-                    }
-                    tool(Icons.Outlined.CalendarMonth, "Due date", panel == "due") { panel = if (panel == "due") null else "due" }
-                }
-                val notes = editable.filter { it.type == CardType.note }
-                if (notes.isNotEmpty()) tool(Icons.Outlined.CheckCircle, "Make them todos") {
-                    model.performEach(notes.map { it.id }, "Made ${notes.size} into ${if (notes.size == 1) "a todo" else "todos"}") { repo, id, group -> repo.retype(id, CardType.todo, group) }
-                }
-                if (todos.isNotEmpty()) tool(Icons.Outlined.Description, "Make them notes") {
-                    model.performEach(todos.map { it.id }, "Made ${todos.size} into ${if (todos.size == 1) "a note" else "notes"}") { repo, id, group -> repo.retype(id, CardType.note, group) }
-                }
-                if (targets.size > 1 && movable.isNotEmpty()) Box {
-                    TextButton(onClick = { moving = true }) { Text("Move to…") }
-                    DropdownMenu(moving, { moving = false }, containerColor = Theme.raised) {
-                        for (v in targets) DropdownMenuItem(text = { Text(v.name) }, onClick = {
-                            moving = false
-                            val ids = movable.map { it.id }
-                            val needsReseal = movable.any { model.vault(it.vaultId)?.isEncrypted != v.isEncrypted }
-                            model.perform { repo ->
-                                val group = "batch-${java.util.UUID.randomUUID()}"
-                                for (id in ids) repo.move(id, v.id, group)
-                                model.say("Moved ${ids.size} to ${v.name}")
-                                if (needsReseal) {
-                                    model.refresh()
-                                    runCatching { VaultEncryption(model).reseal(v.id, seal = v.isEncrypted) }
-                                }
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    tool(Icons.AutoMirrored.Outlined.Label, "Tags", panel == "tags", cards.isNotEmpty()) { panel = if (panel == "tags") null else "tags" }
+                    if (todos.isNotEmpty()) {
+                        OutlinedButton(onClick = {
+                            val ids = todos.filter { !it.isDone }.map { it.id }
+                            val today = model.today
+                            model.performEach(ids, "Marked ${ids.size} done") { repo, id, group -> repo.setDone(id, true, today, group) }
+                        }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Done") }
+                        if (!compactBar) {
+                            TextButton(onClick = {
+                                val ids = todos.filter { it.isDone }.map { it.id }
+                                val today = model.today
+                                model.performEach(ids, "Reopened ${ids.size}") { repo, id, group -> repo.setDone(id, false, today, group) }
+                            }) { Text("Not done") }
+                            if (open.isNotEmpty()) tool(Icons.Outlined.HourglassEmpty, "Waiting", waiting) {
+                                val on = !waiting
+                                model.performEach(open.map { it.id }, if (on) "Marked ${open.size} waiting" else "${open.size} no longer waiting") { repo, id, group -> repo.update(id, group) { it.withWaiting(on) } }
                             }
-                        })
+                        }
+                        tool(Icons.Outlined.CalendarMonth, "Due date", panel == "due") { panel = if (panel == "due") null else "due" }
+                    }
+                    if (targets.size > 1 && movable.isNotEmpty()) Box {
+                        TextButton(onClick = { moving = true }) { Text("Move to…", maxLines = 1) }
+                        DropdownMenu(moving, { moving = false }, containerColor = Theme.raised) {
+                            for (v in targets) DropdownMenuItem(text = { Text(v.name) }, onClick = {
+                                moving = false
+                                val ids = movable.map { it.id }
+                                val needsReseal = movable.any { model.vault(it.vaultId)?.isEncrypted != v.isEncrypted }
+                                model.perform { repo ->
+                                    val group = "batch-${java.util.UUID.randomUUID()}"
+                                    for (id in ids) repo.move(id, v.id, group)
+                                    model.say("Moved ${ids.size} to ${v.name}")
+                                    if (needsReseal) {
+                                        model.refresh()
+                                        runCatching { VaultEncryption(model).reseal(v.id, seal = v.isEncrypted) }
+                                    }
+                                }
+                            })
+                        }
+                    }
+                    if (!compactBar) {
+                        if (notes.isNotEmpty()) tool(Icons.Outlined.CheckCircle, "Make them todos") {
+                            model.performEach(notes.map { it.id }, "Made ${notes.size} into ${if (notes.size == 1) "a todo" else "todos"}") { repo, id, group -> repo.retype(id, CardType.todo, group) }
+                        }
+                        if (todos.isNotEmpty()) tool(Icons.Outlined.Description, "Make them notes") {
+                            model.performEach(todos.map { it.id }, "Made ${todos.size} into ${if (todos.size == 1) "a note" else "notes"}") { repo, id, group -> repo.retype(id, CardType.note, group) }
+                        }
+                        if (editable.size > 1) tool(Icons.Outlined.Layers, "Stack") { stack(model, editable); set(emptySet()) }
+                        if (pinnable.isNotEmpty()) tool(Icons.Outlined.PushPin, if (allPinned) "Unpin" else "Pin", active = allPinned) {
+                            val pinning = !allPinned
+                            val toChange = pinnable.filter { (it.pinnedAt != null) != pinning }
+                            val now = if (pinning) System.currentTimeMillis() else null
+                            model.performEach(toChange.map { it.id }, if (pinning) "Pinned ${toChange.size}" else "Unpinned ${toChange.size}") { repo, id, group ->
+                                repo.update(id, group) { it.withPinnedAt(now) }
+                            }
+                        }
+                        tool(Icons.Outlined.ContentCopy, "Copy", enabled = copyable.isNotEmpty()) { copyEntries(context, model, copyable) }
+                        if (!model.viewOnly && forwardable.isNotEmpty() && forwardTargets.isNotEmpty()) {
+                            tool(Icons.AutoMirrored.Outlined.Forward, "Forward to…") { forwarding = true }
+                        }
                     }
                 }
-                if (editable.size > 1) tool(Icons.Outlined.Layers, "Stack") { stack(model, editable); set(emptySet()) }
-                if (pinnable.isNotEmpty()) tool(Icons.Outlined.PushPin, if (allPinned) "Unpin" else "Pin", active = allPinned) {
-                    val pinning = !allPinned
-                    val toChange = pinnable.filter { (it.pinnedAt != null) != pinning }
-                    val now = if (pinning) System.currentTimeMillis() else null
-                    model.performEach(toChange.map { it.id }, if (pinning) "Pinned ${toChange.size}" else "Unpinned ${toChange.size}") { repo, id, group ->
-                        repo.update(id, group) { it.withPinnedAt(now) }
+                val hasCompactOverflow = todos.isNotEmpty() || notes.isNotEmpty() || editable.size > 1 || pinnable.isNotEmpty() || copyable.isNotEmpty() || (!model.viewOnly && forwardable.isNotEmpty() && forwardTargets.isNotEmpty())
+                if (compactBar && hasCompactOverflow) {
+                    Box {
+                        tool(Icons.Outlined.MoreVert, "More actions") { moreOpen = true }
+                        DropdownMenu(moreOpen, { moreOpen = false }, containerColor = Theme.raised) {
+                            if (todos.isNotEmpty()) {
+                                DropdownMenuItem(text = { Text("Mark not done") }, onClick = {
+                                    moreOpen = false
+                                    val ids = todos.filter { it.isDone }.map { it.id }
+                                    val today = model.today
+                                    model.performEach(ids, "Reopened ${ids.size}") { repo, id, group -> repo.setDone(id, false, today, group) }
+                                })
+                                if (open.isNotEmpty()) DropdownMenuItem(text = { Text(if (waiting) "Clear waiting" else "Mark waiting") }, onClick = {
+                                    moreOpen = false
+                                    val on = !waiting
+                                    model.performEach(open.map { it.id }, if (on) "Marked ${open.size} waiting" else "${open.size} no longer waiting") { repo, id, group -> repo.update(id, group) { it.withWaiting(on) } }
+                                })
+                            }
+                            if (notes.isNotEmpty()) DropdownMenuItem(text = { Text("Make them todos") }, onClick = {
+                                moreOpen = false
+                                model.performEach(notes.map { it.id }, "Made ${notes.size} into ${if (notes.size == 1) "a todo" else "todos"}") { repo, id, group -> repo.retype(id, CardType.todo, group) }
+                            })
+                            if (todos.isNotEmpty()) DropdownMenuItem(text = { Text("Make them notes") }, onClick = {
+                                moreOpen = false
+                                model.performEach(todos.map { it.id }, "Made ${todos.size} into ${if (todos.size == 1) "a note" else "notes"}") { repo, id, group -> repo.retype(id, CardType.note, group) }
+                            })
+                            if (editable.size > 1) DropdownMenuItem(text = { Text("Stack") }, onClick = { moreOpen = false; stack(model, editable); set(emptySet()) })
+                            if (pinnable.isNotEmpty()) DropdownMenuItem(text = { Text(if (allPinned) "Unpin" else "Pin") }, onClick = {
+                                moreOpen = false
+                                val pinning = !allPinned
+                                val toChange = pinnable.filter { (it.pinnedAt != null) != pinning }
+                                val now = if (pinning) System.currentTimeMillis() else null
+                                model.performEach(toChange.map { it.id }, if (pinning) "Pinned ${toChange.size}" else "Unpinned ${toChange.size}") { repo, id, group ->
+                                    repo.update(id, group) { it.withPinnedAt(now) }
+                                }
+                            })
+                            if (copyable.isNotEmpty()) DropdownMenuItem(text = { Text("Copy") }, onClick = { moreOpen = false; copyEntries(context, model, copyable) })
+                            if (!model.viewOnly && forwardable.isNotEmpty() && forwardTargets.isNotEmpty()) {
+                                DropdownMenuItem(text = { Text("Forward to…") }, onClick = { moreOpen = false; forwarding = true })
+                            }
+                        }
                     }
                 }
-                tool(Icons.Outlined.ContentCopy, "Copy", enabled = copyable.isNotEmpty()) { copyEntries(context, model, copyable) }
-                if (!model.viewOnly && forwardable.isNotEmpty() && forwardTargets.isNotEmpty()) {
-                    tool(Icons.AutoMirrored.Outlined.Forward, "Forward to…") { forwarding = true }
-                }
+                tool(Icons.Outlined.Archive, if (archiving) "Archive" else "Unarchive", enabled = movable.isNotEmpty()) { model.archive(movable.map { it.id }, archiving); set(emptySet()) }
+                tool(Icons.Outlined.Delete, "Move to Trash", enabled = manageable.isNotEmpty()) { model.trash(manageable.map { it.id }); set(emptySet()) }
             }
-            tool(Icons.Outlined.Archive, if (archiving) "Archive" else "Unarchive", enabled = movable.isNotEmpty()) { model.archive(movable.map { it.id }, archiving); set(emptySet()) }
-            tool(Icons.Outlined.Delete, "Move to Trash", enabled = manageable.isNotEmpty()) { model.trash(manageable.map { it.id }); set(emptySet()) }
-            tool(Icons.Outlined.Close, "Stop selecting") { set(emptySet()) }
         }
     }
     if (forwarding) {

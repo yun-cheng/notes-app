@@ -138,7 +138,7 @@ fun SettingsPage(
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         if (!tab) TopBar("Settings", openDrawer, filters = false, eye = false)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        FormScrollColumn(bottomPadding = 32.dp) {
             model.account?.let { account -> AccountSwitcher(account) }
             FormSection("Workspace") {
                 OpenRow("Account and sync", Icons.Outlined.Settings, "Profile photo, sync now, storage, sign out") { route = SettingsRoute.Account }
@@ -583,13 +583,15 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                 ChoiceRow("Todos with a time", leads.firstOrNull { it.first == lead }?.second ?: leads.first().second) { close ->
                     for ((m, l) in leads) MenuCheck(l, lead == m) { lead = m; Reminders.set(context, lead = m); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults); close() }
                 }
-                FormRow("Todos with only a date", TimeKey.format(remindAt), Modifier.clickable {
+                FormRow("Todos with only a date", null, Modifier.clickable {
                     showTimeKeyPicker(context, remindAt) { hhmm ->
                         remindAt = hhmm
                         Reminders.set(context, at = remindAt)
                         Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults)
                     }
-                })
+                }) {
+                    Text(TimeKey.format(remindAt), color = Theme.accent, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                }
             }
             FormSection("Shared spaces", "The default for every shared space. A space can have its own instead, from its settings.") {
                 val notifyModes = listOf("all" to "All messages", "replies" to "Replies to me", "off" to "Off")
@@ -1348,9 +1350,11 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormButton("Rich export, calendar feed & Drive backup…") { exportingRich = true }
                 FormDivider()
                 FormButton("Download backup", onClick = ::exportBackup)
+                FormDivider()
                 FormButton("Restore from backup", enabled = !model.viewOnly) {
                     if (!model.viewOnly) restore.launch(arrayOf("application/json", "*/*"))
                 }
+                FormDivider()
                 FormButton("Quick Markdown export", onClick = exportMarkdown)
             }
             val showTelegram = model.isFeatureEnabled(FeatureFlags.TELEGRAM_SYNC)
@@ -1366,17 +1370,22 @@ private fun SettingsDataPage(back: () -> Unit) {
                             FormRow("Telegram", "Connected as ${tgUser.displayName}" + (tgUser.phone?.let { " (+$it)" } ?: ""))
                             if (tgProblem != null) {
                                 FormText(tgProblem)
+                                FormDivider()
                                 FormButton("Retry Telegram connection") { TelegramLiveService.retryNow(model) }
                             }
+                            FormDivider()
                             FormButton("Manage Telegram chats…") { connectingTelegram = true }
                         }
                         tgConnecting || (tgHasSession && tgProblem == null) -> {
                             FormRow("Telegram", "Connecting…")
+                            FormDivider()
                             FormButton("Manage Telegram…") { connectingTelegram = true }
                         }
                         tgHasSession && tgProblem != null -> {
                             FormText(tgProblem)
+                            FormDivider()
                             FormButton("Retry Telegram connection") { TelegramLiveService.retryNow(model) }
+                            FormDivider()
                             FormButton("Sign in to Telegram again…") { connectingTelegram = true }
                         }
                         else -> {

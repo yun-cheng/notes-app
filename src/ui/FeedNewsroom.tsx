@@ -64,6 +64,7 @@ import {
   isFeedQuickTopicActive,
   useFeedQuickFilter,
   type FeedCategoryFilter,
+  type FeedGenderFilter,
 } from './feedQuickFilter';
 import { useReadFeedIds, useReadFeedTimes } from './feedReadState';
 import {
@@ -142,6 +143,13 @@ const READ_SORT_LABELS: Record<FeedReadSort, string> = {
   rank: 'Rank',
 };
 
+const GENDER_OPTIONS: readonly { key: FeedGenderFilter; label: string; short?: string }[] = [
+  { key: '', label: 'All genders' },
+  { key: 'M', label: 'Male (藍頭)', short: 'Male' },
+  { key: 'F', label: 'Female (粉頭)', short: 'Female' },
+  { key: 'other', label: 'Other / Unspecified', short: 'Other' },
+];
+
 function parseBriefingWindowParam(search: string): FeedBriefingWindow | null {
   const w = new URLSearchParams(search).get('window');
   return w === '24h' || w === '7d' || w === '30d' ? w : null;
@@ -214,6 +222,9 @@ export interface FeedNewsroomProps {
   dcardTopicFilter?: string;
   onDcardTopicFilterChange?: (topic: string) => void;
   dcardTopicFooter?: ReactNode;
+  genderFilter?: FeedGenderFilter;
+  showGenderFilter?: boolean;
+  onGenderFilterChange?: (next: FeedGenderFilter) => void;
   readFilter?: 'unread' | 'read' | 'all';
   readCount?: number;
   readHiddenCount?: number;
@@ -227,6 +238,8 @@ export interface FeedNewsroomProps {
   onPinnedOnlyChange?: (next: boolean) => void;
   streamSort?: FeedStreamSort;
   onStreamSortChange?: (next: FeedStreamSort) => void;
+  /** Optional atomic reset handler so clearing multiple URL-backed filters happens in a single navigation. */
+  onClearAllFilters?: () => void;
   /** Incremented on explicit feed reload/sync to unfreeze and re-snapshot For You ranking order. */
   refreshSeq?: number;
 }
@@ -249,6 +262,9 @@ export default function FeedNewsroom({
   dcardTopicFilter = '',
   onDcardTopicFilterChange,
   dcardTopicFooter = null,
+  genderFilter = '',
+  showGenderFilter = false,
+  onGenderFilterChange,
   readFilter = 'unread',
   readCount = 0,
   readHiddenCount = 0,
@@ -262,6 +278,7 @@ export default function FeedNewsroom({
   onPinnedOnlyChange,
   streamSort = 'newest',
   onStreamSortChange,
+  onClearAllFilters,
   refreshSeq = 0,
 }: FeedNewsroomProps) {
   const { repo, engine, accountId } = useServices();
@@ -1508,10 +1525,16 @@ export default function FeedNewsroom({
     return TIME_OPTIONS.find((t) => t.key === timeRange)?.short;
   }, [timeRange]);
 
+  const activeGenderLabel = useMemo(() => {
+    if (!genderFilter) return undefined;
+    return GENDER_OPTIONS.find((g) => g.key === genderFilter)?.short;
+  }, [genderFilter]);
+
   const hasActiveFilter =
     !!sourceFilter ||
     !!categoryFilter ||
     !!dcardTopicFilter ||
+    !!genderFilter ||
     (!!onReadFilterChange && readFilter !== 'unread') ||
     (!!onTimeRangeChange && timeRange !== 'all') ||
     !!selectedLabel ||
@@ -1617,13 +1640,26 @@ export default function FeedNewsroom({
       onPick: () => onReadSortChange?.(opt.key),
     }));
 
+  const genderPickItems = (): PickItem[] =>
+    GENDER_OPTIONS.map((opt) => ({
+      key: opt.key || 'all',
+      label: opt.label,
+      checked: genderFilter === opt.key,
+      onPick: () => onGenderFilterChange?.(opt.key),
+    }));
+
   const clearAllFilters = () => {
+    if (selectedLabel) setSelectedLabel('');
+    if (onClearAllFilters) {
+      onClearAllFilters();
+      return;
+    }
     if (sourceFilter && onSourceFilterChange) onSourceFilterChange('');
     if (categoryFilter && onCategoryFilterChange) onCategoryFilterChange(null);
     if (dcardTopicFilter && onDcardTopicFilterChange) onDcardTopicFilterChange('');
+    if (genderFilter && onGenderFilterChange) onGenderFilterChange('');
     if (readFilter !== 'unread' && onReadFilterChange) onReadFilterChange('unread');
     if (timeRange !== 'all' && onTimeRangeChange) onTimeRangeChange('all');
-    if (selectedLabel) setSelectedLabel('');
     if (pinnedOnly && onPinnedOnlyChange) onPinnedOnlyChange(false);
   };
 
@@ -1647,6 +1683,15 @@ export default function FeedNewsroom({
             noun={sourceFilterLabel === 'Platform' ? 'platforms' : 'sources'}
             value={activeSourceLabel}
             items={sourcePickItems}
+          />
+        )}
+        {onGenderFilterChange && (showGenderFilter || !!genderFilter) && (
+          <PickMenu
+            name="Gender"
+            label="Filter by author gender"
+            title="Author gender"
+            value={activeGenderLabel}
+            items={genderPickItems}
           />
         )}
         {onReadFilterChange && (

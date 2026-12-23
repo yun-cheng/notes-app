@@ -31,6 +31,7 @@ import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
 import {
   consumePendingFeedScrollRestore,
   getRememberedFeedScroll,
+  rememberSpaceViewPath,
   restoreFeedListScroll,
   subscribeFeedScrollRestore,
 } from '../feedSpaceSession';
@@ -55,9 +56,12 @@ import { Board, BoardSetup, useBoardKind } from './board';
 import {
   FeedQuickFilterContext,
   matchesFeedCategoryFilter,
+  matchesFeedGenderFilter,
   matchesFeedTopicFilter,
+  normalizeFeedGenderFilter,
   normalizeFeedTopic,
   type FeedCategoryFilter,
+  type FeedGenderFilter,
   type FeedQuickFilterActions,
 } from '../feedQuickFilter';
 import { getReadFeedIdsSnapshot, useReadFeedIds, useReadFeedTimes } from '../feedReadState';
@@ -301,6 +305,42 @@ function parseFeedTopicParam(search: string): string {
   return normalizeFeedTopic(new URLSearchParams(search).get('topic'));
 }
 
+function parseFeedGenderParam(search: string): FeedGenderFilter {
+  return normalizeFeedGenderFilter(new URLSearchParams(search).get('gender'));
+}
+
+function parseFeedUrlFilters(search: string): {
+  source: string;
+  category: FeedCategoryFilter | null;
+  read: 'unread' | 'read' | 'all';
+  readSort: 'read-time' | 'rank';
+  time: 'all' | '24h' | '3d' | '7d';
+  pinned: boolean;
+  streamSort: 'newest' | 'hot' | 'oldest';
+} {
+  const p = new URLSearchParams(search);
+  const source = (p.get('source') ?? '').trim();
+  const cat = (p.get('cat') ?? '').trim();
+  const catSrc = (p.get('catSrc') ?? '').trim() || undefined;
+  const rawRead = p.get('read');
+  const read = rawRead === 'read' || rawRead === 'all' ? rawRead : 'unread';
+  const readSort = p.get('rsort') === 'rank' ? 'rank' : 'read-time';
+  const rawTime = p.get('time');
+  const time = rawTime === '24h' || rawTime === '3d' || rawTime === '7d' ? rawTime : 'all';
+  const pinned = p.get('pinned') === '1';
+  const rawSort = p.get('fsort');
+  const streamSort = rawSort === 'hot' || rawSort === 'oldest' ? rawSort : 'newest';
+  return {
+    source,
+    category: cat ? { category: cat, ...(catSrc ? { sourceKey: catSrc } : {}) } : null,
+    read,
+    readSort,
+    time,
+    pinned,
+    streamSort,
+  };
+}
+
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
   const index = useCardsSelect((v) => v.index);
@@ -342,18 +382,70 @@ function JournalStream() {
   const defaultSort: StreamSort = isFeedStream ? 'newest' : 'written';
   const effectiveSort: StreamSort = filter.sort ?? defaultSort;
 
+  const navigate = useNavigate();
+  const location = useLocation();
+
   // Lightweight feed-native filters inside a dedicated Feed Space & unified Feeds view.
+  // Stored in URL query params (via replace: true) so Back from a post, Space Settings, or browser Back never wipes filters or sort.
   const [feedFilterHost, setFeedFilterHost] = useState<HTMLDivElement | null>(null);
-  const [feedSourceFilter, setFeedSourceFilter] = useState<string>('');
-  const [feedCategoryFilter, setFeedCategoryFilter] = useState<FeedCategoryFilter | null>(null);
-  const [feedReadFilter, setFeedReadFilter] = useState<'unread' | 'read' | 'all'>('unread');
-  const [feedReadSort, setFeedReadSort] = useState<'read-time' | 'rank'>('read-time');
+  const urlFeedFilters = useMemo(() => parseFeedUrlFilters(location.search), [location.search]);
+  const feedSourceFilter = urlFeedFilters.source;
+  const feedCategoryFilter = urlFeedFilters.category;
+  const feedReadFilter = urlFeedFilters.read;
+  const feedReadSort = urlFeedFilters.readSort;
+  const feedTimeRange = urlFeedFilters.time;
+  const feedPinnedOnly = urlFeedFilters.pinned;
+  const feedStreamSort = urlFeedFilters.streamSort;
+
+  const readLiveSearch = useCallback(
+    () => (typeof window !== 'undefined' && window.location.pathname === location.pathname ? window.location.search : location.search),
+    [location.pathname, location.search],
+  );
+
+  const updateFeedQueryParams = useCallback(
+    (patch: Record<string, string | null | undefined>) => {
+      const currentSearch = readLiveSearch();
+      const nextParams = new URLSearchParams(currentSearch);
+      for (const [k, v] of Object.entries(patch)) {
+        if (v) nextParams.set(k, v);
+        else nextParams.delete(k);
+      }
+      const nextSearch = nextParams.toString();
+      const target = nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname;
+      if (`${location.pathname}${currentSearch}` !== target) {
+        void navigate(target, { replace: true });
+      }
+    },
+    [location.pathname, readLiveSearch, navigate],
+  );
+
+  const setFeedCategoryFilter = useCallback(
+    (next: FeedCategoryFilter | null | ((cur: FeedCategoryFilter | null) => FeedCategoryFilter | null)) => {
+      const val = typeof next === 'function' ? next(urlFeedFilters.category) : next;
+      updateFeedQueryParams({ cat: val?.category || null, catSrc: val?.sourceKey || null });
+    },
+    [urlFeedFilters.category, updateFeedQueryParams],
+  );
+  const setFeedReadSort = useCallback(
+    (next: 'read-time' | 'rank') => updateFeedQueryParams({ rsort: next === 'rank' ? 'rank' : null }),
+    [updateFeedQueryParams],
+  );
+  const setFeedTimeRange = useCallback(
+    (next: 'all' | '24h' | '3d' | '7d') => updateFeedQueryParams({ time: next === 'all' ? null : next }),
+    [updateFeedQueryParams],
+  );
+  const setFeedPinnedOnly = useCallback(
+    (next: boolean) => updateFeedQueryParams({ pinned: next ? '1' : null }),
+    [updateFeedQueryParams],
+  );
+  const setFeedStreamSort = useCallback(
+    (next: 'newest' | 'hot' | 'oldest') => updateFeedQueryParams({ fsort: next === 'newest' ? null : next }),
+    [updateFeedQueryParams],
+  );
+
   const [sessionReadSnapshot, setSessionReadSnapshot] = useState<ReadonlySet<string>>(() => getReadFeedIdsSnapshot());
   const readFeedIds = useReadFeedIds();
   const readFeedTimes = useReadFeedTimes();
-  const [feedTimeRange, setFeedTimeRange] = useState<'all' | '24h' | '3d' | '7d'>('all');
-  const [feedPinnedOnly, setFeedPinnedOnly] = useState(false);
-  const [feedStreamSort, setFeedStreamSort] = useState<'newest' | 'hot' | 'oldest'>('newest');
   const [syncingFeeds, setSyncingFeeds] = useState(false);
   const [feedRefreshSeq, setFeedRefreshSeq] = useState(0);
   const feedSyncMountedRef = useRef(true);
@@ -367,22 +459,18 @@ function JournalStream() {
   }, []);
   useEffect(() => {
     feedSyncGenRef.current++;
-    setFeedSourceFilter('');
-    setFeedCategoryFilter(null);
-    setFeedReadFilter('unread');
-    setFeedReadSort('read-time');
     setSessionReadSnapshot(getReadFeedIdsSnapshot());
-    setFeedTimeRange('all');
-    setFeedPinnedOnly(false);
-    setFeedStreamSort('newest');
     setSyncingFeeds(false);
     setFeedRefreshSeq(0);
   }, [openReadableVaultId, filter.feeds, accountId]);
 
-  const handleFeedReadFilterChange = useCallback((next: 'unread' | 'read' | 'all') => {
-    setSessionReadSnapshot(getReadFeedIdsSnapshot());
-    setFeedReadFilter(next);
-  }, []);
+  const handleFeedReadFilterChange = useCallback(
+    (next: 'unread' | 'read' | 'all') => {
+      setSessionReadSnapshot(getReadFeedIdsSnapshot());
+      updateFeedQueryParams({ read: next === 'unread' ? null : next });
+    },
+    [updateFeedQueryParams],
+  );
 
   // The title bar's search narrows what the filter shows, as words are typed. The newest found are at the foot in written order.
   // The field takes the title's place, so it names the space it searches.
@@ -532,29 +620,32 @@ function JournalStream() {
   const board = useBoardKind(filter, all);
   // In the list, a stack's entries are in it; the board shows each on its own.
   const items = useMemo(() => (filter.board && !inFeedSpace ? all : foldStacks(all, stacksOf(index))), [all, filter.board, inFeedSpace, index]);
-  const navigate = useNavigate();
-  const location = useLocation();
   const showFeedNewsroom = !!filter.feeds || inFeedSpace;
   const feedTopicFilter = showFeedNewsroom ? parseFeedTopicParam(location.search) : '';
+  const feedGenderFilter = showFeedNewsroom ? parseFeedGenderParam(location.search) : '';
   const clearFeedScopeFlag = Boolean((location.state as { clearFeedScope?: boolean } | null)?.clearFeedScope);
   useEffect(() => {
     if (!clearFeedScopeFlag || !feedTopicFilter) return;
-    setFeedSourceFilter('');
-    setFeedCategoryFilter(null);
-    // Strip the one-shot `clearFeedScope` marker from history state so Back/reload never wipes a later Source/Category filter.
+    // Strip source/category scope and one-shot `clearFeedScope` marker atomically so Back/reload preserves the topic view.
+    const currentSearch = readLiveSearch();
+    const nextParams = new URLSearchParams(currentSearch);
+    nextParams.delete('source');
+    nextParams.delete('cat');
+    nextParams.delete('catSrc');
+    const nextSearch = nextParams.toString();
     const rest =
       location.state && typeof location.state === 'object'
         ? Object.fromEntries(Object.entries(location.state as Record<string, unknown>).filter(([k]) => k !== 'clearFeedScope'))
         : null;
-    void navigate(`${location.pathname}${location.search}`, {
+    void navigate(nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname, {
       replace: true,
       state: rest && Object.keys(rest).length ? rest : null,
     });
-  }, [clearFeedScopeFlag, feedTopicFilter, location.key, location.pathname, location.search, location.state, navigate]);
+  }, [clearFeedScopeFlag, feedTopicFilter, location.key, location.pathname, readLiveSearch, location.state, navigate]);
   const handleFeedTopicFilterChange = useCallback(
     (nextTopic: string) => {
       const clean = normalizeFeedTopic(nextTopic);
-      const currentSearch = typeof window !== 'undefined' ? window.location.search : location.search;
+      const currentSearch = readLiveSearch();
       const nextParams = new URLSearchParams(currentSearch);
       if (clean) nextParams.set('topic', clean);
       else nextParams.delete('topic');
@@ -564,8 +655,30 @@ function JournalStream() {
         void navigate(target, { replace: true });
       }
     },
-    [location.pathname, location.search, navigate],
+    [location.pathname, readLiveSearch, navigate],
   );
+  const handleFeedGenderFilterChange = useCallback(
+    (nextGender: FeedGenderFilter) => {
+      const clean = normalizeFeedGenderFilter(nextGender);
+      const currentSearch = readLiveSearch();
+      const nextParams = new URLSearchParams(currentSearch);
+      if (clean) nextParams.set('gender', clean);
+      else nextParams.delete('gender');
+      const nextSearch = nextParams.toString();
+      const target = nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname;
+      if (`${location.pathname}${currentSearch}` !== target) {
+        void navigate(target, { replace: true });
+      }
+    },
+    [location.pathname, readLiveSearch, navigate],
+  );
+  const showDcardGenderFilter = useMemo(() => {
+    if (!showFeedNewsroom) return false;
+    if (feedGenderFilter) return true;
+    if (filter.feedPlatform === 'dcard') return true;
+    if (inFeedSpace && (vault?.chat?.feed?.dcardBoards?.length ?? 0) > 0) return true;
+    return items.some((it) => it.card.feed?.platform === 'dcard');
+  }, [showFeedNewsroom, feedGenderFilter, filter.feedPlatform, inFeedSpace, vault?.chat?.feed?.dcardBoards, items]);
   const defaultNewsroomMode: NewsroomMode = inFeedSpace && vault?.chat?.feed?.defaultMode === 'latest' ? 'stream' : 'for-you';
   const [newsroomMode, setNewsroomMode] = useState<NewsroomMode>(() => parseNewsroomModeParam(location.search) ?? defaultNewsroomMode);
   useEffect(() => {
@@ -575,8 +688,8 @@ function JournalStream() {
   const handleNewsroomModeChange = useCallback(
     (next: NewsroomMode) => {
       setNewsroomMode(next);
-      // Read live `window.location.search` so back-to-back view switches during React Router transitions never use a stale closure.
-      const currentSearch = typeof window !== 'undefined' ? window.location.search : location.search;
+      // Read live search only when window matches this route (avoid reading empty search while backgrounded under EntrySheet).
+      const currentSearch = readLiveSearch();
       const nextParams = new URLSearchParams(currentSearch);
       if (next === defaultNewsroomMode) nextParams.delete('mode');
       else nextParams.set('mode', next);
@@ -587,7 +700,7 @@ function JournalStream() {
         void navigate(target, { replace: true });
       }
     },
-    [location.pathname, location.search, navigate, defaultNewsroomMode],
+    [location.pathname, readLiveSearch, navigate, defaultNewsroomMode],
   );
   const inNewsroomPanel = showFeedNewsroom && newsroomMode !== 'stream';
   const feedSpaceSources = useMemo(() => {
@@ -622,13 +735,19 @@ function JournalStream() {
             ? Date.now() - 7 * 86_400_000
             : 0;
     let preRead = items;
-    if ((inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) || feedCategoryFilter || feedTopicFilter) {
+    if (
+      (inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) ||
+      feedCategoryFilter ||
+      feedTopicFilter ||
+      feedGenderFilter
+    ) {
       preRead = items.filter((item) => {
         const c = item.card;
         const srcKey = feedSourceKey(c.feed);
         if (inFeedSpace && feedSourceFilter && srcKey !== feedSourceFilter) return false;
         if (feedCategoryFilter && !matchesFeedCategoryFilter(feedCategoryFilter, parseFeedTitle(c.feed, c.title).category, srcKey)) return false;
         if (feedTopicFilter && !matchesFeedTopicFilter(feedTopicFilter, c)) return false;
+        if (feedGenderFilter && !matchesFeedGenderFilter(feedGenderFilter, c)) return false;
         if (cutoff > 0 && c.createdAt < cutoff) return false;
         if (inFeedSpace && feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
         return true;
@@ -694,6 +813,7 @@ function JournalStream() {
     feedSourceFilter,
     feedCategoryFilter,
     feedTopicFilter,
+    feedGenderFilter,
     feedTimeRange,
     feedPinnedOnly,
     feedReadFilter,
@@ -881,6 +1001,17 @@ function JournalStream() {
   useEffect(() => {
     if (openSpace) rememberSpace(accountId, openSpace);
   }, [openSpace, accountId]);
+  // Remember each list/feed space's full view URL (excluding transient search `q` and non-list default layouts)
+  // so switching spaces or clicking Back from Space Settings restores applied filters and sort.
+  const isJournalDefaultSpace = !!vault && (isFeedSpace(vault) || !vault.chat?.defaultLayout || vault.chat.defaultLayout === 'list');
+  useEffect(() => {
+    if (openReadableVaultId && isJournalDefaultSpace && location.pathname === '/journal' && !filter.archived && !filter.template) {
+      const cleanParams = new URLSearchParams(location.search);
+      cleanParams.delete('q');
+      const qs = cleanParams.toString();
+      rememberSpaceViewPath(accountId, openReadableVaultId, qs ? `${location.pathname}?${qs}` : location.pathname);
+    }
+  }, [accountId, openReadableVaultId, isJournalDefaultSpace, location.pathname, location.search, filter.archived, filter.template]);
   const [pendingJump, setPendingJump] = useState<{ id: string; n: number } | null>(null);
   useEffect(() => setPendingJump(null), [filterKey]);
   // What a jump reads, kept current without changing `jumpToEntry`: the bubbles take it through `chatActions`, and a
@@ -1339,32 +1470,43 @@ function JournalStream() {
     (inFeedSpace && (!!feedSourceFilter || feedTimeRange !== 'all' || feedPinnedOnly)) ||
     !!feedCategoryFilter ||
     !!feedTopicFilter ||
+    !!feedGenderFilter ||
     feedReadFilter !== 'unread';
   const handleFeedSourceFilterChange = useCallback(
     (key: string) => {
       if (inFeedSpace) {
-        setFeedSourceFilter(key);
-        setFeedCategoryFilter((cur) => (cur && key && cur.sourceKey && cur.sourceKey !== key ? null : cur));
+        const dropCat = !!(feedCategoryFilter && key && feedCategoryFilter.sourceKey && feedCategoryFilter.sourceKey !== key);
+        updateFeedQueryParams({
+          source: key || null,
+          ...(dropCat ? { cat: null, catSrc: null } : {}),
+        });
         return;
       }
-      setFeedCategoryFilter((cur) =>
-        cur && key && cur.sourceKey && cur.sourceKey.split(':')[0] !== key ? null : cur,
+      const dropCat = !!(
+        feedCategoryFilter &&
+        key &&
+        feedCategoryFilter.sourceKey &&
+        feedCategoryFilter.sourceKey.split(':')[0] !== key
       );
       const nextPath = journalPath({
         ...filter,
         feedPlatform: key ? (key as FeedPlatform) : undefined,
       });
-      const cur = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : location.search);
+      const cur = new URLSearchParams(readLiveSearch());
       const nextUrl = new URL(nextPath, 'http://local');
-      const curMode = cur.get('mode');
-      const curWin = cur.get('window');
-      const curTopic = cur.get('topic');
-      if (curMode) nextUrl.searchParams.set('mode', curMode);
-      if (curWin) nextUrl.searchParams.set('window', curWin);
-      if (curTopic) nextUrl.searchParams.set('topic', curTopic);
+      for (const keep of ['mode', 'window', 'topic', 'gender', 'read', 'rsort', 'time', 'pinned', 'fsort']) {
+        const v = cur.get(keep);
+        if (v) nextUrl.searchParams.set(keep, v);
+      }
+      if (!dropCat) {
+        const curCat = cur.get('cat');
+        const curCatSrc = cur.get('catSrc');
+        if (curCat) nextUrl.searchParams.set('cat', curCat);
+        if (curCatSrc) nextUrl.searchParams.set('catSrc', curCatSrc);
+      }
       void navigate(`${nextUrl.pathname}${nextUrl.search}`, { replace: true });
     },
-    [inFeedSpace, filter, location.search, navigate],
+    [inFeedSpace, feedCategoryFilter, updateFeedQueryParams, filter, readLiveSearch, navigate],
   );
   const feedQuickFilter = useMemo<FeedQuickFilterActions>(
     () => ({
@@ -1385,13 +1527,16 @@ function JournalStream() {
       onPickCategory: (category: string, sourceKey?: string) => {
         if (!category) return;
         const cleanSource = sourceKey?.trim() || undefined;
-        setFeedCategoryFilter((cur) => {
-          if (cur && cur.category === category && (cur.sourceKey ?? '') === (cleanSource ?? '')) return null;
-          return { category, ...(cleanSource ? { sourceKey: cleanSource } : {}) };
+        const same =
+          !!feedCategoryFilter &&
+          feedCategoryFilter.category === category &&
+          (feedCategoryFilter.sourceKey ?? '') === (cleanSource ?? '');
+        const dropMismatchedSource = inFeedSpace && !!cleanSource && !!feedSourceFilter && feedSourceFilter !== cleanSource;
+        updateFeedQueryParams({
+          cat: same ? null : category,
+          catSrc: same ? null : (cleanSource ?? null),
+          ...(dropMismatchedSource ? { source: null } : {}),
         });
-        if (inFeedSpace && cleanSource) {
-          setFeedSourceFilter((cur) => (cur && cur !== cleanSource ? '' : cur));
-        }
       },
       onPickTopic: (topic: string) => {
         const clean = normalizeFeedTopic(topic);
@@ -1399,8 +1544,33 @@ function JournalStream() {
         handleFeedTopicFilterChange(feedTopicFilter.toLowerCase() === clean.toLowerCase() ? '' : clean);
       },
     }),
-    [inFeedSpace, feedSourceFilter, feedCategoryFilter, feedTopicFilter, filter.feedPlatform, handleFeedSourceFilterChange, handleFeedTopicFilterChange],
+    [inFeedSpace, feedSourceFilter, feedCategoryFilter, feedTopicFilter, filter.feedPlatform, handleFeedSourceFilterChange, handleFeedTopicFilterChange, updateFeedQueryParams],
   );
+  const handleClearAllFeedFilters = useCallback(() => {
+    setSessionReadSnapshot(getReadFeedIdsSnapshot());
+    if (inFeedSpace) {
+      updateFeedQueryParams({
+        source: null,
+        cat: null,
+        catSrc: null,
+        topic: null,
+        gender: null,
+        read: null,
+        rsort: null,
+        time: null,
+        pinned: null,
+      });
+      return;
+    }
+    const nextPath = journalPath({ ...filter, feedPlatform: undefined });
+    const cur = new URLSearchParams(readLiveSearch());
+    const nextUrl = new URL(nextPath, 'http://local');
+    const curMode = cur.get('mode');
+    const curWin = cur.get('window');
+    if (curMode) nextUrl.searchParams.set('mode', curMode);
+    if (curWin) nextUrl.searchParams.set('window', curWin);
+    void navigate(`${nextUrl.pathname}${nextUrl.search}`, { replace: true });
+  }, [inFeedSpace, updateFeedQueryParams, filter, readLiveSearch, navigate]);
   const showDcardTopicFooter =
     !!feedTopicFilter &&
     (isDcardManagedSpace ||
@@ -1631,6 +1801,9 @@ function JournalStream() {
                   dcardTopicFilter={feedTopicFilter}
                   onDcardTopicFilterChange={handleFeedTopicFilterChange}
                   dcardTopicFooter={dcardTopicFooterNode}
+                  genderFilter={feedGenderFilter}
+                  showGenderFilter={showDcardGenderFilter}
+                  onGenderFilterChange={handleFeedGenderFilterChange}
                   readFilter={feedReadFilter}
                   readCount={feedReadCount}
                   readHiddenCount={feedReadHiddenCount}
@@ -1644,6 +1817,7 @@ function JournalStream() {
                   onPinnedOnlyChange={inFeedSpace ? setFeedPinnedOnly : undefined}
                   streamSort={inFeedSpace ? feedStreamSort : undefined}
                   onStreamSortChange={inFeedSpace ? setFeedStreamSort : undefined}
+                  onClearAllFilters={handleClearAllFeedFilters}
                   refreshSeq={feedRefreshSeq}
                   chronologicalView={
                     feedReadFilter === 'unread' && visibleStreamItems.length === 0 && feedReadHiddenCount > 0 ? (

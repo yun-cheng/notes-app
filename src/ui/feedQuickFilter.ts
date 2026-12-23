@@ -118,3 +118,27 @@ export function formatFeedCategoryFilterLabel(
   }
   return boardLabel ? `${boardLabel} › ${filter.category}` : filter.category;
 }
+
+export type FeedGenderFilter = '' | 'M' | 'F' | 'other';
+
+/** Sanitizes a URL-provided Dcard author gender filter value (`M` | `F` | `other`, or `''` for all). */
+export function normalizeFeedGenderFilter(raw: string | null | undefined): FeedGenderFilter {
+  const clean = (raw ?? '').trim();
+  if (clean === 'M' || clean === 'm') return 'M';
+  if (clean === 'F' || clean === 'f') return 'F';
+  if (clean.toLowerCase() === 'other' || clean === 'D' || clean === 'd') return 'other';
+  return '';
+}
+
+/** Matches a Dcard post's author gender against the active `FeedGenderFilter`. */
+export function matchesFeedGenderFilter(
+  filter: FeedGenderFilter,
+  card: Pick<NoteCard | TodoCard, 'feed'>,
+): boolean {
+  if (!filter) return true;
+  if (card.feed?.platform !== 'dcard') return false;
+  const g = card.feed.dcardAuthorGender;
+  if (filter === 'M') return g === 'M';
+  if (filter === 'F') return g === 'F';
+  return g === 'D' || !g;
+}

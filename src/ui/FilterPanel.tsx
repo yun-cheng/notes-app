@@ -75,6 +75,7 @@ import { ARCHIVE_PATH, datedPath, entryPath, FILES_PATH, historyPath, isDatedPag
 import {
   clearRememberedFeedPost,
   getRememberedFeedPost,
+  getRememberedSpaceViewPath,
   isVaultJournalPath,
   makeRestoredFeedPostState,
   requestFeedScrollRestore,
@@ -949,10 +950,14 @@ export function useSpaceBack(filter: StreamFilter): ReactNode | undefined {
 function SpaceBack({ name, vaultId }: { name: string; vaultId: string }) {
   const navigate = useNavigate();
   const { state } = useLocation();
+  const { accountId } = useServices();
   const { vaults, locked } = useCards();
   const vault = vaults.find((v) => v.id === vaultId);
   const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
-  const fallback = vault && !locked.has(vault.id) ? spacePath(vault) : journalPath({ vaultId });
+  const usesJournalLayout = !!vault && (isFeedSpace(vault) || !vault.chat?.defaultLayout || vault.chat.defaultLayout === 'list');
+  const rememberedView =
+    usesJournalLayout && !locked.has(vault.id) ? getRememberedSpaceViewPath(accountId, vault.id) : undefined;
+  const fallback = rememberedView ?? (vault && !locked.has(vault.id) ? spacePath(vault) : journalPath({ vaultId }));
   return (
     <button
       type="button"
@@ -1618,6 +1623,9 @@ export const FilterPanel = memo(function FilterPanel({
               const pinned = !!v.pinned_at;
               const act: VaultActivity | undefined = activity.get(v.id);
               const narrowSheet = !!onPick && !!filter.across;
+              // Desktop sidebar space switching replaces the current top-level destination so browser Back
+              // doesn't bounce back through previously visited spaces; mobile SpacesHome (`account` present) still pushes.
+              const replaceSpaceSwitch = narrowSheet || !account;
               const feedSpace = isFeedSpace(v);
               const rememberedPost = !active && feedSpace && !isLocked && !narrowSheet ? getRememberedFeedPost(accountId, v.id) : undefined;
               const rememberedCard = rememberedPost ? indexById.get(rememberedPost.cardId) : undefined;
@@ -1629,13 +1637,16 @@ export const FilterPanel = memo(function FilterPanel({
                 rememberedCard.vaultId === v.id
                   ? rememberedPost
                   : undefined;
+              const usesJournalLayout = feedSpace || !v.chat?.defaultLayout || v.chat.defaultLayout === 'list';
+              const rememberedView =
+                !active && usesJournalLayout && !isLocked && !narrowSheet ? getRememberedSpaceViewPath(accountId, v.id) : undefined;
               const to = restorePost
                 ? entryPath(restorePost.cardId)
                 : isLocked
                   ? journalPath({ vaultId: v.id, sort: navSort })
                   : narrowSheet
                     ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
-                    : spacePath(v, navSort, lastBoard(tagGroups));
+                    : (rememberedView ?? spacePath(v, navSort, lastBoard(tagGroups)));
               const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
               const handleSpaceClick = () => {
                 if (active && feedSpace) {
@@ -1651,7 +1662,7 @@ export const FilterPanel = memo(function FilterPanel({
                   <Link
                     to={to}
                     state={linkState}
-                    replace={narrowSheet}
+                    replace={replaceSpaceSwitch}
                     className={`nav-item nav-chat${active ? ' active' : ''}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={handleSpaceClick}
@@ -1720,6 +1731,7 @@ export const FilterPanel = memo(function FilterPanel({
                     const active = filter.vaultId === v.id;
                     const act: VaultActivity | undefined = activity.get(v.id);
                     const narrowSheet = !!onPick && !!filter.across;
+                    const replaceSpaceSwitch = narrowSheet || !account;
                     const feedSpace = isFeedSpace(v);
                     const rememberedPost = !active && feedSpace && !isLocked && !narrowSheet ? getRememberedFeedPost(accountId, v.id) : undefined;
                     const rememberedCard = rememberedPost ? indexById.get(rememberedPost.cardId) : undefined;
@@ -1731,13 +1743,16 @@ export const FilterPanel = memo(function FilterPanel({
                       rememberedCard.vaultId === v.id
                         ? rememberedPost
                         : undefined;
+                    const usesJournalLayout = feedSpace || !v.chat?.defaultLayout || v.chat.defaultLayout === 'list';
+                    const rememberedView =
+                      !active && usesJournalLayout && !isLocked && !narrowSheet ? getRememberedSpaceViewPath(accountId, v.id) : undefined;
                     const to = restorePost
                       ? entryPath(restorePost.cardId)
                       : isLocked
                         ? journalPath({ vaultId: v.id, sort: navSort })
                         : narrowSheet
                           ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
-                          : spacePath(v, navSort, lastBoard(tagGroups));
+                          : (rememberedView ?? spacePath(v, navSort, lastBoard(tagGroups)));
                     const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
                     const handleSpaceClick = () => {
                       if (active && feedSpace) {
@@ -1752,7 +1767,7 @@ export const FilterPanel = memo(function FilterPanel({
                         <Link
                           to={to}
                           state={linkState}
-                          replace={narrowSheet}
+                          replace={replaceSpaceSwitch}
                           className={`nav-item nav-chat${active ? ' active' : ''}`}
                           aria-current={active ? 'page' : undefined}
                           onClick={handleSpaceClick}

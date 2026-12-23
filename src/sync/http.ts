@@ -10,7 +10,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ClearSpaceFeedsResponse, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, ShortMediaResolveResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ClearSpaceFeedsResponse, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedFetchLogItem, FeedFetchLogKind, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, RefetchFeedCardResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, ShortMediaResolveResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpaceFeedLogsResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -1499,6 +1499,27 @@ export const clearSpaceFeeds = (vaultId: string, opts: { keepPinned?: boolean } 
     body: JSON.stringify({ keepPinned: opts.keepPinned ?? true }),
   });
 
+export const refetchFeedCard = (vaultId: string, cardId: string) =>
+  jsonApiRequest<RefetchFeedCardResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/refetch-card`, {
+    method: 'POST',
+    body: JSON.stringify({ cardId }),
+  });
+
+export const listSpaceFeedLogs = (vaultId: string, opts: { kind?: FeedFetchLogKind; limit?: number } = {}) => {
+  const qs = new URLSearchParams();
+  if (opts.kind) qs.set('kind', opts.kind);
+  if (opts.limit) qs.set('limit', String(opts.limit));
+  const suffix = qs.toString() ? `?${qs}` : '';
+  return jsonApiRequest<SpaceFeedLogsResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/logs${suffix}`).then(
+    (r) => r.logs,
+  );
+};
+
+export const clearSpaceFeedLogs = (vaultId: string) =>
+  jsonApiRequest<{ ok: true }>(`/vaults/${encodeURIComponent(vaultId)}/feeds/logs`, {
+    method: 'DELETE',
+  });
+
 export const fetchFeedDigestState = (opts: { vaultId?: string; limit?: number } = {}) => {
   const qs = new URLSearchParams();
   if (opts.vaultId) qs.set('vaultId', opts.vaultId);
@@ -1614,7 +1635,7 @@ export const resolveShortMedia = (body: {
     body: JSON.stringify(body),
   });
 
-export type { PttCommentsResponse, PttCommentsSummaryResponse, ShortMediaResolveResponse, SpaceFeedItem };
+export type { FeedFetchLogItem, FeedFetchLogKind, PttCommentsResponse, PttCommentsSummaryResponse, RefetchFeedCardResponse, ShortMediaResolveResponse, SpaceFeedItem };
 
 /** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */
 export async function sendTelemetryError(payload: {

@@ -43,21 +43,27 @@ import type { FeedPlatform, Vault } from '../domain/types';
 import { useCards, useServices } from '../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import {
+  clearSpaceFeedLogs,
   clearSpaceFeeds,
   createSpaceFeed,
   deleteSpaceFeed,
   fetchFeedDigestState,
+  listSpaceFeedLogs,
   listSpaceFeeds,
   saveFeedTasteProfile,
   syncSpaceFeedNow,
   updateSpaceFeed,
+  type FeedFetchLogItem,
+  type FeedFetchLogKind,
   type SpaceFeedItem,
 } from '../sync/http';
 import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
 import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import {
+  clearDcardFetchLogViaExtension,
   configureDcardExtension,
+  getDcardFetchLogViaExtension,
   isDcardExtensionLinkedToVault,
   pingDcardExtension,
   syncDcardBoardsViaExtension,
@@ -86,6 +92,58 @@ function formatRelativePoll(at: number | null, now: number): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function formatFetchLogTime(at: number): string {
+  if (!at || !Number.isFinite(at)) return '';
+  return new Date(at).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
+function formatFetchLogKindLabel(kind: FeedFetchLogKind): string {
+  if (kind === 'board') return 'Board';
+  if (kind === 'post') return 'Post';
+  if (kind === 'comments') return 'Comments';
+  return 'Topic';
+}
+
+function formatFetchLogSourceLabel(source: string): string {
+  switch (source) {
+    case 'passive':
+      return 'Passive';
+    case 'spa-passive':
+    case 'spa-click':
+      return 'SPA click';
+    case 'board-sync':
+      return 'Board sync';
+    case 'auto':
+      return 'Auto';
+    case 'api':
+      return 'Extension';
+    case 'dom':
+      return 'DOM';
+    case 'push':
+      return 'Bridge';
+    case 'refetch':
+      return 'Refetch';
+    case 'server':
+      return 'Server';
+    default:
+      return source || 'Server';
+  }
+}
+
+function formatFetchLogStatusLabel(status: FeedFetchLogItem['status']): string {
+  if (status === 'rate_limited') return 'Rate limited';
+  if (status === 'verify') return 'Verify';
+  if (status === 'error') return 'Error';
+  return 'OK';
 }
 
 const MAX_FEEDS_PER_SPACE = 25;
@@ -132,6 +190,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [clearKeepPinned, setClearKeepPinned] = useState(true);
   const [clearBusy, setClearBusy] = useState<'clear' | 'clear-refetch' | null>(null);
+  const [fetchLogs, setFetchLogs] = useState<FeedFetchLogItem[]>([]);
+  const [fetchLogsLoading, setFetchLogsLoading] = useState(false);
+  const [fetchLogsClearing, setFetchLogsClearing] = useState(false);
+  const [fetchLogKind, setFetchLogKind] = useState<'all' | FeedFetchLogKind>('all');
+  const fetchLogSeqRef = useRef(0);
   const [pttBoard, setPttBoard] = useState('');
   const [pttMinPush, setPttMinPush] = useState(0);
   const [pttSkipAnn, setPttSkipAnn] = useState(true);
@@ -302,8 +365,86 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     if (opts?.clearError) setError(null);
   }, []);
 
+  const loadFetchLogs = useCallback(async () => {
+    const seq = ++fetchLogSeqRef.current;
+    const targetVaultId = vault.id;
+    if (!admin || vault.encryption) {
+      if (mountedRef.current && seq === fetchLogSeqRef.current) {
+        setFetchLogs([]);
+        setFetchLogsLoading(false);
+      }
+      return;
+    }
+    setFetchLogsLoading(true);
+    try {
+      const [serverLogs, extLogs] = await Promise.all([
+        listSpaceFeedLogs(targetVaultId, { limit: 80 }).catch(() => [] as FeedFetchLogItem[]),
+        getDcardFetchLogViaExtension({ vaultId: targetVaultId, limit: 80 }).catch(() => []),
+      ]);
+      if (!mountedRef.current || seq !== fetchLogSeqRef.current || vaultIdRef.current !== targetVaultId) return;
+      const mappedExt: FeedFetchLogItem[] = extLogs.map((e) => ({
+        id: `ext:${e.id}`,
+        at: e.at,
+        kind: e.kind,
+        platform: 'dcard',
+        target: e.target,
+        source: e.source || 'extension',
+        status: e.status,
+        ...(e.imported !== undefined ? { imported: e.imported } : {}),
+        ...(e.updated !== undefined ? { updated: e.updated } : {}),
+        ...(e.count !== undefined ? { count: e.count } : {}),
+        ...(e.message ? { message: e.message } : {}),
+      }));
+      // Deduplicate server-side Dcard `push` mirror rows when the extension already recorded the same sync within 15s.
+      const dedupedServer = serverLogs.filter((srv) => {
+        if (srv.platform !== 'dcard' || srv.source !== 'push') return true;
+        return !mappedExt.some(
+          (ext) =>
+            ext.kind === srv.kind &&
+            ext.target.toLowerCase() === srv.target.toLowerCase() &&
+            Math.abs(ext.at - srv.at) < 15_000,
+        );
+      });
+      const merged = [...mappedExt, ...dedupedServer]
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 100);
+      setFetchLogs(merged);
+    } finally {
+      if (mountedRef.current && seq === fetchLogSeqRef.current && vaultIdRef.current === targetVaultId) {
+        setFetchLogsLoading(false);
+      }
+    }
+  }, [admin, vault.id, vault.encryption]);
+
+  const handleClearFetchLogs = async () => {
+    if (fetchLogsClearing) return;
+    const targetVaultId = vault.id;
+    setFetchLogsClearing(true);
+    try {
+      const [serverRes] = await Promise.allSettled([
+        clearSpaceFeedLogs(targetVaultId),
+        clearDcardFetchLogViaExtension(targetVaultId),
+      ]);
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      if (serverRes.status === 'rejected') {
+        toast(serverRes.reason instanceof Error ? serverRes.reason.message : 'Could not clear server fetch log.');
+        void loadFetchLogs();
+        return;
+      }
+      setFetchLogs([]);
+      toast('Fetch log cleared');
+    } finally {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        setFetchLogsClearing(false);
+      }
+    }
+  };
+
   useEffect(() => {
     setFeeds([]);
+    setFetchLogs([]);
+    setFetchLogKind('all');
+    setFetchLogsClearing(false);
     resetAddPanel({ clearError: true });
     setSubmitting(false);
     setOpmlImporting(false);
@@ -319,7 +460,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     setEditingPttFeedId(null);
     setOpmlCandidates(null);
     void loadFeeds();
-  }, [vault.id, loadFeeds, resetAddPanel]);
+    void loadFetchLogs();
+  }, [vault.id, loadFeeds, loadFetchLogs, resetAddPanel]);
 
   // Keep relative "Synced Nm ago" labels fresh while Space Settings stays open.
   useEffect(() => {
@@ -2419,6 +2561,121 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               </div>
             </div>
           )}
+        </Section>
+      )}
+
+      {(feeds.length > 0 || currentFeedSettings?.enabled || fetchLogs.length > 0) && (
+        <Section title="Fetch log">
+          <div className="feed-fetch-log__bar">
+            <div className="feed-fetch-log__tabs" role="tablist" aria-label="Filter fetch log by type">
+              {(
+                [
+                  ['all', 'All'],
+                  ['board', 'Boards'],
+                  ['post', 'Posts'],
+                  ['comments', 'Comments'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={fetchLogKind === key}
+                  className={`feed-cfg__tab${fetchLogKind === key ? ' is-active' : ''}`}
+                  onClick={() => setFetchLogKind(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="feed-fetch-log__actions">
+              <button
+                type="button"
+                className="btn btn--quiet"
+                disabled={fetchLogsLoading}
+                onClick={() => void loadFetchLogs()}
+              >
+                <Icon name="sync" size={13} />
+                <span>{fetchLogsLoading ? 'Loading…' : 'Refresh'}</span>
+              </button>
+              {fetchLogs.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  disabled={fetchLogsClearing}
+                  onClick={() => void handleClearFetchLogs()}
+                >
+                  {fetchLogsClearing ? 'Clearing…' : 'Clear'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {(() => {
+            const visibleLogs =
+              fetchLogKind === 'all' ? fetchLogs : fetchLogs.filter((entry) => entry.kind === fetchLogKind);
+            if (fetchLogsLoading && fetchLogs.length === 0) {
+              return <p className="prose-note">Loading fetch history…</p>;
+            }
+            if (visibleLogs.length === 0) {
+              return (
+                <p className="prose-note">
+                  No {fetchLogKind === 'all' ? '' : `${fetchLogKind} `}fetch activity recorded yet. Sync a board,
+                  refetch a post, or browse Dcard to see recent fetches here.
+                </p>
+              );
+            }
+            return (
+              <ul className="feed-fetch-log__list" aria-label="Recent feed fetches">
+                {visibleLogs.map((entry) => {
+                  const summaryBits: string[] = [];
+                  if (entry.imported && entry.imported > 0) summaryBits.push(`+${entry.imported} new`);
+                  if (entry.updated && entry.updated > 0) summaryBits.push(`${entry.updated} updated`);
+                  if (!summaryBits.length && entry.count && entry.count > 0) {
+                    summaryBits.push(
+                      entry.kind === 'comments'
+                        ? `${entry.count} ${entry.count === 1 ? 'comment' : 'comments'}`
+                        : `${entry.count} ${entry.count === 1 ? 'item' : 'items'}`,
+                    );
+                  }
+                  const exactTime = new Date(entry.at).toLocaleString();
+                  return (
+                    <li key={entry.id} className={`feed-fetch-log__item is-${entry.status}`}>
+                      <div className="feed-fetch-log__top">
+                        <span className={`feed-fetch-log__kind feed-fetch-log__kind--${entry.kind}`}>
+                          {formatFetchLogKindLabel(entry.kind)}
+                        </span>
+                        <span className="feed-fetch-log__target" title={entry.target}>
+                          {entry.target}
+                        </span>
+                        <span className={`feed-fetch-log__status is-${entry.status}`}>
+                          {formatFetchLogStatusLabel(entry.status)}
+                        </span>
+                      </div>
+                      <div className="feed-fetch-log__meta">
+                        <span className="feed-fetch-log__source">{formatFetchLogSourceLabel(entry.source)}</span>
+                        {summaryBits.length > 0 && (
+                          <span className="feed-fetch-log__counts">· {summaryBits.join(', ')}</span>
+                        )}
+                        {entry.message && (
+                          <span className="feed-fetch-log__msg" title={entry.message}>
+                            · {entry.message}
+                          </span>
+                        )}
+                        <time
+                          className="feed-fetch-log__time"
+                          dateTime={new Date(entry.at).toISOString()}
+                          title={exactTime}
+                        >
+                          {formatFetchLogTime(entry.at)}
+                        </time>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            );
+          })()}
         </Section>
       )}
     </>

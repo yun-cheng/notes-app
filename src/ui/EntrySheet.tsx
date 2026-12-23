@@ -55,6 +55,7 @@ import { usePopover } from './usePopover';
 import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
+import { refetchFeedCard } from '../sync/http';
 import { useToast } from './Toast';
 import {
   effectiveFeedCommentCount,
@@ -451,6 +452,71 @@ function EntryDetail({
   const postDcardVerifyUrl =
     parseDcardPostUrl(card.feed?.url)?.canonicalUrl ?? spaceDcardVerify?.url ?? 'https://www.dcard.tw/f';
 
+  const [postRefetching, setPostRefetching] = useState(false);
+  const [pttRefreshSeq, setPttRefreshSeq] = useState(0);
+  const [optimisticSyncedAt, setOptimisticSyncedAt] = useState<{ cardId: string; at: number } | null>(null);
+  const postRefetchingRef = useRef(false);
+  useEffect(() => {
+    setPostRefetching(false);
+    postRefetchingRef.current = false;
+    setPttRefreshSeq(0);
+    setOptimisticSyncedAt(null);
+  }, [card.id]);
+
+  const canRefetchFeedPost =
+    !!card.feed &&
+    !viewOnly &&
+    !!homeVault &&
+    !homeVault.encryption &&
+    !homeVault.withheld &&
+    !locked.has(homeVault.id) &&
+    !card.deleted &&
+    !card.archived &&
+    !card.template &&
+    card.seq > 0 &&
+    (isDcardArticleCard(card)
+      ? canSyncDcardPost
+      : isPttArticleCard(card)
+        ? homeVault.role !== 'viewer'
+        : isVaultAdmin(homeVault.role));
+
+  const runGenericFeedRefetch = async (targetCard: NoteCard | TodoCard) => {
+    if (postRefetchingRef.current || !targetCard.feed) return;
+    if (isDcardArticleCard(targetCard)) {
+      await runDcardPostSync(targetCard, true);
+      return;
+    }
+    postRefetchingRef.current = true;
+    const targetId = targetCard.id;
+    const seq = ++dcardSyncSeqRef.current;
+    setPostRefetching(true);
+    try {
+      const res = await refetchFeedCard(targetCard.vaultId, targetCard.id);
+      if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
+      setOptimisticSyncedAt({ cardId: targetId, at: res.syncedAt });
+      await engine.sync().catch(() => undefined);
+      if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
+      if (isPttArticleCard(targetCard)) {
+        setPttRefreshSeq((n) => n + 1);
+        const count = res.commentCount ?? 0;
+        toast(count > 0 ? `Refetched post · ${count} ${count === 1 ? 'comment' : 'comments'}` : 'Refetched latest PTT post');
+      } else {
+        toast('Refetched latest post');
+      }
+    } catch (err) {
+      if (dcardMountedRef.current && dcardCardIdRef.current === targetId && seq === dcardSyncSeqRef.current) {
+        toast(err instanceof Error ? err.message : 'Could not refetch this post.');
+      }
+    } finally {
+      if (seq === dcardSyncSeqRef.current) {
+        postRefetchingRef.current = false;
+        if (dcardMountedRef.current && dcardCardIdRef.current === targetId) {
+          setPostRefetching(false);
+        }
+      }
+    }
+  };
+
   const runDcardPostSync = async (targetCard: NoteCard | TodoCard, manual: boolean) => {
     if (!targetCard.feed?.url || dcardSyncingRef.current) return;
     dcardSyncingRef.current = true;
@@ -486,6 +552,7 @@ function EntryDetail({
       }
       // Only record cooldown after a real success so verification/transient failures retry cleanly on re-open.
       markDcardPostAutoSynced(cooldownKey);
+      setOptimisticSyncedAt({ cardId: targetId, at: Date.now() });
       await engine.sync().catch(() => undefined);
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (manual) {
@@ -741,6 +808,24 @@ function EntryDetail({
   if (isFeedReader) {
     const hasCommentsSection =
       !onLaterPage && !card.deleted && card.seq > 0 && (isPttArticleCard(card) || isDcardArticleCard(card));
+    const explicitSyncedAt = Math.max(
+      optimisticSyncedAt?.cardId === card.id ? optimisticSyncedAt.at : 0,
+      card.feed?.dcardDetailSyncedAt ?? 0,
+      card.feed?.syncedAt ?? 0,
+    );
+    const lastSyncedAt = explicitSyncedAt > 0 ? explicitSyncedAt : (card.updatedAt ?? 0);
+    const lastSyncedLabel =
+      lastSyncedAt > 0
+        ? new Date(lastSyncedAt).toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          })
+        : null;
+    const lastSyncedFull = lastSyncedAt > 0 ? new Date(lastSyncedAt).toLocaleString() : '';
+    const isRefetchingPost = isDcardArticleCard(card) ? dcardSyncing : postRefetching;
     return (
       <ShortMediaGroupProvider entryId={card.id}>
         <EntrySheetHeader
@@ -780,15 +865,26 @@ function EntryDetail({
                   />
                   <div className="feed-post-page__author-meta">
                     <FeedSourceHead card={card} alwaysShowSource hideOpenLink />
-                    {feedAge && (
-                      <time
-                        className="feed-post-page__age"
-                        dateTime={new Date(card.createdAt).toISOString()}
-                        title={feedAge.full}
-                      >
-                        {feedAge.label}
-                      </time>
-                    )}
+                    <div className="feed-post-page__time-row">
+                      {feedAge && (
+                        <time
+                          className="feed-post-page__age"
+                          dateTime={new Date(card.createdAt).toISOString()}
+                          title={feedAge.full}
+                        >
+                          {feedAge.label}
+                        </time>
+                      )}
+                      {lastSyncedLabel && (
+                        <time
+                          className="feed-post-page__synced"
+                          dateTime={new Date(lastSyncedAt).toISOString()}
+                          title={`Last synced: ${lastSyncedFull}`}
+                        >
+                          {feedAge ? '· ' : ''}Synced {lastSyncedLabel}
+                        </time>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -925,6 +1021,22 @@ function EntryDetail({
               {isStack(card) && !onLaterPage && <StackList stack={card} />}
               <div className="feed-post-page__actions">
                 <div className="feed-post-page__actions-left">
+                  {canRefetchFeedPost && (
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      disabled={isRefetchingPost}
+                      title={
+                        isDcardArticleCard(card)
+                          ? 'Refetch latest content and comments via Notes Chrome extension'
+                          : 'Refetch latest content and comments from source'
+                      }
+                      onClick={() => void runGenericFeedRefetch(card)}
+                    >
+                      <Icon name="sync" size={14} />
+                      <span>{isRefetchingPost ? 'Refetching…' : 'Refetch'}</span>
+                    </button>
+                  )}
                   {!viewOnly && can.pin && !card.archived && !card.template && (
                     <button
                       type="button"
@@ -979,6 +1091,7 @@ function EntryDetail({
                       defaultCollapsed={comments && !feedComments}
                       scrollIntoView={feedComments}
                       autoLoadShortMedia={canAutoLoadShortMedia}
+                      refreshSeq={pttRefreshSeq}
                     />
                   </>
                 )}

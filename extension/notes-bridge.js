@@ -19,9 +19,16 @@
     'SYNC_DCARD_POSTS_BATCH',
     'FETCH_DCARD_TOPIC',
     'FETCH_DCARD_SUBCOMMENTS',
+    'GET_DCARD_FETCH_LOG',
+    'CLEAR_DCARD_FETCH_LOG',
+    'OPEN_SHORT_MEDIA_WITH_DATE',
   ]);
 
   function forwardToBackground(action, payload, sendReply) {
+    if (typeof chrome === 'undefined' || !chrome?.runtime?.id) {
+      sendReply({ ok: false, error: 'Extension was reloaded — refresh this tab to reconnect.' });
+      return;
+    }
     try {
       chrome.runtime.sendMessage(
         {

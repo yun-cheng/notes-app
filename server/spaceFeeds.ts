@@ -64,11 +64,16 @@ import {
   PUSH_LIMIT,
   type ClearSpaceFeedsResponse,
   type CreateSpaceFeedResponse,
+  type FeedFetchLogItem,
+  type FeedFetchLogKind,
+  type FeedFetchLogStatus,
   type PttCommentsResponse,
   type PttCommentsSummaryResponse,
+  type RefetchFeedCardResponse,
   type SpaceFeedItem,
   type SpaceFeedKind,
   type SpaceFeedListResponse,
+  type SpaceFeedLogsResponse,
   type SyncSpaceFeedResponse,
 } from '../src/sync/protocol';
 import { CAN_WRITE_ACCESS } from './access';
@@ -121,7 +126,75 @@ const MAX_BACKOFF_MS = 24 * 60 * 60_000;
 const MAX_TITLE_CHARS = 120;
 const MAX_ERROR_CHARS = 240;
 const MAX_PUSH_HTML_CHARS = 64_000;
+const MAX_FETCH_LOGS_PER_VAULT = 100;
 const MIN_VALID_EPOCH_MS = Date.UTC(1995, 0, 1);
+
+async function recordFeedFetchLog(
+  db: Database,
+  entry: {
+    vaultId: string;
+    feedId?: string | null;
+    kind: FeedFetchLogKind;
+    platform: FeedPlatform | 'web';
+    target: string;
+    source?: string;
+    status?: FeedFetchLogStatus;
+    imported?: number;
+    updated?: number;
+    count?: number;
+    message?: string | null;
+    at: number;
+  },
+): Promise<void> {
+  const target = entry.target.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+  if (!target) return;
+  const message =
+    typeof entry.message === 'string' && entry.message.trim()
+      ? entry.message.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, MAX_ERROR_CHARS)
+      : null;
+  const id = crypto.randomUUID();
+  const source = (entry.source || 'server').slice(0, 32);
+  const status: FeedFetchLogStatus = entry.status ?? 'ok';
+  const imported = Math.max(0, Math.round(entry.imported ?? 0));
+  const updated = Math.max(0, Math.round(entry.updated ?? 0));
+  const itemCount = Math.max(0, Math.round(entry.count ?? imported + updated));
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO feed_fetch_logs
+           (id, vault_id, feed_id, kind, platform, target, source, status, imported, updated, item_count, message, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          entry.vaultId,
+          entry.feedId ?? null,
+          entry.kind,
+          entry.platform,
+          target,
+          source,
+          status,
+          imported,
+          updated,
+          itemCount,
+          message,
+          entry.at,
+        ),
+      db
+        .prepare(
+          `DELETE FROM feed_fetch_logs
+           WHERE vault_id = ?
+             AND id NOT IN (
+               SELECT id FROM feed_fetch_logs WHERE vault_id = ? ORDER BY created_at DESC LIMIT ?
+             )`,
+        )
+        .bind(entry.vaultId, entry.vaultId, MAX_FETCH_LOGS_PER_VAULT),
+    ]);
+  } catch {
+    // Logging must never break feed ingestion or polling.
+  }
+}
 
 const REJECTED_MIME_RE = /^(?:image\/|video\/|audio\/|font\/|application\/(?:octet-stream|pdf|zip|gzip|x-gzip|x-tar|wasm|vnd\.))/i;
 
@@ -424,6 +497,7 @@ function buildFeedCardPayload(
     ...(typeof item.dcardDetailSyncedAt === 'number' && item.dcardDetailSyncedAt > 0
       ? { dcardDetailSyncedAt: item.dcardDetailSyncedAt }
       : {}),
+    syncedAt: opts.now,
     externalId: item.externalId,
   };
   const payload: Omit<NoteCard, 'id' | 'vaultId' | 'updatedAt' | 'deleted' | 'seq'> = {
@@ -799,6 +873,7 @@ async function refreshExistingPttCardMetrics(
   vaultId: string,
   updates: readonly PttMetricUpdate[],
   now: number,
+  opts: { forceTouchSyncedAt?: boolean } = {},
 ): Promise<{ updated: number; cardIds: string[] }> {
   if (!updates.length) return { updated: 0, cardIds: [] };
   const byExtId = new Map<string, PttMetricUpdate>();
@@ -881,7 +956,8 @@ async function refreshExistingPttCardMetrics(
         }
       }
     }
-    if (!changed) continue;
+    if (!changed && !opts.forceTouchSyncedAt) continue;
+    nextFeed.syncedAt = now;
     let nextPayload = JSON.stringify(nextObj);
     if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) {
       if (!upgradedContent) continue;
@@ -1332,6 +1408,7 @@ async function refreshExistingDcardCardMetrics(
       changed = true;
     }
     if (!changed) continue;
+    nextFeed.syncedAt = now;
     let nextPayload = JSON.stringify({ ...nextObj, feed: nextFeed });
     // If rich subcomments pushed the card payload past MAX_PAYLOAD_BYTES, trim nested replies gracefully instead of dropping the update.
     if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES && Array.isArray(nextFeed.dcardComments)) {
@@ -1425,6 +1502,17 @@ async function syncPttBoardFeed(
       )
       .bind(now, nextPoll, errText, streak, now, feed.id)
       .run();
+    await recordFeedFetchLog(db, {
+      vaultId: feed.vault_id,
+      feedId: feed.id,
+      kind: 'board',
+      platform: isFeedPlatform(feed.platform) ? feed.platform : 'rss',
+      target: feed.title || feed.url || 'Feed',
+      source: 'server',
+      status: 'error',
+      message: errText,
+      at: now,
+    });
     return {
       feed: { ...feed, last_polled_at: now, next_poll_at: nextPoll, last_error: errText, error_streak: streak, updated_at: now },
       imported: 0,
@@ -1611,6 +1699,20 @@ async function syncPttBoardFeed(
     updated_at: now,
   };
 
+  await recordFeedFetchLog(db, {
+    vaultId: feed.vault_id,
+    feedId: feed.id,
+    kind: 'board',
+    platform: 'ptt',
+    target: `PTT ${pttBoard.board}`,
+    source: 'server',
+    status: lastErr ? 'error' : 'ok',
+    imported: result.imported,
+    count: items.length,
+    message: lastErr,
+    at: now,
+  });
+
   return {
     feed: updated,
     imported: result.imported,
@@ -1704,6 +1806,17 @@ export async function syncSpaceFeed(
       )
       .bind(now, nextPoll, errText, streak, now, feed.id)
       .run();
+    await recordFeedFetchLog(db, {
+      vaultId: feed.vault_id,
+      feedId: feed.id,
+      kind: 'board',
+      platform: isFeedPlatform(feed.platform) ? feed.platform : 'rss',
+      target: feed.title || feed.url || 'Feed',
+      source: 'server',
+      status: 'error',
+      message: errText,
+      at: now,
+    });
     return {
       feed: { ...feed, last_polled_at: now, next_poll_at: nextPoll, last_error: errText, error_streak: streak, updated_at: now },
       imported: 0,
@@ -1867,6 +1980,20 @@ export async function syncSpaceFeed(
     last_item_count: activeFeed.last_item_count + result.imported,
     updated_at: now,
   };
+
+  await recordFeedFetchLog(db, {
+    vaultId: activeFeed.vault_id,
+    feedId: activeFeed.id,
+    kind: 'board',
+    platform: isFeedPlatform(activeFeed.platform) ? activeFeed.platform : 'rss',
+    target: resolvedTitle,
+    source: 'server',
+    status: lastErr ? 'error' : 'ok',
+    imported: result.imported,
+    count: newest.length,
+    message: lastErr,
+    at: now,
+  });
 
   return {
     feed: updated,
@@ -2606,6 +2733,37 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
       }
     }
 
+    const pushPlatform: FeedPlatform = isFeedPlatform(feed.platform) ? feed.platform : 'web';
+    const isSingleDetailedPost =
+      normalized.length === 1 &&
+      (Boolean(normalized[0].item.dcardComments?.length) || Boolean(normalized[0].item.dcardDetailSyncedAt));
+    const pushForums = [
+      ...new Set(
+        normalized
+          .map((n) => n.item.dcardForumName || n.item.dcardForum || n.item.pttBoard)
+          .filter((s): s is string => typeof s === 'string' && s.length > 0),
+      ),
+    ];
+    const pushTarget = isSingleDetailedPost
+      ? normalized[0].item.title || feed.title
+      : pushForums.length > 0
+        ? pushForums.slice(0, 3).join(', ')
+        : feed.title;
+    await recordFeedFetchLog(c.env.DB, {
+      vaultId: feed.vault_id,
+      feedId: feed.id,
+      kind: isSingleDetailedPost ? 'post' : 'board',
+      platform: pushPlatform,
+      target: pushTarget,
+      source: 'push',
+      status: result.rejected > 0 && result.imported === 0 && totalRefreshed === 0 ? 'error' : 'ok',
+      imported: result.imported,
+      updated: totalRefreshed,
+      count: normalized.length,
+      message: result.rejected > 0 ? `${result.rejected} item(s) skipped` : null,
+      at,
+    });
+
     return c.json({
       imported: result.imported,
       updated: totalRefreshed,
@@ -2622,8 +2780,13 @@ const SHORT_MEDIA_RATE_WINDOW_MS = 60_000;
 const SHORT_MEDIA_RATE_MAX_PER_WINDOW = 60;
 const SHORT_MEDIA_RATE_MAX_USERS = 256;
 
+const REFETCH_CARD_RATE_WINDOW_MS = 60_000;
+const REFETCH_CARD_RATE_MAX_PER_WINDOW = 20;
+const REFETCH_CARD_RATE_MAX_USERS = 256;
+
 export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, now: () => number) {
   const shortMediaRateByUser = new Map<string, number[]>();
+  const refetchCardRateByUser = new Map<string, number[]>();
   const pttCommentsCache = new Map<
     string,
     { data: PttCommentsResponse; styledContentDoc?: NoteCard['content']; expiresAt: number }
@@ -2904,6 +3067,19 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         ],
         at,
       ).catch(() => undefined);
+    }
+    if (!fetched.data.cached) {
+      await recordFeedFetchLog(c.env.DB, {
+        vaultId: auth.vaultId,
+        kind: 'comments',
+        platform: 'ptt',
+        target: auth.cardTitle || `${fetched.data.board} ${fetched.data.articleId}`,
+        source: fetched.data.source || 'web',
+        status: 'ok',
+        count: totalComments,
+        message: `${totalComments} comments`,
+        at,
+      });
     }
     return c.json<PttCommentsResponse>(fetched.data);
   });
@@ -3369,6 +3545,79 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     });
   });
 
+  // Returns recent per-space fetch logs (boards, posts, comments) in reverse-chronological order.
+  // Registered before `/vaults/:vaultId/feeds/:feedId` so `DELETE .../logs` never matches `:feedId = 'logs'`.
+  app.get('/vaults/:vaultId/feeds/logs', async (c) => {
+    const vaultId = c.req.param('vaultId');
+    const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, c.get('user').id);
+    if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+    if (auth.encrypted) {
+      return c.json<SpaceFeedLogsResponse>({ logs: [] });
+    }
+    const rawKind = (c.req.query('kind') ?? '').trim();
+    const kindFilter =
+      rawKind === 'board' || rawKind === 'post' || rawKind === 'comments' || rawKind === 'topic' ? rawKind : null;
+    const rawLimit = Number(c.req.query('limit') ?? '80');
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(MAX_FETCH_LOGS_PER_VAULT, Math.round(rawLimit))) : 80;
+
+    const stmt = kindFilter
+      ? c.env.DB.prepare(
+          `SELECT id, kind, platform, target, source, status, imported, updated, item_count, message, created_at
+           FROM feed_fetch_logs
+           WHERE vault_id = ? AND kind = ?
+           ORDER BY created_at DESC
+           LIMIT ?`,
+        ).bind(vaultId, kindFilter, limit)
+      : c.env.DB.prepare(
+          `SELECT id, kind, platform, target, source, status, imported, updated, item_count, message, created_at
+           FROM feed_fetch_logs
+           WHERE vault_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?`,
+        ).bind(vaultId, limit);
+
+    const { results } = await stmt.all<{
+      id: string;
+      kind: string;
+      platform: string;
+      target: string;
+      source: string;
+      status: string;
+      imported: number;
+      updated: number;
+      item_count: number;
+      message: string | null;
+      created_at: number;
+    }>();
+
+    const logs: FeedFetchLogItem[] = results.map((r) => ({
+      id: r.id,
+      at: r.created_at,
+      kind:
+        r.kind === 'board' || r.kind === 'post' || r.kind === 'comments' || r.kind === 'topic' ? r.kind : 'board',
+      platform: isFeedPlatform(r.platform) ? r.platform : 'web',
+      target: r.target,
+      source: r.source || 'server',
+      status:
+        r.status === 'ok' || r.status === 'rate_limited' || r.status === 'verify' || r.status === 'error'
+          ? r.status
+          : 'ok',
+      ...(r.imported > 0 ? { imported: r.imported } : {}),
+      ...(r.updated > 0 ? { updated: r.updated } : {}),
+      ...(r.item_count > 0 ? { count: r.item_count } : {}),
+      ...(r.message ? { message: r.message } : {}),
+    }));
+    return c.json<SpaceFeedLogsResponse>({ logs });
+  });
+
+  app.delete('/vaults/:vaultId/feeds/logs', async (c) => {
+    const vaultId = c.req.param('vaultId');
+    const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, c.get('user').id);
+    if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+    await c.env.DB.prepare(`DELETE FROM feed_fetch_logs WHERE vault_id = ?`).bind(vaultId).run();
+    return c.json({ ok: true });
+  });
+
   app.delete('/vaults/:vaultId/feeds/:feedId', async (c) => {
     const vaultId = c.req.param('vaultId');
     const feedId = c.req.param('feedId');
@@ -3557,6 +3806,264 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       cleared: clearedIds.length,
       keptPinned,
       ...(hasMore ? { hasMore: true } : {}),
+    });
+  });
+
+  // Refetches a single feed post on demand (PTT live article + comments, or RSS/Atom/JSON feed refresh + syncedAt stamp).
+  app.post('/vaults/:vaultId/feeds/refetch-card', async (c) => {
+    const vaultId = c.req.param('vaultId');
+    const userId = c.get('user').id;
+    const at = now();
+    const prevHits = (refetchCardRateByUser.get(userId) ?? []).filter((t) => at - t < REFETCH_CARD_RATE_WINDOW_MS);
+    if (prevHits.length >= REFETCH_CARD_RATE_MAX_PER_WINDOW) {
+      return c.json({ error: 'Too many refetch requests — please wait a moment and try again.' }, 429);
+    }
+    if (refetchCardRateByUser.has(userId)) refetchCardRateByUser.delete(userId);
+    else if (refetchCardRateByUser.size >= REFETCH_CARD_RATE_MAX_USERS) {
+      const oldest = refetchCardRateByUser.keys().next().value;
+      if (oldest !== undefined) refetchCardRateByUser.delete(oldest);
+    }
+    refetchCardRateByUser.set(userId, [...prevHits, at]);
+
+    const body = await c.req.json<{ cardId?: unknown }>().catch(() => null);
+    const cardId = typeof body?.cardId === 'string' ? body.cardId.trim() : '';
+    if (!cardId || cardId.length > 128) {
+      return c.json({ error: 'Missing or invalid cardId' }, 400);
+    }
+
+    const row = await c.env.DB.prepare(
+      `SELECT c.id, c.vault_id, c.seq, c.payload, v.encryption, m.role, ${CAN_WRITE_ACCESS('m')} AS can_write
+       FROM cards c
+       JOIN vaults v ON v.id = c.vault_id
+       JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
+       WHERE c.id = ? AND c.vault_id = ? AND c.deleted = 0`,
+    )
+      .bind(userId, cardId, vaultId)
+      .first<{
+        id: string;
+        vault_id: string;
+        seq: number;
+        payload: string;
+        encryption: string | null;
+        role: string;
+        can_write: number;
+      }>();
+
+    if (!row) return c.json({ error: 'Feed post not found' }, 404);
+    if (row.can_write !== 1) return c.json({ error: 'You do not have permission to refetch posts in this space' }, 403);
+    if (row.encryption) return c.json({ error: 'Feed refetching is not available on encrypted spaces' }, 409);
+
+    let obj: Record<string, unknown> | null = null;
+    try {
+      obj = JSON.parse(row.payload) as Record<string, unknown>;
+    } catch {
+      obj = null;
+    }
+    if (!obj || typeof obj !== 'object' || !obj.feed || typeof obj.feed !== 'object') {
+      return c.json({ error: 'This entry is not a feed post' }, 400);
+    }
+    const feedObj = obj.feed as Record<string, unknown>;
+    const platform: FeedPlatform = isFeedPlatform(feedObj.platform) ? feedObj.platform : 'web';
+    const cardTitle = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : 'Feed post';
+
+    if (platform === 'dcard') {
+      return c.json({ error: 'Dcard posts refetch through the Notes Chrome extension.' }, 400);
+    }
+
+    // 1. Native PTT article: live-refresh article body/ANSI styles, push score, and comments.
+    const rawUrl = typeof feedObj.url === 'string' ? feedObj.url : '';
+    const parsedPtt = platform === 'ptt' ? parsePttArticleUrl(rawUrl) : null;
+    if (parsedPtt) {
+      const authPtt = await loadAuthorizedPttCard(c.env.DB, userId, cardId, false);
+      if (!authPtt.ok) return c.json({ error: authPtt.error }, authPtt.status);
+      const fetched = await fetchLivePttComments(c.env.DB, authPtt, at, true);
+      if (!fetched.ok) {
+        await recordFeedFetchLog(c.env.DB, {
+          vaultId,
+          kind: 'post',
+          platform: 'ptt',
+          target: cardTitle,
+          source: 'refetch',
+          status: 'error',
+          message: fetched.error,
+          at,
+        });
+        return c.json({ error: fetched.error }, fetched.status);
+      }
+      const totalComments = webTotalComments(fetched.data);
+      const refreshed = await refreshExistingPttCardMetrics(
+        c.env.DB,
+        vaultId,
+        [
+          {
+            externalId: authPtt.externalId,
+            ...(totalComments > 0
+              ? {
+                  pttPushLabel: fetched.data.pushLabel,
+                  pttPushScore: fetched.data.netScore,
+                  pttCommentCount: totalComments,
+                }
+              : {}),
+            ...(fetched.styledContentDoc ? { contentDoc: fetched.styledContentDoc } : {}),
+          },
+        ],
+        at,
+        { forceTouchSyncedAt: true },
+      );
+      let persisted = refreshed.updated > 0;
+      if (!persisted) {
+        // Card was moved or its space_feed_items row was removed — update syncedAt/metrics directly by cardId with seq lock.
+        const nextFeed: Record<string, unknown> = {
+          ...feedObj,
+          syncedAt: at,
+          ...(totalComments > 0
+            ? {
+                pttPushLabel: fetched.data.pushLabel,
+                pttPushScore: fetched.data.netScore,
+                pttCommentCount: totalComments,
+              }
+            : {}),
+        };
+        const directPayload = JSON.stringify({ ...obj, feed: nextFeed });
+        if (new TextEncoder().encode(directPayload).byteLength <= MAX_PAYLOAD_BYTES) {
+          const directRes = await c.env.DB.batch<{ id: string }>([
+            c.env.DB.prepare(`UPDATE seq_counter SET value = value + 1 WHERE id = 1`),
+            c.env.DB.prepare(
+              `UPDATE cards
+               SET payload = ?, updated_at = MAX(updated_at + 1, ?), seq = (SELECT value FROM seq_counter WHERE id = 1)
+               WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+                 AND EXISTS (SELECT 1 FROM vaults v WHERE v.id = cards.vault_id AND v.encryption IS NULL)
+               RETURNING id`,
+            ).bind(directPayload, at, cardId, vaultId, row.seq),
+          ]);
+          const updatedId = directRes[1]?.results?.[0]?.id;
+          if (updatedId) {
+            persisted = true;
+            await notifyVaultMembers(c.env.DB, [vaultId], [updatedId]).catch(() => undefined);
+          }
+        }
+      }
+      await recordFeedFetchLog(c.env.DB, {
+        vaultId,
+        kind: 'post',
+        platform: 'ptt',
+        target: cardTitle,
+        source: 'refetch',
+        status: 'ok',
+        updated: persisted ? 1 : 0,
+        count: totalComments,
+        message: totalComments > 0 ? `${totalComments} comments` : null,
+        at,
+      });
+      return c.json<RefetchFeedCardResponse>({
+        ok: true,
+        syncedAt: at,
+        updated: persisted,
+        commentCount: totalComments,
+      });
+    }
+
+    // 2. RSS / Atom / JSON / Web feed post: requires space owner/admin + an active, unpaused RSS source feed.
+    if (row.role !== 'owner' && row.role !== 'admin') {
+      return c.json({ error: 'Only space owners and admins can refetch RSS feed sources' }, 403);
+    }
+    const feedLink = await c.env.DB.prepare(
+      `SELECT sf.*
+       FROM space_feed_items sfi
+       JOIN space_feeds sf ON sf.id = sfi.feed_id
+       WHERE sfi.vault_id = ? AND sfi.card_id = ?
+       LIMIT 1`,
+    )
+      .bind(vaultId, cardId)
+      .first<SpaceFeedRow>()
+      .catch(() => null);
+
+    if (!feedLink || feedLink.kind !== 'rss' || !feedLink.url) {
+      return c.json({ error: 'This post comes from a push bridge or removed source and cannot be refetched from the server.' }, 400);
+    }
+    if (feedLink.paused) {
+      return c.json({ error: 'Resume this feed source in Space settings before refetching.' }, 409);
+    }
+
+    let refreshedContentDoc: NoteCard['content'] | null = null;
+    let refreshedTitle: string | null = null;
+    let refreshedImages: string[] | null = null;
+    const fetchedDoc = await fetchFeedDocument(feedLink.url, webFetch, { etag: null, lastModified: null });
+    if (fetchedDoc.status === 'ok') {
+      const parsedFeed = parseFeedDocument(fetchedDoc.body, fetchedDoc.finalUrl, at);
+      if (parsedFeed) {
+        const extId = typeof feedObj.externalId === 'string' ? feedObj.externalId : '';
+        const match = parsedFeed.items.find(
+          (it) => (extId && it.externalId === extId) || (rawUrl && it.url === rawUrl),
+        );
+        if (match) {
+          if (match.title && match.title.trim()) refreshedTitle = match.title.trim().slice(0, 240);
+          if (match.markdown) refreshedContentDoc = fromMarkdown(match.markdown);
+          if (match.images?.length) refreshedImages = match.images.slice(0, 6);
+        }
+      }
+    } else if (fetchedDoc.status === 'error') {
+      await recordFeedFetchLog(c.env.DB, {
+        vaultId,
+        feedId: feedLink.id,
+        kind: 'post',
+        platform,
+        target: cardTitle,
+        source: 'refetch',
+        status: 'error',
+        message: fetchedDoc.message,
+        at,
+      });
+      return c.json({ error: fetchedDoc.message || 'Could not reach feed source' }, 502);
+    }
+
+    const nextFeed: Record<string, unknown> = { ...feedObj, syncedAt: at };
+    if (refreshedImages?.length) nextFeed.images = refreshedImages;
+    const nextObj: Record<string, unknown> = { ...obj, feed: nextFeed };
+    if (refreshedTitle && typeof obj.title === 'string' && !docHasUserEdits(obj.content as NoteCard['content'] | undefined)) {
+      nextObj.title = refreshedTitle;
+    }
+    if (refreshedContentDoc && !docHasUserEdits(obj.content as NoteCard['content'] | undefined)) {
+      const archivedBlocks = collectSavedAttachmentBlocks(obj.content as NoteCard['content'] | undefined);
+      nextObj.content = archivedBlocks.length
+        ? { type: 'doc', content: [...archivedBlocks, ...(refreshedContentDoc.content ?? [])] }
+        : refreshedContentDoc;
+    }
+    let persisted = false;
+    const nextPayload = JSON.stringify(nextObj);
+    if (new TextEncoder().encode(nextPayload).byteLength <= MAX_PAYLOAD_BYTES) {
+      const updateRes = await c.env.DB.batch<{ id: string }>([
+        c.env.DB.prepare(`UPDATE seq_counter SET value = value + 1 WHERE id = 1`),
+        c.env.DB.prepare(
+          `UPDATE cards
+           SET payload = ?, updated_at = MAX(updated_at + 1, ?), seq = (SELECT value FROM seq_counter WHERE id = 1)
+           WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+             AND EXISTS (SELECT 1 FROM vaults v WHERE v.id = cards.vault_id AND v.encryption IS NULL)
+           RETURNING id`,
+        ).bind(nextPayload, at, cardId, vaultId, row.seq),
+      ]);
+      const updatedId = updateRes[1]?.results?.[0]?.id;
+      if (updatedId) {
+        persisted = true;
+        await notifyVaultMembers(c.env.DB, [vaultId], [updatedId]).catch(() => undefined);
+      }
+    }
+
+    await recordFeedFetchLog(c.env.DB, {
+      vaultId,
+      feedId: feedLink.id,
+      kind: 'post',
+      platform,
+      target: refreshedTitle || cardTitle,
+      source: 'refetch',
+      status: 'ok',
+      updated: persisted ? 1 : 0,
+      at,
+    });
+    return c.json<RefetchFeedCardResponse>({
+      ok: true,
+      syncedAt: at,
+      updated: persisted,
     });
   });
 

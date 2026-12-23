@@ -5,7 +5,9 @@ import {
   isFeedQuickCategoryActive,
   isFeedQuickTopicActive,
   matchesFeedCategoryFilter,
+  matchesFeedGenderFilter,
   matchesFeedTopicFilter,
+  normalizeFeedGenderFilter,
   normalizeFeedTopic,
 } from './feedQuickFilter';
 
@@ -66,5 +68,31 @@ describe('Dcard #topic tag filtering in Feeds page', () => {
     expect(matchesFeedTopicFilter('leetcode', cardWithHashtagInTitle)).toBe(true);
     expect(matchesFeedTopicFilter('外商面試', unrelatedCard)).toBe(false);
     expect(matchesFeedTopicFilter('ai', urlFragmentCard)).toBe(false);
+  });
+});
+
+describe('Dcard author gender filtering', () => {
+  it('normalizes URL query values and filters M / F / other posts accurately', () => {
+    expect(normalizeFeedGenderFilter('M')).toBe('M');
+    expect(normalizeFeedGenderFilter('f')).toBe('F');
+    expect(normalizeFeedGenderFilter('D')).toBe('other');
+    expect(normalizeFeedGenderFilter('other')).toBe('other');
+    expect(normalizeFeedGenderFilter('invalid')).toBe('');
+
+    const malePost = { feed: { platform: 'dcard' as const, dcardAuthorGender: 'M' as const } };
+    const femalePost = { feed: { platform: 'dcard' as const, dcardAuthorGender: 'F' as const } };
+    const neutralPost = { feed: { platform: 'dcard' as const, dcardAuthorGender: 'D' as const } };
+    const unspecifiedPost = { feed: { platform: 'dcard' as const } };
+    const pttPost = { feed: { platform: 'ptt' as const } };
+
+    expect(matchesFeedGenderFilter('', malePost)).toBe(true);
+    expect(matchesFeedGenderFilter('M', malePost)).toBe(true);
+    expect(matchesFeedGenderFilter('M', femalePost)).toBe(false);
+    expect(matchesFeedGenderFilter('M', pttPost)).toBe(false);
+    expect(matchesFeedGenderFilter('F', femalePost)).toBe(true);
+    expect(matchesFeedGenderFilter('F', malePost)).toBe(false);
+    expect(matchesFeedGenderFilter('other', neutralPost)).toBe(true);
+    expect(matchesFeedGenderFilter('other', unspecifiedPost)).toBe(true);
+    expect(matchesFeedGenderFilter('other', malePost)).toBe(false);
   });
 });

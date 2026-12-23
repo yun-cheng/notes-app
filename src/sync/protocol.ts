@@ -681,6 +681,34 @@ export interface ClearSpaceFeedsResponse {
   hasMore?: boolean;
 }
 
+export type FeedFetchLogKind = 'board' | 'post' | 'comments' | 'topic';
+export type FeedFetchLogStatus = 'ok' | 'rate_limited' | 'verify' | 'error';
+
+export interface FeedFetchLogItem {
+  id: string;
+  at: number;
+  kind: FeedFetchLogKind;
+  platform: FeedPlatform | 'web';
+  target: string;
+  source: string;
+  status: FeedFetchLogStatus;
+  imported?: number;
+  updated?: number;
+  count?: number;
+  message?: string;
+}
+
+export interface SpaceFeedLogsResponse {
+  logs: FeedFetchLogItem[];
+}
+
+export interface RefetchFeedCardResponse {
+  ok: true;
+  syncedAt: number;
+  updated: boolean;
+  commentCount?: number;
+}
+
 export interface FeedAiUsage {
   used: number;
   limit: number;

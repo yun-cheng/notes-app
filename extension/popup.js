@@ -56,7 +56,21 @@ function renderStats(stats) {
   }
   const mins = Math.max(0, Math.floor((Date.now() - st.lastSyncedAt) / 60000));
   const ago = mins < 1 ? 'just now' : `${mins}m ago`;
-  const errNote = st.lastError ? ` · Error: ${st.lastError}` : '';
+  const rlUntil = key === 'dcard' && typeof st.rateLimitedUntil === 'number' ? st.rateLimitedUntil : 0;
+  const activeRl = rlUntil > Date.now();
+  const isStaleRlErr =
+    key === 'dcard' &&
+    !activeRl &&
+    !st.needsVerification &&
+    typeof st.lastError === 'string' &&
+    /429|rate[- ]limit/i.test(st.lastError);
+  let errNote = '';
+  if (activeRl) {
+    const leftMins = Math.max(1, Math.ceil((rlUntil - Date.now()) / 60_000));
+    errNote = ` · Rate-limited (auto-sync resumes in ~${leftMins}m)`;
+  } else if (st.lastError && !isStaleRlErr) {
+    errNote = ` · Error: ${st.lastError}`;
+  }
   footer.textContent = `Last ${LABELS[key]} sync: ${ago} · ${st.totalImported || 0} total imported${errNote}`;
 }
 
@@ -194,7 +208,7 @@ async function init() {
   });
 
   $('openNotesBtn').addEventListener('click', () => {
-    void chrome.tabs.create({ url: currentNotesSettingsUrl });
+    void chrome.tabs.create({ url: currentNotesSettingsUrl }).catch(() => undefined);
   });
 
   $('autoCheck').addEventListener('change', async () => {
@@ -346,4 +360,4 @@ async function init() {
   });
 }
 
-void init();
+void init().catch(() => undefined);

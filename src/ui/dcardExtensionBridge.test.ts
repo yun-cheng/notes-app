@@ -943,4 +943,100 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
     }
   });
+
+  it('reads/clears vault-scoped Dcard fetch logs and strictly allowlists OPEN_SHORT_MEDIA_WITH_DATE targets', async () => {
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'existing-token-1234567890' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        spaceName: 'Dcard A',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['tech_job'],
+      },
+      dcardFetchLog: [
+        { id: 'log-1', at: 2000, vaultId: 'vault-A', kind: 'board', target: 'tech_job', source: 'passive', status: 'ok', count: 5 },
+        { id: 'log-2', at: 1500, vaultId: 'vault-B', kind: 'post', target: 'Other space', source: 'api', status: 'ok' },
+      ],
+    };
+    const createdTabs: Array<Record<string, unknown>> = [];
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', getManifest: () => ({ version: '0.11.0' }) },
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => undefined,
+          remove: async () => undefined,
+        },
+      },
+      tabs: {
+        create: async (opts: Record<string, unknown>) => {
+          createdTabs.push(opts);
+          return { id: 99, url: opts.url };
+        },
+        onUpdated: { addListener: () => undefined, removeListener: () => undefined },
+        onRemoved: { addListener: () => undefined, removeListener: () => undefined },
+      },
+      scripting: {
+        executeScript: async () => [],
+      },
+    };
+    try {
+      const bg = await importBackgroundModule();
+      const prodSender = { frameId: 0, url: 'https://notes-app.yuncheng-dev.workers.dev/vault/vault-A/feeds' };
+
+      // Fetch log respects vaultId isolation.
+      const wrongVaultLogs = await bg.handleWebBridgeMessage(
+        { action: 'GET_DCARD_FETCH_LOG', payload: { vaultId: 'vault-B' } },
+        prodSender,
+      );
+      expect(wrongVaultLogs.ok).toBe(false);
+
+      const logsRes = await bg.handleWebBridgeMessage(
+        { action: 'GET_DCARD_FETCH_LOG', payload: { vaultId: 'vault-A' } },
+        prodSender,
+      );
+      expect(logsRes.ok).toBe(true);
+      const fetchedLogs = logsRes.logs as Array<{ target: string }>;
+      expect(fetchedLogs).toHaveLength(1);
+      expect(fetchedLogs[0].target).toBe('tech_job');
+
+      const clearRes = await bg.handleWebBridgeMessage(
+        { action: 'CLEAR_DCARD_FETCH_LOG', payload: { vaultId: 'vault-A' } },
+        prodSender,
+      );
+      expect(clearRes.ok).toBe(true);
+      expect((store.dcardFetchLog as Array<{ id: string }>).map((e) => e.id)).toEqual(['log-2']);
+
+      // OPEN_SHORT_MEDIA_WITH_DATE strictly allowlists https://myppt.cc/<code> and https://lurl.cc/<code>.
+      const badHost = await bg.handleWebBridgeMessage(
+        { action: 'OPEN_SHORT_MEDIA_WITH_DATE', payload: { url: 'https://evil.example/Abc123', passwords: ['1221'] } },
+        prodSender,
+      );
+      expect(badHost.ok).toBe(false);
+      expect(createdTabs).toHaveLength(0);
+
+      const badProto = await bg.handleWebBridgeMessage(
+        { action: 'OPEN_SHORT_MEDIA_WITH_DATE', payload: { url: 'http://myppt.cc/Abc123', passwords: ['1221'] } },
+        prodSender,
+      );
+      expect(badProto.ok).toBe(false);
+
+      const okOpen = await bg.handleWebBridgeMessage(
+        { action: 'OPEN_SHORT_MEDIA_WITH_DATE', payload: { url: 'https://www.myppt.cc/Vid001', passwords: ['1221', '1220'] } },
+        prodSender,
+      );
+      expect(okOpen.ok).toBe(true);
+      expect(okOpen.opened).toBe(true);
+      expect(createdTabs).toEqual([{ url: 'https://myppt.cc/Vid001', active: true }]);
+    } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
 });

@@ -4239,3 +4239,296 @@ test('Feed text selection right-click menu works across Newsroom cards, feed bub
     }
   }
 });
+
+test('Dcard gender filter, anonymous silhouette avatar, column post images, post refetch + last synced time, fetch log, and filter-preserving navigation', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  const marker = `v011-${Date.now().toString(36)}`;
+  let vaultId = '';
+  let bridgeToken = '';
+
+  await signInDemo(page, 'demo');
+
+  try {
+    // 1. Create a Dcard Feed Space + push bridge and push 3 Dcard posts (Male 匿名 with 2 images, Female named, Neutral/unspecified).
+    const setupRes = await page.evaluate(async (m) => {
+      const vRes = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `Dcard ${m}`,
+          chat: { feed: { enabled: true, dcardBoards: ['tech_job'] } },
+        }),
+      });
+      const v = (await vRes.json()) as { id: string };
+      const fRes = await fetch(`/api/vaults/${encodeURIComponent(v.id)}/feeds`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }),
+      });
+      const f = (await fRes.json()) as { token: string };
+      const now = Date.now();
+      const png1 = 'https://images.example.test/photo-1.png';
+      const png2 = 'https://images.example.test/photo-2.png';
+      const pushRes = await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${f.token}`,
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: `dcard:269910001-${m}`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              title: `Male Anon Post ${m}`,
+              text: 'Excerpt with two photos attached via feed.images',
+              url: 'https://www.dcard.tw/f/tech_job/p/269910001',
+              author: '匿名',
+              dcardAuthorGender: 'M',
+              dcardLikeCount: 42,
+              dcardCommentCount: 5,
+              dcardDetailSyncedAt: now - 120_000,
+              images: [png1, png2],
+              publishedAt: now - 3_600_000,
+            },
+            {
+              externalId: `dcard:269910002-${m}`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              title: `Female Named Post ${m}`,
+              text: 'Sharing my interview prep notes.',
+              url: 'https://www.dcard.tw/f/tech_job/p/269910002',
+              author: '國立臺灣大學',
+              dcardAuthorGender: 'F',
+              dcardLikeCount: 15,
+              dcardCommentCount: 2,
+              dcardDetailSyncedAt: now - 60_000,
+              publishedAt: now - 1_800_000,
+            },
+            {
+              externalId: `dcard:269910003-${m}`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              title: `Other Gender Post ${m}`,
+              text: 'Neutral Dcard official announcement.',
+              url: 'https://www.dcard.tw/f/tech_job/p/269910003',
+              author: 'Dcard',
+              dcardAuthorGender: 'D',
+              dcardLikeCount: 8,
+              dcardCommentCount: 0,
+              dcardDetailSyncedAt: now - 30_000,
+              publishedAt: now - 600_000,
+            },
+          ],
+        }),
+      });
+      return { vaultId: v.id, token: f.token, pushOk: pushRes.ok };
+    }, marker);
+
+    expect(setupRes.pushOk).toBe(true);
+    vaultId = setupRes.vaultId;
+    bridgeToken = setupRes.token;
+
+    // Mock tiny PNGs for synthetic image URLs & mock extension bridge for Refetch + Fetch Log.
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    await page.route('https://images.example.test/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'image/png', body: tinyPng }),
+    );
+    await page.addInitScript(
+      ({ targetVaultId }) => {
+        window.addEventListener('message', (ev) => {
+          const msg = ev.data;
+          if (!msg || msg.channel !== 'notes-feed-bridge' || msg.direction !== 'web-to-ext') return;
+          if (msg.action === 'PING') {
+            window.postMessage(
+              {
+                channel: 'notes-feed-bridge',
+                direction: 'ext-to-web',
+                requestId: msg.requestId,
+                ok: true,
+                installed: true,
+                version: '0.11.0',
+                hasDcardToken: true,
+                dcardVaultId: targetVaultId,
+                dcardSpaceName: 'Dcard',
+                dcardBoards: ['tech_job'],
+              },
+              window.location.origin,
+            );
+          } else if (msg.action === 'SYNC_DCARD_POST') {
+            window.postMessage(
+              {
+                channel: 'notes-feed-bridge',
+                direction: 'ext-to-web',
+                requestId: msg.requestId,
+                ok: true,
+                source: 'spa-passive',
+                updated: 1,
+                commentCount: 5,
+              },
+              window.location.origin,
+            );
+          } else if (msg.action === 'GET_DCARD_FETCH_LOG') {
+            window.postMessage(
+              {
+                channel: 'notes-feed-bridge',
+                direction: 'ext-to-web',
+                requestId: msg.requestId,
+                ok: true,
+                logs: [
+                  {
+                    id: 'ext-log-1',
+                    at: Date.now() - 5_000,
+                    vaultId: targetVaultId,
+                    kind: 'comments',
+                    target: 'Post #269910001 B1 replies',
+                    source: 'passive',
+                    status: 'ok',
+                    count: 4,
+                  },
+                ],
+              },
+              window.location.origin,
+            );
+          } else if (msg.action === 'CLEAR_DCARD_FETCH_LOG') {
+            window.postMessage(
+              {
+                channel: 'notes-feed-bridge',
+                direction: 'ext-to-web',
+                requestId: msg.requestId,
+                ok: true,
+              },
+              window.location.origin,
+            );
+          }
+        });
+      },
+      { targetVaultId: vaultId },
+    );
+
+    // 2. Open the Dcard Feed Space and verify anonymous gender silhouette vs named gender initial avatars.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const main = page.locator('main.main');
+    const visualDir = process.env.CAPTURE_VISUAL_DIR || '';
+    await expect(main.getByText(`Male Anon Post ${marker}`)).toBeVisible({ timeout: 15_000 });
+    await expect(main.getByText(`Female Named Post ${marker}`)).toBeVisible();
+    await expect(main.getByText(`Other Gender Post ${marker}`)).toBeVisible();
+
+    const maleCard = main.locator('.newsroom-card, .bubble--feed', { hasText: `Male Anon Post ${marker}` }).first();
+    const femaleCard = main.locator('.newsroom-card, .bubble--feed', { hasText: `Female Named Post ${marker}` }).first();
+    await expect(maleCard.locator('[data-gender="M"][data-avatar-style="silhouette"] svg')).toHaveCount(1);
+    await expect(femaleCard.locator('[data-gender="F"][data-avatar-style="initial"]')).toContainText('國');
+
+    // 3. Apply Latest + Sort: Hot + Gender: Male (藍頭) -> verifies filtering AND URL persistence.
+    await pickMenu(page, /^Feed view/, /^Latest$/);
+    await pickMenu(page, /^Sort posts/, /^Hot$/);
+    await pickMenu(page, /^Filter by author gender/, /Male/);
+    await expect(main.getByText(`Male Anon Post ${marker}`)).toBeVisible();
+    await expect(main.getByText(`Female Named Post ${marker}`)).toHaveCount(0);
+    await expect(main.getByText(`Other Gender Post ${marker}`)).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.get('gender')).toBe('M');
+    expect(new URL(page.url()).searchParams.get('fsort')).toBe('hot');
+    if (visualDir) {
+      await page.screenshot({ path: `${visualDir}/01-gender-filter-desktop-light.png` });
+    }
+
+    // 4. Open Male Anon Post -> verify images are stacked vertically in a single column from the start,
+    //    Synced date/time is visible, and Refetch button works!
+    await main.getByText(`Male Anon Post ${marker}`).click();
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(postPage.locator('.feed-post-page__synced')).toContainText('Synced');
+
+    const postImgs = postPage.locator('.bubble__feed-media .bubble__feed-img');
+    await expect(postImgs).toHaveCount(2);
+    const [box0, box1] = await Promise.all([postImgs.nth(0).boundingBox(), postImgs.nth(1).boundingBox()]);
+    expect(box0).toBeTruthy();
+    expect(box1).toBeTruthy();
+    expect(box1!.y).toBeGreaterThanOrEqual(box0!.y + box0!.height - 1);
+
+    const refetchBtn = postPage.getByRole('button', { name: 'Refetch' });
+    await expect(refetchBtn).toBeVisible();
+    await refetchBtn.click();
+    await expect(page.locator('.toast', { hasText: /Synced post/i })).toBeVisible({ timeout: 10_000 });
+    await assertLayoutInvariants(page, 'v011 Post Page Refetch & Column Images Desktop');
+    if (visualDir) {
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await page.screenshot({ path: `${visualDir}/02-post-refetch-column-desktop-dark.png` });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    }
+
+    // 5. Close post via Back button -> applied filters & sort (`gender=M`, `fsort=hot`, `mode=stream`) MUST survive!
+    await postPage.getByRole('button', { name: 'Back' }).click();
+    await expect(postPage).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.get('gender')).toBe('M');
+    expect(new URL(page.url()).searchParams.get('fsort')).toBe('hot');
+    expect(new URL(page.url()).searchParams.get('mode')).toBe('stream');
+    await expect(main.getByText(`Male Anon Post ${marker}`)).toBeVisible();
+    await expect(main.getByText(`Female Named Post ${marker}`)).toHaveCount(0);
+
+    // 6. Switch to Quick notes in desktop sidebar, then switch back to Dcard Space -> filters & sort STILL preserved,
+    //    and desktop space switching replaced history rather than stacking previous spaces!
+    const quickNotesNav = page.locator('.sidebar').getByRole('link', { name: /Quick notes/i }).first();
+    await quickNotesNav.click();
+    await page.waitForURL((u) => u.searchParams.get('vault') === 'notes-u-demo', { timeout: 10_000 });
+    const dcardNav = page.locator('.sidebar').getByRole('link', { name: new RegExp(`Dcard ${marker}`) }).first();
+    await dcardNav.click();
+    await page.waitForURL((u) => u.searchParams.get('vault') === vaultId, { timeout: 10_000 });
+    expect(new URL(page.url()).searchParams.get('gender')).toBe('M');
+    expect(new URL(page.url()).searchParams.get('fsort')).toBe('hot');
+    await assertLayoutInvariants(page, 'v011 Dcard Gender Filter Desktop');
+
+    // Clear all filters atomically restores all 3 posts.
+    await page.getByRole('button', { name: 'Clear all' }).click();
+    await expect(main.getByText(`Female Named Post ${marker}`)).toBeVisible();
+    await expect(main.getByText(`Other Gender Post ${marker}`)).toBeVisible();
+
+    // 7. Open Space Settings -> Sources & sync -> Fetch log shows both server push + extension comments log and filters cleanly.
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
+    await expect(page.getByRole('heading', { name: 'Fetch log' })).toBeVisible({ timeout: 15_000 });
+    const logList = page.getByRole('list', { name: 'Recent feed fetches' });
+    await expect(logList).toBeVisible({ timeout: 10_000 });
+    await expect(logList).toContainText('Post #269910001 B1 replies');
+    await expect(logList).toContainText('科技業');
+
+    const logTabs = page.getByRole('tablist', { name: 'Filter fetch log by type' });
+    await logTabs.getByRole('tab', { name: 'Comments' }).click();
+    await expect(logList).toContainText('Post #269910001 B1 replies');
+    await expect(logList).not.toContainText('科技業');
+    await logTabs.getByRole('tab', { name: 'All' }).click();
+    await assertLayoutInvariants(page, 'v011 Fetch Log Desktop Light');
+
+    // Narrow & mobile dark layout checks on Fetch log.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await assertLayoutInvariants(page, 'v011 Fetch Log Compact 768px');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'v011 Fetch Log Mobile 390px Dark');
+    if (visualDir) {
+      await page.getByRole('heading', { name: 'Fetch log' }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${visualDir}/03-fetch-log-mobile-dark.png` });
+    }
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    guard.assertClean();
+  } finally {
+    void bridgeToken;
+    if (vaultId) {
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});

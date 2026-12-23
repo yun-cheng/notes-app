@@ -284,6 +284,8 @@ export interface CardFeedSource {
   dcardComments?: DcardComment[];
   /** Epoch ms when the full Dcard post detail was last captured (prevents repeat re-syncs of short/0-comment posts). */
   dcardDetailSyncedAt?: number;
+  /** Epoch ms when this feed post was last imported or refreshed from its source. */
+  syncedAt?: number;
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

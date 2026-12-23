@@ -22,6 +22,7 @@ const MAX_REMEMBERED_SCROLLS = 128;
 
 const rememberedPosts = new Map<string, RememberedFeedPost>();
 const rememberedScrolls = new Map<string, SavedFeedScroll>();
+const rememberedSpaceViews = new Map<string, string>();
 const pendingRestores = new Map<string, number>();
 const restoreListeners = new Set<() => void>();
 let restoreSeq = 0;
@@ -118,6 +119,16 @@ export function consumePendingFeedScrollRestore(accountId: string, viewPath: str
   return true;
 }
 
+export function rememberSpaceViewPath(accountId: string, vaultId: string, fullPath: string): void {
+  if (!accountId || !vaultId || !isVaultJournalPath(fullPath, vaultId)) return;
+  setLru(rememberedSpaceViews, postKey(accountId, vaultId), fullPath, MAX_REMEMBERED_POSTS);
+}
+
+export function getRememberedSpaceViewPath(accountId: string, vaultId: string): string | undefined {
+  if (!accountId || !vaultId) return undefined;
+  return getLru(rememberedSpaceViews, postKey(accountId, vaultId));
+}
+
 export function resetFeedSpaceSession(accountId?: string): void {
   if (activeRestoreStop) {
     activeRestoreStop();
@@ -126,12 +137,14 @@ export function resetFeedSpaceSession(accountId?: string): void {
   if (!accountId) {
     rememberedPosts.clear();
     rememberedScrolls.clear();
+    rememberedSpaceViews.clear();
     pendingRestores.clear();
     return;
   }
   const prefix = `${accountId}::`;
   for (const k of [...rememberedPosts.keys()]) if (k.startsWith(prefix)) rememberedPosts.delete(k);
   for (const k of [...rememberedScrolls.keys()]) if (k.startsWith(prefix)) rememberedScrolls.delete(k);
+  for (const k of [...rememberedSpaceViews.keys()]) if (k.startsWith(prefix)) rememberedSpaceViews.delete(k);
   for (const k of [...pendingRestores.keys()]) if (k.startsWith(prefix)) pendingRestores.delete(k);
 }
 

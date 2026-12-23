@@ -149,6 +149,33 @@ export interface DcardConfigureResult {
   error?: string;
 }
 
+export interface DcardFetchLogItem {
+  id: string;
+  at: number;
+  vaultId?: string | null;
+  kind: 'board' | 'post' | 'comments' | 'topic';
+  target: string;
+  source: string;
+  status: 'ok' | 'rate_limited' | 'verify' | 'error';
+  count?: number;
+  imported?: number;
+  updated?: number;
+  message?: string;
+}
+
+export interface DcardFetchLogResult {
+  ok: boolean;
+  logs?: DcardFetchLogItem[];
+  error?: string;
+}
+
+export interface ShortMediaNewTabUnlockResult {
+  ok: boolean;
+  opened?: boolean;
+  autoFilled?: boolean;
+  error?: string;
+}
+
 /** True when the installed extension has a Dcard token bound to `vaultId` (or manually pasted without a vault lock). */
 export function isDcardExtensionLinkedToVault(
   status: DcardExtensionStatus | null,
@@ -161,7 +188,13 @@ export function isDcardExtensionLinkedToVault(
 let reqSeq = 0;
 let cachedExtensionId: string | null = null;
 let cachedSupportsPairingPort = false;
+let cachedExtensionDetected: boolean | null = null;
 const postAutoSyncTimestamps = new Map<string, number>();
+
+/** Synchronous hint of whether the Notes Chrome extension has been detected on this page (`false` lets click handlers call `window.open` synchronously without hitting popup blockers). */
+export function isNotesExtensionKnownInstalled(): boolean | null {
+  return cachedExtensionDetected;
+}
 
 function nextRequestId(): string {
   reqSeq = (reqSeq + 1) % 1_000_000;
@@ -501,13 +534,18 @@ export function resetDcardExtensionBridgeState(): void {
   postAutoSyncTimestamps.clear();
   cachedExtensionId = null;
   cachedSupportsPairingPort = false;
+  cachedExtensionDetected = null;
   lastFocusRecheckAt = 0;
 }
 
 /** Fast check for whether the Notes Social Feed Bridge extension is installed and configured for Dcard. */
 export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensionStatus | null> {
   const res = await sendBridgeRequest<Record<string, unknown>>('PING', {}, timeoutMs);
-  if (!res || res.ok !== true || res.installed !== true) return null;
+  if (!res || res.ok !== true || res.installed !== true) {
+    if (cachedExtensionDetected === null) cachedExtensionDetected = false;
+    return null;
+  }
+  cachedExtensionDetected = true;
   if (typeof res.extensionId === 'string' && /^[a-p]{32}$/.test(res.extensionId)) {
     cachedExtensionId = res.extensionId;
   }
@@ -847,4 +885,44 @@ export function markDcardPostAutoSynced(key: string, now = Date.now()): void {
 
 export function clearDcardPostAutoSynced(key: string): void {
   postAutoSyncTimestamps.delete(key);
+}
+
+/** Reads the extension's bounded Dcard fetch log (boards, posts, comments, passive captures) for a paired Space. */
+export async function getDcardFetchLogViaExtension(opts: {
+  vaultId: string;
+  limit?: number;
+}): Promise<DcardFetchLogItem[]> {
+  if (!opts.vaultId) return [];
+  const res = await sendBridgeRequest<DcardFetchLogResult>(
+    'GET_DCARD_FETCH_LOG',
+    { vaultId: opts.vaultId, limit: Math.max(1, Math.min(100, opts.limit ?? 80)) },
+    4_000,
+  );
+  if (!res?.ok || !Array.isArray(res.logs)) return [];
+  return res.logs;
+}
+
+/** Clears the extension's Dcard fetch log entries for a paired Space. */
+export async function clearDcardFetchLogViaExtension(vaultId: string): Promise<boolean> {
+  if (!vaultId) return false;
+  const res = await sendBridgeRequest<{ ok?: boolean }>('CLEAR_DCARD_FETCH_LOG', { vaultId }, 4_000);
+  return Boolean(res?.ok);
+}
+
+/** Opens an allowlisted `myppt.cc` or `lurl.cc` share page in a new tab via the Chrome extension and tries date passwords. */
+export async function openShortMediaWithDateViaExtension(opts: {
+  url: string;
+  passwords?: readonly string[];
+}): Promise<ShortMediaNewTabUnlockResult | null> {
+  const res = await sendBridgeRequest<ShortMediaNewTabUnlockResult>(
+    'OPEN_SHORT_MEDIA_WITH_DATE',
+    {
+      url: opts.url,
+      passwords: Array.isArray(opts.passwords) ? opts.passwords.slice(0, 4) : [],
+    },
+    cachedExtensionDetected ? 3_000 : 350,
+  );
+  if (res) cachedExtensionDetected = true;
+  else if (cachedExtensionDetected === null) cachedExtensionDetected = false;
+  return res;
 }

@@ -11,6 +11,8 @@ const DCARD_PREFETCH_ALARM_NAME = 'notes-dcard-prefetch-continue';
 const CUSTOM_BRIDGE_SCRIPT_ID = 'notes-custom-bridge';
 const SESSION_TEMP_TABS_KEY = 'managedTempTabIds';
 const SESSION_PREFETCH_QUEUE_KEY = 'dcardPrefetchQueue';
+const FETCH_LOG_STORAGE_KEY = 'dcardFetchLog';
+const MAX_FETCH_LOG_ENTRIES = 100;
 const MAX_BATCH = 40;
 const MAX_PUSH_BYTES = 440 * 1024;
 const MAX_BOARDS_PER_SYNC = 8;
@@ -24,6 +26,7 @@ export const TRUSTED_WEB_ORIGINS = new Set(['https://notes-app.yuncheng-dev.work
 const utf8Encoder = new TextEncoder();
 
 let statsQueue = Promise.resolve();
+let fetchLogQueue = Promise.resolve();
 let dcardTaskQueue = Promise.resolve();
 let tempTabStoreQueue = Promise.resolve();
 let startupSweepPromise = null;
@@ -202,6 +205,95 @@ function updatePlatformStats(platform, updater) {
     })
     .catch(() => undefined);
   return statsQueue;
+}
+
+const ALLOWED_FETCH_LOG_KINDS = new Set(['board', 'post', 'comments', 'topic']);
+const ALLOWED_FETCH_LOG_STATUSES = new Set(['ok', 'rate_limited', 'verify', 'error']);
+
+function sanitizeFetchLogEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = ALLOWED_FETCH_LOG_KINDS.has(raw.kind) ? raw.kind : 'post';
+  const status = ALLOWED_FETCH_LOG_STATUSES.has(raw.status) ? raw.status : 'ok';
+  const target = String(raw.target || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+  if (!target) return null;
+  const source = String(raw.source || 'extension').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32) || 'extension';
+  const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? Math.round(raw.at) : Date.now();
+  const id =
+    typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim().slice(0, 48)
+      : `ext-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const vaultId = typeof raw.vaultId === 'string' && raw.vaultId.trim() ? raw.vaultId.trim().slice(0, 64) : null;
+  const message =
+    typeof raw.message === 'string' && raw.message.trim()
+      ? raw.message.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200)
+      : undefined;
+  const count = typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count >= 0 ? Math.round(raw.count) : undefined;
+  const imported =
+    typeof raw.imported === 'number' && Number.isFinite(raw.imported) && raw.imported >= 0 ? Math.round(raw.imported) : undefined;
+  const updated =
+    typeof raw.updated === 'number' && Number.isFinite(raw.updated) && raw.updated >= 0 ? Math.round(raw.updated) : undefined;
+  return {
+    id,
+    at,
+    vaultId,
+    kind,
+    target,
+    source,
+    status,
+    ...(count !== undefined ? { count } : {}),
+    ...(imported !== undefined ? { imported } : {}),
+    ...(updated !== undefined ? { updated } : {}),
+    ...(message ? { message } : {}),
+  };
+}
+
+/** Appends a bounded fetch-log entry (newest first, capped at 100 entries) to chrome.storage.local. */
+function appendDcardFetchLog(rawEntry) {
+  const entry = sanitizeFetchLogEntry(rawEntry);
+  if (!entry) return Promise.resolve();
+  fetchLogQueue = fetchLogQueue
+    .then(async () => {
+      const data = await chrome.storage.local.get([FETCH_LOG_STORAGE_KEY, 'dcardConfig']);
+      const cur = Array.isArray(data[FETCH_LOG_STORAGE_KEY]) ? data[FETCH_LOG_STORAGE_KEY] : [];
+      const resolvedVaultId = entry.vaultId || data?.dcardConfig?.vaultId || null;
+      const nextEntry = { ...entry, vaultId: resolvedVaultId };
+      const next = [nextEntry, ...cur].slice(0, MAX_FETCH_LOG_ENTRIES);
+      await chrome.storage.local.set({ [FETCH_LOG_STORAGE_KEY]: next });
+    })
+    .catch(() => undefined);
+  return fetchLogQueue;
+}
+
+async function getDcardFetchLog(vaultId, limit = 80) {
+  try {
+    await fetchLogQueue;
+    const data = await chrome.storage.local.get([FETCH_LOG_STORAGE_KEY]);
+    const list = Array.isArray(data[FETCH_LOG_STORAGE_KEY]) ? data[FETCH_LOG_STORAGE_KEY] : [];
+    const maxItems = Math.max(1, Math.min(MAX_FETCH_LOG_ENTRIES, Number(limit) || 80));
+    const filtered = list
+      .map(sanitizeFetchLogEntry)
+      .filter((e) => e && (!vaultId || e.vaultId === vaultId))
+      .slice(0, maxItems);
+    return filtered;
+  } catch {
+    return [];
+  }
+}
+
+function clearDcardFetchLog(vaultId) {
+  fetchLogQueue = fetchLogQueue
+    .then(async () => {
+      if (!vaultId) {
+        await chrome.storage.local.set({ [FETCH_LOG_STORAGE_KEY]: [] });
+        return;
+      }
+      const data = await chrome.storage.local.get([FETCH_LOG_STORAGE_KEY]);
+      const list = Array.isArray(data[FETCH_LOG_STORAGE_KEY]) ? data[FETCH_LOG_STORAGE_KEY] : [];
+      const kept = list.filter((e) => !e || e.vaultId !== vaultId);
+      await chrome.storage.local.set({ [FETCH_LOG_STORAGE_KEY]: kept });
+    })
+    .catch(() => undefined);
+  return fetchLogQueue;
 }
 
 function originOf(url) {
@@ -1346,6 +1438,14 @@ async function syncDcardBoardsBackground(opts = {}) {
           if (!effectiveApiBlocked && !hitRateLimit) {
             await updatePlatformStats('dcard', (prev) => ({ ...prev, lastSyncedAt: Date.now(), lastError: errMsg }));
           }
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'board',
+            target: boards.join(', '),
+            source: opts.fromAlarm ? 'auto' : 'board-sync',
+            status: hitRateLimit ? 'rate_limited' : effectiveApiBlocked ? 'verify' : 'error',
+            message: errMsg,
+          });
           return {
             ok: false,
             ...(effectiveApiBlocked ? { blocked: true } : {}),
@@ -1376,6 +1476,16 @@ async function syncDcardBoardsBackground(opts = {}) {
               };
             });
           }
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'board',
+            target: syncedBoards.join(', '),
+            source: opts.fromAlarm ? 'auto' : 'board-sync',
+            status: hitRateLimit ? 'rate_limited' : effectiveApiBlocked ? 'verify' : 'ok',
+            count: 0,
+            imported: 0,
+            updated: 0,
+          });
           return {
             ok: true,
             boardsSynced: syncedBoards.length,
@@ -1400,8 +1510,28 @@ async function syncDcardBoardsBackground(opts = {}) {
         }
         const pushRes = await pushPlatformItems('dcard', allItems, { preserveVerification: effectiveApiBlocked });
         if (pushRes.error) {
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'board',
+            target: syncedBoards.join(', '),
+            source: opts.fromAlarm ? 'auto' : 'board-sync',
+            status: 'error',
+            count: allItems.length,
+            message: pushRes.error,
+          });
           return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
         }
+
+        void appendDcardFetchLog({
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'board',
+          target: syncedBoards.join(', '),
+          source: opts.fromAlarm ? 'auto' : 'board-sync',
+          status: hitRateLimit ? 'rate_limited' : effectiveApiBlocked ? 'verify' : 'ok',
+          count: allItems.length,
+          imported: pushRes.imported || 0,
+          updated: pushRes.updated || 0,
+        });
 
         // Phase 2: kick off a non-blocking bounded background drip for up to `hotPrefetchLimit` (0 / 10 / 30) hot posts
         // (skipping any prefetched within 6h, using lightweight mode + 8–15s jittered pacing).
@@ -1651,9 +1781,29 @@ async function syncDcardPostBackground(opts = {}) {
       }
       const pushRes = await pushPlatformItems('dcard', [fetched.item], { preserveVerification: postThrottled });
       if (pushRes.error) {
+        void appendDcardFetchLog({
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'post',
+          target: fetched.item.title || `${target.forum ? `${target.forum} ` : ''}#${target.postId}`,
+          source: fetched.source || 'api',
+          status: 'error',
+          message: pushRes.error,
+        });
         return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
       }
       await markDcardPrefetchedIds([target.postId]);
+      const commCount = Array.isArray(fetched.item.dcardComments) ? fetched.item.dcardComments.length : 0;
+      void appendDcardFetchLog({
+        vaultId: reqVaultId || dcardConfig.vaultId,
+        kind: 'post',
+        target: fetched.item.title || `${target.forum ? `${target.forum} ` : ''}#${target.postId}`,
+        source: fetched.source || 'api',
+        status: postRateLimited ? 'rate_limited' : postThrottled ? 'verify' : 'ok',
+        count: commCount,
+        imported: pushRes.imported || 0,
+        updated: pushRes.updated || 0,
+        ...(commCount > 0 ? { message: `${commCount} comments` } : {}),
+      });
       return {
         ok: true,
         source: fetched.source || 'api',
@@ -1666,7 +1816,7 @@ async function syncDcardPostBackground(opts = {}) {
         updated: pushRes.updated || 0,
         skipped: pushRes.skipped || 0,
         author: fetched.item.author,
-        commentCount: Array.isArray(fetched.item.dcardComments) ? fetched.item.dcardComments.length : 0,
+        commentCount: commCount,
         likeCount: fetched.item.dcardLikeCount,
         collectionCount: fetched.item.dcardCollectionCount,
       };
@@ -2132,6 +2282,14 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
         }
         if (res?.ok && Array.isArray(res.subComments)) {
           await recordDcardVerification(false);
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'comments',
+            target: `Post #${target.postId} B${floor} replies`,
+            source: 'api',
+            status: 'ok',
+            count: res.subComments.length,
+          });
           return {
             ok: true,
             floor,
@@ -2185,6 +2343,14 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
           return { ok: false, error: res?.error || 'Could not load replies from Dcard.' };
         }
         await recordDcardVerification(false);
+        void appendDcardFetchLog({
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'comments',
+          target: `Post #${target.postId} B${floor} replies`,
+          source: 'api',
+          status: 'ok',
+          count: res.subComments.length,
+        });
         return {
           ok: true,
           floor,
@@ -2208,7 +2374,7 @@ async function syncDcardAlarm(minutes) {
     await chrome.alarms.clear(DCARD_ALARM_NAME);
     const num = Number(minutes) || 0;
     if (num >= 15 && num <= 360) {
-      chrome.alarms.create(DCARD_ALARM_NAME, { periodInMinutes: num });
+      await chrome.alarms.create(DCARD_ALARM_NAME, { periodInMinutes: num });
     }
   } catch {
     // Ignore alarm errors in restricted environments.
@@ -2254,6 +2420,222 @@ async function isTrustedBridgeOrigin(senderOrigin) {
   return (!!allowedPush && allowedPush.origin === senderOrigin) || (!!allowedDcard && allowedDcard.origin === senderOrigin);
 }
 
+const ALLOWED_SHORT_MEDIA_HOSTS = new Map([
+  ['myppt.cc', 'myppt.cc'],
+  ['www.myppt.cc', 'myppt.cc'],
+  ['lurl.cc', 'lurl.cc'],
+  ['www.lurl.cc', 'lurl.cc'],
+]);
+const SHORT_MEDIA_CODE_RE = /^[A-Za-z0-9_-]{3,40}$/;
+
+function parseAllowedShortMediaUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  let u;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  if (u.port && u.port !== '443') return null;
+  const host = ALLOWED_SHORT_MEDIA_HOSTS.get(u.hostname.toLowerCase());
+  if (!host) return null;
+  const segs = u.pathname.split('/').filter(Boolean);
+  if (segs.length !== 1 || !SHORT_MEDIA_CODE_RE.test(segs[0])) return null;
+  return { host, code: segs[0], canonicalUrl: `https://${host}/${segs[0]}` };
+}
+
+function sanitizeShortMediaCandidates(rawList) {
+  const out = [];
+  if (!Array.isArray(rawList)) return out;
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const clean = item.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (!clean || clean.length > 32 || out.includes(clean)) continue;
+    out.push(clean);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+/**
+ * Opens an allowlisted `myppt.cc` or `lurl.cc` share page in a new foreground tab and
+ * gently tries date passwords (page `.login_span` upload date -> supplied `MMDD` candidates, max 3)
+ * without ever touching honeypots (`#myppt_fuck`) or Cloudflare/CAPTCHA pages.
+ */
+async function openShortMediaWithDateInNewTab(payload) {
+  const parsed = parseAllowedShortMediaUrl(payload?.url);
+  if (!parsed) return { ok: false, error: 'Unsupported short-media URL.' };
+  const initialCandidates = sanitizeShortMediaCandidates(payload?.passwords);
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url: parsed.canonicalUrl, active: true });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not open new tab.' };
+  }
+  const tabId = tab?.id;
+  if (typeof tabId !== 'number' || !chrome.scripting?.executeScript) {
+    return { ok: true, opened: true, autoFilled: false };
+  }
+
+  const runInjectOnTab = async () => {
+    try {
+      const liveTab = await chrome.tabs.get(tabId);
+      const currentParsed = parseAllowedShortMediaUrl(liveTab?.url);
+      if (!currentParsed || currentParsed.host !== parsed.host || currentParsed.code !== parsed.code) return { done: true };
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        args: [parsed.code, initialCandidates],
+        func: (code, fallbackCands) => {
+          const isVisibleEl = (el) => {
+            if (!el || el.hidden) return false;
+            const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
+            return el.offsetParent !== null || (cs && cs.position === 'fixed');
+          };
+          const title = (document.title || '').trim();
+          if (
+            document.querySelector(
+              '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, #challenge-form, .cf-turnstile, .g-recaptcha, .h-captcha',
+            ) ||
+            /^(?:Just a moment|Attention Required|One more step|請稍候|请稍候|確認您是人類)/i.test(title)
+          ) {
+            return { done: true, reason: 'challenge' };
+          }
+          const pwdCandidates = [
+            document.querySelector('#pasahaicsword'),
+            ...document.querySelectorAll('form input[type="password"]:not([disabled]):not([readonly])'),
+            document.querySelector('input#password:not([disabled]):not([readonly])'),
+          ].filter(Boolean);
+          const pwdInput = pwdCandidates.find((el) => {
+            const idName = `${el.id || ''} ${el.name || ''}`;
+            if (/myppt_fuck|honeypot|hp_field|bot_trap/i.test(idName)) return false;
+            const fm = el.closest('form');
+            if (fm && !isVisibleEl(fm)) return false;
+            return isVisibleEl(el);
+          });
+          // Skip if media/video is already visible and no visible password input remains.
+          if (
+            !pwdInput ||
+            (document.querySelector('video source[src], video[src], link[rel="preload"][as="image"], link[rel="preload"][as="video"]') &&
+              !isVisibleEl(pwdInput))
+          ) {
+            return { done: true, reason: 'no_password_input' };
+          }
+
+          // Build ordered candidates: visible `.login_span` upload date first, then supplied MMDD hints.
+          const cands = [];
+          const pushCand = (v) => {
+            if (!v || cands.includes(v) || cands.length >= 4) return;
+            cands.push(v);
+          };
+          for (const sp of document.querySelectorAll('.login_span')) {
+            const txt = (sp.textContent || '').trim();
+            const m = txt.match(/(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/);
+            if (m) {
+              const mo = Number(m[1]);
+              const da = Number(m[2]);
+              if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+                pushCand(`${String(mo).padStart(2, '0')}${String(da).padStart(2, '0')}`);
+              }
+            }
+          }
+          for (const c of fallbackCands) pushCand(c);
+          if (!cands.length) return { done: true, reason: 'no_candidates' };
+
+          const key = `__notes_sm_tried_${code}`;
+          let tried = [];
+          try {
+            const raw = sessionStorage.getItem(key);
+            if (raw) {
+              const arr = JSON.parse(raw);
+              if (Array.isArray(arr)) tried = arr.filter((x) => typeof x === 'string');
+            }
+          } catch {
+            // ignore
+          }
+          if (tried.length >= 3) return { done: true, reason: 'max_attempts' };
+          const nextPwd = cands.find((c) => !tried.includes(c));
+          if (!nextPwd) return { done: true, reason: 'exhausted' };
+
+          tried.push(nextPwd);
+          try {
+            sessionStorage.setItem(key, JSON.stringify(tried));
+          } catch {
+            // ignore
+          }
+
+          try {
+            document.cookie = 'over18_years=true; path=/; SameSite=Lax';
+            document.cookie = `psc_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
+          } catch {
+            // ignore
+          }
+
+          pwdInput.focus();
+          pwdInput.value = nextPwd;
+          pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+          pwdInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+          const form = pwdInput.closest('form') || document.querySelector('#form_paskznblsword');
+          if (form) {
+            const submitBtn = form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+            if (submitBtn && typeof submitBtn.click === 'function') {
+              submitBtn.click();
+            } else if (typeof form.requestSubmit === 'function') {
+              form.requestSubmit();
+            } else {
+              form.submit();
+            }
+          } else {
+            const btn = document.querySelector('button[type="submit"], #submit, .btn-primary');
+            if (btn && typeof btn.click === 'function') btn.click();
+            else location.reload();
+          }
+          return { done: false, tried: nextPwd };
+        },
+      });
+      return results?.[0]?.result || { done: true };
+    } catch {
+      return { done: true };
+    }
+  };
+
+  let attempts = 0;
+  let injecting = false;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(stopTimer);
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+    chrome.tabs.onRemoved.removeListener(onRemoved);
+  };
+  const onRemoved = (id) => {
+    if (id === tabId) cleanup();
+  };
+  const onUpdated = (id, changeInfo) => {
+    if (id !== tabId || changeInfo.status !== 'complete' || injecting) return;
+    attempts++;
+    if (attempts > 3) {
+      cleanup();
+      return;
+    }
+    injecting = true;
+    void runInjectOnTab()
+      .then((res) => {
+        if (res?.done) cleanup();
+      })
+      .finally(() => {
+        injecting = false;
+      });
+  };
+  const stopTimer = setTimeout(cleanup, 25_000);
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  chrome.tabs.onRemoved.addListener(onRemoved);
+  return { ok: true, opened: true, autoFilled: true };
+}
+
 export async function handleWebBridgeMessage(msg, sender) {
   // Only accept messages from top-level frames of trusted Notes app origins.
   if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
@@ -2272,6 +2654,10 @@ export async function handleWebBridgeMessage(msg, sender) {
 
   const action = msg.action;
   const payload = msg.payload || {};
+
+  if (action === 'OPEN_SHORT_MEDIA_WITH_DATE') {
+    return openShortMediaWithDateInNewTab(payload);
+  }
 
   if (action === 'PING') {
     const { pushUrl: savedPushUrl, tokens, dcardConfig, stats } = await getConfig();
@@ -2477,58 +2863,96 @@ export async function handleWebBridgeMessage(msg, sender) {
     return fetchDcardSubcommentsBackground({ ...payload, vaultId: check.reqVaultId });
   }
 
+  if (action === 'GET_DCARD_FETCH_LOG') {
+    const check = await requirePairedOriginAndVault({ requireToken: true, requireVaultId: true });
+    if (check.error) return check.error;
+    const logs = await getDcardFetchLog(check.reqVaultId, payload.limit);
+    return { ok: true, logs };
+  }
+
+  if (action === 'CLEAR_DCARD_FETCH_LOG') {
+    const check = await requirePairedOriginAndVault({ requireToken: true, requireVaultId: true });
+    if (check.error) return check.error;
+    await clearDcardFetchLog(check.reqVaultId);
+    return { ok: true };
+  }
+
   return { ok: false, error: 'Unsupported bridge action.' };
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime) {
   // Cold-start sweep for any orphaned background temp tabs from a prior suspended SW instance (awaited inside enqueueDcardTask).
-  void ensureStartupSweep();
+  void ensureStartupSweep().catch(() => undefined);
 
   chrome.tabs?.onRemoved?.addListener((tabId) => {
     if (managedTempTabIds.has(tabId)) {
-      void unregisterManagedTempTab(tabId);
+      void unregisterManagedTempTab(tabId).catch(() => undefined);
     }
   });
 
-  chrome.runtime.onInstalled?.addListener(async () => {
-    chrome.contextMenus.removeAll(() => {
-      chrome.contextMenus.create({
-        id: CONTEXT_MENU_ID,
-        title: 'Save link/post to Notes',
-        contexts: ['page', 'link', 'selection'],
+  chrome.runtime.onInstalled?.addListener(() => {
+    try {
+      chrome.contextMenus?.removeAll(() => {
+        void chrome.runtime.lastError;
+        try {
+          chrome.contextMenus?.create(
+            {
+              id: CONTEXT_MENU_ID,
+              title: 'Save link/post to Notes',
+              contexts: ['page', 'link', 'selection'],
+            },
+            () => {
+              void chrome.runtime.lastError;
+            },
+          );
+        } catch {
+          // Ignore duplicate context menu errors on rapid reload.
+        }
       });
-    });
-    await sweepOrphanedTempTabs();
-    const { dcardConfig } = await getConfig();
-    await syncDcardAlarm(dcardConfig.autoSyncMinutes);
-    await syncCustomBridgeContentScript();
+    } catch {
+      // Ignore contextMenus errors in restricted contexts.
+    }
+    void (async () => {
+      await sweepOrphanedTempTabs();
+      const { dcardConfig } = await getConfig();
+      await syncDcardAlarm(dcardConfig.autoSyncMinutes);
+      await syncCustomBridgeContentScript();
+    })().catch(() => undefined);
   });
 
-  chrome.runtime.onStartup?.addListener(async () => {
-    await sweepOrphanedTempTabs();
-    const { dcardConfig } = await getConfig();
-    await syncDcardAlarm(dcardConfig.autoSyncMinutes);
-    await syncCustomBridgeContentScript();
+  chrome.runtime.onStartup?.addListener(() => {
+    void (async () => {
+      await sweepOrphanedTempTabs();
+      const { dcardConfig } = await getConfig();
+      await syncDcardAlarm(dcardConfig.autoSyncMinutes);
+      await syncCustomBridgeContentScript();
+    })().catch(() => undefined);
   });
 
   chrome.alarms?.onAlarm.addListener((alarm) => {
     if (alarm?.name === DCARD_ALARM_NAME) {
-      void sweepOrphanedTempTabs().then(() => syncDcardBoardsBackground({ fromAlarm: true }));
+      void sweepOrphanedTempTabs()
+        .then(() => syncDcardBoardsBackground({ fromAlarm: true }))
+        .catch(() => undefined);
     } else if (alarm?.name === DCARD_PREFETCH_ALARM_NAME) {
-      void sweepOrphanedTempTabs().then(() => resumeHotPostsPrefetchFromSession());
+      void sweepOrphanedTempTabs()
+        .then(() => resumeHotPostsPrefetchFromSession())
+        .catch(() => undefined);
     }
   });
 
-  chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
+  chrome.contextMenus?.onClicked.addListener((info, tab) => {
     if (info.menuItemId !== CONTEXT_MENU_ID) return;
-    const { pushUrl } = await getConfig();
-    const base = originOf(pushUrl);
-    const targetUrl = safeWebUrl(info.linkUrl) || safeWebUrl(info.pageUrl) || safeWebUrl(tab?.url);
-    const params = new URLSearchParams();
-    if (targetUrl) params.set('url', targetUrl);
-    if (tab?.title) params.set('title', tab.title.slice(0, 240));
-    if (info.selectionText) params.set('text', info.selectionText.slice(0, MAX_SELECTION_CHARS));
-    await chrome.tabs.create({ url: `${base}/capture?${params.toString()}` });
+    void (async () => {
+      const { pushUrl } = await getConfig();
+      const base = originOf(pushUrl);
+      const targetUrl = safeWebUrl(info.linkUrl) || safeWebUrl(info.pageUrl) || safeWebUrl(tab?.url);
+      const params = new URLSearchParams();
+      if (targetUrl) params.set('url', targetUrl);
+      if (tab?.title) params.set('title', tab.title.slice(0, 240));
+      if (info.selectionText) params.set('text', info.selectionText.slice(0, MAX_SELECTION_CHARS));
+      await chrome.tabs.create({ url: `${base}/capture?${params.toString()}` });
+    })().catch(() => undefined);
   });
 
   chrome.runtime.onMessageExternal?.addListener((msg, sender, sendResponse) => {
@@ -2545,7 +2969,29 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
     if (sender?.id && sender.id !== chrome.runtime.id) return false;
     if (msg?.type === 'NOTES_PUSH_ITEMS' && typeof msg.platform === 'string' && Array.isArray(msg.items)) {
       void pushPlatformItems(msg.platform, msg.items)
-        .then(sendResponse)
+        .then((res) => {
+          if (msg.platform === 'dcard' && msg.items.length > 0) {
+            const forums = [...new Set(msg.items.map((it) => it?.dcardForumName || it?.dcardForum).filter(Boolean))];
+            const hasComments = msg.items.some((it) => Array.isArray(it?.dcardComments) && it.dcardComments.length > 0);
+            const isSinglePost = msg.items.length === 1 && (hasComments || msg.items[0]?.dcardDetailSyncedAt);
+            const target = isSinglePost
+              ? String(msg.items[0]?.title || forums[0] || 'Dcard post')
+              : forums.length
+                ? forums.slice(0, 3).join(', ')
+                : 'Dcard';
+            void appendDcardFetchLog({
+              kind: isSinglePost ? 'post' : 'board',
+              target,
+              source: typeof msg.source === 'string' ? msg.source : 'passive',
+              status: res?.error ? 'error' : 'ok',
+              count: msg.items.length,
+              imported: Number(res?.imported || 0),
+              updated: Number(res?.updated || 0),
+              ...(res?.error ? { message: res.error } : {}),
+            });
+          }
+          sendResponse(res);
+        })
         .catch((err) => sendResponse({ error: err instanceof Error ? err.message : 'Unexpected extension error' }));
       return true;
     }
@@ -2573,7 +3019,17 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           needsVerification: false,
           rateLimited: true,
         })
+          .then(() =>
+            appendDcardFetchLog({
+              kind: 'board',
+              target: 'Dcard (HTTP 429)',
+              source: 'passive',
+              status: 'rate_limited',
+              message: 'Rate-limited by Dcard (429) — auto-sync paused 45m',
+            }),
+          )
           .then(() => cancelHotPostsPrefetch())
+          .catch(() => undefined)
           .finally(() => sendResponse({ ok: true }));
         return true;
       }

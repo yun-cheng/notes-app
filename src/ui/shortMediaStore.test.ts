@@ -182,4 +182,29 @@ describe('shortMediaStore', () => {
     await Promise.all([autoP, freshAutoP]);
     expect(getCachedShortMedia(url)).toEqual(unlocked);
   });
+
+  it('drains and cancels queued auto-load requests when resetShortMediaCache runs on account switch', async () => {
+    let resolve1!: (v: ShortMediaResolveResponse) => void;
+    let resolve2!: (v: ShortMediaResolveResponse) => void;
+    mockResolveShortMedia
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolve1 = r; }))
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolve2 = r; }))
+      .mockResolvedValue({ status: 'ok', url: 'https://lurl.cc/Queued3', host: 'lurl.cc', images: [] });
+
+    const p1 = resolveShortMediaWithCache({ url: 'https://lurl.cc/Busy1' });
+    const p2 = resolveShortMediaWithCache({ url: 'https://lurl.cc/Busy2' });
+    // Third auto-load sits in autoWaitQueue (MAX_AUTO_CONCURRENCY = 2).
+    const p3 = resolveShortMediaWithCache({ url: 'https://lurl.cc/Queued3' });
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(2);
+
+    // Sign out / switch account before p3 starts -> p3 rejects immediately and NEVER calls resolveShortMedia.
+    resetShortMediaCache();
+    await expect(p3).rejects.toThrow(/Account changed/);
+
+    resolve1({ status: 'ok', url: 'https://lurl.cc/Busy1', host: 'lurl.cc', images: [] });
+    resolve2({ status: 'ok', url: 'https://lurl.cc/Busy2', host: 'lurl.cc', images: [] });
+    await Promise.all([p1, p2]);
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(2);
+    expect(getCachedShortMedia('https://lurl.cc/Queued3')).toBeNull();
+  });
 });

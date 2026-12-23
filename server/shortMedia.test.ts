@@ -34,6 +34,7 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       passwordFieldName: 'passwd',
       hiddenFields: { csrf: 'tok_123' },
       hasExplicitForm: true,
+      hasExplicitAction: true,
     });
   });
 
@@ -475,6 +476,7 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       passwordFieldName: 'pwd',
       hiddenFields: { csrf: 'ok123' },
       hasExplicitForm: true,
+      hasExplicitAction: true,
     });
     expect(extractShortMediaFromHtml(expandingUnicodeHtml, 'https://lurl.cc/Uni1').images).toEqual([
       'https://img.lurl.cc/real-after-unicode.jpg',
@@ -562,5 +564,129 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
     const queryTrapExtracted = extractShortMediaFromHtml(queryTrapLinkHtml, 'https://lurl.cc/QueryTrap');
     expect(queryTrapExtracted.videos).toEqual([]);
     expect(queryTrapExtracted.hasVideo).toBe(false);
+  });
+
+  it('unlocks real-structure lurl.cc via psc_<code> + over18_years cookies and extracts <link rel="preload" as="image">', async () => {
+    const calls: Array<{ method: string; cookie: string }> = [];
+    const fetcher: WebFetch = async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const cookie = headers.get('cookie') ?? '';
+      calls.push({ method, cookie });
+      if (cookie.includes('psc_RealLurl=1221') && cookie.includes('over18_years=true')) {
+        return htmlRes(`
+          <html>
+            <head>
+              <title>Screenshot — LURL</title>
+              <link rel="preload" as="image" href="https://img2.lurl.cc/20261221/a1b2c3d4.jpg" />
+            </head>
+            <body>
+              <div class="viewer">Loading photo…</div>
+            </body>
+          </html>
+        `);
+      }
+      return htmlRes(`
+        <html>
+          <body>
+            <span class="login_span">上傳檔案</span>
+            <span class="login_span">2026-12-21 15:08:00</span>
+            <input type="text" id="password" placeholder="請輸入密碼" />
+          </body>
+        </html>
+      `);
+    };
+
+    const res = await resolveShortMediaLink('https://lurl.cc/RealLurl', fetcher, {
+      now: Date.UTC(2026, 11, 22, 0, 0, 0),
+    });
+    expect(res).toMatchObject({
+      status: 'ok',
+      host: 'lurl.cc',
+      images: ['https://img2.lurl.cc/20261221/a1b2c3d4.jpg'],
+      passwordProtected: true,
+      unlockedWith: '1221',
+      uploadDate: '2026-12-21 15:08',
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0].cookie).toContain('over18_years=true');
+    expect(calls[1].method).toBe('GET');
+    expect(calls[1].cookie).toContain('psc_RealLurl=1221');
+  });
+
+  it('unlocks real-structure myppt.cc (#form_paskznblsword + #pasahaicsword) while never filling honeypot #myppt_fuck', async () => {
+    let postedBody = '';
+    let postedCookie = '';
+    const fetcher: WebFetch = async (_input, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headers = new Headers(init?.headers);
+      if (method === 'GET') {
+        return htmlRes(`
+          <html>
+            <body>
+              <span class="login_span">密碼保護</span>
+              <span class="login_span">上傳時間：2026-12-19 09:30</span>
+              <form id="form_paskznblsword" method="POST" action="/RealMyppt">
+                <input type="hidden" name="code" value="RealMyppt" />
+                <input type="text" id="myppt_fuck" name="myppt_fuck" style="display:none" />
+                <input type="text" id="pasahaicsword" name="pasahaicsword" placeholder="請輸入密碼" />
+              </form>
+            </body>
+          </html>
+        `);
+      }
+      postedBody = String(init?.body ?? '');
+      postedCookie = headers.get('cookie') ?? '';
+      if (postedBody.includes('myppt_fuck')) {
+        return htmlRes('<html><body>Bot detected</body></html>');
+      }
+      if (postedBody.includes('pasahaicsword=1219')) {
+        return htmlRes(`
+          <html>
+            <head>
+              <link rel="preload" as="image" href="https://mpr1.myppt.cc/20261219/xyz789.webp" />
+            </head>
+            <body>
+              <form style="display:none"><input type="password" name="old_modal" /></form>
+            </body>
+          </html>
+        `);
+      }
+      return htmlRes('<html><body>密碼錯誤<form method="POST"><input id="pasahaicsword" name="pasahaicsword" /></form></body></html>');
+    };
+
+    const res = await resolveShortMediaLink('https://myppt.cc/RealMyppt', fetcher, {
+      now: Date.UTC(2026, 11, 22, 0, 0, 0),
+    });
+    expect(res).toMatchObject({
+      status: 'ok',
+      host: 'myppt.cc',
+      images: ['https://mpr1.myppt.cc/20261219/xyz789.webp'],
+      passwordProtected: true,
+      unlockedWith: '1219',
+    });
+    expect(postedBody).not.toContain('myppt_fuck');
+    expect(postedCookie).toContain('over18_years=true');
+    expect(postedCookie).toContain('psc_RealMyppt=1219');
+  });
+
+  it('aborts candidate loop immediately on HTTP 200 rate-limit text', async () => {
+    let calls = 0;
+    const fetcher: WebFetch = async (_input, init) => {
+      calls++;
+      if ((init?.method ?? 'GET').toUpperCase() === 'GET' && calls === 1) {
+        return htmlRes('<html><body><form method="POST" action="/Rl01"><input type="password" name="pwd" /></form></body></html>');
+      }
+      return htmlRes('<html><body>嘗試次數過多，請稍後再試</body></html>');
+    };
+    const res = await resolveShortMediaLink('https://lurl.cc/Rl01', fetcher, {
+      candidatePasswords: ['1221', '1220', '1219'],
+      now: Date.UTC(2026, 11, 21),
+    });
+    expect(res).toMatchObject({
+      status: 'external_only',
+      reason: 'unreachable',
+    });
+    expect(calls).toBe(2);
   });
 });

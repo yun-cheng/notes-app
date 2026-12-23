@@ -5,11 +5,17 @@ import type { ShortMediaResolveResponse } from '../sync/protocol';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { Icon } from './Icon';
 import {
+  isNotesExtensionKnownInstalled,
+  openShortMediaWithDateViaExtension,
+  pingDcardExtension,
+} from './dcardExtensionBridge';
+import {
   resolveShortMediaWithCache,
   useCachedShortMedia,
   useShortMediaGroup,
   type ShortMediaMemberStatus,
 } from './shortMediaStore';
+import { useToast } from './Toast';
 import { isPublicFeedImageUrl, useFeedImageSrc } from './useFeedImageSrc';
 import { useViewOnly } from './viewOnly';
 
@@ -68,28 +74,51 @@ function ResolvedShortVideo({
   poster,
   fallbackUrl,
   label,
+  preferNewTab = false,
+  dateHint,
+  onOpenWithDate,
 }: {
   src: string;
   poster?: string;
   fallbackUrl: string;
   label: string;
+  preferNewTab?: boolean;
+  dateHint?: string;
+  onOpenWithDate?: () => void;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(preferNewTab);
   useEffect(() => {
-    setFailed(false);
-  }, [src]);
+    setFailed(preferNewTab);
+  }, [src, preferNewTab]);
 
   if (failed) {
     return (
-      <p className="short-media-card__img-fallback">
-        <span>Video preview requires opening directly.</span>{' '}
-        <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
-          Open video ↗
-        </a>{' '}
-        <a href={fallbackUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
-          Open {label} ↗
-        </a>
-      </p>
+      <div className="short-media-card__img-fallback short-media-card__video-fallback">
+        <span>
+          {label} videos can’t be embedded directly — open in a new tab{dateHint ? ` with date (${dateHint})` : ''}.
+        </span>
+        <div className="short-media-card__video-fallback-actions">
+          {onOpenWithDate ? (
+            <button
+              type="button"
+              className="btn btn--quiet short-media-card__load"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenWithDate();
+              }}
+            >
+              <span>{dateHint ? `Open & unlock (${dateHint}) ↗` : `Open & unlock on ${label} ↗`}</span>
+            </button>
+          ) : (
+            <a href={fallbackUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+              Open {label} ↗
+            </a>
+          )}
+          <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+            Direct video ↗
+          </a>
+        </div>
+      </div>
     );
   }
 
@@ -105,6 +134,18 @@ function ResolvedShortVideo({
         onError={() => setFailed(true)}
       />
       <div className="short-media-card__video-bar">
+        {onOpenWithDate && (
+          <button
+            type="button"
+            className="btn btn--quiet short-media-card__load"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenWithDate();
+            }}
+          >
+            {dateHint ? `Open & unlock (${dateHint}) ↗` : `Open on ${label} ↗`}
+          </button>
+        )}
         <a href={src} target="_blank" rel="noopener noreferrer">
           Direct video link ↗
         </a>
@@ -141,6 +182,7 @@ export function ShortMediaLinkCard({
 }) {
   const memberId = useId();
   const viewOnly = useViewOnly();
+  const toast = useToast();
   const canFetch = allowServerPreview && !viewOnly;
   const group = useShortMediaGroup();
   const cached = useCachedShortMedia(allowServerPreview ? link.canonicalUrl : null);
@@ -363,6 +405,61 @@ export function ShortMediaLinkCard({
     void runResolve({ explicitPassword: clean });
   };
 
+  const dateUnlockCandidates = (() => {
+    const out: string[] = [];
+    const push = (v?: string | null) => {
+      const clean = (v ?? '').trim();
+      if (!clean || out.includes(clean) || out.length >= 4) return;
+      out.push(clean);
+    };
+    push(result?.unlockedWith);
+    push(passwordInput);
+    if (result?.uploadDate) {
+      const m = result.uploadDate.match(/(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/);
+      if (m) push(`${String(Number(m[1])).padStart(2, '0')}${String(Number(m[2])).padStart(2, '0')}`);
+    }
+    for (const c of buildDatePasswordCandidates({ postCreatedAt })) push(c);
+    return out;
+  })();
+  const primaryDateHint = dateUnlockCandidates[0];
+
+  useEffect(() => {
+    if (canFetch && isNotesExtensionKnownInstalled() === null) {
+      void pingDcardExtension(400);
+    }
+  }, [canFetch]);
+
+  const handleOpenWithDateInNewTab = useCallback(() => {
+    const cands = dateUnlockCandidates;
+    const primary = cands[0];
+    const openFallback = () => {
+      if (primary && navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(primary)
+          .then(() => toast(`Copied date password ${primary} — paste on ${link.label}`))
+          .catch(() => undefined);
+      }
+      window.open(link.canonicalUrl, '_blank', 'noopener,noreferrer');
+    };
+    // Only take the async extension path when the extension is already confirmed installed;
+    // otherwise open synchronously in the click gesture so popup blockers never swallow the tab.
+    if (isNotesExtensionKnownInstalled() !== true) {
+      openFallback();
+      return;
+    }
+    void (async () => {
+      const extRes = await openShortMediaWithDateViaExtension({
+        url: link.canonicalUrl,
+        passwords: cands,
+      });
+      if (extRes?.ok && extRes.opened) {
+        if (primary) toast(`Opened ${link.label} in a new tab · trying date ${primary}`);
+        return;
+      }
+      openFallback();
+    })();
+  }, [dateUnlockCandidates, link.canonicalUrl, link.label, toast]);
+
   return (
     <div
       className={`short-media-card${compact ? ' short-media-card--compact' : ''}${isUnlocked && !hidden ? ' is-unlocked' : ''}${isExpired ? ' short-media-card--expired' : ''}`}
@@ -488,9 +585,19 @@ export function ShortMediaLinkCard({
       {(isExternalOnly || errorMsg) && !loading && (
         <div className="short-media-card__status" role="status">
           <span>{errorMsg || result?.message || `Open ${link.label} directly to view.`}</span>
-          <a href={link.canonicalUrl} target="_blank" rel="noopener noreferrer">
-            Open on {link.label} ↗
-          </a>
+          {result?.reason === 'video' ? (
+            <button
+              type="button"
+              className="btn btn--quiet short-media-card__load"
+              onClick={handleOpenWithDateInNewTab}
+            >
+              {primaryDateHint ? `Open & unlock (${primaryDateHint}) ↗` : `Open on ${link.label} ↗`}
+            </button>
+          ) : (
+            <a href={link.canonicalUrl} target="_blank" rel="noopener noreferrer">
+              Open on {link.label} ↗
+            </a>
+          )}
         </div>
       )}
 
@@ -503,6 +610,9 @@ export function ShortMediaLinkCard({
               poster={idx === 0 ? poster : undefined}
               fallbackUrl={link.canonicalUrl}
               label={link.label}
+              preferNewTab={link.host === 'myppt.cc'}
+              dateHint={primaryDateHint}
+              onOpenWithDate={handleOpenWithDateInNewTab}
             />
           ))}
           {images.map((src, idx) => (

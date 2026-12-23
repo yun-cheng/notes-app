@@ -4,6 +4,7 @@ import type { ShortMediaResolveResponse } from '../sync/protocol';
 
 const CACHE_TTL_MS = 15 * 60_000;
 const MAX_CACHE_ENTRIES = 200;
+const MAX_AUTO_CONCURRENCY = 2;
 
 interface CacheEntry {
   res: ShortMediaResolveResponse;
@@ -16,6 +17,36 @@ const urlSeq = new Map<string, number>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
+let activeAutoCount = 0;
+const autoWaitQueue: Array<{ epoch: number; run: () => void; cancel: () => void }> = [];
+
+function runAutoQueued<T>(epoch: number, fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      if (epoch !== cacheEpoch) {
+        reject(new Error('Account changed'));
+        return;
+      }
+      activeAutoCount++;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeAutoCount = Math.max(0, activeAutoCount - 1);
+          while (autoWaitQueue.length > 0) {
+            const next = autoWaitQueue.shift()!;
+            if (next.epoch !== cacheEpoch) {
+              next.cancel();
+              continue;
+            }
+            next.run();
+            break;
+          }
+        });
+    };
+    if (activeAutoCount < MAX_AUTO_CONCURRENCY) start();
+    else autoWaitQueue.push({ epoch, run: start, cancel: () => reject(new Error('Account changed')) });
+  });
+}
 
 function emitCacheChange() {
   cacheVersion++;
@@ -72,6 +103,10 @@ export function resetShortMediaCache(): void {
   resultCache.clear();
   inFlightAuto.clear();
   urlSeq.clear();
+  while (autoWaitQueue.length > 0) {
+    const item = autoWaitQueue.shift();
+    item?.cancel();
+  }
   emitCacheChange();
 }
 
@@ -107,7 +142,9 @@ export async function resolveShortMediaWithCache(opts: {
     const inflight = inFlightAuto.get(url);
     if (inflight) return inflight;
     const seq = nextUrlSeq(url);
-    const p = resolveShortMedia({ url, ...(mutableCands ? { candidatePasswords: mutableCands } : {}) })
+    const p = runAutoQueued(epoch, () =>
+      resolveShortMedia({ url, ...(mutableCands ? { candidatePasswords: mutableCands } : {}) }),
+    )
       .then((res) => {
         if (epoch === cacheEpoch && urlSeq.get(url) === seq) setCachedShortMedia(url, res);
         return res;

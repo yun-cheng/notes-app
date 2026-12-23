@@ -382,7 +382,7 @@ function JournalStream() {
   }, [openReadableVaultId, feedSpace, index.live]);
   // Feed-linked spaces and the unified Feeds view scroll top-to-bottom (newest at the top) like normal news/social feeds.
   const isFeedStream = !!filter.feeds || feedSpace || (!!openReadableVaultId && spaceHasFeeds && !isChatSpace(vault!));
-  const defaultSort: StreamSort = isFeedStream ? 'newest' : 'written';
+  const defaultSort: StreamSort = isFeedStream ? 'newest' : filter.status === 'upcoming' ? 'due' : 'written';
   const effectiveSort: StreamSort = filter.sort ?? defaultSort;
 
   const navigate = useNavigate();
@@ -1420,9 +1420,9 @@ function JournalStream() {
   const actions = (
     <>
       {filter.template && !viewOnly && !selecting && !vaultLocked && (!vault || canWriteIn(vault, locked)) && (
-        <button type="button" className="btn btn--primary template-new-btn" onClick={() => void newTemplate()}>
+        <button type="button" className="btn btn--primary template-new-btn" aria-label="New template" onClick={() => void newTemplate()}>
           <Icon name="plus" size={16} />
-          <span>New template</span>
+          <span className="template-new-btn__label">New template</span>
         </button>
       )}
       {inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role) && (

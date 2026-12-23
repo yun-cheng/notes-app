@@ -156,7 +156,7 @@ export function TimelinePage() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || todayIndex < 0 || !el.clientWidth) return;
-    const cornerW = el.querySelector<HTMLElement>('.timeline__corner')?.offsetWidth || (narrow ? 144 : 240); // fallback matching --names in styles.css
+    const cornerW = el.querySelector<HTMLElement>('.timeline__corner')?.offsetWidth || (narrow ? 156 : 240); // fallback matching --names in styles.css
     const visibleDays = Math.max(1, (el.clientWidth - cornerW) / dayWidth);
     const leadDays = Math.min(7, Math.floor(visibleDays / 3));
     el.scrollLeft = Math.max(0, (todayIndex - leadDays) * dayWidth);

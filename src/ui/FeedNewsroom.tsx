@@ -1291,6 +1291,7 @@ export default function FeedNewsroom({
               </div>
               <div className="feed-post__body-col">
                 <div className="newsroom-card__meta">
+                  <div className="newsroom-card__meta-start">
                   {header && (
                     <span className="bubble__feed-trail">
                       {header.primaryIsSource && quickFilter?.onPickSource && srcKey ? (
@@ -1382,6 +1383,8 @@ export default function FeedNewsroom({
                       Hide
                     </button>
                   )}
+                  </div>
+                  <div className="newsroom-card__meta-end">
                   {!isRelated && (
                     <button
                       type="button"
@@ -1402,6 +1405,7 @@ export default function FeedNewsroom({
                   >
                     <Icon name="more" size={15} />
                   </button>
+                  </div>
                 </div>
 
                 {ai?.summary && <p className="newsroom-card__tldr">{ai.summary}</p>}
@@ -2150,6 +2154,7 @@ export default function FeedNewsroom({
                             </div>
                             <div className="newsroom-visual-card__body">
                               <div className="newsroom-card__meta">
+                                <div className="newsroom-card__meta-start">
                                 {header && (
                                   <span className="bubble__feed-trail">
                                     {header.primaryIsSource && quickFilter?.onPickSource && srcKey ? (
@@ -2231,6 +2236,8 @@ export default function FeedNewsroom({
                                     <Icon name="pin" size={12} />
                                   </span>
                                 )}
+                                </div>
+                                <div className="newsroom-card__meta-end">
                                 <button
                                   type="button"
                                   className="icon-btn newsroom-card__more"
@@ -2240,6 +2247,7 @@ export default function FeedNewsroom({
                                 >
                                   <Icon name="more" size={15} />
                                 </button>
+                                </div>
                               </div>
                               {caption && (
                                 <p className="newsroom-visual-card__caption">

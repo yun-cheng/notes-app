@@ -216,7 +216,23 @@ export function PrivacyDeviceSection() {
   const prefs = useDisplayPrefs();
   return (
     <Section title="Screen-Locked spaces">
-      <Choice label="Lock after" options={LOCK_AFTERS} value={prefs.lockAfter} onPick={(lockAfter: LockAfter) => setDisplayPrefs({ lockAfter })} />
+      <div className="field-row">
+        <label className="field-row__label" htmlFor="lock-after-select">
+          Lock after
+        </label>
+        <select
+          id="lock-after-select"
+          aria-label="Lock after"
+          value={prefs.lockAfter}
+          onChange={(e) => setDisplayPrefs({ lockAfter: e.target.value as LockAfter })}
+        >
+          {(Object.keys(LOCK_AFTERS) as LockAfter[]).map((key) => (
+            <option key={key} value={key}>
+              {LOCK_AFTERS[key]}
+            </option>
+          ))}
+        </select>
+      </div>
       <p className="prose-note">
         How long a Screen-Locked space stays open while idle on this device. “Leaving the space” locks immediately when you switch away; all Screen-Locked spaces lock on reload or background.
       </p>

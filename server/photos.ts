@@ -1,7 +1,9 @@
 import type { Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
+import { heldBy } from '../src/domain/attachments';
 import { parsePayload } from '../src/domain/payload';
+import type { Card } from '../src/domain/types';
 import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
 import { randomToken, resolveSessions } from './auth';
 import type { StoredAttachment } from '../src/domain/attachments';
@@ -125,8 +127,8 @@ export function drivePublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: 
   });
 }
 
-/** Reads up to `maxBytes` from a request body without buffering oversized payloads into Worker RAM. Returns null if exceeded. */
-export async function readBoundedBody(req: Request, maxBytes: number): Promise<ArrayBuffer | null> {
+/** Reads up to `maxBytes` from a request or response body without buffering oversized payloads into Worker RAM. Returns null if exceeded. */
+export async function readBoundedBody(req: Request | Response, maxBytes: number): Promise<ArrayBuffer | null> {
   const lenHeader = req.headers.get('content-length');
   if (lenHeader !== null) {
     const declared = Number(lenHeader);
@@ -269,19 +271,41 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     return { id, vaultId, ownerId: vault.owner_id, file, sealed, mime, name, width: pixels('w'), height: pixels('h'), duration, config };
   };
 
-  /** Notes an uploaded photo or file, now in Drive. Repeated, the first stays. */
-  const record = (
+  /**
+   * Notes an uploaded photo or file, now in Drive. Enforces vault encryption state atomically at insert time and
+   * returns whether this upload won the row; if a race lost or the vault turned encrypted mid-upload, the orphaned
+   * Drive file is queued for deletion so it never leaks.
+   */
+  const record = async (
     c: Context<AppEnv>,
     a: { id: string; ownerId: string; vaultId: string; fileId: string; mime: string; size: number; width: number | null; height: number | null; duration: number | null; name: string | null; sealed: boolean },
     at: number,
-  ) =>
+  ): Promise<'recorded' | 'exists_same' | 'exists_other' | 'encrypted_rejected'> => {
     // Who added it, so its original goes to them as it is (`withoutPlaceFor`).
-    c.env.DB.prepare(
-      `INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, width, height, duration, created_at, name, sealed, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO NOTHING`,
+    const inserted = await c.env.DB.prepare(
+      `INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, width, height, duration, created_at, name, sealed, added_by)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+       WHERE EXISTS (SELECT 1 FROM vaults v WHERE v.id = ?3 AND (?12 = 1 OR v.encryption IS NULL))
+       ON CONFLICT(id) DO NOTHING
+       RETURNING id`,
     )
       .bind(a.id, a.ownerId, a.vaultId, a.fileId, a.mime, a.size, a.width, a.height, a.duration, at, a.name, a.sealed ? 1 : 0, c.get('user').id)
-      .run();
+      .first<{ id: string }>();
+    if (inserted) return 'recorded';
+    if (a.fileId) {
+      // Never delete a Drive file that is already referenced by a live attachment row (e.g. concurrent resumable upload retry returning the same fileId).
+      await c.env.DB.prepare(
+        `INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at)
+         SELECT ?1, ?2, ?3
+         WHERE NOT EXISTS (SELECT 1 FROM attachments WHERE owner_id = ?1 AND drive_file_id = ?2)`,
+      )
+        .bind(a.ownerId, a.fileId, at)
+        .run();
+    }
+    const existing = await c.env.DB.prepare(`SELECT vault_id FROM attachments WHERE id = ?`).bind(a.id).first<{ vault_id: string }>();
+    if (existing) return existing.vault_id === a.vaultId ? 'exists_same' : 'exists_other';
+    return 'encrypted_rejected';
+  };
 
   /**
    * Uploads a photo, or with `kind=file` a file of any kind, into the vault owner's Drive. Repeating an upload that
@@ -299,8 +323,10 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
       // A sealed one's Drive name is its ID alone: its own name is sealed in it.
       const name = sealed ? id : file ? driveName(id, c.req.query('name')) : `${id}.${IMAGE_TYPES[mime]}`;
       const fileId = await uploadFile(c.env.DB, config, target.ownerId, { name, mime, bytes }, at);
-      await record(c, { ...target, fileId, size: bytes.byteLength }, at);
-      return c.json({ id }, 201);
+      const outcome = await record(c, { ...target, fileId, size: bytes.byteLength }, at);
+      if (outcome === 'encrypted_rejected') return c.json({ error: 'Encrypted spaces only accept sealed attachments' }, 403);
+      if (outcome === 'exists_other') return c.json({ error: 'Photo exists in another space' }, 409);
+      return c.json({ id }, outcome === 'recorded' ? 201 : 200);
     } catch (err) {
       return driveError(c, err);
     }
@@ -331,9 +357,11 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
   const progress = async (c: Context<AppEnv>, row: NonNullable<Awaited<ReturnType<typeof uploadRow>>>, got: UploadProgress) => {
     if ('next' in got) return c.json({ next: got.next });
     const at = now();
-    await record(c, { id: row.id, ownerId: row.owner_id, vaultId: row.vault_id, fileId: got.fileId, mime: row.mime, size: row.size, width: row.width, height: row.height, duration: row.duration, name: row.name, sealed: !!row.sealed }, at);
+    const outcome = await record(c, { id: row.id, ownerId: row.owner_id, vaultId: row.vault_id, fileId: got.fileId, mime: row.mime, size: row.size, width: row.width, height: row.height, duration: row.duration, name: row.name, sealed: !!row.sealed }, at);
     await c.env.DB.prepare(`DELETE FROM attachment_uploads WHERE id = ?`).bind(row.id).run();
-    return c.json({ id: row.id }, 201);
+    if (outcome === 'encrypted_rejected') return c.json({ error: 'Encrypted spaces only accept sealed attachments' }, 403);
+    if (outcome === 'exists_other') return c.json({ error: 'Photo exists in another space' }, 409);
+    return c.json({ id: row.id }, outcome === 'recorded' ? 201 : 200);
   };
 
   /**
@@ -567,12 +595,12 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const userId = c.get('user').id;
     const row = await c.env.DB.prepare(
       `SELECT a.id, a.vault_id, a.mime, a.sealed, a.added_by, a.trashed_at, a.drive_link,
-              (a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0 AND a.trashed_at IS NULL) AS can,
+              (a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0 AND a.trashed_at IS NULL AND (a.owner_id = v.owner_id OR a.owner_id = ?)) AS can,
               ${SHARES_PLACES('v')} AS shares_places
        FROM attachments a JOIN vaults v ON v.id = a.vault_id
        WHERE a.id = ? AND a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)`,
     )
-      .bind(userId, c.req.param('id'), userId)
+      .bind(userId, userId, c.req.param('id'), userId)
       .first<{
         id: string;
         vault_id: string;
@@ -604,9 +632,10 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
       `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime, a.sealed, a.added_by,
               ${SHARES_PLACES('v')} AS shares_places
        FROM attachments a JOIN vaults v ON v.id = a.vault_id
-       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0 AND a.trashed_at IS NULL`,
+       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0 AND a.trashed_at IS NULL
+         AND (a.owner_id = v.owner_id OR a.owner_id = ?)`,
     )
-      .bind(c.req.param('id'), userId)
+      .bind(c.req.param('id'), userId, userId)
       .first<{
         id: string;
         owner_id: string;
@@ -648,11 +677,12 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
 
   /** Stops sharing it: its Drive link opens it for no one but those its Drive lets in. Allowed even after a space turns encrypted. */
   app.delete('/attachments/:id/link', async (c) => {
+    const userId = c.get('user').id;
     const row = await c.env.DB.prepare(
-      `SELECT a.id, a.owner_id, a.drive_file_id FROM attachments a
-       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS})`,
+      `SELECT a.id, a.owner_id, a.drive_file_id FROM attachments a JOIN vaults v ON v.id = a.vault_id
+       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS}) AND (a.owner_id = v.owner_id OR a.owner_id = ?)`,
     )
-      .bind(c.req.param('id'), c.get('user').id)
+      .bind(c.req.param('id'), userId, userId)
       .first<{ id: string; owner_id: string; drive_file_id: string }>();
     if (!row) return c.json({ error: 'Not found' }, 404);
     if (row.drive_file_id) {
@@ -669,37 +699,63 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
   });
 
   /**
-   * Deletes a photo or file in the Trash for good: from the owner's Drive, then from the server. Refused for one an
-   * entry the server can read holds again. One with no Drive file (the demo's) is only forgotten.
+   * Deletes a photo or file in the Trash for good: claims and removes the DB row atomically (refusing if another
+   * device restored or re-referenced it), then deletes from Drive only when the file belongs to this space's owner
+   * or the caller (never deleting another owner's Drive file for an attachment moved out of their space).
    */
   app.delete('/attachments/:id', async (c) => {
     const id = c.req.param('id');
+    const userId = c.get('user').id;
     const row = await c.env.DB.prepare(
-      `SELECT owner_id, drive_file_id, trashed_at, ${IN_A_CARD} AS held FROM attachments WHERE id = ? AND vault_id IN (${EDITABLE_VAULTS})`,
+      `SELECT attachments.owner_id, v.owner_id AS vault_owner_id, attachments.drive_file_id, attachments.trashed_at, ${IN_A_CARD} AS held
+       FROM attachments JOIN vaults v ON v.id = attachments.vault_id
+       WHERE attachments.id = ? AND attachments.vault_id IN (${EDITABLE_VAULTS})`,
     )
-      .bind(id, c.get('user').id)
-      .first<{ owner_id: string; drive_file_id: string; trashed_at: number | null; held: number }>();
+      .bind(id, userId)
+      .first<{ owner_id: string; vault_owner_id: string; drive_file_id: string; trashed_at: number | null; held: number }>();
     if (!row) return c.json({ error: 'Not found' }, 404);
     // Put back on another device a moment ago, or held by an entry again.
     if (row.trashed_at === null || row.held) return c.json({ error: 'in_use' }, 409);
-    if (row.drive_file_id) {
-      const config = driveConfig(c, fetcher);
-      if (!config) return c.json({ error: 'photos_not_configured' }, 503);
-      try {
-        await deleteFile(c.env.DB, config, row.owner_id, row.drive_file_id, now());
-      } catch (err) {
-        return driveError(c, err);
-      }
+    const shouldDeleteDrive = !!row.drive_file_id && (row.owner_id === row.vault_owner_id || row.owner_id === userId);
+    const config = shouldDeleteDrive ? driveConfig(c, fetcher) : null;
+    if (shouldDeleteDrive && !config) return c.json({ error: 'photos_not_configured' }, 503);
+    if (shouldDeleteDrive) {
+      // Verify the Drive account is connected BEFORE deleting the DB row so disconnected users keep the item in Trash until they reconnect.
+      const hasDrive = await c.env.DB.prepare(`SELECT 1 FROM drive_accounts WHERE user_id = ?`).bind(row.owner_id).first();
+      if (!hasDrive) return c.json({ error: 'drive_not_connected' }, 409);
     }
+    // Atomically claim the trashed, unreferenced attachment before deleting from Drive so a concurrent restore/push can't lose Drive data.
+    const claimed = await c.env.DB.prepare(
+      `DELETE FROM attachments
+       WHERE id = ? AND trashed_at IS NOT NULL AND vault_id IN (${EDITABLE_VAULTS}) AND NOT (${IN_A_CARD})
+       RETURNING owner_id, drive_file_id`,
+    )
+      .bind(id, userId)
+      .first<{ owner_id: string; drive_file_id: string }>();
+    if (!claimed) return c.json({ error: 'in_use' }, 409);
     await c.env.DB.batch(
       [
-        `DELETE FROM attachments WHERE id = ?`,
         PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE photo_id = ?`),
         `DELETE FROM photo_places WHERE photo_id = ?`,
         PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?`),
         `DELETE FROM photo_vision WHERE photo_id = ?`,
       ].map((sql) => c.env.DB.prepare(sql).bind(id)),
     );
+    if (shouldDeleteDrive && config) {
+      const at = now();
+      try {
+        await deleteFile(c.env.DB, config, claimed.owner_id, claimed.drive_file_id, at);
+      } catch (err) {
+        if (err instanceof DriveFailed) {
+          await c.env.DB.prepare(`INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at) VALUES (?, ?, ?)`)
+            .bind(claimed.owner_id, claimed.drive_file_id, at)
+            .run();
+          // DB deletion is already committed and Drive deletion is durably queued for background retry.
+          return c.json({ ok: true });
+        }
+        return driveError(c, err);
+      }
+    }
     return c.json({ ok: true });
   });
 
@@ -715,36 +771,60 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
            AND a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) AS shares_places FROM attachments a
        WHERE a.id = ?
          AND (a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-              OR EXISTS (SELECT 1 FROM cards c JOIN card_shares s ON s.card_id = c.id
-                         WHERE c.vault_id = a.vault_id
-                           AND c.deleted = 0
-                           AND (c.expires_at IS NULL OR c.expires_at > ?)
-                           AND (CASE WHEN substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) THEN COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0 ELSE 1 END)
-                           AND instr(c.payload, a.id) > 0
-                           AND ${SHARED_WITH}))`,
+              OR (a.trashed_at IS NULL
+                  AND EXISTS (SELECT 1 FROM cards c JOIN card_shares s ON s.card_id = c.id
+                              WHERE c.vault_id = a.vault_id
+                                AND c.deleted = 0
+                                AND (c.expires_at IS NULL OR c.expires_at > ?)
+                                AND (CASE WHEN substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) THEN COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0 ELSE 1 END)
+                                AND instr(c.payload, a.id) > 0
+                                AND ${SHARED_WITH})))`,
     )
       .bind(userId, userId, c.req.param('id'), userId, at, userId, userId)
       .first<AttachmentRow & { size: number; sealed: number; added_by: string | null; place_bytes: string | null; is_member: number; shares_places: number | null }>();
     if (!row) return c.json({ error: 'Photo not found' }, 404);
     if (!row.is_member) {
-      // Non-member accessing via card_shares: verify at least one shared card is live, non-viewOnce, and not expired via space autoDeleteSeconds.
+      // Non-member accessing via card_shares: verify a live, non-viewOnce, non-expired shared card actually holds the
+      // attachment in its media nodes AND (when version history exists) was introduced by a member of the card's vault.
       const { results: sharedCards } = await c.env.DB.prepare(
-        `SELECT c.expires_at, c.payload, v.chat_settings
+        `SELECT c.id AS card_id, c.expires_at, c.payload, v.chat_settings,
+                (SELECT COUNT(*) FROM card_versions cv WHERE cv.card_id = c.id) AS version_count,
+                EXISTS (SELECT 1 FROM card_shares cs2 WHERE cs2.card_id = c.id AND cs2.role = 'edit') AS has_edit_share,
+                EXISTS (
+                  SELECT 1 FROM card_versions cv
+                  WHERE cv.card_id = c.id AND instr(cv.payload, ?) > 0
+                    AND (
+                      cv.author_id IS NULL
+                      OR (? IS NOT NULL AND cv.author_id = ?)
+                      OR EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = c.vault_id AND m.user_id = cv.author_id)
+                    )
+                ) AS member_introduced
          FROM cards c
          JOIN card_shares s ON s.card_id = c.id
          JOIN vaults v ON v.id = c.vault_id
          WHERE c.vault_id = ? AND c.deleted = 0 AND instr(c.payload, ?) > 0 AND ${SHARED_WITH}`,
       )
-        .bind(row.vault_id, row.id, userId, userId)
-        .all<{ expires_at: number | null; payload: string; chat_settings: string | null }>();
+        .bind(row.id, row.added_by, row.added_by, row.vault_id, row.id, userId, userId)
+        .all<{
+          card_id: string;
+          expires_at: number | null;
+          payload: string;
+          chat_settings: string | null;
+          version_count: number;
+          has_edit_share: number;
+          member_introduced: number;
+        }>();
       const validShare = sharedCards.some((sc) => {
         if (sc.expires_at !== null && sc.expires_at <= at) return false;
+        if (sc.has_edit_share && sc.version_count > 0 && !sc.member_introduced) return false;
         if (sc.payload.startsWith('e1:')) return true;
         try {
           const parsed = parsePayload(sc.payload);
           if (parsed.viewOnce) return false;
           const exp = effectiveExpiresAt(parsed, jsonColumn(sc.chat_settings, parseVaultChatSettings));
-          return exp === null || exp > at;
+          if (exp !== null && exp <= at) return false;
+          const pseudo = { ...parsed, id: sc.card_id, vaultId: row.vault_id, updatedAt: at, deleted: false, seq: 0 } as Card;
+          return heldBy(pseudo).some((h) => h.id === row.id);
         } catch {
           return false;
         }
@@ -766,15 +846,13 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
           return c.json({ error: 'Photo not found' }, 404);
         }
       }
+      return c.json({ error: 'Photo not found' }, 404);
     }
     const config = driveConfig(c, fetcher);
     if (!config) return c.json({ error: 'photos_not_configured' }, 503);
-    // Someone else's photo, in a space that doesn't share where photos were taken, or to someone not in it (an entry
-    // shared with them): sent whole, with that taken out (since 2026-12-05). A sealed one can't be opened here: it was
-    // taken out on the device before it came.
-    // Only an original says where: the copy shown never does (a photo kept as it is had it taken out as it was added),
-    // so the photos everyone scrolls past stream on as they are (since 2026-12-06).
-    const hidePlace = isOriginal(row.id) && row.mime.startsWith('image/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
+    // Someone else's photo (including camera RAW originals uploaded as application/octet-stream), in a space that
+    // doesn't share where photos were taken, or to someone not in it: sent whole, with EXIF/XMP/RAW GPS stripped.
+    const hidePlace = isOriginal(row.id) && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
     try {
       if (hidePlace) {
         const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, at);

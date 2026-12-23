@@ -183,6 +183,7 @@ export async function setNotifyDefault(db: Database, userId: string, mode: Notif
   const row = await db.prepare(`SELECT notify_default FROM users WHERE id = ?`).bind(userId).first<{ notify_default: string | null }>();
   await db.prepare(`UPDATE users SET notify_default = ? WHERE id = ?`).bind(mode === 'all' ? null : mode, userId).run();
   await logSettings(db, actor, at, [accountChange(userId, 'notify_default', row?.notify_default ?? 'all', mode)]);
+  await wakeUsers(db, [userId]);
 }
 
 /** The account's folders of spaces, kept in its settings history. */
@@ -195,6 +196,7 @@ export async function setChatFolders(db: Database, userId: string, folders: Chat
   const row = await db.prepare(`SELECT chat_folders FROM users WHERE id = ?`).bind(userId).first<{ chat_folders: string | null }>();
   await db.prepare(`UPDATE users SET chat_folders = ? WHERE id = ?`).bind(folders.length ? JSON.stringify(folders) : null, userId).run();
   await logSettings(db, actor, at, [accountChange(userId, 'folders', jsonColumn(row?.chat_folders, parseStoredChatFolders) ?? [], folders)]);
+  await wakeUsers(db, [userId]);
 }
 
 /** Updates the account's default AI access for all open vaults without an explicit override, and returns the updated vaults. */
@@ -577,6 +579,18 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   ];
   const outcomes = await db.batch<{ id: string }>([save, ...ending, ...copies, ...memberUpdates]);
   if (disablingEncryption && outcomes[0].results.length === 0) return { error: 'sealed_cards_remain' };
+  const vaultLevelChanged =
+    update.name !== undefined ||
+    update.pin !== undefined ||
+    update.encryption !== undefined ||
+    update.locked_display !== undefined ||
+    update.ai_access !== undefined ||
+    update.cloud_translate !== undefined ||
+    update.photo_ocr !== undefined ||
+    update.members_need_pin !== undefined ||
+    update.chat !== undefined;
+  if (vaultLevelChanged) await notifyVaultMembers(db, [id]);
+  else await wakeUsers(db, [userId]);
   return { vault: (await getVault(db, userId, id, at))! };
 }
 
@@ -735,8 +749,16 @@ export const builtInVault = (userId: string, id: string) =>
  * Any photo or file that stayed in this space when shared across cards (unshared ones re-home immediately on move)
  * still follows a moved entry out (`card_moves`) if this space is deleted. Asked of moved entries alone.
  */
-const MOVED_HOLDER = `SELECT c.vault_id FROM card_moves m JOIN cards c ON c.id = m.card_id
-  WHERE m.vault_id = ?1 AND c.vault_id <> ?1 AND instr(c.payload, attachments.id) > 0 ORDER BY m.seq DESC LIMIT 1`;
+const movedHolder = (restrictLocation: boolean) => `SELECT c.vault_id FROM card_moves m JOIN cards c ON c.id = m.card_id JOIN vaults dv ON dv.id = c.vault_id
+  WHERE m.vault_id = ?1 AND c.vault_id <> ?1 AND c.deleted = 0
+    AND (attachments.sealed = 1 OR dv.encryption IS NULL)
+    ${
+      restrictLocation
+        ? `AND (attachments.added_by IS NULL OR dv.owner_id = attachments.added_by OR (attachments.mime NOT LIKE 'video/%' AND attachments.id NOT LIKE '%-original'))`
+        : ''
+    }
+    AND instr(c.payload, attachments.id) > 0
+  ORDER BY m.seq DESC LIMIT 1`;
 
 /**
  * Deletes a space for everyone in it, by its owner, all at once or not at all: its entries with their history,
@@ -758,13 +780,27 @@ export async function deleteVault(
   if (vault.owner_id !== userId) return { error: 'not_owner' };
   if (builtInVault(userId, id)) return { error: 'built_in' };
   const { results: members } = await db.prepare(`SELECT DISTINCT user_id FROM vault_members WHERE vault_id = ?`).bind(id).all<{ user_id: string }>();
+  const sharesPlaces = !!vault.chat?.sharePlaces;
+  const holder = movedHolder(!sharesPlaces);
+  const rehomeAttachSql = `UPDATE attachments SET vault_id = (${holder}) WHERE vault_id = ?1 AND EXISTS (${holder})`;
+  const rehomePlacesSql = sharesPlaces
+    ? `UPDATE photo_places SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_places.photo_id)
+        WHERE vault_id = ?1 AND photo_id IN (
+          SELECT a.id FROM attachments a JOIN vaults dv ON dv.id = a.vault_id
+          WHERE a.vault_id <> ?1 AND (dv.encryption IS NULL OR photo_places.data GLOB 'e1:*')
+        )`
+    : `UPDATE photo_places SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_places.photo_id)
+        WHERE vault_id = ?1 AND photo_id IN (
+          SELECT a.id FROM attachments a JOIN vaults dv ON dv.id = a.vault_id
+          WHERE a.vault_id <> ?1 AND dv.owner_id = photo_places.user_id
+            AND (dv.encryption IS NULL OR photo_places.data GLOB 'e1:*')
+        )`;
   await db.batch(
     [
-      // Photos and files of entries moved out of it go along, with where they were taken and what was read in them.
-      `UPDATE attachments SET vault_id = (${MOVED_HOLDER}) WHERE vault_id = ?1 AND EXISTS (${MOVED_HOLDER})`,
+      // Photos and files of entries moved out of it go along (respecting destination encryption and source sharePlaces rules).
+      rehomeAttachSql,
       PHOTOS_CHANGED('places', `SELECT a.vault_id FROM photo_places p JOIN attachments a ON a.id = p.photo_id WHERE p.vault_id = ?1 AND a.vault_id <> ?1`),
-      `UPDATE photo_places SET vault_id = (SELECT a.vault_id FROM attachments a WHERE a.id = photo_places.photo_id)
-        WHERE vault_id = ?1 AND photo_id IN (SELECT id FROM attachments WHERE vault_id <> ?1)`,
+      rehomePlacesSql,
       PHOTOS_CHANGED('vision', `SELECT a.vault_id FROM photo_vision v JOIN attachments a ON a.id = v.photo_id WHERE v.vault_id = ?1 AND a.vault_id <> ?1`),
       `DELETE FROM photo_vision WHERE vault_id = ?1 AND photo_id IN (
         SELECT a.id FROM attachments a JOIN vaults v ON v.id = a.vault_id
@@ -869,9 +905,11 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
     const vault = await getVault(c.env.DB, c.get('user').id, c.req.param('id'));
     if (!vault || vault.owner_id !== c.get('user').id || !vault.encryption) return c.json({ error: 'Space not found' }, 404);
     await c.env.DB.batch([
-      c.env.DB.prepare(`DELETE FROM card_versions WHERE payload NOT LIKE 'e1:%' AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(vault.id),
+      c.env.DB.prepare(`DELETE FROM card_versions WHERE NOT (payload GLOB 'e1:*') AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(vault.id),
       c.env.DB.prepare(`UPDATE entry_reminders SET title = '' WHERE vault_id = ? AND title != ''`).bind(vault.id),
-      c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND payload NOT LIKE 'e1:%'`).bind(vault.id),
+      c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND NOT (payload GLOB 'e1:*')`).bind(vault.id),
+      c.env.DB.prepare(PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE vault_id = ? AND NOT (data GLOB 'e1:*')`)).bind(vault.id),
+      c.env.DB.prepare(`DELETE FROM photo_places WHERE vault_id = ? AND NOT (data GLOB 'e1:*')`).bind(vault.id),
     ]);
     return c.json({ ok: true });
   });

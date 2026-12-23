@@ -1,9 +1,10 @@
 import { buildIndex, updateIndex, type CardIndex } from '../src/domain/cardIndex';
-import { parseVaultChatSettings, type VaultChatSettings } from '../src/domain/chatSettings';
+import { isFeedSpace, parseVaultChatSettings, type VaultChatSettings } from '../src/domain/chatSettings';
 import { cardPages, linkedCardIds } from '../src/domain/content';
 import { isDateKey } from '../src/domain/dates';
 import type { AiAccess, Card, CardRecord, Vault } from '../src/domain/types';
-import type { Database } from './db';
+import { ROLE_SQL } from './access';
+import { jsonColumn, type Database } from './db';
 import {
   AI_READABLE_HOME,
   filterTagIds,
@@ -44,7 +45,7 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
          CASE WHEN m.role = 'owner' AND v.encryption IS NULL AND v.ai_access_until > ? THEN v.ai_access_until END AS temp_until,
          CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END AS hidden,
          v.chat_settings,
-         v.owner_id, m.role
+         v.owner_id, ${ROLE_SQL('m')} AS role
        FROM vaults v
        JOIN vault_members m ON m.vault_id = v.id
        JOIN users o ON o.id = v.owner_id
@@ -64,7 +65,7 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
   const tempUntilById = new Map<string, number>();
   const chatByVault = new Map<string, VaultChatSettings | null | undefined>();
   const all = rows.map(({ temp_access, temp_until, hidden, chat_settings, ...v }) => {
-    chatByVault.set(v.id, parseVaultChatSettings(chat_settings));
+    chatByVault.set(v.id, jsonColumn(chat_settings, parseVaultChatSettings));
     const base = { ...v, hidden: !!hidden };
     if (temp_access && temp_until && AI_RANK[temp_access] > AI_RANK[v.ai_access]) {
       tempUntilById.set(v.id, temp_until);
@@ -77,7 +78,15 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
     if (v.lock !== 'none' || v.ai_access === 'off') continue;
     // Shared vaults stay read-only to AI: their text may be written by someone trying to steer it.
     const tempUntil = tempUntilById.get(v.id);
-    vaults.set(v.id, { id: v.id, name: v.name, write: v.ai_access === 'write' && v.role === 'owner', shared: v.role !== 'owner', ...(tempUntil ? { tempUntil } : {}) });
+    const feedSpace = isFeedSpace({ chat: chatByVault.get(v.id) ?? undefined });
+    vaults.set(v.id, {
+      id: v.id,
+      name: v.name,
+      write: v.ai_access === 'write' && v.role === 'owner',
+      shared: v.role !== 'owner',
+      ...(feedSpace ? { feedSpace: true } : {}),
+      ...(tempUntil ? { tempUntil } : {}),
+    });
   }
   const open = [...vaults.keys()];
   const closed = all.map((v) => v.id).filter((id) => !vaults.has(id));
@@ -118,7 +127,7 @@ async function loadOpenShares(
     if (list) list.push(share.vault_id);
     else sharedInto.set(share.card_id, [share.vault_id]);
     if (!sharedHomeChats.has(share.home_vault_id)) {
-      sharedHomeChats.set(share.home_vault_id, parseVaultChatSettings(share.chat_settings));
+      sharedHomeChats.set(share.home_vault_id, jsonColumn(share.chat_settings, parseVaultChatSettings));
     }
     if (!openSet.has(share.home_vault_id) && !seenExtra.has(share.card_id)) {
       seenExtra.add(share.card_id);
@@ -205,12 +214,13 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
           .prepare(
             `SELECT COUNT(*) AS n, MAX(s.created_at) AS at,
                SUM(CASE WHEN ${AI_READABLE_HOME} THEN 1 ELSE 0 END) AS readable,
-               GROUP_CONCAT(DISTINCT c.vault_id) AS homes
+               GROUP_CONCAT(DISTINCT c.vault_id) AS homes,
+               GROUP_CONCAT(DISTINCT v.id || ':' || COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), '')) AS home_ttl
              FROM card_shares s JOIN cards c ON c.id = s.card_id JOIN vaults v ON v.id = c.vault_id JOIN users o ON o.id = v.owner_id
              WHERE s.target_type = 'vault' AND s.target_id IN ${IN_JSON}`,
           )
           .bind(userId, nowMs, JSON.stringify(open))
-          .first<{ n: number; at: number | null; readable: number | null; homes: string | null }>()
+          .first<{ n: number; at: number | null; readable: number | null; homes: string | null; home_ttl: string | null }>()
       : Promise.resolve(null),
   ]);
   const vaultsKey = JSON.stringify([
@@ -220,6 +230,7 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
     sharesMeta?.at ?? 0,
     sharesMeta?.readable ?? 0,
     sharesMeta?.homes ?? '',
+    sharesMeta?.home_ttl ?? '',
   ]);
   const liveMark = mark?.live_mark ?? 0;
   const kept = scopes.get(userId);
@@ -278,12 +289,10 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
       } else if (openSet.has(row.vault_id) || kept.sharedInto.has(row.id)) {
         const parsed = parseVisibleCardRow(row, nowMs, kept.chatByVault.get(row.vault_id) ?? meta.chatByVault.get(row.vault_id));
         if (!parsed) {
-          // A card transitioned in-place to `e1:`, view-once, expired, or unreadable: rebuild cleanly so stale plaintext cannot linger.
-          if (kept.cardsById.has(row.id)) {
-            needsFullRebuild = true;
-            break;
-          }
-          continue;
+          // Any uncounted row (view-once, expired, e1:, or malformed) invalidates the `latestCount - cardsById.size === uncounted`
+          // eviction invariant (a revoked card + new view-once in the same window would otherwise keep the revoked card cached).
+          needsFullRebuild = true;
+          break;
         }
         kept.records.set(row.id, parsed.record);
         changed.push(parsed.card);
@@ -549,7 +558,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       fetchVisibleByIds(db, outgoing, open, sharedCardIds),
       fetchLockedByIds(db, outgoing, closed),
       db
-        .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 0 AND payload LIKE ? ESCAPE '\\' AND ${vis.sql}`)
+        .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 0 AND payload LIKE ? ESCAPE '\\' AND ${vis.sql} ORDER BY updated_at DESC LIMIT 100`)
         .bind(refPattern, ...vis.binds)
         .all<RawCardRow>()
         .then((r) => r.results),
@@ -575,7 +584,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
   if (tool.name === 'list_trash') {
     const vis = visibleWhere(open, sharedCardIds);
     const { results } = await db
-      .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 1 AND ${vis.sql} ORDER BY updated_at DESC LIMIT 200`)
+      .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 1 AND payload != '{}' AND ${vis.sql} ORDER BY updated_at DESC LIMIT 200`)
       .bind(...vis.binds)
       .all<RawCardRow>();
     const refs = collectRefIds(results, nowMs, meta, sharedHomeChats);
@@ -717,8 +726,13 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
 
   if (tool.name === 'search_cards') {
     const vis = visibleWhere(open, sharedCardIds);
-    const where: string[] = ['deleted = 0', vis.sql];
-    const binds: unknown[] = [...vis.binds];
+    const where: string[] = [
+      'deleted = 0',
+      '(expires_at IS NULL OR expires_at > ?)',
+      `COALESCE(${jsonField('$.viewOnce')}, 0) = 0`,
+      vis.sql,
+    ];
+    const binds: unknown[] = [nowMs, ...vis.binds];
 
     const type = typeof args.type === 'string' ? args.type : undefined;
     if (type === 'stack') where.push(`${jsonField('$.type')} = 'note' AND ${jsonField('$.stack')} IS NOT NULL`);

@@ -6,11 +6,15 @@ import type { AppEnv, Database } from './db';
 import type { GoogleFetch } from './drive';
 import {
   boundStateHash,
+  createNativeOAuthLaunchUrl,
   fetchWithTimeout,
+  isBearerRequest,
   parseSafeHttpsUrl,
+  redeemNativeOAuthLaunchTicket,
   setOAuthBindingCookie,
   takeOAuthBindingCookie,
 } from './integrationUtils';
+import { isPublicWebUrl } from './unfurl';
 
 /**
  * Google Calendar (`calendar.readonly`) + SSRF-hardened `.ics` / `webcal://` feed sync routes.
@@ -180,7 +184,7 @@ export function normalizeIcsFeedUrl(raw: string, base?: string): string | null {
   if (!raw || raw.length > MAX_FEED_URL_LEN) return null;
   const trimmed = raw.trim().replace(/^webcals?:\/\//i, 'https://');
   const u = parseSafeHttpsUrl(trimmed, base);
-  if (!u || !isPublicHostname(u.hostname)) return null;
+  if (!u || !isPublicHostname(u.hostname) || !isPublicWebUrl(u.toString())) return null;
   return u.toString();
 }
 
@@ -320,8 +324,36 @@ async function fetchCalendarWithRetry(
   return { ok: true, res };
 }
 
-/** Public Google Calendar OAuth callback route (mounted before session auth). */
+function googleCalendarAuthUrl(reqUrl: string, clientId: string, state: string): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUriFor(reqUrl),
+    response_type: 'code',
+    scope: `${CALENDAR_READONLY_SCOPE} openid email`,
+    access_type: 'offline',
+    prompt: 'consent',
+    state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+/** Public Google Calendar OAuth launch & callback routes (mounted before session auth). */
 export function googleCalendarPublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => number) {
+  app.get('/integrations/google-calendar/launch', async (c) =>
+    redeemNativeOAuthLaunchTicket(
+      c,
+      PROVIDER,
+      STATE_TTL,
+      now(),
+      (state) => {
+        const clientId = c.env.GOOGLE_CLIENT_ID;
+        const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
+        return clientId && clientSecret ? googleCalendarAuthUrl(c.req.url, clientId, state) : null;
+      },
+      '/settings/data?gcal=error',
+    ),
+  );
+
   app.get('/integrations/google-calendar/callback', async (c) => {
     const code = c.req.query('code');
     const state = c.req.query('state');
@@ -452,9 +484,19 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Google Calendar is not configured on this server' }, 501);
     const userId = c.get('user').id;
-    const isNative = /^Bearer\s+/i.test(c.req.header('Authorization') ?? '');
+    if (isBearerRequest(c)) {
+      const url = await createNativeOAuthLaunchUrl(
+        c.env.DB,
+        c.req.url,
+        userId,
+        PROVIDER,
+        'google-calendar/launch',
+        now(),
+      );
+      return c.json({ url });
+    }
     const state = randomToken();
-    const nonce = isNative ? 'session' : randomToken();
+    const nonce = randomToken();
     await c.env.DB.batch([
       c.env.DB.prepare(`DELETE FROM integration_states WHERE user_id = ? AND provider = ?`).bind(userId, PROVIDER),
       c.env.DB.prepare(`INSERT INTO integration_states (state_hash, user_id, provider, expires_at) VALUES (?, ?, ?, ?)`).bind(
@@ -464,17 +506,8 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
         now() + STATE_TTL,
       ),
     ]);
-    if (!isNative) setOAuthBindingCookie(c, PROVIDER, nonce, Math.round(STATE_TTL / 1000));
-    const params = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: redirectUriFor(c.req.url),
-      response_type: 'code',
-      scope: `${CALENDAR_READONLY_SCOPE} openid email`,
-      access_type: 'offline',
-      prompt: 'consent',
-      state,
-    });
-    return c.json({ url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` });
+    setOAuthBindingCookie(c, PROVIDER, nonce, Math.round(STATE_TTL / 1000));
+    return c.json({ url: googleCalendarAuthUrl(c.req.url, clientId, state) });
   });
 
   app.delete('/integrations/google-calendar', async (c) => {

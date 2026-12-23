@@ -1,8 +1,9 @@
+import { heldBy } from '../src/domain/attachments';
 import { effectiveExpiresAt, isVaultAdmin, parseVaultChatSettings, type VaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
 import { cardPages, fileAttachments, photoIds } from '../src/domain/content';
 import { DAY } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
-import type { CardRecord } from '../src/domain/types';
+import type { Card, CardRecord } from '../src/domain/types';
 import { MAX_PAYLOAD_BYTES, PULL_LIMIT, PUSH_LIMIT, type PullResponse, type PushResult } from '../src/sync/protocol';
 import { EDITABLE_SHARE, EDITABLE_VAULTS, ROLE_SQL, SHARED_WITH } from './access';
 import type { Hono } from 'hono';
@@ -42,12 +43,52 @@ async function editableShares(db: Database, userId: string, ids: string[]): Prom
 }
 
 /**
+ * Non-member single-card `edit` collaborators may edit text/checklist content, but must never inject
+ * `expiresAt`/`viewOnce`, alter `createdAt` or space-level expiry eligibility (which would wipe `card_versions`
+ * or force-expire the owner's card), or introduce new attachment IDs from the home vault that were not already held by the card.
+ */
+function externalShareEditBlocked(
+  record: CardRecord,
+  current: CardRecord,
+  chat: VaultChatSettings | null | undefined,
+): boolean {
+  if (record.expires_at != null && record.expires_at !== (current.expires_at ?? null)) return true;
+  if (record.payload.startsWith('e1:') || current.payload.startsWith('e1:')) return false;
+  try {
+    const nextP = parsePayload(record.payload);
+    const prevP = parsePayload(current.payload);
+    if (nextP.viewOnce && !prevP.viewOnce) return true;
+    if (nextP.createdAt !== prevP.createdAt) return true;
+    const nextExp = typeof nextP.expiresAt === 'number' && nextP.expiresAt > 0 ? nextP.expiresAt : null;
+    const prevExp = typeof prevP.expiresAt === 'number' && prevP.expiresAt > 0 ? prevP.expiresAt : null;
+    if (nextExp !== null && nextExp !== prevExp) return true;
+    const nextEff = effectiveExpiresAt(nextP, chat);
+    const prevEff = effectiveExpiresAt(prevP, chat);
+    if (nextEff !== prevEff) return true;
+    const prevHeld = new Set(
+      heldBy({ ...prevP, id: current.id, vaultId: current.vault_id, updatedAt: current.updated_at, deleted: false, seq: 0 } as Card).map((h) => h.id),
+    );
+    const nextHeld = heldBy({ ...nextP, id: record.id, vaultId: record.vault_id, updatedAt: record.updated_at, deleted: false, seq: 0 } as Card);
+    return nextHeld.some((h) => !prevHeld.has(h.id));
+  } catch {
+    return true;
+  }
+}
+
+/**
  * A member who can edit both the old and new vault may write anything. Someone a card was
  * shared with for editing may change its content, but not move it, trash it, or create it.
  */
-function mayWrite(record: CardRecord, current: CardRecord | undefined, writable: Set<string>, editable: Set<string>): boolean {
+function mayWrite(
+  record: CardRecord,
+  current: CardRecord | undefined,
+  writable: Set<string>,
+  editable: Set<string>,
+  chat: VaultChatSettings | null | undefined,
+): boolean {
   if (writable.has(record.vault_id) && (!current || writable.has(current.vault_id))) return true;
-  return !!current && editable.has(record.id) && record.vault_id === current.vault_id && record.deleted === current.deleted;
+  if (!current || !editable.has(record.id) || record.vault_id !== current.vault_id || record.deleted !== current.deleted) return false;
+  return !externalShareEditBlocked(record, current, chat);
 }
 
 async function writableVaults(db: Database, userId: string): Promise<Set<string>> {
@@ -139,6 +180,7 @@ export async function pushRecords(
   via: string | null = null,
   device: Device | null = null,
   onWritten?: (written: Written[]) => Promise<void>,
+  strictSeq = false,
 ): Promise<PushResult[]> {
   const writable = await writableVaults(db, userId);
   const editable = await editableShares(db, userId, records.map((r) => r.id));
@@ -291,7 +333,7 @@ export async function pushRecords(
     } else if (!encrypted.has(record.vault_id) && record.payload.startsWith('{') && !isValidJsonPayload(record.payload)) {
       // Reject malformed JSON object strings on unencrypted vaults so SQL JSON indexes/extracts never see corrupt objects.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
-    } else if (!mayWrite(record, current, writable, editable) || slowBlocked || pinBlocked) {
+    } else if (!mayWrite(record, current, writable, editable, meta?.chat) || slowBlocked || pinBlocked) {
       // Its version goes back with the refusal, when this account can still read it, so the device can take it.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
     } else if (!current) {
@@ -300,7 +342,7 @@ export async function pushRecords(
     } else if (current.seq === record.seq) {
       notePost();
       writes.push({ record, expected: current.seq, expiresAt: resolveExpiry(record, meta?.chat), silent: !!record.silent, result: (seq) => ({ id, status: 'ok', seq }) });
-    } else if (record.updated_at > current.updated_at) {
+    } else if (!strictSeq && record.updated_at > current.updated_at) {
       notePost();
       writes.push({ record, expected: current.seq, expiresAt: resolveExpiry(record, meta?.chat), silent: !!record.silent, result: (seq) => ({ id, status: 'conflict_client_won', seq, loser: current }) });
     } else {
@@ -373,6 +415,14 @@ export async function pushRecords(
             `DELETE FROM photo_vision WHERE vault_id = ? AND photo_id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
           )
           .bind(r.vault_id, attJson, r.id),
+        db
+          .prepare(
+            PHOTOS_CHANGED(
+              'places',
+              `SELECT vault_id FROM photo_places WHERE vault_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+            ),
+          )
+          .bind(r.vault_id, r.id),
       );
     });
     // Soft-deleted cards purge any server-stored AI feed enrichments & view-once/ephemeral state immediately.
@@ -424,7 +474,7 @@ export async function pushRecords(
         statements.push(...unshare(db, `SELECT id FROM cards WHERE id = ? AND seq = ${seq}`, r.id));
         statements.push(
           db
-            .prepare(`DELETE FROM card_versions WHERE card_id = ? AND payload NOT LIKE 'e1:%' AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+            .prepare(`DELETE FROM card_versions WHERE card_id = ? AND NOT (payload GLOB 'e1:*') AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
             .bind(r.id, r.id),
         );
       }

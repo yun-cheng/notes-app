@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import { isFeedCardSensitive, parseVaultChatSettings, type SpaceFeedSettings } from '../src/domain/chatSettings';
+import { effectiveExpiresAt, isFeedCardSensitive, parseVaultChatSettings, type SpaceFeedSettings } from '../src/domain/chatSettings';
 import { plainText } from '../src/domain/content';
 import { parseDcardPostUrl } from '../src/domain/dcardParser';
 import { parsePttArticleUrl, parsePttBoardUrl } from '../src/domain/pttParser';
@@ -60,7 +60,7 @@ import type {
   PttComment,
   PttCommentsSummaryResponse,
 } from '../src/sync/protocol';
-import type { AppEnv, Bindings, Database } from './db';
+import { jsonColumn, type AppEnv, type Bindings, type Database } from './db';
 import {
   canonicalPublicFeedUrl,
   ensureFeedEmbeddings,
@@ -98,7 +98,11 @@ const MAX_BRIEFING_CARDS = 40;
 const MAX_ASK_CARDS = 35;
 const MAX_INTEREST_PROMPT_CHARS = 800;
 const MAX_QUESTION_CHARS = 500;
-const LANGUAGE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+const LANGUAGE_RE = /^[a-z]{2,3}(?:-[A-Za-z]{4})?(?:-(?:[A-Za-z]{2}|\d{3}))?$/;
+const MAX_LANGUAGE_LEN = 20;
+function isValidFeedLang(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_LANGUAGE_LEN && LANGUAGE_RE.test(raw);
+}
 // Strip ASCII control chars and Unicode BiDi override chars before placing user/untrusted data in LLM inputs.
 // eslint-disable-next-line no-control-regex
 const UNSAFE_PROMPT_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
@@ -118,6 +122,13 @@ const VALID_SIGNALS = new Set<FeedFeedbackSignal>([
 ]);
 
 const MAX_FEEDBACK_BATCH = 20;
+
+/**
+ * Guaranteed short-circuiting SQLite predicate rejecting `viewOnce` cards without calling `json_extract`
+ * on non-JSON ciphertext (`e1:...`) rows (prevents `ERR_SQLITE_ERROR: malformed JSON` / cross-user encryption oracle).
+ */
+const NOT_VIEW_ONCE_SQL = (alias: string) =>
+  `(CASE WHEN substr(${alias}.payload, 1, 1) = '{' AND json_valid(${alias}.payload) THEN coalesce(json_extract(${alias}.payload, '$.viewOnce'), 0) = 0 ELSE 0 END)`;
 
 const ASK_STOPWORDS = new Set([
   'what', 'when', 'where', 'which', 'who', 'whom', 'why', 'how', 'did', 'does', 'was', 'were', 'are',
@@ -239,7 +250,7 @@ function parseJsonWeightMap(
 function normalizeLang(raw: unknown, fallback = 'en'): string {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
-  if (!trimmed || !LANGUAGE_RE.test(trimmed)) return fallback;
+  if (!isValidFeedLang(trimmed)) return fallback;
   return dbLang(trimmed);
 }
 
@@ -404,7 +415,7 @@ function parseJsonObject<T>(raw: string | null | undefined, sanitize: (v: unknow
 
 function rowToTasteProfile(row: StoredTasteRow): FeedTasteProfile {
   return {
-    lang: row.lang && LANGUAGE_RE.test(row.lang) ? row.lang : '',
+    lang: isValidFeedLang(row.lang) ? row.lang : '',
     interestPrompt: (row.interest_prompt || '').slice(0, MAX_INTEREST_PROMPT_CHARS),
     labelWeights: parseJsonWeightMap(row.label_weights, -3, 3, feedLabelKey),
     authorWeights: parseJsonWeightMap(row.author_weights, -3, 3, feedAuthorKey),
@@ -613,13 +624,17 @@ interface ReadableFeedCardRow {
   payload: string;
   updated_at: number;
   seq: number;
+  expires_at?: number | null;
   chat_settings?: string | null;
 }
 
-function decodeFeedCard(row: ReadableFeedCardRow): (NoteCard | TodoCard) | null {
+function decodeFeedCard(row: ReadableFeedCardRow, at: number): (NoteCard | TodoCard) | null {
+  if (typeof row.expires_at === 'number' && row.expires_at > 0 && row.expires_at <= at) return null;
   try {
     const p = parsePayload(row.payload);
-    if (!p || (p.type !== 'note' && p.type !== 'todo') || !p.feed || p.archived || p.template) return null;
+    if (!p || (p.type !== 'note' && p.type !== 'todo') || !p.feed || p.archived || p.template || p.viewOnce) return null;
+    const exp = effectiveExpiresAt(p, jsonColumn(row.chat_settings, parseVaultChatSettings));
+    if (exp !== null && exp <= at) return null;
     return {
       ...p,
       id: row.id,
@@ -668,8 +683,10 @@ async function loadUserFeedCards(
     labelLang?: string;
     sourceFilter?: readonly string[];
     includeSensitive?: boolean;
+    at?: number;
   } = {},
 ): Promise<(NoteCard | TodoCard)[]> {
+  const at = opts.at ?? Date.now();
   const limit = Math.max(1, Math.min(400, opts.limit ?? 200));
   const joins = [
     `JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?`,
@@ -678,6 +695,7 @@ async function loadUserFeedCards(
   const joinBinds: unknown[] = [userId];
   const conds = [
     `c.deleted = 0`,
+    `(c.expires_at IS NULL OR c.expires_at > ?)`,
     `v.encryption IS NULL`,
     `v.cloud_translate = 1`,
     `substr(c.payload, 1, 1) = '{'`,
@@ -685,8 +703,9 @@ async function loadUserFeedCards(
     `json_type(c.payload, '$.feed') = 'object'`,
     `coalesce(json_extract(c.payload, '$.archived'), 0) = 0`,
     `coalesce(json_extract(c.payload, '$.template'), 0) = 0`,
+    NOT_VIEW_ONCE_SQL('c'),
   ];
-  const condBinds: unknown[] = [];
+  const condBinds: unknown[] = [at];
 
   if (opts.vaultId) {
     conds.push(`c.vault_id = ?`);
@@ -727,7 +746,7 @@ async function loadUserFeedCards(
 
   const { results } = await db
     .prepare(
-      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, v.chat_settings
+      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
        FROM cards c
        ${joins.join('\n       ')}
        WHERE ${conds.join(' AND ')}
@@ -740,18 +759,12 @@ async function loadUserFeedCards(
   const feedSettingsByVault = new Map<string, SpaceFeedSettings | undefined>();
   const out: (NoteCard | TodoCard)[] = [];
   for (const r of results) {
-    const card = decodeFeedCard(r);
+    const card = decodeFeedCard(r, at);
     if (!card) continue;
     if (!opts.includeSensitive) {
       let feedSettings = feedSettingsByVault.get(r.vault_id);
       if (feedSettings === undefined && !feedSettingsByVault.has(r.vault_id)) {
-        if (r.chat_settings) {
-          try {
-            feedSettings = parseVaultChatSettings(JSON.parse(r.chat_settings))?.feed;
-          } catch {
-            feedSettings = undefined;
-          }
-        }
+        feedSettings = jsonColumn(r.chat_settings, parseVaultChatSettings)?.feed;
         feedSettingsByVault.set(r.vault_id, feedSettings);
       }
       if (isFeedCardSensitive(card.feed, feedSettings)) continue;
@@ -774,6 +787,7 @@ async function loadEnrichmentsForCards(
     .bind(JSON.stringify(cardIds))
     .all<StoredAiRow>();
   for (const r of results) {
+    if (!isValidFeedLang(r.lang)) continue;
     const existing = out.get(r.card_id);
     if (!existing || (r.lang === preferredLang && existing.lang !== preferredLang)) {
       out.set(r.card_id, toFeedCardAi(r));
@@ -1434,6 +1448,7 @@ async function enrichFeedCardsForUser(
     sourceFilter: opts.sourceFilter,
     includeSensitive: !!opts.cardIds?.length,
     limit: opts.cardIds ? opts.cardIds.length : 250,
+    at: opts.at,
   });
   if (!cards.length) {
     const usage = await readFeedAiUsage(db, userId, day);
@@ -1558,7 +1573,10 @@ async function enrichFeedCardsForUser(
              SELECT c.id, ?2, c.vault_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
              FROM cards c
              JOIN vaults v ON v.id = c.vault_id
-             WHERE c.id = ?1 AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
+             WHERE c.id = ?1 AND c.deleted = 0
+               AND (c.expires_at IS NULL OR c.expires_at > ?11)
+               AND ${NOT_VIEW_ONCE_SQL('c')}
+               AND v.encryption IS NULL AND v.cloud_translate = 1
              ON CONFLICT (card_id, lang) DO UPDATE SET
                vault_id = excluded.vault_id,
                source_hash = excluded.source_hash,
@@ -1763,7 +1781,10 @@ async function enrichFeedCardsForUser(
            SELECT c.id, ?2, c.vault_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
            FROM cards c
            JOIN vaults v ON v.id = c.vault_id
-           WHERE c.id = ?1 AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
+           WHERE c.id = ?1 AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?11)
+             AND ${NOT_VIEW_ONCE_SQL('c')}
+             AND v.encryption IS NULL AND v.cloud_translate = 1
            ON CONFLICT (card_id, lang) DO UPDATE SET
              vault_id = excluded.vault_id,
              source_hash = excluded.source_hash,
@@ -1806,6 +1827,8 @@ async function enrichFeedCardsForUser(
              LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?13
              WHERE c.id = ?12
                AND c.deleted = 0
+               AND (c.expires_at IS NULL OR c.expires_at > ?11)
+               AND ${NOT_VIEW_ONCE_SQL('c')}
                AND sf.kind = 'rss'
                AND v.encryption IS NULL
                AND v.cloud_translate = 1
@@ -1931,6 +1954,7 @@ async function generateOrGetBriefingForUser(
     limit: 250,
     requireLabelKey: labelKey || undefined,
     labelLang: labelKey ? lang : undefined,
+    at,
   });
 
   const cardIds = cards.map((x) => x.id);
@@ -2265,12 +2289,14 @@ export async function runScheduledFeedAi(
          LEFT JOIN vault_members vm ON vm.vault_id = cd.vault_id AND vm.user_id = tp.user_id
          LEFT JOIN feed_card_ai fa ON fa.card_id = cd.id AND fa.lang = CASE WHEN tp.lang != '' THEN tp.lang ELSE 'en' END
          WHERE cd.deleted = 0
+           AND (cd.expires_at IS NULL OR cd.expires_at > ?)
            AND substr(cd.payload, 1, 1) = '{'
            AND json_valid(cd.payload)
            AND json_type(cd.payload, '$.feed') = 'object'
            AND json_extract(cd.payload, '$.type') IN ('note', 'todo')
            AND coalesce(json_extract(cd.payload, '$.archived'), 0) = 0
            AND coalesce(json_extract(cd.payload, '$.template'), 0) = 0
+           AND ${NOT_VIEW_ONCE_SQL('cd')}
            AND coalesce(json_extract(cd.payload, '$.createdAt'), cd.updated_at) >= ?
            AND v.encryption IS NULL AND v.cloud_translate = 1
            AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
@@ -2280,7 +2306,7 @@ export async function runScheduledFeedAi(
      ORDER BY COALESCE(cnt.used, 0) ASC, tp.updated_at ASC
      LIMIT ?`,
   )
-    .bind(day, AUTO_DIGEST_DAILY_CAP, autoSinceMs, MAX_CRON_AUTO_DIGEST_USERS * 16)
+    .bind(day, AUTO_DIGEST_DAILY_CAP, at, autoSinceMs, MAX_CRON_AUTO_DIGEST_USERS * 16)
     .all<{ user_id: string; lang: string; auto_digest_sources?: string | null }>();
 
   for (const row of autoUsers) {
@@ -2403,7 +2429,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const [profile, usage, cards] = await Promise.all([
       loadTasteProfile(c.env.DB, userId),
       readFeedAiUsage(c.env.DB, userId, day),
-      loadUserFeedCards(c.env.DB, userId, { vaultId, limit }),
+      loadUserFeedCards(c.env.DB, userId, { vaultId, limit, at }),
     ]);
 
     if (!cards.length) {
@@ -2469,7 +2495,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       let allCitedReadable = true;
       if (missingFromPage.length > 0) {
         const { results: citedRows } = await c.env.DB.prepare(
-          `SELECT c.id
+          `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
            FROM cards c
            JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
            JOIN vaults v ON v.id = c.vault_id
@@ -2477,12 +2503,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
            WHERE c.id IN (SELECT value FROM json_each(?))
              AND c.deleted = 0
              AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
              AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
         )
           .bind(userId, userId, JSON.stringify(missingFromPage), at)
-          .all<{ id: string }>();
-        allCitedReadable = citedRows.length === missingFromPage.length;
+          .all<ReadableFeedCardRow>();
+        allCitedReadable = citedRows.filter((r) => decodeFeedCard(r, at) !== null).length === missingFromPage.length;
       }
       if (allCitedReadable) latestMorningBriefing = candidate;
     }
@@ -2741,22 +2768,23 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const cardId = body.cardId.trim();
     const signal = body.signal as FeedFeedbackSignal;
 
+    const at = now();
     // Authorize via `vault_access` (blocks withheld members) + non-encrypted + cloud AI enabled + unlocked & visible.
     const row = await c.env.DB.prepare(
-      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq
+      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
        FROM cards c
        JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
        JOIN vaults v ON v.id = c.vault_id
        LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
-       WHERE c.id = ? AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
+       WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)
+         AND ${NOT_VIEW_ONCE_SQL('c')}
+         AND v.encryption IS NULL AND v.cloud_translate = 1
          AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
     )
-      .bind(userId, userId, cardId)
+      .bind(userId, userId, cardId, at)
       .first<ReadableFeedCardRow>();
-    const card = row ? decodeFeedCard(row) : null;
+    const card = row ? decodeFeedCard(row, at) : null;
     if (!card) return c.json({ error: 'Feed post not found' }, 404);
-
-    const at = now();
     // Read cached shared BGE-M3 embedding first; only call Workers AI if uncached AND within per-user daily embedding quota.
     let preEmbMap =
       signal !== 'vote_clear'
@@ -2971,15 +2999,18 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const uniqueCardIdsJson = JSON.stringify([...new Set(events.map((e) => e.cardId))]);
     const [{ results: cardRows }, { results: fbRows }] = await Promise.all([
       c.env.DB.prepare(
-        `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq
+        `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
          FROM cards c
          JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
          JOIN vaults v ON v.id = c.vault_id
          LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
-         WHERE c.id IN (SELECT value FROM json_each(?)) AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
+         WHERE c.id IN (SELECT value FROM json_each(?)) AND c.deleted = 0
+           AND (c.expires_at IS NULL OR c.expires_at > ?)
+           AND ${NOT_VIEW_ONCE_SQL('c')}
+           AND v.encryption IS NULL AND v.cloud_translate = 1
            AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
       )
-        .bind(userId, userId, uniqueCardIdsJson)
+        .bind(userId, userId, uniqueCardIdsJson, at)
         .all<ReadableFeedCardRow>(),
       c.env.DB.prepare(
         `SELECT card_id, vote, signals FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT value FROM json_each(?))`,
@@ -2990,7 +3021,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const cardsById = new Map<string, NoteCard | TodoCard>();
     for (const r of cardRows) {
-      const card = decodeFeedCard(r);
+      const card = decodeFeedCard(r, at);
       if (card) cardsById.set(card.id, card);
     }
     if (!cardsById.size) {
@@ -3181,6 +3212,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       limit: 200,
       requireLabelKey: labelKey || undefined,
       labelLang: labelKey ? lang : undefined,
+      at,
     });
     const aiByCard = await loadEnrichmentsForCards(c.env.DB, cards.map((x) => x.id), lang);
     const { latin, cjk } = extractAskTerms(question);
@@ -3424,6 +3456,8 @@ export async function summarizePttCommentsWithAi(
              LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?10
              WHERE c.id = ?9
                AND c.deleted = 0
+               AND (c.expires_at IS NULL OR c.expires_at > ?8)
+               AND ${NOT_VIEW_ONCE_SQL('c')}
                AND v.encryption IS NULL
                AND v.cloud_translate = 1
                AND v.lock = 'none'
@@ -3652,6 +3686,8 @@ export async function summarizeDcardCommentsWithAi(
              LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?10
              WHERE c.id = ?9
                AND c.deleted = 0
+               AND (c.expires_at IS NULL OR c.expires_at > ?8)
+               AND ${NOT_VIEW_ONCE_SQL('c')}
                AND v.encryption IS NULL
                AND v.cloud_translate = 1
                AND v.lock = 'none'

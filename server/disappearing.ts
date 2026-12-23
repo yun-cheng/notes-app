@@ -14,18 +14,33 @@ function isExemptFromSpaceAutoDelete(parsed: ReturnType<typeof parsePayload>): b
   return parsed.type === 'tag' || !!parsed.pinnedAt || !!parsed.archived || !!parsed.template || !!parsed.service;
 }
 
-async function pruneOneBatch(db: Database, now: number): Promise<{ deleted: number; more: boolean }> {
-  // 1. Fast indexed lookup for cards with explicit `expires_at <= now` (covers live & trashed, plaintext & E2EE).
-  const { results: direct } = await db
+async function pruneOneBatch(db: Database, now: number, includeTrashed: boolean): Promise<{ deleted: number; more: boolean }> {
+  // 1. Fast indexed lookup for live cards with explicit `expires_at <= now` (uses partial index `idx_cards_expires_at`),
+  // plus an optional bounded fallback sweep for trashed cards carrying explicit `expires_at <= now`.
+  const { results: directLive } = await db
     .prepare(
       `SELECT c.id, c.vault_id, c.deleted, c.payload, c.expires_at, v.chat_settings
        FROM cards c
        JOIN vaults v ON v.id = c.vault_id
-       WHERE c.expires_at IS NOT NULL AND c.expires_at <= ?
+       WHERE c.deleted = 0 AND c.expires_at IS NOT NULL AND c.expires_at <= ?
        ORDER BY c.expires_at ASC LIMIT ?`,
     )
     .bind(now, PRUNE_BATCH)
     .all<{ id: string; vault_id: string; deleted: number; payload: string; expires_at: number; chat_settings: string | null }>();
+  const direct = [...directLive];
+  if (includeTrashed && direct.length < PRUNE_BATCH) {
+    const { results: directTrashed } = await db
+      .prepare(
+        `SELECT c.id, c.vault_id, c.deleted, c.payload, c.expires_at, v.chat_settings
+         FROM cards c
+         JOIN vaults v ON v.id = c.vault_id
+         WHERE c.deleted = 1 AND c.expires_at IS NOT NULL AND c.expires_at <= ?
+         ORDER BY c.expires_at ASC LIMIT ?`,
+      )
+      .bind(now, PRUNE_BATCH - direct.length)
+      .all<{ id: string; vault_id: string; deleted: number; payload: string; expires_at: number; chat_settings: string | null }>();
+    direct.push(...directTrashed);
+  }
 
   const toDelete = new Map<string, { vaultId: string; payload: string }>();
   const clearStaleExpiry: string[] = [];
@@ -176,56 +191,88 @@ async function pruneOneBatch(db: Database, now: number): Promise<{ deleted: numb
   );
 
   // Immediately purge unreferenced plaintext attachments, Drive files, OCR vision rows, and GPS places for expiring cards.
-  // Scoped strictly to each expiring card's unencrypted vault (a.vault_id = ?, a.sealed = 0, v.encryption IS NULL) and
-  // preserves attachments still referenced by active cards, recoverable Trash cards (payload != '{}'), or scheduled cards.
+  // Scoped strictly to each expiring card's unencrypted vault (a.vault_id = ?, a.sealed = 0, v.encryption IS NULL),
+  // enforces indexed, member-scoped unreferenced checks atomically inside `db.batch` (preserving cards, scheduled cards,
+  // and sticker drafts), and only queues Drive deletions for the space owner's own Drive files.
   if (candidatesByVault.size > 0) {
-    const deadRows: { id: string; owner_id: string; drive_file_id: string; vault_id: string }[] = [];
+    const unreferencedAttachSql = `NOT EXISTS (
+        SELECT 1 FROM cards c
+        WHERE c.vault_id IN (
+          SELECT theirs.vault_id FROM vault_members ours
+          JOIN vault_members theirs ON theirs.user_id = ours.user_id
+          WHERE ours.vault_id = attachments.vault_id
+        )
+        AND c.payload != '{}' AND instr(c.payload, attachments.id) > 0
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM scheduled_cards sc
+        WHERE sc.sent_at IS NULL AND sc.vault_id = attachments.vault_id
+          AND instr(sc.payload, attachments.id) > 0
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM drafts d
+        WHERE d.kind = 'stickers' AND d.body IS NOT NULL
+          AND d.user_id IN (SELECT user_id FROM vault_members WHERE vault_id = attachments.vault_id)
+          AND instr(d.body, attachments.id) > 0
+      )`;
     for (const [vaultId, attSet] of candidatesByVault) {
       const attJson = JSON.stringify([...attSet]);
-      const { results: attRows } = await db
-        .prepare(
-          `SELECT a.id, a.owner_id, a.drive_file_id, a.vault_id
-           FROM attachments a
-           JOIN vaults v ON v.id = a.vault_id
-           WHERE a.vault_id = ?
-             AND a.sealed = 0
-             AND v.encryption IS NULL
-             AND a.id IN (SELECT value FROM json_each(?))
-             AND NOT EXISTS (
-               SELECT 1 FROM cards c
-               WHERE c.id NOT IN (${inIds}) AND c.payload != '{}' AND instr(c.payload, a.id) > 0
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM scheduled_cards sc
-               WHERE sc.sent_at IS NULL AND instr(sc.payload, a.id) > 0
-             )`,
-        )
-        .bind(vaultId, attJson, idsJson)
-        .all<{ id: string; owner_id: string; drive_file_id: string; vault_id: string }>();
-      deadRows.push(...attRows);
-    }
-
-    if (deadRows.length > 0) {
-      const deadIdsJson = JSON.stringify(deadRows.map((a) => a.id));
-      for (const a of deadRows) {
-        if (a.drive_file_id) {
-          stmts.push(
-            db
-              .prepare(`INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at) VALUES (?, ?, ?)`)
-              .bind(a.owner_id, a.drive_file_id, now),
-          );
-        }
-      }
+      const eligibleCond = `attachments.vault_id = ?1
+        AND attachments.sealed = 0
+        AND EXISTS (SELECT 1 FROM vaults v WHERE v.id = attachments.vault_id AND v.encryption IS NULL)
+        AND attachments.id IN (SELECT value FROM json_each(?2))
+        AND ${unreferencedAttachSql}`;
       stmts.push(
         db
-          .prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id IN (SELECT value FROM json_each(?))`))
-          .bind(deadIdsJson),
-        db.prepare(`DELETE FROM photo_vision WHERE photo_id IN (SELECT value FROM json_each(?))`).bind(deadIdsJson),
+          .prepare(
+            `INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at)
+             SELECT attachments.owner_id, attachments.drive_file_id, ?3
+             FROM attachments
+             JOIN vaults v ON v.id = attachments.vault_id
+             WHERE attachments.drive_file_id != ''
+               AND attachments.owner_id = v.owner_id
+               AND ${eligibleCond}`,
+          )
+          .bind(vaultId, attJson, now),
+        db.prepare(`DELETE FROM attachments WHERE ${eligibleCond}`).bind(vaultId, attJson),
         db
-          .prepare(PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE photo_id IN (SELECT value FROM json_each(?))`))
-          .bind(deadIdsJson),
-        db.prepare(`DELETE FROM photo_places WHERE photo_id IN (SELECT value FROM json_each(?))`).bind(deadIdsJson),
-        db.prepare(`DELETE FROM attachments WHERE id IN (SELECT value FROM json_each(?))`).bind(deadIdsJson),
+          .prepare(
+            PHOTOS_CHANGED(
+              'vision',
+              `SELECT pv.vault_id FROM photo_vision pv
+               WHERE pv.vault_id = ?1
+                 AND pv.photo_id IN (SELECT value FROM json_each(?2))
+                 AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = pv.photo_id)`,
+            ),
+          )
+          .bind(vaultId, attJson),
+        db
+          .prepare(
+            `DELETE FROM photo_vision
+             WHERE vault_id = ?1
+               AND photo_id IN (SELECT value FROM json_each(?2))
+               AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`,
+          )
+          .bind(vaultId, attJson),
+        db
+          .prepare(
+            PHOTOS_CHANGED(
+              'places',
+              `SELECT pp.vault_id FROM photo_places pp
+               WHERE pp.vault_id = ?1
+                 AND pp.photo_id IN (SELECT value FROM json_each(?2))
+                 AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = pp.photo_id)`,
+            ),
+          )
+          .bind(vaultId, attJson),
+        db
+          .prepare(
+            `DELETE FROM photo_places
+             WHERE vault_id = ?1
+               AND photo_id IN (SELECT value FROM json_each(?2))
+               AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_places.photo_id)`,
+          )
+          .bind(vaultId, attJson),
       );
     }
   }
@@ -243,10 +290,15 @@ async function pruneOneBatch(db: Database, now: number): Promise<{ deleted: numb
  * related metadata (`card_view_once`, `card_translations`, `entry_reminders`, `feed_card_ai`, unshared attachments,
  * `photo_vision`, `photo_places`, comment drafts, comments, and shares).
  */
-export async function pruneExpiredDisappearingCards(db: Database, now: number): Promise<number> {
+export async function pruneExpiredDisappearingCards(
+  db: Database,
+  now: number,
+  opts: { includeTrashed?: boolean } = {},
+): Promise<number> {
+  const includeTrashed = opts.includeTrashed ?? true;
   let total = 0;
   for (let i = 0; i < MAX_BATCHES_PER_RUN; i++) {
-    const { deleted, more } = await pruneOneBatch(db, now);
+    const { deleted, more } = await pruneOneBatch(db, now, includeTrashed);
     total += deleted;
     if (!more) break;
   }

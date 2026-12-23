@@ -255,6 +255,7 @@ export const WRITE_TOOLS: Tool[] = [
       const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
       if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
+      if (card.type === 'note' && card.service) throw new ToolError('System event entries cannot be edited.');
       const title = str(args, 'title', { optional: true, max: 300 });
       const replace = str(args, 'markdown', { optional: true, max: 200_000 });
       const append = str(args, 'append_markdown', { optional: true, max: 200_000 });
@@ -455,6 +456,7 @@ export const WRITE_TOOLS: Tool[] = [
       const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
       if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
+      if (card.type === 'note' && card.service) throw new ToolError('System event entries cannot be pinned.');
       if (card.type === 'tag') throw new ToolError('Use manage_tag with pinned: true to pin a tag to the sidebar.');
       const pinned = bool(args, 'pinned') !== false;
       await save(w, [{ ...card, pinnedAt: pinned ? w.now() : null }]);
@@ -503,6 +505,7 @@ export const WRITE_TOOLS: Tool[] = [
         const card = visibleCard(w.scope, id);
         requireWrite(w.scope, card);
         if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
+        if (card.type === 'note' && card.service) throw new ToolError('System event entries cannot be edited.');
         if (card.type === 'tag' && (addTags?.length || removeTags?.length)) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is a tag and cannot be tagged.`);
         if (waiting !== undefined && card.type !== 'todo') throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is not a todo, so "waiting" cannot be set on it.`);
 
@@ -547,6 +550,7 @@ export const WRITE_TOOLS: Tool[] = [
       const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
       if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
+      if (card.type === 'note' && card.service) throw new ToolError('Cannot comment on a system event entry.');
       if (await inEncryptedVault(w.db, card.id)) throw new ToolError('Cannot comment on a card in an encrypted space.');
       const text = str(args, 'body', { max: MAX_COMMENT_BODY })!.trim();
       if (!text) throw new ToolError('"body" cannot be empty.');
@@ -577,6 +581,7 @@ export const WRITE_TOOLS: Tool[] = [
       const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
       if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
+      if (card.type === 'note' && card.service) throw new ToolError('Cannot resolve comments on a system event entry.');
       const commentId = str(args, 'comment_id')!.trim();
       const exists = await w.db.prepare(`SELECT id FROM comments WHERE id = ? AND card_id = ?`).bind(commentId, card.id).first<{ id: string }>();
       if (!exists) throw new ToolError(`No comment with ID ${commentId} exists on "${safeDisplayTitle(w.scope, card)}".`);

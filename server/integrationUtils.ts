@@ -1,11 +1,12 @@
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { hashToken } from './auth';
-import type { AppEnv } from './db';
+import { hashToken, randomToken } from './auth';
+import type { AppEnv, Database } from './db';
 import { attachmentHeaders } from './photos';
 
 const OAUTH_COOKIE_PREFIX = 'notes_oauth_';
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+const NATIVE_LAUNCH_TTL_MS = 2 * 60_000;
 
 function isHttpsRequest(reqUrl: string): boolean {
   try {
@@ -56,6 +57,81 @@ export function takeOAuthBindingCookie(c: Context<AppEnv>, provider: string, pat
 /** Combines OAuth `state` and browser `nonce` into the stored lookup hash. */
 export function boundStateHash(state: string, nonce: string): Promise<string> {
   return hashToken(`${state}:${nonce}`);
+}
+
+/** True when the caller authenticated via an Authorization Bearer header (native iOS/Android/macOS client). */
+export function isBearerRequest(c: Context<AppEnv>): boolean {
+  return /^Bearer\s+/i.test(c.req.header('Authorization') ?? '');
+}
+
+/**
+ * Mints a short-lived single-use launch ticket so native apps can hand off OAuth to an external browser
+ * (`ASWebAuthenticationSession` / Chrome Custom Tabs) which receives the SameSite=Lax HttpOnly binding cookie
+ * directly on top-level redirect before hitting the upstream OAuth provider.
+ */
+export async function createNativeOAuthLaunchUrl(
+  db: Database,
+  reqUrl: string,
+  userId: string,
+  provider: string,
+  launchPath: string,
+  at: number,
+): Promise<string> {
+  const launchProvider = `${provider}:launch`;
+  const ticket = randomToken();
+  await db.batch([
+    db.prepare(`DELETE FROM integration_states WHERE user_id = ? AND provider = ?`).bind(userId, launchProvider),
+    db.prepare(`INSERT INTO integration_states (state_hash, user_id, provider, expires_at) VALUES (?, ?, ?, ?)`).bind(
+      await hashToken(ticket),
+      userId,
+      launchProvider,
+      at + NATIVE_LAUNCH_TTL_MS,
+    ),
+  ]);
+  const origin = new URL(reqUrl).origin;
+  return `${origin}/api/integrations/${launchPath}?ticket=${encodeURIComponent(ticket)}`;
+}
+
+/**
+ * Atomically redeems a single-use native OAuth launch ticket, binds a fresh OAuth `state` to the browser via
+ * an HttpOnly cookie, and redirects the browser to the upstream OAuth authorization URL.
+ */
+export async function redeemNativeOAuthLaunchTicket(
+  c: Context<AppEnv>,
+  provider: string,
+  stateTtlMs: number,
+  at: number,
+  buildAuthUrl: (state: string) => string | null,
+  errorRedirect: string,
+): Promise<Response> {
+  c.header('Cache-Control', 'no-store');
+  c.header('Referrer-Policy', 'no-referrer');
+  const ticket = (c.req.query('ticket') ?? '').trim();
+  if (!ticket || ticket.length > 256) return c.redirect(errorRedirect);
+  const launchProvider = `${provider}:launch`;
+  const row = await c.env.DB.prepare(
+    `DELETE FROM integration_states WHERE state_hash = ? AND provider = ? RETURNING user_id, expires_at`,
+  )
+    .bind(await hashToken(ticket), launchProvider)
+    .first<{ user_id: string; expires_at: number }>();
+  if (!row || row.expires_at < at) return c.redirect(errorRedirect);
+
+  const state = randomToken();
+  const authUrl = buildAuthUrl(state);
+  if (!authUrl) return c.redirect(errorRedirect);
+
+  const nonce = randomToken();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM integration_states WHERE user_id = ? AND provider = ?`).bind(row.user_id, provider),
+    c.env.DB.prepare(`INSERT INTO integration_states (state_hash, user_id, provider, expires_at) VALUES (?, ?, ?, ?)`).bind(
+      await boundStateHash(state, nonce),
+      row.user_id,
+      provider,
+      at + stateTtlMs,
+    ),
+  ]);
+  setOAuthBindingCookie(c, provider, nonce, Math.round(stateTtlMs / 1000));
+  return c.redirect(authUrl);
 }
 
 /** Wraps an upstream fetch with an AbortSignal timeout so hung external APIs fail fast. */

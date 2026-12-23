@@ -141,10 +141,20 @@ const CARD_EXPIRED_SQL = (nowParam: string) => `(
   )
 )`;
 
+const BASE_PHOTO_ID_SQL = (col: string) =>
+  `CASE
+    WHEN ${col} LIKE '%-original' THEN substr(${col}, 1, length(${col}) - 9)
+    WHEN ${col} LIKE '%-poster' THEN substr(${col}, 1, length(${col}) - 7)
+    WHEN ${col} LIKE '%-motion' THEN substr(${col}, 1, length(${col}) - 7)
+    ELSE ${col}
+  END`;
+
+const photoBaseId = (id: string) => id.replace(/-(?:original|poster|motion)$/, '');
+
 const NOT_EPHEMERAL_VISION = `NOT EXISTS (
   SELECT 1 FROM cards c
   WHERE c.vault_id = pv.vault_id
-    AND instr(c.payload, pv.photo_id) > 0
+    AND (instr(c.payload, pv.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('pv.photo_id')}) > 0)
     AND (
       ${CARD_EXPIRED_SQL('?2')}
       OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
@@ -225,17 +235,18 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
       .first();
     if (elsewhere) return c.json({ error: 'Photo not found' }, 404);
     const at = now();
+    const baseId = photoBaseId(id);
     const blockedEphemeral = await c.env.DB.prepare(
       `SELECT 1 AS yes FROM cards c
        JOIN vaults v ON v.id = c.vault_id
-       WHERE c.vault_id = ?1 AND instr(c.payload, ?2) > 0
+       WHERE c.vault_id = ?1 AND (instr(c.payload, ?2) > 0 OR instr(c.payload, ?3) > 0)
          AND (
-           ${CARD_EXPIRED_SQL('?3')}
+           ${CARD_EXPIRED_SQL('?4')}
            OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
          )
        LIMIT 1`,
     )
-      .bind(vaultId, id, at)
+      .bind(vaultId, id, baseId, at)
       .first<{ yes: number }>();
     if (blockedEphemeral) {
       return c.json({ error: 'View-once and expired photos aren’t indexed for search' }, 403);
@@ -301,17 +312,30 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const embedding = await embedText(ai, visionSearchText(parsed));
     const updatedAt = now();
-    await c.env.DB.batch([
-      c.env.DB.prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id = ?1 UNION SELECT id FROM vaults WHERE id = ?2`)).bind(id, vaultId),
-      c.env.DB.prepare(
-        `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
-         -- Not if the space was encrypted, or its photo OCR turned off, while the photo was being read.
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (
-           SELECT 1 FROM vaults v WHERE v.id = ?2 AND v.encryption IS NULL AND v.photo_ocr = 1
-         )
-         ON CONFLICT(photo_id) DO UPDATE SET vault_id = excluded.vault_id, summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at`,
-      ).bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt),
-    ]);
+    const saved = await c.env.DB.prepare(
+      `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+       FROM vaults ov
+       WHERE ov.id = ?2 AND ov.encryption IS NULL AND ov.photo_ocr = 1
+       AND NOT EXISTS (
+         SELECT 1 FROM attachments a WHERE a.id = ?1 AND (a.sealed = 1 OR a.vault_id != ?2)
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id
+         WHERE c.vault_id = ?2 AND (instr(c.payload, ?1) > 0 OR instr(c.payload, ?8) > 0)
+           AND (
+             ${CARD_EXPIRED_SQL('?7')}
+             OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
+           )
+       )
+       ON CONFLICT(photo_id) DO UPDATE SET summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at
+       WHERE photo_vision.vault_id = excluded.vault_id
+       RETURNING photo_id`,
+    )
+      .bind(id, vaultId, parsed.summary, JSON.stringify(parsed.labels), parsed.ocr, embedding, updatedAt, baseId)
+      .first<{ photo_id: string }>();
+    if (!saved) return c.json({ error: 'Photo is no longer eligible for vision indexing' }, 409);
+    await c.env.DB.prepare(PHOTOS_CHANGED('vision', `SELECT id AS vault_id FROM vaults WHERE id = ?`)).bind(vaultId).run();
 
     return c.json<VisionRow>({
       photo_id: id,

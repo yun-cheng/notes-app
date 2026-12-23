@@ -23,15 +23,21 @@ export function driveConfigFor(env: Bindings, fetcher: GoogleFetch = (input, ini
 /** Deletes the next batch from Drive. Returns how many are left. */
 export async function runDriveDeletions(db: Database, config: DriveConfig | null, now: number): Promise<number> {
   if (!config) return 0;
+  // Prune any queued rows whose owner has disconnected Drive immediately, even if previously backed off.
+  await db
+    .prepare(`DELETE FROM drive_deletions WHERE NOT EXISTS (SELECT 1 FROM drive_accounts WHERE user_id = drive_deletions.owner_id)`)
+    .run();
   const { results } = await db
-    .prepare(`SELECT owner_id, drive_file_id FROM drive_deletions ORDER BY tries, queued_at LIMIT ?`)
-    .bind(BATCH)
-    .all<{ owner_id: string; drive_file_id: string }>();
-  if (!results.length) return 0;
+    .prepare(`SELECT owner_id, drive_file_id, tries FROM drive_deletions WHERE queued_at <= ? ORDER BY tries, queued_at LIMIT ?`)
+    .bind(now, BATCH)
+    .all<{ owner_id: string; drive_file_id: string; tries: number }>();
+  if (!results.length) {
+    return (await db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n ?? 0;
+  }
   const done: { owner_id: string; drive_file_id: string }[] = [];
-  const failed: typeof done = [];
+  const failed: { owner_id: string; drive_file_id: string }[] = [];
   const unreachable = new Set<string>();
-  const throttled = new Set<string>();
+  const throttled = new Map<string, number>();
   for (const row of results) {
     if (unreachable.has(row.owner_id) || throttled.has(row.owner_id)) continue;
     try {
@@ -41,11 +47,12 @@ export async function runDriveDeletions(db: Database, config: DriveConfig | null
       if (err instanceof DriveNotConnected) {
         unreachable.add(row.owner_id);
       } else if (err instanceof DriveFailed && err.status === 429) {
-        // Temporary rate limit: stop hammering this owner in the current batch without burning retry budget.
-        throttled.add(row.owner_id);
+        // Defer this owner's queued rows without burning tries so transient 429s don't starve other owners.
+        throttled.set(row.owner_id, 5 * 60_000);
       } else {
         if (err instanceof DriveFailed && (err.status === undefined || err.status >= 500)) {
-          throttled.add(row.owner_id);
+          const backoffMs = Math.min(30 * 60_000, 5 * 60_000 * 2 ** Math.min(row.tries, 3));
+          throttled.set(row.owner_id, backoffMs);
         }
         failed.push(row);
       }
@@ -59,9 +66,9 @@ export async function runDriveDeletions(db: Database, config: DriveConfig | null
         .bind(owner, owner),
     ),
     ...failed.map((r) => db.prepare(`UPDATE drive_deletions SET tries = tries + 1 WHERE owner_id = ? AND drive_file_id = ?`).bind(r.owner_id, r.drive_file_id)),
-    // Move throttled owners' queued rows behind other owners without burning retry budget (`tries`).
-    ...[...throttled].map((owner) =>
-      db.prepare(`UPDATE drive_deletions SET queued_at = MAX(queued_at, ?) WHERE owner_id = ?`).bind(now + 5 * 60_000, owner),
+    // Defer throttled owners behind ready rows with exponential backoff.
+    ...[...throttled].map(([owner, backoffMs]) =>
+      db.prepare(`UPDATE drive_deletions SET queued_at = MAX(queued_at, ?) WHERE owner_id = ?`).bind(now + backoffMs, owner),
     ),
     db.prepare(`DELETE FROM drive_deletions WHERE tries >= ?`).bind(MAX_TRIES),
   ]);

@@ -16,7 +16,7 @@ function shortCode(): string {
 
 const isJsonRequest = (c: Context<AppEnv>): boolean => /^application\/json\b/i.test(c.req.header('content-type') ?? '');
 
-function isCrossSiteBrowserRequest(c: Context<AppEnv>): boolean {
+export function isCrossSiteBrowserRequest(c: Context<AppEnv>): boolean {
   const secFetchSite = c.req.header('sec-fetch-site')?.toLowerCase();
   if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') return true;
   const origin = c.req.header('origin');

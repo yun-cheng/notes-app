@@ -66,12 +66,12 @@ export class OAuthError extends Error {
 
 const DOT_SEGMENT_RE = /(?:^|[/\\])(?:\.\.|%2e%2e|%2e\.|\.%2e)(?:[/\\]|$)/i;
 
-/** HTTPS anywhere, plain HTTP only on this machine, or an app's own scheme. Never script, userinfo, fragment, dot-segment or data URLs. */
+/** HTTPS anywhere, plain HTTP only on this machine, or an app's own scheme. Never script, userinfo, fragment, backslash, dot-segment or data URLs. */
 export function allowedRedirect(uri: string): boolean {
-  if (!uri || uri !== uri.trim() || uri.includes('#') || /[\u0000-\u001F\u007F]/.test(uri)) return false;
+  if (!uri || uri !== uri.trim() || uri.includes('#') || uri.includes('\\') || /[\u0000-\u001F\u007F]/.test(uri)) return false;
   // Inspect raw path before `new URL()` normalizes dot-segments on special schemes (`http:`/`https:`).
   const beforeQuery = uri.split('?', 1)[0];
-  const rawAfterScheme = beforeQuery.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/[^/?#]*)?/i, '');
+  const rawAfterScheme = beforeQuery.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/[^/?#\\]*)?/i, '');
   if (DOT_SEGMENT_RE.test(rawAfterScheme)) return false;
   let url: URL;
   try {

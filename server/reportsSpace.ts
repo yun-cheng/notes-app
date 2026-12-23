@@ -5,6 +5,7 @@ import { EMPTY_DOC, type CardAuthor, type CardPayload, type CardRecord, type JSO
 import type { Account } from '../src/sync/protocol';
 import { notifyNewMessages } from './chatNotify';
 import { jsonColumn, type Bindings, type Database } from './db';
+import { PHOTOS_CHANGED } from './photoVersions';
 import { changeReport, isOwner, ownerEmails } from './reports';
 import { pushRecords } from './sync';
 import { createVault } from './vaults';
@@ -341,6 +342,7 @@ export async function removeOldShots(db: Database, before: number, now: number):
     }
     await db.batch([
       db.prepare(FORGET_SHOTS).bind(id),
+      db.prepare(PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id IN (SELECT id FROM report_shots WHERE report_id = ?)`)).bind(id),
       db.prepare(FORGET_SHOT_VISION).bind(id),
       db.prepare(`DELETE FROM report_shots WHERE report_id = ?`).bind(id),
     ]);
@@ -351,6 +353,15 @@ export async function removeOldShots(db: Database, before: number, now: number):
       `DELETE FROM attachments
        WHERE drive_file_id = '' AND vault_id LIKE 'reports-%'
          AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = attachments.id)`,
+    ),
+    db.prepare(
+      PHOTOS_CHANGED(
+        'vision',
+        `SELECT vault_id FROM photo_vision
+         WHERE vault_id LIKE 'reports-%'
+           AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = photo_vision.photo_id)
+           AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`,
+      ),
     ),
     db.prepare(
       `DELETE FROM photo_vision

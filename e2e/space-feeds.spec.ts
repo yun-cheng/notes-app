@@ -1090,7 +1090,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     //    verify persistence across reload AND automatic sync with Feed algorithm (`/vault/:id/algorithm`), then confirm
     //    opening a post auto-summarizes BOTH the post and comments (showing `Cached` + `Refresh` sending `force: true`).
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
-    const boardAutoGroup = page.getByRole('group', { name: /Auto-summarize on open for PTT Soft_Job/i });
+    const boardAutoGroup = page.getByRole('group', { name: /Board options for PTT Soft_Job/i });
     await expect(boardAutoGroup).toBeVisible({ timeout: 15_000 });
     const boardPostToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i });
     const boardCommentsToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize comments on open for PTT Soft_Job/i });

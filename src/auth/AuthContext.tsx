@@ -17,6 +17,11 @@ import { resetIncomingNotifyState } from '../ui/incomingTranslate';
 import { resetShortMediaCache } from '../ui/shortMediaStore';
 import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
+import { forgetFolderScope, setFolderScopeAccount } from '../ui/folderScope';
+import { forgetPlaceChoices, setPlaceChoicesAccount } from '../ui/location';
+import { forgetBoardPrefs, setBoardPrefsAccount } from '../ui/pages/board';
+import { forgetPhotoShapes, setPhotoShapesAccount } from '../ui/photoGrid';
+import { forgetVoiceHidden, setVoiceHiddenAccount } from '../ui/voice';
 import type { Account, SessionInfo } from '../sync/protocol';
 import { SignInScreen } from './SignInScreen';
 
@@ -80,10 +85,16 @@ const sameAccount = (a: Account, b: Account) => a.id === b.id && a.name === b.na
 export function AuthGate({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>(() => {
     const saved = load<Account | null>(ACCOUNT_KEY, null);
-    setRequestAccount(saved?.id ?? null);
-    setFeedSignalsAccount(saved?.id ?? null);
-    setFeedReadStateAccount(saved?.id ?? null);
-    setPhotoHashAccount(saved?.id ?? null);
+    const id = saved?.id ?? null;
+    setRequestAccount(id);
+    setFeedSignalsAccount(id);
+    setFeedReadStateAccount(id);
+    setPhotoHashAccount(id);
+    setPhotoShapesAccount(id);
+    setPlaceChoicesAccount(id);
+    setVoiceHiddenAccount(id);
+    setBoardPrefsAccount(id);
+    setFolderScopeAccount(id);
     return saved;
   });
   const activeAccountIdRef = useRef<string | null>(account?.id ?? null);
@@ -105,6 +116,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setFeedSignalsAccount(nextId);
     setFeedReadStateAccount(nextId);
     setPhotoHashAccount(nextId);
+    setPhotoShapesAccount(nextId);
+    setPlaceChoicesAccount(nextId);
+    setVoiceHiddenAccount(nextId);
+    setBoardPrefsAccount(nextId);
+    setFolderScopeAccount(nextId);
     save(ACCOUNT_KEY, user);
     setAccount(user);
     setAdding(false);
@@ -145,7 +161,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         await repo.init();
         await claimLegacyNotes(repo);
       } finally {
-        store.close();
+        store.close({ permanent: true });
       }
       open(user);
     },
@@ -175,6 +191,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearFeedReadState(leaving);
       clearCallAccountStorage(leaving);
       forgetPhotoSignatures(leaving);
+      forgetPhotoShapes(leaving);
+      forgetPlaceChoices(leaving);
+      forgetVoiceHidden(leaving);
+      forgetBoardPrefs(leaving);
+      forgetFolderScope(leaving);
       resetIncomingNotifyState();
       // Always wipe Telegram MTProto keys & caches on sign-out even if unsent notes remain in Dexie.
       await forgetTelegramAccountStorage(leaving).catch(() => undefined);

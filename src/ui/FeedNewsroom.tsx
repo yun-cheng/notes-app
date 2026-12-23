@@ -43,6 +43,7 @@ import {
   enrichFeedDigest,
   fetchFeedBriefing,
   fetchFeedDigestState,
+  getRequestAccount,
   saveFeedTasteProfile,
   sendFeedFeedback,
 } from '../sync/http';
@@ -82,7 +83,7 @@ import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { isPttArticleCard } from './PttComments';
 import { useToast } from './Toast';
-import { defaultTargetLanguage } from './translate';
+import { defaultTargetLanguage, sameLanguageCode } from './translate';
 import { markFeedCardEngaged, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
 import { usePermissions, useViewOnly } from './viewOnly';
 
@@ -290,7 +291,7 @@ export default function FeedNewsroom({
   onClearAllFilters,
   refreshSeq = 0,
 }: FeedNewsroomProps) {
-  const { repo, engine, accountId } = useServices();
+  const { repo, engine, accountId, latest } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
   const may = usePermissions();
   const viewOnly = useViewOnly();
@@ -306,12 +307,14 @@ export default function FeedNewsroom({
   const vaultIdRef = useRef(vaultId);
   vaultIdRef.current = vaultId;
   const stateReqRef = useRef(0);
+  const enrichSeqRef = useRef(0);
   const briefingReqRef = useRef(0);
   const askReqRef = useRef(0);
   const profileSeqRef = useRef(0);
   const voteSeqByCardRef = useRef<Map<string, number>>(new Map());
   const weightQueueRef = useRef<Promise<void>>(Promise.resolve());
   const profileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
+  const lastConfirmedProfileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const loadedVaultKeyRef = useRef<string | null>(null);
   useEffect(() => {
     mountedRef.current = true;
@@ -395,6 +398,7 @@ export default function FeedNewsroom({
 
   useEffect(() => {
     setSelectedLabel('');
+    enrichSeqRef.current++;
     briefingReqRef.current++;
     setBriefing(null);
     setBriefingError(null);
@@ -408,8 +412,19 @@ export default function FeedNewsroom({
   const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
   const currentSpaceName = currentVault?.name;
   const canManageCurrentFeedSpace = !!vaultId && isVaultAdmin(currentVault?.role);
-  const cloudAiAllowed =
-    aiAvailable && (!currentVault || (!currentVault.encryption && vaultAllowsCloudTranslate(currentVault)));
+  const isVaultCloudAiAllowed = useCallback(
+    (v: (typeof vaults)[number] | undefined) =>
+      !!v &&
+      !v.encryption &&
+      v.lock !== 'pin' &&
+      !v.pin &&
+      !v.hidden &&
+      !v.members_need_pin &&
+      !v.withheld &&
+      vaultAllowsCloudTranslate(v),
+    [],
+  );
+  const cloudAiAllowed = aiAvailable && (!currentVault || isVaultCloudAiAllowed(currentVault));
   const canMutateTaste = !viewOnly && profileLoaded && !loadError && !loading;
 
   const canTrackCardSignals = useCallback(
@@ -515,17 +530,18 @@ export default function FeedNewsroom({
     for (const c of unmutedCards) {
       if (!c.feed) continue;
       const v = vaultById.get(c.vaultId);
-      if (v && (v.encryption || !vaultAllowsCloudTranslate(v))) continue;
+      if (!isVaultCloudAiAllowed(v)) continue;
       const e = enrichments.get(c.id);
-      if (!e || e.lang !== effectiveLang) out.push(c.id);
+      if (!e || !sameLanguageCode(e.lang, effectiveLang)) out.push(c.id);
     }
     return out;
-  }, [unmutedCards, vaultById, enrichments, effectiveLang]);
+  }, [unmutedCards, vaultById, isVaultCloudAiAllowed, enrichments, effectiveLang]);
 
   const applyServerProfile = useCallback(
     (raw: FeedTasteProfile, seq: number, opts: { rerank?: boolean } = {}) => {
-      if (!mountedRef.current || seq !== profileSeqRef.current) return;
       const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
+      lastConfirmedProfileRef.current = p;
+      if (!mountedRef.current || seq !== profileSeqRef.current) return;
       profileRef.current = p;
       setProfile(p);
       updateFeedAutoSummarizePrefs(accountId, p);
@@ -544,19 +560,20 @@ export default function FeedNewsroom({
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetchFeedDigestState({ vaultId, limit: 300 });
+      const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
+      const res = await fetchFeedDigestState({ vaultId, limit: 300, lang: browserLang }, accountId);
       if (!mountedRef.current || reqId !== stateReqRef.current) return;
       const aiMap = new Map<string, FeedCardAi>();
       for (const e of res.enrichments) aiMap.set(e.cardId, e);
       const voteMap = new Map<string, -1 | 0 | 1>();
       for (const [k, v] of Object.entries(res.votes)) voteMap.set(k, v);
       setEnrichments(aiMap);
-      putCachedFeedCardAiBatch(accountId, res.enrichments);
       setRawEmbeddings(res.embeddings ?? {});
       setDiscoveries(res.discoveries ?? []);
       if (profSeq === profileSeqRef.current) {
         const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
         profileRef.current = p;
+        lastConfirmedProfileRef.current = p;
         setProfile(p);
         updateFeedAutoSummarizePrefs(accountId, p);
         setRankingProfile(p);
@@ -564,6 +581,8 @@ export default function FeedNewsroom({
         setVotes(voteMap);
         setRankingVotes(new Map(voteMap));
       }
+      const skipVaultIds = new Set(latest().vaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
+      putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
       setProfileLoaded(true);
       loadedVaultKeyRef.current = targetKey;
       setUsage(res.usage);
@@ -576,7 +595,7 @@ export default function FeedNewsroom({
     } finally {
       if (mountedRef.current && reqId === stateReqRef.current) setLoading(false);
     }
-  }, [vaultId, accountId]);
+  }, [vaultId, accountId, latest, isVaultCloudAiAllowed]);
 
   useEffect(() => {
     setEnriching(false);
@@ -617,22 +636,27 @@ export default function FeedNewsroom({
     // Send up to 40 visible unenriched cards so shared public-URL cache hits hydrate at 0 quota while capping fresh LLM work to 10.
     const targetIds = visibleUnenrichedIds.slice(0, 40);
     const targetVaultId = vaultId;
+    const seq = ++enrichSeqRef.current;
     setEnriching(true);
     try {
-      const res = await enrichFeedDigest({
-        ...(targetIds.length > 0 ? { cardIds: targetIds } : {}),
-        vaultId: targetVaultId,
-        lang: effectiveLang,
-        maxItems: 10,
-      });
-      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      const res = await enrichFeedDigest(
+        {
+          ...(targetIds.length > 0 ? { cardIds: targetIds } : {}),
+          vaultId: targetVaultId,
+          lang: effectiveLang,
+          maxItems: 10,
+        },
+        accountId,
+      );
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId || seq !== enrichSeqRef.current) return;
       if (res.enriched.length > 0) {
         setEnrichments((cur) => {
           const next = new Map(cur);
           for (const e of res.enriched) next.set(e.cardId, e);
           return next;
         });
-        putCachedFeedCardAiBatch(accountId, res.enriched);
+        const skipVaultIds = new Set(latest().vaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
+        putCachedFeedCardAiBatch(accountId, res.enriched, { skipVaultIds });
         setNowTick(Date.now());
       }
       if (res.embeddings && Object.keys(res.embeddings).length > 0) {
@@ -652,13 +676,13 @@ export default function FeedNewsroom({
           : 'All visible feed posts are already digested',
       );
     } catch (err) {
-      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId && seq === enrichSeqRef.current) {
         toast(err instanceof Error ? err.message : 'Could not run AI digest.');
       }
     } finally {
-      if (mountedRef.current && vaultIdRef.current === targetVaultId) setEnriching(false);
+      if (mountedRef.current && vaultIdRef.current === targetVaultId && seq === enrichSeqRef.current) setEnriching(false);
     }
-  }, [viewOnly, cloudAiAllowed, enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast, accountId]);
+  }, [viewOnly, cloudAiAllowed, enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast, accountId, latest, isVaultCloudAiAllowed]);
 
   const loadBriefing = useCallback(
     async (opts: { windowKey?: FeedBriefingWindow; label?: string; force?: boolean } = {}) => {
@@ -710,7 +734,7 @@ export default function FeedNewsroom({
       !selectedLabel &&
       !vaultId &&
       latestMorningBriefing &&
-      latestMorningBriefing.lang === effectiveLang
+      sameLanguageCode(latestMorningBriefing.lang, effectiveLang)
     ) {
       briefingReqRef.current++;
       setBriefing(latestMorningBriefing);
@@ -839,10 +863,10 @@ export default function FeedNewsroom({
             ? normalizeSourceKey(rawKey)
             : rawKey;
     if (!key) return Promise.resolve();
+    const targetAccountId = accountId;
     const seq = ++profileSeqRef.current;
     const cur = profileRef.current;
     const curBucketMap = cur[bucket] ?? {};
-    const prevKeyVal = curBucketMap[key];
     const nextMapSnapshot = { ...curBucketMap };
     if (nextVal === 0) delete nextMapSnapshot[key];
     else nextMapSnapshot[key] = nextVal;
@@ -852,26 +876,22 @@ export default function FeedNewsroom({
 
     // Serialize server writes so rapid chip toggles in the same bucket compose cleanly and never overwrite each other.
     const run = async () => {
+      if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
       const latestBucketMap = { ...(profileRef.current[bucket] ?? {}) };
       try {
-        const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap });
+        const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap }, targetAccountId);
+        applyServerProfile(res.profile, seq, { rerank: true });
         if (mountedRef.current) {
-          applyServerProfile(res.profile, seq, { rerank: true });
           setLatestMorningBriefing(null);
           toast(toastLabel);
         }
       } catch (err) {
-        if (mountedRef.current) {
-          if (seq === profileSeqRef.current) {
-            const reverted = { ...(profileRef.current[bucket] ?? {}) };
-            if (prevKeyVal === undefined) delete reverted[key];
-            else reverted[key] = prevKeyVal;
-            const nextRev = { ...profileRef.current, [bucket]: reverted };
-            profileRef.current = nextRev;
-            setProfile(nextRev);
-          }
-          toast(err instanceof Error ? err.message : 'Could not update weight.');
+        if (seq === profileSeqRef.current) {
+          const confirmed = lastConfirmedProfileRef.current;
+          profileRef.current = confirmed;
+          if (mountedRef.current) setProfile(confirmed);
         }
+        if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not update weight.');
       }
     };
     const queued = weightQueueRef.current.then(run, run);
@@ -963,6 +983,7 @@ export default function FeedNewsroom({
       toast('Open or create a PTT Space first to follow this board.');
       return;
     }
+    const startedVaultId = vaultId;
     setFollowingBoard(disc.board);
     try {
       const res = await createSpaceFeed(targetVault.id, {
@@ -974,7 +995,7 @@ export default function FeedNewsroom({
         intervalMinutes: 30,
       });
       void engine.sync().catch(() => undefined);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || vaultIdRef.current !== startedVaultId) return;
       setDiscoveries((cur) => cur.filter((d) => d.board !== disc.board));
       const imported = res.imported ?? 0;
       toast(
@@ -983,7 +1004,9 @@ export default function FeedNewsroom({
           : `Following PTT ${disc.board} in “${targetVault.name}”`,
       );
     } catch (err) {
-      if (mountedRef.current) toast(err instanceof Error ? err.message : `Could not follow PTT ${disc.board}.`);
+      if (mountedRef.current && vaultIdRef.current === startedVaultId) {
+        toast(err instanceof Error ? err.message : `Could not follow PTT ${disc.board}.`);
+      }
     } finally {
       if (mountedRef.current) setFollowingBoard(null);
     }

@@ -332,13 +332,29 @@ export function togglePerBoardAutoSummarize(
 
   // Turning OFF:
   if (!enabled) return { enabled: false, sources: [] };
+  const sep = boardKey.indexOf(':');
+  const barePlatform = sep > 0 ? boardKey.slice(0, sep) : '';
+  const known = sanitizeSourceKeyList(allKnownKeys);
   if (currentSources.length === 0) {
-    // Expand "All boards" into the remaining known boards excluding `boardKey`.
-    const remaining = sanitizeSourceKeyList(allKnownKeys).filter((k) => k !== boardKey);
+    // Expand "All boards" into the remaining known boards excluding `boardKey` and any bare platform wildcard covering it.
+    const remaining = known.filter((k) => k !== boardKey && (!barePlatform || k !== barePlatform));
     if (remaining.length === 0) return { enabled: false, sources: [] };
     return { enabled: true, sources: remaining };
   }
-  const remaining = currentSources.filter((k) => k !== boardKey);
+  const expanded: string[] = [];
+  for (const key of currentSources) {
+    if (key === boardKey) continue;
+    if (barePlatform && key === barePlatform) {
+      // Replace a bare platform wildcard (e.g. `ptt`) with its known sibling boards except `boardKey`.
+      const prefix = `${barePlatform}:`;
+      for (const sibling of known) {
+        if (sibling.startsWith(prefix) && sibling !== boardKey) expanded.push(sibling);
+      }
+      continue;
+    }
+    expanded.push(key);
+  }
+  const remaining = sanitizeSourceKeyList(expanded);
   if (remaining.length === 0) return { enabled: false, sources: [] };
   return { enabled: true, sources: remaining };
 }

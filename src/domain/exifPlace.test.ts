@@ -80,4 +80,41 @@ describe('taking where a photo was taken out of its file', () => {
       expect(applyPatch(out.bytes, out.patch)).toEqual(file);
     }
   });
+
+  it('strips single-quoted XMP attributes, element attributes, duplicate GPS IFDs, and fails closed on compressed PNG XMP', () => {
+    const xmp = ascii(
+      `<x:xmpmeta><rdf:RDF><rdf:Description exif:GPSLatitude='34,58.0N'><exif:GPSLongitude xml:lang="x-default">135,46.0E</exif:GPSLongitude></rdf:Description></rdf:RDF></x:xmpmeta>`,
+    );
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, xmp.length + 2, ...xmp, 0xff, 0xda, 0, 2, 0xff, 0xd9]);
+    expect(saysPlace(jpeg)).toBe(true);
+    const stripped = stripPlace(jpeg)!;
+    expect(saysPlace(stripped.bytes)).toBe(false);
+    expect(applyPatch(stripped.bytes, stripped.patch)).toEqual(jpeg);
+
+    // Compressed PNG iTXt XMP chunk (compressionFlag = 1) must fail closed (return null).
+    const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const itxtData = [...ascii('XML:com.adobe.xmp'), 0, 1, 0, 0, 0, 0x78, 0x9c];
+    const itxtChunk = [...be32(itxtData.length), ...ascii('iTXt'), ...itxtData, 0, 0, 0, 0];
+    const iendChunk = [...be32(0), ...ascii('IEND'), 0xae, 0x42, 0x60, 0x82];
+    const pngCompressed = new Uint8Array([...pngSig, ...itxtChunk, ...iendChunk]);
+    expect(stripPlace(pngCompressed)).toBeNull();
+    // Truncated PNG missing IEND must also fail closed rather than falling back to raw scan.
+    expect(stripPlace(new Uint8Array([...pngSig, ...itxtChunk]))).toBeNull();
+
+    // Uncompressed PNG eXIf chunk updates CRC32 and restores byte-for-byte with applyPatch.
+    const exifChunk = [...be32(TIFF.length), ...ascii('eXIf'), ...TIFF, 0x12, 0x34, 0x56, 0x78];
+    const pngUncompressed = new Uint8Array([...pngSig, ...exifChunk, ...iendChunk]);
+    const pngOut = stripPlace(pngUncompressed)!;
+    expect(saysPlace(pngOut.bytes)).toBe(false);
+    expect(applyPatch(pngOut.bytes, pngOut.patch)).toEqual(pngUncompressed);
+
+    // Malformed MPF with out-of-bounds entry offset does not throw RangeError.
+    const badMpf = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe2, 0, 34, ...ascii('MPF\0'),
+      0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8,
+      0, 1, 0xb0, 0x02, 0, 7, 0, 0, 0, 64, 0x7f, 0xff, 0xff, 0xff,
+      0xff, 0xda, 0, 2, 0xff, 0xd9,
+    ]);
+    expect(() => saysPlace(badMpf)).not.toThrow();
+  });
 });

@@ -29,6 +29,11 @@ export function setRequestAccount(id: string | null) {
   requestAccount = id;
 }
 
+/** The account currently active for API requests in this tab. */
+export function getRequestAccount(): string | null {
+  return requestAccount;
+}
+
 /** Calls the API: `SyncOffline` when the server can't be reached, `SyncAuthExpired` when signed out, else the response. */
 async function rawRequest(path: string, init?: RequestInit, boundAccount?: string | null): Promise<Response> {
   const headers = new Headers(init?.headers);
@@ -869,22 +874,33 @@ export interface GooglePickedMediaItem {
   type: 'PHOTO' | 'VIDEO';
 }
 
-export const fetchGooglePhotosStatus = () => integrationRequest<GooglePhotosStatus>('/google-photos/status');
-export const startGooglePhotosConnect = () => integrationRequest<{ url: string }>('/google-photos/connect', 'POST', {});
-export const disconnectGooglePhotos = () => integrationRequest<{ ok: true }>('/google-photos', 'DELETE');
-export const createGooglePhotosSession = () => integrationRequest<GooglePhotosSession>('/google-photos/session', 'POST', {});
-export const pollGooglePhotosSession = (sessionId: string, pageToken?: string) =>
+export const fetchGooglePhotosStatus = (accountId?: string | null) =>
+  integrationRequest<GooglePhotosStatus>('/google-photos/status', 'GET', undefined, accountId);
+export const startGooglePhotosConnect = (accountId?: string | null) =>
+  integrationRequest<{ url: string }>('/google-photos/connect', 'POST', {}, accountId);
+export const disconnectGooglePhotos = (accountId?: string | null) =>
+  integrationRequest<{ ok: true }>('/google-photos', 'DELETE', undefined, accountId);
+export const createGooglePhotosSession = (accountId?: string | null) =>
+  integrationRequest<GooglePhotosSession>('/google-photos/session', 'POST', {}, accountId);
+export const pollGooglePhotosSession = (sessionId: string, pageToken?: string, accountId?: string | null) =>
   integrationRequest<{ ready: boolean; items: GooglePickedMediaItem[]; nextPageToken: string | null }>(
     `/google-photos/session/${encodeURIComponent(sessionId)}${pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ''}`,
+    'GET',
+    undefined,
+    accountId,
   );
-export const closeGooglePhotosSession = (sessionId: string) =>
-  integrationRequest<{ ok: true }>(`/google-photos/session/${encodeURIComponent(sessionId)}`, 'DELETE');
-export async function downloadGooglePickedBlob(baseUrl: string, type: 'PHOTO' | 'VIDEO'): Promise<Blob | null> {
-  const res = await rawRequest('/integrations/google-photos/download', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ baseUrl, type }),
-  }).catch(() => null);
+export const closeGooglePhotosSession = (sessionId: string, accountId?: string | null) =>
+  integrationRequest<{ ok: true }>(`/google-photos/session/${encodeURIComponent(sessionId)}`, 'DELETE', undefined, accountId);
+export async function downloadGooglePickedBlob(baseUrl: string, type: 'PHOTO' | 'VIDEO', accountId?: string | null): Promise<Blob | null> {
+  const res = await rawRequest(
+    '/integrations/google-photos/download',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl, type }),
+    },
+    accountId,
+  ).catch(() => null);
   return res?.ok ? res.blob() : null;
 }
 
@@ -1171,23 +1187,27 @@ export interface CalendarFeedStatus {
   vaultId: string | null;
 }
 
-export async function fetchCalendarFeedStatus(): Promise<CalendarFeedStatus> {
-  return request<CalendarFeedStatus>('/export/calendar-feed/status');
+export async function fetchCalendarFeedStatus(accountId?: string | null): Promise<CalendarFeedStatus> {
+  return request<CalendarFeedStatus>('/export/calendar-feed/status', undefined, accountId);
 }
 
-export async function enableCalendarFeed(opts?: { vaultId?: string | null; rotate?: boolean }): Promise<CalendarFeedStatus> {
-  const res = await rawRequest('/export/calendar-feed/enable', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(opts ?? {}),
-  });
+export async function enableCalendarFeed(opts?: { vaultId?: string | null; rotate?: boolean }, accountId?: string | null): Promise<CalendarFeedStatus> {
+  const res = await rawRequest(
+    '/export/calendar-feed/enable',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(opts ?? {}),
+    },
+    accountId,
+  );
   const body = (await res.json().catch(() => ({}))) as Partial<CalendarFeedStatus> & { error?: string };
   if (!res.ok) throw new SyncHttpError(res.status, body.error ?? 'Could not enable calendar feed.');
   return body as CalendarFeedStatus;
 }
 
-export async function disableCalendarFeed(): Promise<void> {
-  const res = await rawRequest('/export/calendar-feed', { method: 'DELETE' });
+export async function disableCalendarFeed(accountId?: string | null): Promise<void> {
+  const res = await rawRequest('/export/calendar-feed', { method: 'DELETE' }, accountId);
   if (!res.ok) throw new SyncHttpError(res.status, `HTTP ${res.status}`);
 }
 
@@ -1199,20 +1219,25 @@ export interface DriveBackupStatus {
   fileId: string | null;
 }
 
-export async function fetchDriveBackupStatus(): Promise<DriveBackupStatus> {
-  return request<DriveBackupStatus>('/drive/backup/status');
+export async function fetchDriveBackupStatus(accountId?: string | null): Promise<DriveBackupStatus> {
+  return request<DriveBackupStatus>('/drive/backup/status', undefined, accountId);
 }
 
 export async function uploadDriveBackup(
   json: string,
   filename?: string,
+  accountId?: string | null,
 ): Promise<{ ok: true; fileId: string; filename: string; bytes: number; lastBackupAt: number }> {
   const qs = filename ? `?filename=${encodeURIComponent(filename)}` : '';
-  const res = await rawRequest(`/drive/backup${qs}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: json,
-  });
+  const res = await rawRequest(
+    `/drive/backup${qs}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json,
+    },
+    accountId,
+  );
   const body = (await res.json().catch(() => ({}))) as {
     ok?: true;
     fileId?: string;
@@ -1520,21 +1545,30 @@ export const clearSpaceFeedLogs = (vaultId: string) =>
     method: 'DELETE',
   });
 
-export const fetchFeedDigestState = (opts: { vaultId?: string; limit?: number } = {}) => {
+export const fetchFeedDigestState = (
+  opts: { vaultId?: string; limit?: number; lang?: string } = {},
+  accountId?: string | null,
+) => {
   const qs = new URLSearchParams();
   if (opts.vaultId) qs.set('vaultId', opts.vaultId);
   if (opts.limit) qs.set('limit', String(opts.limit));
+  if (opts.lang) qs.set('lang', opts.lang);
   const suffix = qs.toString() ? `?${qs}` : '';
-  return jsonApiRequest<FeedDigestStateResponse>(`/feeds/digest${suffix}`);
+  return jsonApiRequest<FeedDigestStateResponse>(`/feeds/digest${suffix}`, undefined, accountId);
 };
 
 export const enrichFeedDigest = (
   body: { cardIds?: string[]; vaultId?: string; lang?: string; maxItems?: number; force?: boolean } = {},
+  accountId?: string | null,
 ) =>
-  jsonApiRequest<EnrichFeedDigestResponse>('/feeds/digest/enrich', {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
+  jsonApiRequest<EnrichFeedDigestResponse>(
+    '/feeds/digest/enrich',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+    accountId,
+  );
 
 export const saveFeedTasteProfile = (
   patch: Partial<
@@ -1562,11 +1596,16 @@ export const saveFeedTasteProfile = (
     resetLearned?: boolean;
     dismissCheckIn?: boolean;
   },
+  accountId?: string | null,
 ) =>
-  jsonApiRequest<FeedTasteResponse>('/feeds/taste', {
-    method: 'PUT',
-    body: JSON.stringify(patch),
-  });
+  jsonApiRequest<FeedTasteResponse>(
+    '/feeds/taste',
+    {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    },
+    accountId,
+  );
 
 export const sendFeedFeedback = (cardId: string, signal: FeedFeedbackSignal) =>
   jsonApiRequest<FeedFeedbackResponse>('/feeds/feedback', {

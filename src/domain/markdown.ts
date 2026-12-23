@@ -91,8 +91,11 @@ function renderBlock(node: JSONNode, title: TitleResolver, quote: boolean): stri
   switch (node.type) {
     case 'paragraph':
       return renderInline(node.content, title).replace(/^(#{1,6}\s|>|[-+]\s|\d+\.\s)/, '\\$1');
-    case 'heading':
-      return `${'#'.repeat(Number(node.attrs?.level ?? 1))} ${renderInline(node.content, title)}`;
+    case 'heading': {
+      const raw = Number(node.attrs?.level ?? 1);
+      const level = Number.isFinite(raw) ? Math.min(6, Math.max(1, Math.trunc(raw))) : 1;
+      return `${'#'.repeat(level)} ${renderInline(node.content, title)}`;
+    }
     case 'bulletList':
       return (node.content ?? []).map((item) => `- ${indent(renderBlocks(item.content, title, quote), '  ')}`).join('\n');
     case 'taskList':

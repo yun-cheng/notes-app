@@ -159,10 +159,11 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
             const path = norm(entry.path);
             if (path.endsWith('/') || path.includes('__MACOSX/')) continue;
             const name = path.split('/').pop()!;
+            const limit = /(^|\/)result\.json$/i.test(path) ? MAX_RESULT_JSON_BYTES : MAX_VIDEO_BYTES;
             fileSizes.set(path, entry.size);
             files.set(path, async () => {
-              if (entry.size > MAX_VIDEO_BYTES) throw new Error(`${name} exceeds the maximum file size.`);
-              return new File([await entry.open()], name);
+              if (entry.size > limit) throw new Error(`${name} exceeds the maximum file size.`);
+              return new File([await entry.open(limit)], name);
             });
           }
           continue;
@@ -338,9 +339,11 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
       if (imported > 0) {
         void photos.upload();
         void engine.sync();
-        const text = `Imported ${plural(out.reduce((n, r) => n + r.imported, 0), 'message')} from Telegram`;
-        if (imported <= LOG_LIMIT) said(text, actionRef.current);
-        else toast(text);
+        if (mountedRef.current) {
+          const text = `Imported ${plural(out.reduce((n, r) => n + r.imported, 0), 'message')} from Telegram`;
+          if (imported <= LOG_LIMIT) said(text, actionRef.current);
+          else toast(text);
+        }
       }
       if (mountedRef.current) {
         setStopped(cancelledRef.current);

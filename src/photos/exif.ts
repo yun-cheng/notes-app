@@ -18,8 +18,16 @@ const str = (v: unknown) => (typeof v === 'string' && v.replace(/\0/g, '').trim(
 /** "2024:05:03 14:22:10" and "+09:00", as a camera writes them, as `2024-05-03T14:22:10+09:00`; undefined for anything else. */
 export function takenAt(date: unknown, offset?: unknown): string | undefined {
   const m = typeof date === 'string' ? /^(\d{4})[:-](\d{2})[:-](\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(date.trim()) : null;
-  if (!m || m[1] === '0000' || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31) return undefined;
-  const zone = typeof offset === 'string' && /^[+-]\d{2}:\d{2}$/.test(offset.trim()) ? offset.trim() : '';
+  if (!m || m[1] === '0000') return undefined;
+  const y = +m[1], mo = +m[2], d = +m[3], hh = +m[4], mm = +m[5], ss = +(m[6] ?? '0');
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59) return undefined;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return undefined;
+  let zone = '';
+  if (typeof offset === 'string') {
+    const zm = /^([+-])(\d{2}):(\d{2})$/.exec(offset.trim());
+    if (zm && (+zm[2] < 14 || (+zm[2] === 14 && +zm[3] === 0)) && +zm[3] <= 59) zone = zm[0];
+  }
   return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] ?? '00'}${zone}`;
 }
 
@@ -80,17 +88,26 @@ export async function readPhotoFacts(blob: Blob): Promise<PhotoFacts> {
 /** Degrees from a GPS value: a number already, or degrees, minutes and seconds. */
 function degrees(v: unknown): number | undefined {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'number' && Number.isFinite(x))) return v[0] + (v[1] ?? 0) / 60 + (v[2] ?? 0) / 3600;
+  if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'number' && Number.isFinite(x))) {
+    const sign = v[0] < 0 ? -1 : 1;
+    return sign * (Math.abs(v[0]) + Math.abs(v[1] ?? 0) / 60 + Math.abs(v[2] ?? 0) / 3600);
+  }
   return undefined;
 }
 
-function placeIn(raw: Raw): { lat: number; lng: number } | undefined {
+export function placeIn(raw: Raw): { lat: number; lng: number } | undefined {
   const lat = degrees(raw.GPSLatitude);
   const lng = degrees(raw.GPSLongitude);
   if (lat === undefined || lng === undefined) return undefined;
-  const signed = { lat: String(raw.GPSLatitudeRef).toUpperCase().startsWith('S') ? -lat : lat, lng: String(raw.GPSLongitudeRef).toUpperCase().startsWith('W') ? -lng : lng };
-  if (Math.abs(signed.lat) > 90 || Math.abs(signed.lng) > 180 || (signed.lat === 0 && signed.lng === 0)) return undefined;
-  return { lat: Math.round(signed.lat * 1e6) / 1e6, lng: Math.round(signed.lng * 1e6) / 1e6 };
+  const latRef = typeof raw.GPSLatitudeRef === 'string' ? raw.GPSLatitudeRef.replace(/\0/g, '').trim().toUpperCase() : '';
+  const lngRef = typeof raw.GPSLongitudeRef === 'string' ? raw.GPSLongitudeRef.replace(/\0/g, '').trim().toUpperCase() : '';
+  const signedLat = latRef.startsWith('S') ? -Math.abs(lat) : latRef.startsWith('N') ? Math.abs(lat) : lat;
+  const signedLng = lngRef.startsWith('W') ? -Math.abs(lng) : lngRef.startsWith('E') ? Math.abs(lng) : lng;
+  if (Math.abs(signedLat) > 90 || Math.abs(signedLng) > 180) return undefined;
+  const rLat = Math.round(signedLat * 1e6) / 1e6 + 0;
+  const rLng = Math.round(signedLng * 1e6) / 1e6 + 0;
+  if (rLat === 0 && rLng === 0) return undefined;
+  return { lat: rLat, lng: rLng };
 }
 
 /** Whether the file still says where it was taken, in its EXIF or its XMP, at any depth of what's read. */

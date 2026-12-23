@@ -31,7 +31,12 @@ import { PhotoPeopleStore } from '../photos/people';
 import { forgetPhotoSignatures } from '../photos/photoHash';
 import { forgetTranslations, keepTranslationsIn, markTranslationsHydrated, syncTranslationsFromServer } from '../ui/translate';
 import { closeChoiceNear } from '../ui/clipboardChoice';
-import { forgetVoiceMemory } from '../ui/voice';
+import { forgetFolderScope } from '../ui/folderScope';
+import { forgetPlaceChoices } from '../ui/location';
+import { forgetBoardPrefs } from '../ui/pages/board';
+import { forgetPhotoShapes } from '../ui/photoGrid';
+import { forgetVoiceHidden, forgetVoiceMemory } from '../ui/voice';
+import { forgetFeaturesCache } from './features';
 import { diaryVault } from '../domain/access';
 import { bindVaultSeenDrafts, forgetVaultSeen } from '../ui/vaultSeen';
 import { pendingScheduledVaultIds } from './entryReminders';
@@ -57,7 +62,7 @@ export async function hasUnsent(accountId: string): Promise<boolean> {
   try {
     return (await store.unsent()) > 0;
   } finally {
-    store.close();
+    store.close({ permanent: true });
   }
 }
 
@@ -80,12 +85,19 @@ export async function forgetAccountStorage(accountId: string) {
     localStorage.removeItem(`notes-app:last-space:${accountId}`);
     localStorage.removeItem(`notes-app:notify-default:${accountId}`);
     localStorage.removeItem(`notes.call.peerVolumes:${accountId}`);
+    localStorage.removeItem(`notes:drive:autobackup:${accountId}`);
   } catch {
     // Storage the browser refuses holds nothing to remove.
   }
+  forgetFeaturesCache(accountId);
   forgetDrafts(accountId);
   forgetVaultSeen(accountId);
   forgetPhotoSignatures(accountId);
+  forgetPhotoShapes(accountId);
+  forgetPlaceChoices(accountId);
+  forgetVoiceHidden(accountId);
+  forgetBoardPrefs(accountId);
+  forgetFolderScope(accountId);
   await forgetTelegramAccountStorage(accountId).catch(() => undefined);
   await Dexie.delete(`notes-app:user:${accountId}`);
 }

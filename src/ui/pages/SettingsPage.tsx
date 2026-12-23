@@ -824,7 +824,7 @@ function HubRow({
 function DataSettings() {
   const telegramOn = useFeature('telegram_sync');
   const integrationsOn = useFeature('integrations');
-  const { repo, locked, accountId } = useCards();
+  const { repo, accountId } = useCards();
   const { latest, keyring } = useServices();
   const viewOnly = useViewOnly();
   const viewOnlyRef = useRef(viewOnly);
@@ -883,11 +883,34 @@ function DataSettings() {
     void navigate(`/settings/data${rest ? `?${rest}` : ''}`, { replace: true });
   }, [search, navigate, toast]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [repo]);
+
   const exportBackup = async () => {
-    const { vaults, cards } = await repo.exportAll(locked);
-    download(JSON.stringify(makeBackup(vaults, cards), null, 1), `notes-backup-${today}.json`, 'application/json');
+    const startSnap = latest();
+    const initialExcluded = new Set<string>(startSnap.locked);
+    for (const v of startSnap.vaults) {
+      if (v.withheld || (v.encryption && !keyring.key(v.id))) initialExcluded.add(v.id);
+    }
+    const { vaults: expVaults, cards } = await repo.exportAll(initialExcluded);
+    if (!mountedRef.current) return;
+    // Re-check live lock/key state after async export so a space locked mid-export is never written to disk.
+    const liveSnap = latest();
+    const liveExcluded = new Set<string>(liveSnap.locked);
+    for (const v of [...expVaults, ...liveSnap.vaults]) {
+      if (v.withheld || (v.encryption && !keyring.key(v.id))) liveExcluded.add(v.id);
+    }
+    const safeVaults = expVaults.filter((v) => !liveExcluded.has(v.id));
+    const safeCards = cards.filter((c) => !liveExcluded.has(c.vaultId));
+    const backup = makeBackup(safeVaults, safeCards);
+    download(JSON.stringify(backup, null, 1), `notes-backup-${today}.json`, 'application/json');
     trackEvent('backup_exported');
-    toast(`Backed up ${count(cards.length, 'card')}${locked.size ? '. Locked spaces were left out' : ''}`);
+    toast(`Backed up ${count(backup.cards.length, 'card')}${liveExcluded.size ? '. Locked spaces were left out' : ''}`);
   };
 
   const restore = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -898,8 +921,13 @@ function DataSettings() {
       toast(VIEW_ONLY_NOTE);
       return;
     }
+    if (file.size > 100 * 1024 * 1024) {
+      toast('That backup file is too large to restore in one pass (over 100 MB).');
+      return;
+    }
     try {
       const parsed = parseBackup(await file.text());
+      if (!mountedRef.current) return;
       if (viewOnlyRef.current) {
         toast(VIEW_ONLY_NOTE);
         return;
@@ -911,13 +939,14 @@ function DataSettings() {
         if (!canWriteIn(v, snap.locked) || (v.encryption && !keyring.key(v.id))) excluded.add(v.id);
       }
       const r = await repo.importBackup(backup, excluded);
+      if (!mountedRef.current) return;
       const totalSkipped = r.skipped + skippedPrivate;
       const notes: string[] = [];
       if (excluded.size) notes.push('locked/read-only spaces skipped');
       if (skippedPrivate) notes.push(`${skippedPrivate} from deleted private spaces skipped`);
       toast(`Restored: ${r.added} added, ${r.updated} updated, ${totalSkipped} skipped${notes.length ? ` (${notes.join('; ')})` : ''}`);
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'That backup could not be restored.');
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'That backup could not be restored.');
     }
   };
 

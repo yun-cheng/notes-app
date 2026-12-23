@@ -717,6 +717,11 @@ export function DcardComments({
     card.seq > 0 &&
     !!homeVault &&
     !homeVault.encryption &&
+    homeVault.lock !== 'pin' &&
+    !homeVault.pin &&
+    !homeVault.hidden &&
+    !homeVault.members_need_pin &&
+    !homeVault.withheld &&
     vaultAllowsCloudTranslate(homeVault);
   const autoSummarizePrefs = useFeedAutoSummarizePrefs(canAiSummarize && !collapsed);
 

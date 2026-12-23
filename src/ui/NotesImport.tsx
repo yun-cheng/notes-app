@@ -18,6 +18,7 @@ import { MAX_VIDEO_BYTES, VaultClosed } from '../photos/service';
 import { useCards } from '../state/CardsContext';
 import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
+import { collectPhotoNodeBlobIds } from './feedMediaSave';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { authorForVault } from './spaceMembers';
@@ -172,11 +173,12 @@ export function NotesImport({ onClose }: { onClose: () => void }) {
             if (entry.path.endsWith('/')) continue;
             const name = baseOf(entry.path);
             const mime = inferMimeType(name);
+            const limit = /\.(json|md|markdown|mdown|txt)$/i.test(name) ? MAX_JSON_BYTES : MAX_VIDEO_BYTES;
             register(
               entry.path,
               async () => {
-                if (entry.size > MAX_VIDEO_BYTES) throw new Error(`${name} exceeds the maximum file size.`);
-                return new File([await entry.open()], name, mime ? { type: mime } : undefined);
+                if (entry.size > limit) throw new Error(`${name} exceeds the maximum file size.`);
+                return new File([await entry.open(limit)], name, mime ? { type: mime } : undefined);
               },
               entry.size,
             );
@@ -422,57 +424,74 @@ export function NotesImport({ onClose }: { onClose: () => void }) {
               continue;
             }
             const mediaNodes: JSONNode[] = [];
+            const addedBlobIds: string[] = [];
+            const forgetAddedBlobs = async () => {
+              for (const bid of addedBlobIds) await photos.forget(bid).catch(() => undefined);
+            };
             let firstMedia: 'photo' | 'video' | 'audio' | 'file' | undefined;
-            for (const att of n.attachments) {
-              if (cancelledRef.current || !mountedRef.current) break;
-              const reader =
-                prepared.filesByPath.get(norm(att.filePath).toLowerCase()) ??
-                prepared.filesByBase.get(baseOf(att.filePath).toLowerCase()) ??
-                prepared.filesByStem.get(stemOf(baseOf(att.filePath)));
-              if (!reader) continue;
-              try {
-                const added = await attachFileBlock(await reader(), vault.id, att.mimetype);
-                mediaNodes.push(added.node);
-                firstMedia ??= added.media;
-              } catch (err) {
-                if (err instanceof VaultSealed || err instanceof VaultClosed) throw err;
-                if (isQuotaError(err)) {
-                  toast('Device storage is full. Import stopped early.');
-                  cancelledRef.current = true;
-                  break;
+            try {
+              for (const att of n.attachments) {
+                if (cancelledRef.current || !mountedRef.current) break;
+                const reader =
+                  prepared.filesByPath.get(norm(att.filePath).toLowerCase()) ??
+                  prepared.filesByBase.get(baseOf(att.filePath).toLowerCase()) ??
+                  prepared.filesByStem.get(stemOf(baseOf(att.filePath)));
+                if (!reader) continue;
+                try {
+                  const added = await attachFileBlock(await reader(), vault.id, att.mimetype);
+                  addedBlobIds.push(...collectPhotoNodeBlobIds(added.node));
+                  mediaNodes.push(added.node);
+                  firstMedia ??= added.media;
+                } catch (err) {
+                  if (err instanceof VaultSealed || err instanceof VaultClosed) throw err;
+                  if (isQuotaError(err)) {
+                    if (mountedRef.current) toast('Device storage is full. Import stopped early.');
+                    cancelledRef.current = true;
+                    break;
+                  }
                 }
               }
+              if (cancelledRef.current || !mountedRef.current || isVaultClosedLive(vault)) {
+                await forgetAddedBlobs();
+                if (!cancelledRef.current && isVaultClosedLive(vault)) {
+                  cancelledRef.current = true;
+                  if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
+                }
+                break;
+              }
+              const tagIds = await resolveTagIds(n.tags, vault.id, createdTags, actionId);
+              const content: JSONNode = mediaNodes.length
+                ? { type: 'doc', content: [...mediaNodes, ...(n.content.content ?? [])] }
+                : n.content;
+              repo.action({ more: actionId });
+              await repo.createNote({
+                id,
+                title: n.title,
+                content,
+                tags: tagIds,
+                vaultId: vault.id,
+                createdAt: n.createdAt,
+                ...(vaultAuthor ? { author: vaultAuthor } : {}),
+                ...(n.color ? { color: n.color } : {}),
+                ...(n.pinnedAt ? { pinnedAt: n.pinnedAt } : {}),
+                ...(n.archived ? { archived: true } : {}),
+                ...(n.editedAt ? { editedAt: n.editedAt } : {}),
+                ...(firstMedia ? { media: firstMedia } : {}),
+              });
+              imported++;
+              if (firstMedia && imported % 12 === 0) await photos.upload().catch(() => undefined);
+            } catch (innerErr) {
+              await forgetAddedBlobs();
+              throw innerErr;
             }
-            if (cancelledRef.current || !mountedRef.current) break;
-            const tagIds = await resolveTagIds(n.tags, vault.id, createdTags, actionId);
-            const content: JSONNode = mediaNodes.length
-              ? { type: 'doc', content: [...mediaNodes, ...(n.content.content ?? [])] }
-              : n.content;
-            repo.action({ more: actionId });
-            await repo.createNote({
-              id,
-              title: n.title,
-              content,
-              tags: tagIds,
-              vaultId: vault.id,
-              createdAt: n.createdAt,
-              ...(vaultAuthor ? { author: vaultAuthor } : {}),
-              ...(n.color ? { color: n.color } : {}),
-              ...(n.pinnedAt ? { pinnedAt: n.pinnedAt } : {}),
-              ...(n.archived ? { archived: true } : {}),
-              ...(n.editedAt ? { editedAt: n.editedAt } : {}),
-              ...(firstMedia ? { media: firstMedia } : {}),
-            });
-            imported++;
-            if (firstMedia && imported % 12 === 0) await photos.upload().catch(() => undefined);
           } catch (err) {
             if (err instanceof VaultSealed || err instanceof VaultClosed) {
               cancelledRef.current = true;
-              toast(`“${vault.name}” was locked. Import stopped early.`);
+              if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
               break;
             }
             if (isQuotaError(err)) {
-              toast('Device storage is full. Import stopped early.');
+              if (mountedRef.current) toast('Device storage is full. Import stopped early.');
               cancelledRef.current = true;
               break;
             }
@@ -483,8 +502,10 @@ export function NotesImport({ onClose }: { onClose: () => void }) {
         if (imported > 0) {
           void photos.upload();
           void engine.sync();
-          if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'Google Keep note')}`, actionId);
-          else toast(`Imported ${plural(imported, 'Google Keep note')}`);
+          if (mountedRef.current) {
+            if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'Google Keep note')}`, actionId);
+            else toast(`Imported ${plural(imported, 'Google Keep note')}`);
+          }
         }
       } else if (prepared.kind === 'dayone') {
         const list = prepared.dayOneEntries;
@@ -506,57 +527,74 @@ export function NotesImport({ onClose }: { onClose: () => void }) {
               continue;
             }
             const mediaNodes: JSONNode[] = [];
+            const addedBlobIds: string[] = [];
+            const forgetAddedBlobs = async () => {
+              for (const bid of addedBlobIds) await photos.forget(bid).catch(() => undefined);
+            };
             let firstMedia: 'photo' | 'video' | 'audio' | 'file' | undefined;
-            for (const m of e.media) {
-              if (cancelledRef.current || !mountedRef.current) break;
-              const candidates = [`${m.kind}s/${m.md5}.${m.ext}`, `${m.md5}.${m.ext}`];
-              const reader =
-                candidates
-                  .map((c) => prepared.filesByPath.get(c.toLowerCase()) ?? prepared.filesByBase.get(baseOf(c).toLowerCase()))
-                  .find(Boolean) ?? prepared.filesByStem.get(m.md5.toLowerCase());
-              if (!reader) continue;
-              try {
-                const added = await attachFileBlock(await reader(), vault.id);
-                mediaNodes.push(added.node);
-                firstMedia ??= added.media;
-              } catch (err) {
-                if (err instanceof VaultSealed || err instanceof VaultClosed) throw err;
-                if (isQuotaError(err)) {
-                  toast('Device storage is full. Import stopped early.');
-                  cancelledRef.current = true;
-                  break;
+            try {
+              for (const m of e.media) {
+                if (cancelledRef.current || !mountedRef.current) break;
+                const candidates = [`${m.kind}s/${m.md5}.${m.ext}`, `${m.md5}.${m.ext}`];
+                const reader =
+                  candidates
+                    .map((c) => prepared.filesByPath.get(c.toLowerCase()) ?? prepared.filesByBase.get(baseOf(c).toLowerCase()))
+                    .find(Boolean) ?? prepared.filesByStem.get(m.md5.toLowerCase());
+                if (!reader) continue;
+                try {
+                  const added = await attachFileBlock(await reader(), vault.id);
+                  addedBlobIds.push(...collectPhotoNodeBlobIds(added.node));
+                  mediaNodes.push(added.node);
+                  firstMedia ??= added.media;
+                } catch (err) {
+                  if (err instanceof VaultSealed || err instanceof VaultClosed) throw err;
+                  if (isQuotaError(err)) {
+                    if (mountedRef.current) toast('Device storage is full. Import stopped early.');
+                    cancelledRef.current = true;
+                    break;
+                  }
                 }
               }
+              if (cancelledRef.current || !mountedRef.current || isVaultClosedLive(vault)) {
+                await forgetAddedBlobs();
+                if (!cancelledRef.current && isVaultClosedLive(vault)) {
+                  cancelledRef.current = true;
+                  if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
+                }
+                break;
+              }
+              const tagIds = await resolveTagIds(e.tags, vault.id, createdTags, actionId);
+              const content: JSONNode = mediaNodes.length
+                ? { type: 'doc', content: [...mediaNodes, ...(e.content.content ?? [])] }
+                : e.content;
+              repo.action({ more: actionId });
+              await repo.createNote({
+                id,
+                title: e.title,
+                content,
+                tags: tagIds,
+                vaultId: vault.id,
+                createdAt: e.createdAt,
+                ...(vaultAuthor ? { author: vaultAuthor } : {}),
+                ...(e.location ? { location: e.location } : {}),
+                ...(e.pinnedAt ? { pinnedAt: e.pinnedAt } : {}),
+                ...(e.editedAt ? { editedAt: e.editedAt } : {}),
+                ...(firstMedia ? { media: firstMedia } : {}),
+              });
+              imported++;
+              if (firstMedia && imported % 10 === 0) await photos.upload().catch(() => undefined);
+            } catch (innerErr) {
+              await forgetAddedBlobs();
+              throw innerErr;
             }
-            if (cancelledRef.current || !mountedRef.current) break;
-            const tagIds = await resolveTagIds(e.tags, vault.id, createdTags, actionId);
-            const content: JSONNode = mediaNodes.length
-              ? { type: 'doc', content: [...mediaNodes, ...(e.content.content ?? [])] }
-              : e.content;
-            repo.action({ more: actionId });
-            await repo.createNote({
-              id,
-              title: e.title,
-              content,
-              tags: tagIds,
-              vaultId: vault.id,
-              createdAt: e.createdAt,
-              ...(vaultAuthor ? { author: vaultAuthor } : {}),
-              ...(e.location ? { location: e.location } : {}),
-              ...(e.pinnedAt ? { pinnedAt: e.pinnedAt } : {}),
-              ...(e.editedAt ? { editedAt: e.editedAt } : {}),
-              ...(firstMedia ? { media: firstMedia } : {}),
-            });
-            imported++;
-            if (firstMedia && imported % 10 === 0) await photos.upload().catch(() => undefined);
           } catch (err) {
             if (err instanceof VaultSealed || err instanceof VaultClosed) {
               cancelledRef.current = true;
-              toast(`“${vault.name}” was locked. Import stopped early.`);
+              if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
               break;
             }
             if (isQuotaError(err)) {
-              toast('Device storage is full. Import stopped early.');
+              if (mountedRef.current) toast('Device storage is full. Import stopped early.');
               cancelledRef.current = true;
               break;
             }
@@ -567,72 +605,107 @@ export function NotesImport({ onClose }: { onClose: () => void }) {
         if (imported > 0) {
           void photos.upload();
           void engine.sync();
-          if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'Day One entry', 'Day One entries')}`, actionId);
-          else toast(`Imported ${plural(imported, 'Day One entry', 'Day One entries')}`);
+          if (mountedRef.current) {
+            if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'Day One entry', 'Day One entries')}`, actionId);
+            else toast(`Imported ${plural(imported, 'Day One entry', 'Day One entries')}`);
+          }
         }
       } else if (prepared.mdPlan) {
-        // Notion / Obsidian / Bear / Markdown with embedded local attachments.
+        // Notion / Obsidian / Bear / Markdown with embedded local attachments, saved incrementally to bound memory.
         const plan = prepared.mdPlan;
         already = plan.already;
         skipped = plan.skipped;
         if (mountedRef.current) setProgress({ done: 0, total: plan.entries.length });
+        const actionId = repo.action();
+        let mediaImported = 0;
 
-        const enriched = [];
         for (let i = 0; i < plan.entries.length; i++) {
           if (cancelledRef.current || !mountedRef.current) break;
           if (isVaultClosedLive(vault)) {
             cancelledRef.current = true;
-            toast(`“${vault.name}” was locked. Import stopped early.`);
+            if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
             break;
           }
           const entry = { ...plan.entries[i] };
           const mediaNodes: JSONNode[] = [];
+          const addedBlobIds: string[] = [];
+          const forgetAddedBlobs = async () => {
+            for (const bid of addedBlobIds) await photos.forget(bid).catch(() => undefined);
+          };
           let firstMedia: 'photo' | 'video' | 'audio' | 'file' | undefined;
-          for (const ref of entry.mediaRefs ?? []) {
-            if (cancelledRef.current || !mountedRef.current) break;
-            const reader =
-              prepared.filesByPath.get(ref.resolved.toLowerCase()) ??
-              prepared.filesByBase.get(ref.basename.toLowerCase());
-            if (!reader) continue;
-            try {
-              const added = await attachFileBlock(await reader(), vault.id);
-              mediaNodes.push(added.node);
-              firstMedia ??= added.media;
-            } catch (err) {
-              if (err instanceof VaultSealed || err instanceof VaultClosed) {
-                cancelledRef.current = true;
-                toast(`“${vault.name}” was locked. Import stopped early.`);
-                break;
-              }
-              if (isQuotaError(err)) {
-                toast('Device storage is full. Import stopped early.');
-                cancelledRef.current = true;
-                break;
+          try {
+            for (const ref of entry.mediaRefs ?? []) {
+              if (cancelledRef.current || !mountedRef.current) break;
+              const reader =
+                prepared.filesByPath.get(ref.resolved.toLowerCase()) ??
+                prepared.filesByBase.get(ref.basename.toLowerCase());
+              if (!reader) continue;
+              try {
+                const added = await attachFileBlock(await reader(), vault.id);
+                addedBlobIds.push(...collectPhotoNodeBlobIds(added.node));
+                mediaNodes.push(added.node);
+                firstMedia ??= added.media;
+              } catch (err) {
+                if (err instanceof VaultSealed || err instanceof VaultClosed) throw err;
+                if (isQuotaError(err)) {
+                  if (mountedRef.current) toast('Device storage is full. Import stopped early.');
+                  cancelledRef.current = true;
+                  break;
+                }
               }
             }
+            if (cancelledRef.current || !mountedRef.current || isVaultClosedLive(vault)) {
+              await forgetAddedBlobs();
+              if (!cancelledRef.current && isVaultClosedLive(vault)) {
+                cancelledRef.current = true;
+                if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
+              }
+              break;
+            }
+            if (mediaNodes.length) {
+              entry.content = { type: 'doc', content: [...mediaNodes, ...(entry.content.content ?? [])] };
+              entry.media = firstMedia;
+            }
+            delete entry.mediaRefs;
+            // Resolve tag IDs through the shared `createdTags` map so incremental saves never create duplicate tag cards.
+            const tagIds = await resolveTagIds(entry.tags, vault.id, createdTags, actionId);
+            entry.tags = [];
+            const res = await saveEntries([entry], { vaultId: vault.id, writtenHere: false, action: actionId, tags: tagIds });
+            if (res.unlock) {
+              await forgetAddedBlobs();
+              cancelledRef.current = true;
+              if (mountedRef.current) toast(`Unlock “${vault.name}” before importing notes into it.`);
+              break;
+            }
+            if (res.saved > 0) {
+              imported += res.saved;
+              if (firstMedia && ++mediaImported % 10 === 0) await photos.upload().catch(() => undefined);
+            } else {
+              await forgetAddedBlobs();
+              skipped++;
+            }
+          } catch (err) {
+            await forgetAddedBlobs();
+            if (err instanceof VaultSealed || err instanceof VaultClosed) {
+              cancelledRef.current = true;
+              if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
+              break;
+            }
+            if (isQuotaError(err)) {
+              if (mountedRef.current) toast('Device storage is full. Import stopped early.');
+              cancelledRef.current = true;
+              break;
+            }
+            skipped++;
           }
-          if (cancelledRef.current || !mountedRef.current) break;
-          if (mediaNodes.length) {
-            entry.content = { type: 'doc', content: [...mediaNodes, ...(entry.content.content ?? [])] };
-            entry.media = firstMedia;
-          }
-          delete entry.mediaRefs;
-          enriched.push(entry);
           bumpProgress(i + 1, plan.entries.length);
         }
-        if (enriched.length && !cancelledRef.current && mountedRef.current && !isVaultClosedLive(vault)) {
-          const res = await saveEntries(enriched, { vaultId: vault.id, writtenHere: false });
-          if (res.unlock) {
-            cancelledRef.current = true;
-            toast(`Unlock “${vault.name}” before importing notes into it.`);
-          } else {
-            imported = res.saved;
-            if (imported > 0) {
-              void photos.upload();
-              void engine.sync();
-              if (res.action && imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'entry', 'entries')}`, res.action);
-              else toast(`Imported ${plural(imported, 'entry', 'entries')}`);
-            }
+        if (imported > 0) {
+          void photos.upload();
+          void engine.sync();
+          if (mountedRef.current) {
+            if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'entry', 'entries')}`, actionId);
+            else toast(`Imported ${plural(imported, 'entry', 'entries')}`);
           }
         }
       }

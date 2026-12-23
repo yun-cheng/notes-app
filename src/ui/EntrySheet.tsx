@@ -398,8 +398,11 @@ function EntryDetail({
       !!card.feed &&
       !!homeVault &&
       !homeVault.encryption &&
+      homeVault.lock !== 'pin' &&
       !homeVault.pin &&
       !homeVault.hidden &&
+      !homeVault.members_need_pin &&
+      !homeVault.withheld &&
       vaultAllowsCloudTranslate(homeVault) &&
       !card.deleted &&
       !card.archived &&
@@ -794,6 +797,10 @@ function EntryDetail({
     !viewOnly &&
     !!homeVault &&
     !homeVault.encryption &&
+    homeVault.lock !== 'pin' &&
+    !homeVault.pin &&
+    !homeVault.hidden &&
+    !homeVault.members_need_pin &&
     !homeVault.withheld &&
     !keyring.isEncrypted(card.vaultId) &&
     vaultAllowsCloudTranslate(homeVault) &&

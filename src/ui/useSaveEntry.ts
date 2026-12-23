@@ -58,6 +58,8 @@ export interface SaveOptions {
   viewOnce?: boolean;
   /** Live location state paired with `location`. */
   liveLocation?: LiveLocation | null;
+  /** Optional existing action group ID so incremental saves share one undo step. */
+  action?: string;
 }
 
 /** What the journal is narrowed to, as defaults for what is written or pasted into it. */
@@ -180,7 +182,7 @@ export function useSaveEntries() {
 
     const vaultById = new Map(vaults.map((v) => [v.id, v]));
     // Everything is asked for in one go, with no waiting in between, so it's one action to undo.
-    const action = repo.action();
+    const action = repo.action({ more: opts.action });
     const at = opts.date ? onDay(opts.date) : undefined;
     const createdIds: string[] = [];
     const making: Promise<Card>[] = entries.map((entry, i) => {

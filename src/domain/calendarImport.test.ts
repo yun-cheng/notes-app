@@ -180,4 +180,49 @@ describe('calendarImport (RFC 5545 .ics + deterministic IDs + link reconciliatio
     const inTokyo = parseIcsCalendar(ics, 'Calendar', { timeZone: 'Asia/Tokyo' });
     expect(inTokyo.events[1]).toMatchObject({ startDate: '2026-07-06', startTime: '14:00', endDate: '2026-07-06', endTime: '15:00' });
   });
+
+  it('handles unclosed VALARM, quoted VALUE=DATE, DURATION, reversed end dates, orphan cancelled events, and non-double-unescaping', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:unclosed-alarm@example.com',
+      'DTSTART;X-NOTE="foo;VALUE=DATE;bar";TZID="UTC+00:00":20260710T100000',
+      'DURATION:PT1H30M',
+      'SUMMARY:With Unclosed Alarm',
+      'DESCRIPTION:Literal &amp;lt;script&amp;gt; tag',
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:after-unclosed@example.com',
+      'DTSTART;VALUE="DATE":20260712',
+      'DTEND;VALUE="DATE":20260710',
+      'SUMMARY:Recovered Event',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'STATUS:CANCELLED',
+      'SUMMARY:Orphan Cancelled',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = parseIcsCalendar(ics, 'Calendar', { timeZone: 'UTC' });
+    expect(parsed.events).toHaveLength(2);
+    expect(parsed.events[0]).toMatchObject({
+      uid: 'unclosed-alarm@example.com',
+      startDate: '2026-07-10',
+      startTime: '10:00',
+      endDate: '2026-07-10',
+      endTime: '11:30',
+      allDay: false,
+    });
+    expect(plainText(calendarEventToDoc(parsed.events[0]))).toContain('Literal &lt;script&gt; tag');
+    expect(parsed.events[1]).toMatchObject({
+      uid: 'after-unclosed@example.com',
+      startDate: '2026-07-12',
+      endDate: '2026-07-12',
+      allDay: true,
+    });
+  });
 });

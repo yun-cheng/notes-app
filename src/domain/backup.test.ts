@@ -207,4 +207,51 @@ describe('backup', () => {
     expect(skippedPrivate).toBe(2);
     expect(backup.cards.map((c) => c.id)).toEqual(['c1', 'c4']);
   });
+
+  it('preserves privacy flags on duplicate vault IDs and rejects forbidden IDs and invalid heading levels', () => {
+    const raw = {
+      format: 'notes-app-backup',
+      version: 1,
+      exportedAt: new Date(1000).toISOString(),
+      vaults: [
+        { id: 'v-dup', name: 'Secret', owner_id: 'u1', lock: 'pin', hidden: true, created_at: 1, pin: null },
+        { id: 'v-dup', name: 'Public Override', owner_id: 'u1', lock: 'none', hidden: false, created_at: 2, pin: null },
+      ],
+      cards: [note('c-dup', 'Private note', { vaultId: 'v-dup' })],
+    };
+    const parsed = parseBackup(JSON.stringify(raw));
+    expect(parsed.vaults).toHaveLength(1);
+    expect(parsed.vaults[0].lock).toBe('pin');
+    expect(parsed.vaults[0].hidden).toBe(true);
+    expect(filterRestorableBackup(parsed, []).skippedPrivate).toBe(1);
+
+    expect(() =>
+      parseBackup(JSON.stringify({ ...raw, vaults: [{ id: '__proto__', name: 'Bad' }], cards: [] })),
+    ).toThrow(/damaged/);
+    expect(() =>
+      parseBackup(
+        JSON.stringify({
+          ...raw,
+          cards: [
+            {
+              ...note('c-bad', 'Bad heading', { vaultId: 'v-dup' }),
+              content: { type: 'doc', content: [{ type: 'heading', attrs: { level: 99 }, content: [text('x')] }] },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/damaged/);
+
+    // Valid TelegramSource with `coming` media placeholder round-trips cleanly.
+    const tgCard = note('c-tg', 'Telegram media', {
+      vaultId: 'v-dup',
+      telegram: { chat: '4001001', id: 16, coming: { kind: 'photo', width: 1600, height: 900, thumb: 'data:image/jpeg;base64,AA==' } },
+    });
+    expect(parseBackup(JSON.stringify({ ...raw, cards: [tgCard] })).cards[0].telegram?.coming?.kind).toBe('photo');
+    expect(() =>
+      parseBackup(
+        JSON.stringify({ ...raw, cards: [{ ...tgCard, telegram: { chat: '4001001', id: 16, coming: { kind: 'evil' } } }] }),
+      ),
+    ).toThrow(/damaged/);
+  });
 });

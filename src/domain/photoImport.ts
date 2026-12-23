@@ -88,6 +88,12 @@ export function isJunkPath(path: string): boolean {
 
 const isZipFile = (file: File) => file.name.toLowerCase().endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed';
 
+const MAX_TIME_MS = 253_402_300_799_000;
+const MAX_ZIP_ENTRIES = 50_000;
+const MAX_JSON_SIDECAR_BYTES = 2 * 1024 * 1024;
+const MAX_TOTAL_JSON_BYTES = 50 * 1024 * 1024;
+const MAX_MEDIA_ENTRY_BYTES = 256 * 1024 * 1024;
+
 /** Parses a Google Takeout photo/video sidecar JSON string, or returns null if not a Takeout media record. */
 export function parseTakeoutJson(text: string): TakeoutMeta | null {
   let raw: unknown;
@@ -114,9 +120,10 @@ export function parseTakeoutJson(text: string): TakeoutMeta | null {
     const rec = obj[field];
     if (rec && typeof rec === 'object' && 'timestamp' in rec) {
       const sec = Number((rec as { timestamp?: unknown }).timestamp);
-      if (Number.isFinite(sec) && sec > 0) {
+      const ms = sec * 1000;
+      if (Number.isFinite(ms) && ms > 0 && ms <= MAX_TIME_MS) {
         // Strip fractional milliseconds so `taken` matches `PhotoFacts` (`YYYY-MM-DDTHH:mm:ssZ`).
-        meta.taken = new Date(sec * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
+        meta.taken = new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
         break;
       }
     }
@@ -231,6 +238,8 @@ export async function collectImportItems(files: readonly File[]): Promise<Import
   const jsonByLowerPath = new Map<string, string>();
   const jsonByDirTitle = new Map<string, string>();
   let skipped = 0;
+  let totalZipEntries = 0;
+  let totalJsonBytes = 0;
 
   const ingestJson = (path: string, text: string) => {
     const norm = normPath(path);
@@ -249,19 +258,37 @@ export async function collectImportItems(files: readonly File[]): Promise<Import
 
   for (const file of files) {
     if (isZipFile(file)) {
-      for (const entry of await readZip(file)) {
+      const entries = await readZip(file);
+      totalZipEntries += entries.length;
+      if (totalZipEntries > MAX_ZIP_ENTRIES) {
+        throw new Error(`That archive has more than ${MAX_ZIP_ENTRIES.toLocaleString()} entries and can’t be imported at once.`);
+      }
+      for (const entry of entries) {
         if (isJunkPath(entry.path) || !entry.size) continue;
         const path = normPath(entry.path);
         const name = baseName(path);
         const ext = extOf(name);
         if (ext === 'json') {
-          ingestJson(path, await (await entry.open()).text());
+          if (entry.size > MAX_JSON_SIDECAR_BYTES || totalJsonBytes >= MAX_TOTAL_JSON_BYTES) {
+            skipped++;
+            continue;
+          }
+          const remaining = Math.min(MAX_JSON_SIDECAR_BYTES, MAX_TOTAL_JSON_BYTES - totalJsonBytes);
+          let blob: Blob;
+          try {
+            blob = await entry.open(remaining);
+          } catch {
+            skipped++;
+            continue;
+          }
+          totalJsonBytes += blob.size;
+          ingestJson(path, await blob.text());
           continue;
         }
         // Stands for it until it's imported: its name, type and size, without its bytes.
         const standIn = Object.defineProperty(new File([], name, { type: MIME_BY_EXT[ext] ?? '' }), 'size', { value: entry.size });
         if (isPictureFile(standIn) || isVideoFile(standIn)) {
-          packed.set(standIn, async () => new File([await entry.open()], name, { type: standIn.type }));
+          packed.set(standIn, async () => new File([await entry.open(MAX_MEDIA_ENTRY_BYTES)], name, { type: standIn.type }));
           mediaEntries.push({ path, file: standIn });
         } else {
           skipped++;
@@ -274,6 +301,11 @@ export async function collectImportItems(files: readonly File[]): Promise<Import
     const path = normPath(rel || file.name);
     if (isJunkPath(path)) continue;
     if (extOf(path) === 'json') {
+      if (file.size > MAX_JSON_SIDECAR_BYTES || totalJsonBytes + file.size > MAX_TOTAL_JSON_BYTES) {
+        skipped++;
+        continue;
+      }
+      totalJsonBytes += file.size;
       ingestJson(path, await file.text());
       continue;
     }
@@ -331,13 +363,19 @@ export async function collectImportItems(files: readonly File[]): Promise<Import
 export function takenFrom(file: string | undefined, record: string | undefined): string | undefined {
   if (!record) return file;
   const at = Date.parse(record);
+  if (!Number.isFinite(at) || Math.abs(at) > MAX_TIME_MS) return file;
   if (file) {
     const zoned = /([+-]\d{2}:\d{2}|Z)$/.test(file);
-    const off = Math.abs(Date.parse(zoned ? file : `${file}Z`) - at) / 60_000;
-    // Without a zone of its own, the two differ by the zone's offset: up to 14 hours, in quarters of one.
-    if (zoned ? off <= 2 : off <= 14 * 60 + 2 && Math.min(off % 15, 15 - (off % 15)) <= 2) return file;
+    const fileAt = Date.parse(zoned ? file : `${file}Z`);
+    if (Number.isFinite(fileAt)) {
+      const off = Math.abs(fileAt - at) / 60_000;
+      // Without a zone of its own, the two differ by the zone's offset: up to 14 hours, in quarters of one.
+      if (zoned ? off <= 2 : off <= 14 * 60 + 2 && Math.min(off % 15, 15 - (off % 15)) <= 2) return file;
+    }
   }
   const zone = localOffset(new Date(at));
   const [, sign, h, m] = /([+-])(\d{2}):(\d{2})/.exec(zone)!;
-  return new Date(at + (sign === '-' ? -1 : 1) * (Number(h) * 60 + Number(m)) * 60_000).toISOString().slice(0, 19) + zone;
+  const shifted = at + (sign === '-' ? -1 : 1) * (Number(h) * 60 + Number(m)) * 60_000;
+  if (!Number.isFinite(shifted) || Math.abs(shifted) > MAX_TIME_MS) return file;
+  return new Date(shifted).toISOString().slice(0, 19) + zone;
 }

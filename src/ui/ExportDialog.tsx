@@ -10,6 +10,7 @@ import {
   enableCalendarFeed,
   fetchCalendarFeedStatus,
   fetchDriveBackupStatus,
+  getRequestAccount,
   uploadDriveBackup,
   type CalendarFeedStatus,
   type DriveBackupStatus,
@@ -154,8 +155,9 @@ export function ExportDialog({
 
   useEffect(() => {
     let active = true;
-    void Promise.allSettled([fetchCalendarFeedStatus(), fetchDriveBackupStatus()]).then(([fRes, dRes]) => {
-      if (!active) return;
+    const startedAccount = accountId;
+    void Promise.allSettled([fetchCalendarFeedStatus(startedAccount), fetchDriveBackupStatus(startedAccount)]).then(([fRes, dRes]) => {
+      if (!active || latestRef.current.accountId !== startedAccount) return;
       if (fRes.status === 'fulfilled') {
         setFeed(fRes.value);
         setFeedVaultId(fRes.value.vaultId ?? '');
@@ -343,15 +345,18 @@ export function ExportDialog({
       setError(VIEW_ONLY_NOTE);
       return;
     }
+    const startedAccount = accountId;
     setBusy('feed');
     setError(null);
     try {
-      const next = await enableCalendarFeed({ vaultId: feedVaultId || null, rotate });
-      if (!mountedRef.current) return;
+      const next = await enableCalendarFeed({ vaultId: feedVaultId || null, rotate }, startedAccount);
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
       setFeed(next);
       toast(rotate ? 'Calendar link rotated' : 'Live calendar feed enabled');
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not update calendar feed.');
+      if (mountedRef.current && latestRef.current.accountId === startedAccount) {
+        setError(err instanceof Error ? err.message : 'Could not update calendar feed.');
+      }
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -362,15 +367,18 @@ export function ExportDialog({
       setError(VIEW_ONLY_NOTE);
       return;
     }
+    const startedAccount = accountId;
     setBusy('feed');
     setError(null);
     try {
-      await disableCalendarFeed();
-      if (!mountedRef.current) return;
+      await disableCalendarFeed(startedAccount);
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
       setFeed({ enabled: false, url: null, vaultId: null });
       toast('Live calendar feed disabled');
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not disable calendar feed.');
+      if (mountedRef.current && latestRef.current.accountId === startedAccount) {
+        setError(err instanceof Error ? err.message : 'Could not disable calendar feed.');
+      }
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -387,7 +395,7 @@ export function ExportDialog({
     try {
       const excluded = cloudExcludedVaultIds(vaults, locked);
       const { vaults: expVaults, cards } = await repo.exportAll(excluded);
-      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount || getRequestAccount() !== startedAccount) return;
       // Re-filter against store-fresh vault flags and sealed/ephemeral checks before uploading to Drive.
       const storeExcluded = cloudExcludedVaultIds(expVaults, latestRef.current.locked);
       const safeVaults = expVaults.filter((v) => !storeExcluded.has(v.id));
@@ -397,7 +405,8 @@ export function ExportDialog({
         return;
       }
       const json = JSON.stringify(makeBackup(safeVaults, safeCards));
-      const res = await uploadDriveBackup(json, `notes-backup-${today}.json`);
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount || getRequestAccount() !== startedAccount) return;
+      const res = await uploadDriveBackup(json, `notes-backup-${today}.json`, startedAccount);
       if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
       setDriveStatus({
         driveConnected: true,
@@ -408,7 +417,9 @@ export function ExportDialog({
       });
       toast(`Backed up ${safeCards.length} cards (${formatBytes(res.bytes)}) to Google Drive`);
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not back up to Google Drive.');
+      if (mountedRef.current && latestRef.current.accountId === startedAccount) {
+        setError(err instanceof Error ? err.message : 'Could not back up to Google Drive.');
+      }
     } finally {
       if (mountedRef.current) setBusy(null);
     }

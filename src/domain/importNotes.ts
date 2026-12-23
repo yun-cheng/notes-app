@@ -1,4 +1,4 @@
-import { strFromU8, unzipSync } from 'fflate';
+import { strFromU8, Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import type { CardIndex } from './cardIndex';
 import { isEmptyDoc } from './content';
 import { isDateKey, isTimeKey, parseDateKey } from './dates';
@@ -21,27 +21,79 @@ export const IMPORT_LIMIT = 5000;
 /** Maximum total uncompressed text read from one zip archive, to protect browser memory. */
 export const MAX_ZIP_BYTES = 100 * 1024 * 1024;
 
+function isSafeArchivePath(name: string): boolean {
+  if (!name || name.includes('\0')) return false;
+  if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:/.test(name)) return false;
+  return !name.split(/[/\\]/).some((part) => part === '..');
+}
+
 /** The Markdown and text files in a zip, like an export from this app, Obsidian or Bear. Hidden files and macOS's extras are left out. */
 export function filesFromZip(bytes: Uint8Array, { maxFiles = IMPORT_LIMIT, maxBytes = MAX_ZIP_BYTES } = {}): TextFile[] {
-  const hidden = (name: string) => name.split('/').some((part) => part.startsWith('.') || part === '__MACOSX');
+  const hidden = (name: string) => name.split(/[/\\]/).some((part) => part.startsWith('.') || part === '__MACOSX');
   let count = 0;
   let total = 0;
-  const files = unzipSync(bytes, {
-    filter: (f) => {
-      if (!IMPORTABLE.test(f.name) || hidden(f.name)) return false;
-      count++;
-      if (count > maxFiles) throw new Error(`That archive has more than ${maxFiles.toLocaleString()} notes.`);
-      total += f.originalSize;
-      if (total > maxBytes) throw new Error('That archive is too large to import at once.');
-      return true;
-    },
-  });
-  let actual = 0;
-  for (const data of Object.values(files)) {
-    actual += data.byteLength;
-    if (actual > maxBytes) throw new Error('That archive is too large to import at once.');
+  let limitErr: Error | null = null;
+  const out: TextFile[] = [];
+
+  const uz = new Unzip();
+  uz.register(UnzipPassThrough);
+  uz.register(UnzipInflate);
+  uz.onfile = (file) => {
+    if (limitErr) return;
+    if (file.compression !== 0 && file.compression !== 8) return;
+    if (!isSafeArchivePath(file.name) || !IMPORTABLE.test(file.name) || hidden(file.name)) return;
+    count++;
+    if (count > maxFiles) {
+      limitErr = new Error(`That archive has more than ${maxFiles.toLocaleString()} notes.`);
+      return;
+    }
+    if (typeof file.originalSize === 'number' && total + file.originalSize > maxBytes) {
+      limitErr = new Error('That archive is too large to import at once.');
+      return;
+    }
+    const chunks: Uint8Array[] = [];
+    let entryBytes = 0;
+    file.ondata = (err, chunk, final) => {
+      if (limitErr) return;
+      if (err) {
+        limitErr = err;
+        return;
+      }
+      if (chunk.byteLength > 0) {
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          limitErr = new Error('That archive is too large to import at once.');
+          file.terminate();
+          return;
+        }
+        chunks.push(chunk);
+        entryBytes += chunk.byteLength;
+      }
+      if (final) {
+        const joined = chunks.length === 1 ? chunks[0] : new Uint8Array(entryBytes);
+        if (chunks.length !== 1) {
+          let offset = 0;
+          for (const c of chunks) {
+            joined.set(c, offset);
+            offset += c.byteLength;
+          }
+        }
+        out.push({ path: file.name, text: strFromU8(joined) });
+      }
+    };
+    file.start();
+  };
+  const CHUNK = 8192;
+  if (bytes.length === 0) {
+    uz.push(bytes, true);
+  } else {
+    for (let off = 0; off < bytes.length && !limitErr; off += CHUNK) {
+      const end = Math.min(off + CHUNK, bytes.length);
+      uz.push(bytes.subarray(off, end), end === bytes.length);
+    }
   }
-  return Object.entries(files).map(([path, data]) => ({ path, text: strFromU8(data) }));
+  if (limitErr) throw limitErr;
+  return out;
 }
 
 type Field = string | string[];
@@ -133,31 +185,42 @@ function stripMdTitle(raw: string): string {
     const close = trimmed.indexOf('>');
     if (close > 0) return trimmed.slice(1, close).trim();
   }
-  const titleMatch = /^(.*?)\s+(?:"[^"]*"|'[^']*')\s*$/.exec(trimmed);
-  return (titleMatch ? titleMatch[1] : trimmed).trim();
+  const quote = trimmed.at(-1);
+  if ((quote === '"' || quote === "'") && trimmed.length >= 3) {
+    const open = trimmed.lastIndexOf(quote, trimmed.length - 2);
+    if (open > 0 && /\s/.test(trimmed[open - 1])) {
+      return trimmed.slice(0, open).trim();
+    }
+  }
+  return trimmed;
 }
+
+const MAX_EMBED_TARGET_LEN = 2048;
 
 /** Replaces `![alt](target)` with balanced parentheses (handles filenames like `Screenshot (1).png`). */
 function replaceMdEmbeds(segment: string, onMatch: (whole: string, target: string) => string): string {
+  const lastClose = segment.lastIndexOf(')');
+  if (lastClose < 0) return segment;
   let out = '';
   let i = 0;
   while (i < segment.length) {
     const start = segment.indexOf('![', i);
-    if (start < 0) {
+    if (start < 0 || start >= lastClose) {
       out += segment.slice(i);
       break;
     }
     const altEnd = segment.indexOf('](', start + 2);
-    if (altEnd < 0) {
+    if (altEnd < 0 || altEnd + 2 > lastClose) {
       out += segment.slice(i);
       break;
     }
-    // Scan balanced parentheses for the target.
+    // Scan balanced parentheses for the target (bounded to avoid quadratic scans on malformed prose).
     let depth = 1;
     let j = altEnd + 2;
-    while (j < segment.length && depth > 0) {
+    const scanEnd = Math.min(segment.length, altEnd + 2 + MAX_EMBED_TARGET_LEN);
+    while (j < scanEnd && depth > 0) {
       const ch = segment[j];
-      if (ch === '\\' && j + 1 < segment.length) {
+      if (ch === '\\' && j + 1 < scanEnd) {
         j += 2;
         continue;
       }
@@ -260,9 +323,15 @@ export function extractLocalMediaRefs(
 function withoutTitleHeading(body: string): { heading: string | undefined; rest: string } {
   const lines = body.split('\n');
   const first = lines.findIndex((l) => l.trim());
-  const m = first >= 0 ? lines[first].trim().match(/^#\s+(.*?)\s*#*$/) : null;
+  const m = first >= 0 ? lines[first].trim().match(/^#\s+(.+)$/) : null;
   if (!m) return { heading: undefined, rest: body };
-  return { heading: m[1].trim(), rest: lines.slice(first + 1).join('\n') };
+  let h = m[1].trimEnd();
+  let hashStart = h.length;
+  while (hashStart > 0 && h[hashStart - 1] === '#') hashStart--;
+  if (hashStart < h.length && (hashStart === 0 || h[hashStart - 1] === ' ' || h[hashStart - 1] === '\t')) {
+    h = h.slice(0, hashStart).trimEnd();
+  }
+  return { heading: h.trim(), rest: lines.slice(first + 1).join('\n') };
 }
 
 /**
@@ -311,13 +380,24 @@ export function readImport(
     const title = named ?? baseName(file.path);
     // A heading that isn't the title stays in the text.
     const text = heading !== undefined && heading !== title ? body : rest;
-    return { file, fields, named, title, text, id: newId() };
+    const type = one(fields.type)?.toLowerCase();
+    const exportedId = one(fields.id);
+    const isAlready = !!exportedId && (index.byId.get(exportedId)?.deleted === false || index.lockedCards.has(exportedId));
+    const isTag = type === 'tag';
+    const own = exportedId ? text.replace(/\n## In this stack\n[\s\S]*$/, '') : text;
+    const { cleaned: ownCleaned, refs: mediaRefs } = isAlready || isTag ? { cleaned: '', refs: [] } : extractLocalMediaRefs(own, file.path, hasFile);
+    const isEmpty = !isAlready && !isTag && !named?.trim() && !ownCleaned.trim() && !mediaRefs.length;
+    return { file, fields, named, title, type, exportedId, isAlready, isTag, isEmpty, ownCleaned, mediaRefs, id: newId() };
   });
 
-  // Links reach another file by its title or file name, before any card already here.
+  // Links reach another imported file by its title or file name (or the existing card ID if already imported), before other cards here.
   const byName = new Map<string, { id: string; label: string }>();
   for (const p of parsed) {
-    for (const key of [baseName(p.file.path), p.title]) byName.set(key.toLowerCase(), { id: p.id, label: p.title });
+    if (p.isTag || p.isEmpty) continue;
+    const target = p.isAlready && p.exportedId
+      ? { id: p.exportedId, label: index.byId.get(p.exportedId)?.title || p.title }
+      : { id: p.id, label: p.title };
+    for (const key of [baseName(p.file.path), p.title]) byName.set(key.toLowerCase(), target);
   }
   const existing = new Map<string, { id: string; label: string }>();
   for (const card of index.live) {
@@ -330,20 +410,15 @@ export function readImport(
     return byName.get(key) ?? existing.get(key) ?? null;
   };
 
-  for (const { file, fields, named, title, text, id } of parsed) {
-    const type = one(fields.type)?.toLowerCase();
-    const exportedId = one(fields.id);
-    if (exportedId && (index.byId.get(exportedId)?.deleted === false || index.lockedCards.has(exportedId))) {
+  for (const { file, fields, named, title, type, isAlready, isTag, isEmpty, ownCleaned, mediaRefs, id } of parsed) {
+    if (isAlready) {
       plan.already++;
       continue;
     }
-    if (type === 'tag') {
+    if (isTag || isEmpty) {
       plan.skipped++;
       continue;
     }
-    // A stack's list of its entries, from this app's export, is left out: its links are to copies of them.
-    const own = exportedId ? text.replace(/\n## In this stack\n[\s\S]*$/, '') : text;
-    const { cleaned: ownCleaned, refs: mediaRefs } = extractLocalMediaRefs(own, file.path, hasFile);
     const [front, ...rest] = splitPages(ownCleaned);
     const content = fromMarkdown(front, resolve);
     const pages = rest.map((page) => fromMarkdown(page, resolve)).filter((page) => !isEmptyDoc(page));

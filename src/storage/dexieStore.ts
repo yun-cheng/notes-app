@@ -3,6 +3,7 @@ import type { ChangeEntry } from '../domain/changes';
 import type { CardRecord, Vault } from '../domain/types';
 import type { PhotoRecord, PhotoStore } from '../photos/types';
 import type { CardStore, SavedTranslation, TranslationStore } from './types';
+import { PENDING_VAULT_OPS_KEY } from './vaultOps';
 
 class NotesDb extends Dexie {
   cards!: Table<CardRecord, string>;
@@ -159,18 +160,29 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     return this.db.cards.toArray();
   }
 
-  /** How many changes and photos here aren't on the server yet. */
+  /** How many changes, pending vault ops, and photos here aren't on the server yet. */
   async unsent(): Promise<number> {
-    const [changes, photos] = await Promise.all([this.db.dirty.count(), this.db.photos.where('uploaded').equals(0).count()]);
-    return changes + photos;
+    const [changes, photos, pendingVaultOps] = await Promise.all([
+      this.db.dirty.count(),
+      this.db.photos.where('uploaded').equals(0).count(),
+      this.getMeta(PENDING_VAULT_OPS_KEY),
+    ]);
+    return changes + photos + (Array.isArray(pendingVaultOps) ? pendingVaultOps.length : 0);
   }
 
   close(opts?: { permanent?: boolean }) {
     this.channel?.close();
     this.channel = null;
     this.db.close();
-    // Fresh lazy handle for StrictMode remounts; permanent close (account sign-out/delete) leaves it closed.
-    if (!opts?.permanent) this.db = new NotesDb(this.dbName);
+    // Fresh lazy handle for StrictMode remounts; permanent close (account sign-out/delete) clears listeners & mirror.
+    if (opts?.permanent) {
+      this.mirror = null;
+      this.during = null;
+      this.reads++;
+      this.cardListeners.clear();
+    } else {
+      this.db = new NotesDb(this.dbName);
+    }
   }
   getCard(id: string) {
     if (this.mirror && !this.during) {
@@ -299,7 +311,11 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     await this.db.photos.delete(id);
   }
   async destroy() {
+    this.channel?.close();
+    this.channel = null;
     this.mirror = null;
+    this.during = null;
+    this.cardListeners.clear();
     this.reads++;
     await this.db.delete();
   }

@@ -22,12 +22,12 @@ import {
   type FeedTasteProfile,
 } from '../domain/feedDigest';
 import { useCardsSelect, useServices } from '../state/CardsContext';
-import { fetchFeedDigestState, listSpaceFeeds, saveFeedTasteProfile, type SpaceFeedItem } from '../sync/http';
+import { fetchFeedDigestState, getRequestAccount, listSpaceFeeds, saveFeedTasteProfile, type SpaceFeedItem } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { Section } from './components';
 import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { useToast } from './Toast';
-import { TRANSLATE_LANGUAGES } from './translate';
+import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
 import { resetFeedSignalsSession } from './useFeedSignals';
 import { useViewOnly } from './viewOnly';
 
@@ -173,6 +173,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const loadReqRef = useRef(0);
   const profileSeqRef = useRef(0);
   const profileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
+  const lastConfirmedProfileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -206,6 +207,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     (raw: FeedTasteProfile) => {
       const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
       profileRef.current = p;
+      lastConfirmedProfileRef.current = p;
       setProfile(p);
       setPromptDraft(p.interestPrompt);
       setLangDraft(p.lang);
@@ -224,8 +226,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   );
 
   const applyServerProfile = useCallback((raw: FeedTasteProfile, seq: number) => {
-    if (!mountedRef.current || seq !== profileSeqRef.current) return;
     const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
+    lastConfirmedProfileRef.current = p;
+    if (!mountedRef.current || seq !== profileSeqRef.current) return;
     profileRef.current = p;
     setProfile(p);
   }, []);
@@ -236,7 +239,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetchFeedDigestState({ vaultId, limit: 200 });
+      const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
+      const res = await fetchFeedDigestState({ vaultId, limit: 200, lang: browserLang }, accountId);
       if (!mountedRef.current || reqId !== loadReqRef.current) return;
       setEnrichments(res.enrichments);
       setUsage(res.usage);
@@ -259,7 +263,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
   // Also load configured RSS/PTT feeds for this space so newly subscribed boards appear even before syncing cards.
   useEffect(() => {
-    if (viewOnly || !vaultId || !currentVault || currentVault.encryption || !isVaultAdmin(currentVault.role)) {
+    if (viewOnly || !vaultId || !currentVault || currentVault.encryption || currentVault.withheld || !isVaultAdmin(currentVault.role)) {
       setSpaceFeeds([]);
       return;
     }
@@ -274,7 +278,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     return () => {
       cancelled = true;
     };
-  }, [viewOnly, vaultId, currentVault?.id, currentVault?.encryption, currentVault?.role]);
+  }, [viewOnly, vaultId, currentVault?.id, currentVault?.encryption, currentVault?.withheld, currentVault?.role]);
 
   const canMutate = !viewOnly && profileLoaded && !loadError && !loading;
 
@@ -282,8 +286,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     const ids = new Set<string>();
     const relevant = vaultId ? (currentVault ? [currentVault] : []) : vaults;
     for (const v of relevant) {
-      if (v.encryption || !vaultAllowsCloudTranslate(v)) continue;
-      if (v.id !== vaultId && (v.hidden || v.lock === 'pin')) continue;
+      if (v.encryption || v.lock === 'pin' || v.pin || v.hidden || v.members_need_pin || v.withheld || !vaultAllowsCloudTranslate(v)) continue;
       ids.add(v.id);
     }
     return ids;
@@ -456,10 +459,10 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
             ? normalizeSourceKey(rawKey)
             : rawKey;
     if (!key) return Promise.resolve();
+    const targetAccountId = accountId;
     const seq = ++profileSeqRef.current;
     const cur = profileRef.current;
     const curBucketMap = cur[bucket] ?? {};
-    const prevKeyVal = curBucketMap[key];
     const nextMapSnapshot = { ...curBucketMap };
     if (nextVal === 0) delete nextMapSnapshot[key];
     else nextMapSnapshot[key] = nextVal;
@@ -469,25 +472,19 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
     // Serialize weight saves so rapid toggles in the same bucket never overwrite each other on the server.
     const run = async () => {
+      if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
       const latestBucketMap = { ...(profileRef.current[bucket] ?? {}) };
       try {
-        const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap });
-        if (mountedRef.current) {
-          applyServerProfile(res.profile, seq);
-          toast(toastLabel);
-        }
+        const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap }, targetAccountId);
+        applyServerProfile(res.profile, seq);
+        if (mountedRef.current) toast(toastLabel);
       } catch (err) {
-        if (mountedRef.current) {
-          if (seq === profileSeqRef.current) {
-            const reverted = { ...(profileRef.current[bucket] ?? {}) };
-            if (prevKeyVal === undefined) delete reverted[key];
-            else reverted[key] = prevKeyVal;
-            const nextRev = { ...profileRef.current, [bucket]: reverted };
-            profileRef.current = nextRev;
-            setProfile(nextRev);
-          }
-          toast(err instanceof Error ? err.message : 'Could not update weight.');
+        if (seq === profileSeqRef.current) {
+          const confirmed = lastConfirmedProfileRef.current;
+          profileRef.current = confirmed;
+          if (mountedRef.current) setProfile(confirmed);
         }
+        if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not update weight.');
       }
     };
     const queued = weightQueueRef.current.then(run, run);

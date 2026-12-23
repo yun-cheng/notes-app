@@ -612,7 +612,17 @@ export function PttComments({
   const toggleHighlightUser = (user: string) => {
     setHighlightedUser((cur) => (cur?.toLowerCase() === user.toLowerCase() ? null : user));
   };
-  const cloudAiAllowed = !viewOnly && aiAvailable && !vault?.encryption && (!vault || vaultAllowsCloudTranslate(vault));
+  const cloudAiAllowed =
+    !viewOnly &&
+    aiAvailable &&
+    !!vault &&
+    !vault.encryption &&
+    vault.lock !== 'pin' &&
+    !vault.pin &&
+    !vault.hidden &&
+    !vault.members_need_pin &&
+    !vault.withheld &&
+    vaultAllowsCloudTranslate(vault);
   const autoSummarizePrefs = useFeedAutoSummarizePrefs(cloudAiAllowed && !collapsed);
   const canSummarize = cloudAiAllowed && !summarizing && !loading && !refreshing && data !== null && data.comments.length > 0;
 

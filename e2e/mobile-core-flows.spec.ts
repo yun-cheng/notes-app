@@ -154,11 +154,11 @@ test('mobile core flows (390x844): compose, EntrySheet edit/discard/undo, move s
     await waitForSyncIdle(page);
     await page.reload();
     await expect(page.getByRole('article').filter({ hasText: todoText }).first()).toBeVisible({ timeout: 15_000 });
+
+    guard.assertClean();
   } finally {
     await page.goto('/journal?vault=notes-u-demo').catch(() => undefined);
     await cleanupDemoCardsContaining(page, marker, since).catch(() => undefined);
-    await ctx.close();
+    await ctx.close().catch(() => undefined);
   }
-
-  guard.assertClean();
 });

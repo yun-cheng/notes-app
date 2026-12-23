@@ -546,6 +546,7 @@ test('production bundle: PWA manifest, icons, Workbox precache freshness, fallba
   try {
     const privacyRes = await checkPage.goto('/privacy.html', { waitUntil: 'domcontentloaded' });
     expect(privacyRes?.status()).toBe(200);
+    expect(await checkPage.evaluate(() => !!navigator.serviceWorker?.controller)).toBe(true);
     await expect(checkPage.locator('#root')).toHaveCount(0);
     await expect(checkPage.locator('body')).toContainText(/privacy/i);
 

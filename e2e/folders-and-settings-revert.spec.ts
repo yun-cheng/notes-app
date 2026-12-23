@@ -107,10 +107,10 @@ test('compound: custom sidebar Folder filtering + Settings History audit log & C
     guard.assertClean();
   } finally {
     if (folderCreated) {
-      // Remove any leaked folder via real GET /api/me + PUT /api/chat-folders so failures never leave stray tabs.
+      // Remove any leaked folder via real GET /api/shared + PUT /api/chat-folders so failures never leave stray tabs.
       await page
         .evaluate(async (name) => {
-          const res = await fetch('/api/me');
+          const res = await fetch('/api/shared');
           if (!res.ok) return;
           const { folders } = (await res.json()) as { folders?: { id: string; name: string; vaultIds: string[] }[] };
           const next = (folders ?? []).filter((f) => f.name !== name);

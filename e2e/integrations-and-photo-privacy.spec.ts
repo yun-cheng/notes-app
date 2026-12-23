@@ -624,7 +624,7 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
     await sendSheet.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(sendSheet).toHaveCount(0, { timeout: 15_000 });
     await expect(demoPage.getByRole('article').filter({ hasText: encCaption })).toBeVisible({ timeout: 15_000 });
-    await expect(demoPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
+    await expect(demoPage.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
 
     visionEmbedCalls.length = 0;
     await demoPage.getByRole('button', { name: /Layout:/ }).click();
@@ -637,7 +637,7 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
     // Wait for local filter to settle AND wait past the 260ms semantic-search debounce before asserting zero embed calls.
     await expect(demoPage.getByRole('button', { name: `Photo in ${encCaption}` })).toHaveCount(0, { timeout: 10_000 });
     await demoPage.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
-    await expect(demoPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 10_000 });
+    await expect(demoPage.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 10_000 });
 
     expect(
       visionAnalyzeCalls.filter((u) => u.includes(encVaultId!)),

@@ -321,12 +321,7 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     sharedVaultId = shared!.id;
 
     await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
-    const seqBeforeRoom = await demoPage.evaluate(async () => {
-      const res = await fetch('/api/sync/events?since=999999999&timeout=50');
-      const text = await res.text();
-      const m = /data:\s*(\{[^\n]+\})/.exec(text);
-      return m ? ((JSON.parse(m[1]) as { seq?: number }).seq ?? 0) : 0;
-    });
+    const seqBeforeRoom = await latestSeq(demoPage);
     const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
     await Promise.all([demoPage.goto(url), samPage.goto(url)]);
     await expect(demoPage.locator('[aria-label="Start voice room"]')).toBeVisible({ timeout: 15_000 });
@@ -361,12 +356,18 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     await demoPage.locator('[aria-label="Open Space chat side by side"]').click();
     await expect(demoPage.locator('.call-overlay--docked')).toBeVisible();
 
-    // 4. Both leave -> room closes cleanly with NO noisy call-log card created for the drop-in room.
-    await demoPage.locator('[aria-label="Leave voice room"]').click();
-    await samPage.locator('[aria-label="Leave voice room"]').click();
+    // 4. Both leave -> await both server POST /leave responses so room closes cleanly before checking for zero call-log cards.
+    await Promise.all([
+      demoPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      demoPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
+    await Promise.all([
+      samPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      samPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
     await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     await expect(samPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
-    await expect(demoPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
+    await expect(demoPage.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
     const hasCallCardOnServer = await demoPage.evaluate(
       async ({ cid, after }) => {
         let cursor = after;
@@ -539,9 +540,15 @@ test('live streaming captions (WS PCM + CJK sentence join + P2P DataChannel) and
     await expect(demoPage.locator('.call-hands-queue')).toBeHidden();
     await expect(samPage.locator('.call-hands-queue')).toBeHidden({ timeout: 5_000 });
 
-    // Clean leave — await overlays closing so background /leave POSTs settle before assertClean().
-    await demoPage.locator('[aria-label="Leave voice room"]').click();
-    await samPage.locator('[aria-label="Leave voice room"]').click();
+    // Clean leave — await both server /leave POSTs and overlays closing before assertClean().
+    await Promise.all([
+      demoPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      demoPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
+    await Promise.all([
+      samPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      samPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
     await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     await expect(samPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     demoGuard.assertClean();
@@ -550,9 +557,9 @@ test('live streaming captions (WS PCM + CJK sentence join + P2P DataChannel) and
     if (sharedVaultId) {
       await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
     }
-    await demoCtx.close();
-    await samCtx.close();
-    await mediaBrowser.close();
+    await demoCtx.close().catch(() => undefined);
+    await samCtx.close().catch(() => undefined);
+    await mediaBrowser.close().catch(() => undefined);
   }
 });
 

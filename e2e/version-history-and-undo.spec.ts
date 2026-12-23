@@ -157,8 +157,8 @@ test('compound: multi-device version history, multi-page entry, restore earlier 
     guardA.assertClean();
     guardB.assertClean();
   } finally {
-    if (since > 0) await cleanupDemoCardsContaining(pageA, v1Marker, since).catch(() => {});
-    await ctxB.close();
-    await ctxA.close();
+    if (since > 0) await cleanupDemoCardsContaining(pageA, v1Marker, since).catch(() => undefined);
+    await ctxB.close().catch(() => undefined);
+    await ctxA.close().catch(() => undefined);
   }
 });

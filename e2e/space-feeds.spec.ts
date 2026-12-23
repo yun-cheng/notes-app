@@ -4511,7 +4511,7 @@ test('Dcard gender filter, anonymous silhouette avatar, column post images, post
     await assertLayoutInvariants(page, 'v011 Fetch Log Compact 768px');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'v011 Fetch Log Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'v011 Fetch Log Mobile 390px Dark', { expectDark: true });
     if (visualDir) {
       await page.getByRole('heading', { name: 'Fetch log' }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${visualDir}/03-fetch-log-mobile-dark.png` });
@@ -4633,7 +4633,7 @@ test('feed title keeps steady color on hover, sensitive board setting hides/togg
       await page.setViewportSize({ width: 390, height: 844 });
       await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
       await sensBtn.scrollIntoViewIfNeeded();
-      await assertLayoutInvariants(page, 'Sensitive board setting Mobile 390px Dark');
+      await assertLayoutInvariants(page, 'Sensitive board setting Mobile 390px Dark', { expectDark: true });
       await page.screenshot({ path: `${visualDir}/04-sensitive-board-settings-mobile-dark.png` });
       await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -4678,7 +4678,7 @@ test('feed title keeps steady color on hover, sensitive board setting hides/togg
 
     if (visualDir) {
       await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-      await assertLayoutInvariants(page, 'Sensitive toggle ON Desktop Dark');
+      await assertLayoutInvariants(page, 'Sensitive toggle ON Desktop Dark', { expectDark: true });
       await page.screenshot({ path: `${visualDir}/06-sensitive-shown-desktop-dark.png` });
       await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     }

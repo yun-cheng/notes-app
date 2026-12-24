@@ -148,7 +148,6 @@ private fun resolveTargetWindow(view: View, syncActivityBars: Boolean): Window? 
 @Suppress("DEPRECATION")
 private fun applySystemBarAppearance(window: Window?, dark: Boolean) {
     window ?: return
-    WindowCompat.setDecorFitsSystemWindows(window, false)
     window.statusBarColor = android.graphics.Color.TRANSPARENT
     window.navigationBarColor = android.graphics.Color.TRANSPARENT
     WindowCompat.getInsetsController(window, window.decorView).apply {

@@ -689,4 +689,110 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
     });
     expect(calls).toBe(2);
   });
+
+  it('auto-confirms 18+ age-verify interstitial and unlocks lurl.cc image even when unlocked HTML retains hidden d-none form & static wrong-password copy', async () => {
+    const calls: { url: string; method: string; cookie: string }[] = [];
+    const fetcher: WebFetch = async (url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      const cookie = hdrs.cookie ?? '';
+      calls.push({ url: String(url), method, cookie });
+
+      // Step 1: Age-verify interstitial form before password gate.
+      if (calls.length === 1) {
+        expect(cookie).toContain('over18_years=true');
+        expect(cookie).toContain('age_sync=true');
+        return htmlRes(`
+          <html><body>
+            <form id="Modal_over18years" method="POST" action="/Age18Img">
+              <p>本頁面包含限制級內容，請問您是否年滿 18 歲？</p>
+              <input type="hidden" name="over18_confirm" value="1" />
+              <button type="submit">我已年滿 18 歲</button>
+            </form>
+          </body></html>
+        `);
+      }
+
+      // Step 2: Age gate confirmed -> returns date-password page that ALSO contains static hidden "密碼錯誤" copy!
+      if (method === 'POST' && String(init?.body ?? '').includes('over18_confirm=1')) {
+        return htmlRes(`
+          <html><body>
+            <span class="login_span">上傳時間：2026-12-24 10:15:00</span>
+            <div class="alert d-none">密碼錯誤</div>
+            <form id="form_paskznblsword" method="POST">
+              <input id="pasahaicsword" name="password" type="password" />
+              <button type="submit">送出</button>
+            </form>
+          </body></html>
+        `);
+      }
+
+      // Step 3: Cookie/form attempt with 1224 unlocks the uploaded image, while keeping a Bootstrap d-none form & static hidden error!
+      if (cookie.includes('psc_Age18Img=1224')) {
+        return htmlRes(`
+          <html><head><title>Sunset Photo - LURL</title></head><body>
+            <div class="alert d-none">密碼錯誤</div>
+            <form class="d-none" id="form_paskznblsword" method="POST">
+              <input id="pasahaicsword" name="password" type="password" />
+            </form>
+            <main><img class="img-fluid" src="https://lurl.cc/unlocked-sunset.jpg" /></main>
+          </body></html>
+        `);
+      }
+      return htmlRes('<html><body><form><input name="password" type="password" /></form></body></html>');
+    };
+
+    const res = await resolveShortMediaLink('https://lurl.cc/Age18Img', fetcher, {
+      now: Date.UTC(2026, 11, 24, 6, 0, 0),
+    });
+    expect(res).toMatchObject({
+      status: 'ok',
+      host: 'lurl.cc',
+      passwordProtected: true,
+      unlockedWith: '1224',
+      images: ['https://lurl.cc/unlocked-sunset.jpg'],
+      mediaKind: 'image',
+    });
+  });
+
+  it('unlocks ppt.cc urlpass password form with date password and sets ppt.cc referer allowlist', async () => {
+    expect(allowlistedShortMediaReferer('https://img.ppt.cc/files/photo1.jpg')).toBe('https://ppt.cc/');
+    expect(allowlistedShortMediaReferer('https://i.meee.com.tw/abc.jpg')).toBe('https://meee.com.tw/');
+    expect(allowlistedShortMediaReferer('https://duk.tw/files/pic.jpg')).toBe('https://duk.tw/');
+    expect(allowlistedShortMediaReferer('https://risu.io/files/pic.jpg')).toBe('https://risu.io/');
+
+    const fetcher: WebFetch = async (_url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        return htmlRes(`
+          <html><body>
+            <form method="POST" action="/fDemoPpt1">
+              <input type="text" name="urlpass" placeholder="輸入通關密語" />
+              <button type="submit">確認</button>
+            </form>
+          </body></html>
+        `);
+      }
+      if (String(init?.body ?? '').includes('urlpass=1224')) {
+        return htmlRes(`
+          <html><body>
+            <main><img src="https://img.ppt.cc/uploads/unlocked-ppt.jpg" /></main>
+          </body></html>
+        `);
+      }
+      return htmlRes('<html><body>密碼錯誤<form method="POST" action="/fDemoPpt1"><input name="urlpass" /></form></body></html>');
+    };
+
+    const res = await resolveShortMediaLink('https://ppt.cc/fDemoPpt1', fetcher, {
+      candidatePasswords: ['1224'],
+      now: Date.UTC(2026, 11, 24, 6, 0, 0),
+    });
+    expect(res).toMatchObject({
+      status: 'ok',
+      host: 'ppt.cc',
+      passwordProtected: true,
+      unlockedWith: '1224',
+      images: ['https://img.ppt.cc/uploads/unlocked-ppt.jpg'],
+    });
+  });
 });

@@ -1,6 +1,6 @@
 /**
- * Pure domain helpers for Taiwan short-link media hosts (`lurl.cc` and `myppt.cc`) frequently
- * shared on Dcard and PTT posts/comments.
+ * Pure domain helpers for Taiwan short-link media hosts (`lurl.cc`, `myppt.cc`, `ppt.cc`,
+ * `meee.com.tw`, `duk.tw`, and `risu.io`) frequently shared on Dcard and PTT posts/comments.
  *
  * These URLs point to standalone HTML share pages (often protected by an `MMDD` date password
  * such as `1221` for Dec 21) rather than direct raster images, so they must NEVER be treated
@@ -10,7 +10,7 @@
 import { splitLinks } from './content';
 import type { JSONNode } from './types';
 
-export type ShortMediaHost = 'lurl.cc' | 'myppt.cc';
+export type ShortMediaHost = 'lurl.cc' | 'myppt.cc' | 'ppt.cc' | 'meee.com.tw' | 'duk.tw' | 'risu.io';
 
 export interface ParsedShortMediaLink {
   host: ShortMediaHost;
@@ -24,6 +24,14 @@ const HOST_MAP: Readonly<Record<string, { host: ShortMediaHost; label: string }>
   'www.lurl.cc': { host: 'lurl.cc', label: 'lurl.cc' },
   'myppt.cc': { host: 'myppt.cc', label: 'myppt.cc' },
   'www.myppt.cc': { host: 'myppt.cc', label: 'myppt.cc' },
+  'ppt.cc': { host: 'ppt.cc', label: 'ppt.cc' },
+  'www.ppt.cc': { host: 'ppt.cc', label: 'ppt.cc' },
+  'meee.com.tw': { host: 'meee.com.tw', label: 'meee.com.tw' },
+  'www.meee.com.tw': { host: 'meee.com.tw', label: 'meee.com.tw' },
+  'duk.tw': { host: 'duk.tw', label: 'duk.tw' },
+  'www.duk.tw': { host: 'duk.tw', label: 'duk.tw' },
+  'risu.io': { host: 'risu.io', label: 'risu.io' },
+  'www.risu.io': { host: 'risu.io', label: 'risu.io' },
 };
 
 const RESERVED_PATHS = new Set([
@@ -57,10 +65,14 @@ const SHORT_CODE_RE = /^[A-Za-z0-9_-]{3,40}$/;
 const RASTER_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
 const TRAILING_PUNCT_RE = /[.,;:!?)\]）】」』》。，、；：！？]+$/;
 
+const MEEE_SUBPATH_PREFIXES = new Set(['a', 'v', 'album', 's', 'p']);
+
 /**
- * Parses and strictly validates a `lurl.cc` or `myppt.cc` share page URL.
+ * Parses and strictly validates an allowlisted short-link media share page URL
+ * (`lurl.cc`, `myppt.cc`, `ppt.cc`, `duk.tw`, `risu.io`, and `meee.com.tw` album/video/share routes).
  * Rejects direct raster image paths (e.g. `https://lurl.cc/foo.jpg`), root homepages,
  * non-public ports, embedded credentials, and reserved site routes.
+ * Note: single-segment `https://meee.com.tw/<id>` URLs remain direct inline image links (`i.meee.com.tw/<id>.jpg`).
  */
 export function parseShortMediaLink(raw: string | null | undefined): ParsedShortMediaLink | null {
   if (typeof raw !== 'string') return null;
@@ -80,6 +92,20 @@ export function parseShortMediaLink(raw: string | null | undefined): ParsedShort
   if (!mapped) return null;
 
   const segments = u.pathname.split('/').filter(Boolean);
+  if (mapped.host === 'meee.com.tw') {
+    if (segments.length !== 2) return null;
+    const prefix = segments[0].toLowerCase();
+    const code = segments[1];
+    if (!MEEE_SUBPATH_PREFIXES.has(prefix) || !code || RASTER_EXT_RE.test(code) || !SHORT_CODE_RE.test(code)) {
+      return null;
+    }
+    return {
+      host: mapped.host,
+      label: mapped.label,
+      code,
+      canonicalUrl: `https://${mapped.host}/${prefix}/${code}`,
+    };
+  }
   if (segments.length !== 1) return null;
   const code = segments[0];
   if (!code || RASTER_EXT_RE.test(code) || RESERVED_PATHS.has(code.toLowerCase())) return null;
@@ -99,9 +125,10 @@ export function isShortMediaLinkUrl(raw: string | null | undefined): boolean {
 }
 
 /**
- * True when `raw` is hosted on `lurl.cc` / `myppt.cc` (including subdomains and site/OG preview images
- * such as `https://myppt.cc/images/link-card.png`). Used to suppress generic link-card thumbnails in
- * feed cards and inline readers while keeping user-triggered `ShortMediaLinkCard` previews untouched.
+ * True when `raw` is a generic link-card / site-hosted preview graphic on an allowlisted short-media host
+ * (such as `https://myppt.cc/images/link-card.png` or `https://lurl.cc/...`).
+ * Note: direct raster image URLs on image-hosting CDN subdomains (e.g. `https://i.meee.com.tw/abc.jpg` or
+ * `https://duk.tw/abc.jpg`) are NOT suppressed so direct uploaded images still render inline!
  */
 export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
   if (typeof raw !== 'string') return false;
@@ -111,7 +138,32 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     const h = u.hostname.toLowerCase();
-    return h === 'lurl.cc' || h.endsWith('.lurl.cc') || h === 'myppt.cc' || h.endsWith('.myppt.cc');
+    if (
+      h === 'lurl.cc' ||
+      h.endsWith('.lurl.cc') ||
+      h === 'myppt.cc' ||
+      h.endsWith('.myppt.cc') ||
+      h === 'ppt.cc' ||
+      h.endsWith('.ppt.cc') ||
+      h === 'risu.io' ||
+      h.endsWith('.risu.io')
+    ) {
+      return true;
+    }
+    if (h === 'meee.com.tw' || h === 'www.meee.com.tw') {
+      const segs = u.pathname.split('/').filter(Boolean);
+      // Keep single-segment `meee.com.tw/<id>` direct image links untouched; only flag album/video/share pages or OG assets.
+      if (segs.length === 2 && MEEE_SUBPATH_PREFIXES.has(segs[0].toLowerCase())) return true;
+      return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(u.pathname);
+    }
+    if (h === 'duk.tw' || h === 'www.duk.tw') {
+      const path = u.pathname.toLowerCase();
+      if (RASTER_EXT_RE.test(path)) {
+        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+      }
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

@@ -570,12 +570,27 @@
     return cleanText(out);
   }
 
-  function extractDcardApiAvatar(raw) {
+  function extractAvatarUrlCandidate(c) {
+    let url = '';
+    if (typeof c === 'string') url = c.trim();
+    else if (c && typeof c === 'object') {
+      const pick = c.normalizedUrl || c.url || c.src || c.thumbnail || '';
+      if (typeof pick === 'string') url = pick.trim();
+    }
+    if (!url || !url.startsWith('https://') || url.length > 1024) return undefined;
+    if (/\.svg(?:[?#]|$)/i.test(url) || /default[_-]?avatar|anonymous|emoji/i.test(url)) return undefined;
+    return url;
+  }
+
+  function extractDcardApiAvatar(raw, personaAvatarByKey = null) {
     if (!raw || typeof raw !== 'object') return undefined;
     const candidates = [
       raw.avatar,
       raw.avatarUrl,
       raw.personaAvatar,
+      raw.authorAvatar,
+      raw.customStyle?.avatar,
+      raw.customStyle?.avatarUrl,
       raw.persona?.avatar,
       raw.persona?.avatarUrl,
       raw.author?.avatar,
@@ -584,17 +599,68 @@
       raw.profile?.avatar,
     ];
     for (const c of candidates) {
-      let url = '';
-      if (typeof c === 'string') url = c.trim();
-      else if (c && typeof c === 'object') {
-        const pick = c.normalizedUrl || c.url || c.src || '';
-        if (typeof pick === 'string') url = pick.trim();
+      const url = extractAvatarUrlCandidate(c);
+      if (url) return url;
+    }
+    if (personaAvatarByKey && typeof personaAvatarByKey.get === 'function') {
+      const isAnonymousNonPersona =
+        raw.anonymousDepartment === true || (raw.anonymousSchool === true && raw.withNickname !== true);
+      if (!isAnonymousNonPersona) {
+        const lookupKeys = [raw.personaUid, raw.personaId, raw.persona?.uid, raw.persona?.id];
+        // On Dcard, `department` is only a unique persona handle when `withNickname === true` and ASCII handle-shaped;
+        // otherwise it is a shared university department (e.g. "資工系") that must NEVER map across unrelated authors.
+        if (raw.withNickname === true && typeof raw.department === 'string' && DCARD_PERSONA_HANDLE_RE.test(raw.department.trim())) {
+          lookupKeys.push(raw.department);
+        }
+        if (typeof raw.persona?.department === 'string' && DCARD_PERSONA_HANDLE_RE.test(raw.persona.department.trim())) {
+          lookupKeys.push(raw.persona.department);
+        }
+        for (const k of lookupKeys) {
+          if (typeof k !== 'string' && typeof k !== 'number') continue;
+          const norm = String(k).trim().toLowerCase();
+          if (!norm) continue;
+          const hit = personaAvatarByKey.get(norm);
+          if (hit) return hit;
+        }
       }
-      if (!url || !url.startsWith('https://') || url.length > 1024) continue;
-      if (/\.svg(?:[?#]|$)/i.test(url) || /default[_-]?avatar|anonymous/i.test(url)) continue;
-      return url;
     }
     return undefined;
+  }
+
+  function extractBackgroundAvatarUrl(el) {
+    if (!el) return undefined;
+    const inlineBg = el.style?.backgroundImage || el.getAttribute?.('style') || '';
+    const m = inlineBg.match(/url\(\s*["']?(https:\/\/[^"'()\s]+)["']?\s*\)/i);
+    if (!m?.[1]) return undefined;
+    return extractAvatarUrlCandidate(m[1]);
+  }
+
+  function collectDcardMetaRoots(container, rootScope) {
+    const scope = rootScope || container;
+    const metaRoots = [];
+    for (const h of container.querySelectorAll('header, [data-key="post-header"], [data-key="comment-header"]')) {
+      if (!isInsideDcardComment(h, scope) && !metaRoots.includes(h)) {
+        metaRoots.push(h);
+      }
+    }
+    const heading = container.querySelector('h1, h2, h3');
+    if (heading && !isInsideDcardComment(heading, scope)) {
+      const levelRoots = [];
+      let cur = heading;
+      while (cur && cur !== container && cur.parentElement) {
+        const parent = cur.parentElement;
+        const sibs = [];
+        for (let sib = parent.firstElementChild; sib && sib !== cur; sib = sib.nextElementSibling) {
+          if (!isInsideDcardComment(sib, scope)) sibs.push(sib);
+        }
+        if (sibs.length) levelRoots.unshift(...sibs);
+        cur = parent;
+      }
+      for (const sib of levelRoots) {
+        if (!metaRoots.includes(sib)) metaRoots.push(sib);
+      }
+    }
+    return metaRoots;
   }
 
   function extractDcardDomAvatar(container, rootScope) {
@@ -609,32 +675,62 @@
       }
       return true;
     };
-    let ownHeader = null;
+
+    // 1. Prefer the post/comment's own header or top metadata rows above `h1`/`h2`/`h3`
+    // (on Dcard board list `<article>` cards, the author row sits in sibling `<div>`s above `<h2>` without `<header>` or `/@` links).
+    const strictHeaderRoots = [];
     for (const h of container.querySelectorAll('header, [data-key="post-header"], [data-key="comment-header"]')) {
-      if (belongsToOwner(h)) {
-        ownHeader = h;
-        break;
+      if (belongsToOwner(h) && !strictHeaderRoots.includes(h)) {
+        strictHeaderRoots.push(h);
       }
     }
-    const scopes = ownHeader ? [ownHeader] : [container];
-    for (const scope of scopes) {
-      for (const img of scope.querySelectorAll('img')) {
+    const siblingMetaRoots = isComment
+      ? []
+      : collectDcardMetaRoots(container, rootScope).filter((r) => !strictHeaderRoots.includes(r));
+
+    const pickAvatarFromRoot = (root, mode) => {
+      const isStrictHeader = mode === 'header';
+      const isSiblingMeta = mode === 'meta';
+      const imgs = root.tagName === 'IMG' ? [root] : [...root.querySelectorAll('img')];
+      for (const img of imgs) {
         if (!belongsToOwner(img)) continue;
-        const src = resolveImageSrc(img);
-        if (!src || !src.startsWith('https://') || src.length > 1024) continue;
-        if (/\.svg(?:[?#]|$)/i.test(src) || /default[_-]?avatar|anonymous|emoji/i.test(src)) continue;
+        // Never pick post thumbnails (`a[href*="/p/"]`) or board/forum icons (`a[href*="/f/"]`).
+        if (!isComment && (img.closest('a[href*="/p/"]') || img.closest('a[href*="/f/"]'))) continue;
+        const src = extractAvatarUrlCandidate(resolveImageSrc(img));
+        if (!src) continue;
         const alt = (img.getAttribute('alt') || '').toLowerCase();
-        const inHeaderOrPersona =
-          !!ownHeader || !!img.closest('a[href*="/@"]') || alt.includes('avatar') || alt.includes('頭貼') || alt.includes('profile');
+        const hasExplicitHint =
+          !!img.closest('a[href*="/@"]') || alt.includes('avatar') || alt.includes('頭貼') || alt.includes('profile');
         const rw = Number(img.clientWidth || img.width || img.getAttribute('width') || 0);
         const rh = Number(img.clientHeight || img.height || img.getAttribute('height') || 0);
-        const looksLikeAvatarSize = (rw > 0 && rw <= 96 && rh > 0 && rh <= 96) || (rw === 0 && inHeaderOrPersona);
-        if (inHeaderOrPersona && looksLikeAvatarSize) {
-          return src;
+        const isSmallSquare = rw > 0 && rw <= 96 && rh > 0 && rh <= 96;
+        // Inside sibling meta rows above <h2> (no <header>), require measured small avatar dimensions OR explicit hint
+        // so unmeasured cover photos above the title are never misidentified as avatars.
+        if (isStrictHeader && (isSmallSquare || rw === 0)) return src;
+        if (isSiblingMeta && (isSmallSquare || hasExplicitHint)) return src;
+        if (!isStrictHeader && !isSiblingMeta && hasExplicitHint && (isSmallSquare || rw === 0)) return src;
+      }
+      if (isStrictHeader || isSiblingMeta) {
+        const bgEls = [root, ...root.querySelectorAll('[style*="background-image"]')];
+        for (const el of bgEls) {
+          if (!belongsToOwner(el)) continue;
+          if (!isComment && (el.closest('a[href*="/p/"]') || el.closest('a[href*="/f/"]'))) continue;
+          const bgUrl = extractBackgroundAvatarUrl(el);
+          if (bgUrl) return bgUrl;
         }
       }
+      return undefined;
+    };
+
+    for (const root of strictHeaderRoots) {
+      const hit = pickAvatarFromRoot(root, 'header');
+      if (hit) return hit;
     }
-    return undefined;
+    for (const root of siblingMetaRoots) {
+      const hit = pickAvatarFromRoot(root, 'meta');
+      if (hit) return hit;
+    }
+    return pickAvatarFromRoot(container, 'fallback');
   }
 
   const DCARD_IMPRESSION_MATCH_RE =
@@ -954,7 +1050,31 @@
     try {
       const u = new URL(rawUrl.trim());
       const host = u.hostname.toLowerCase();
-      return host === 'lurl.cc' || host.endsWith('.lurl.cc') || host === 'myppt.cc' || host.endsWith('.myppt.cc');
+      if (
+        host === 'lurl.cc' ||
+        host.endsWith('.lurl.cc') ||
+        host === 'myppt.cc' ||
+        host.endsWith('.myppt.cc') ||
+        host === 'ppt.cc' ||
+        host.endsWith('.ppt.cc') ||
+        host === 'risu.io' ||
+        host.endsWith('.risu.io')
+      ) {
+        return true;
+      }
+      if (host === 'meee.com.tw' || host === 'www.meee.com.tw') {
+        const segs = u.pathname.split('/').filter(Boolean);
+        if (segs.length === 2 && /^(?:a|v|album|s|p)$/i.test(segs[0])) return true;
+        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(u.pathname);
+      }
+      if (host === 'duk.tw' || host === 'www.duk.tw') {
+        const path = u.pathname.toLowerCase();
+        if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i.test(path)) {
+          return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+        }
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -980,6 +1100,14 @@
         host === 'www.lurl.cc' ||
         host === 'myppt.cc' ||
         host === 'www.myppt.cc' ||
+        host === 'ppt.cc' ||
+        host === 'www.ppt.cc' ||
+        host === 'meee.com.tw' ||
+        host === 'www.meee.com.tw' ||
+        host === 'duk.tw' ||
+        host === 'www.duk.tw' ||
+        host === 'risu.io' ||
+        host === 'www.risu.io' ||
         host === 'youtu.be' ||
         host === 'youtube.com' ||
         host === 'www.youtube.com' ||
@@ -1390,7 +1518,13 @@
       .sort((a, b) => a.floor - b.floor);
   }
 
-  function extractDcardApiPost(postJson, commentsJson = null, fallbackForum = '', extraQuotedPosts = null) {
+  function extractDcardApiPost(
+    postJson,
+    commentsJson = null,
+    fallbackForum = '',
+    extraQuotedPosts = null,
+    personaAvatarByKey = null,
+  ) {
     if (!postJson || typeof postJson !== 'object') return null;
     if (postJson.hidden === true) return null;
     const idRaw = String(postJson.id ?? '').trim();
@@ -1403,7 +1537,7 @@
     );
     const author = formatDcardApiAuthor(postJson);
     const authorGender = normalizeDcardGender(postJson.gender);
-    const authorAvatar = extractDcardApiAvatar(postJson);
+    const authorAvatar = extractDcardApiAvatar(postJson, personaAvatarByKey);
     const impressionMeta = extractDcardImpressionsFromObj(postJson);
     const url = forum ? `https://www.dcard.tw/f/${forum}/p/${idRaw}` : `https://www.dcard.tw/p/${idRaw}`;
     const createdAtMs = typeof postJson.createdAt === 'string' ? Date.parse(postJson.createdAt) : typeof postJson.createdAt === 'number' ? postJson.createdAt : NaN;
@@ -1487,14 +1621,16 @@
     }
     const scoreNextItem = (it) =>
       (it.author && it.author !== '匿名' ? 4 : 0) +
+      (it.dcardAuthorAvatar ? 2 : 0) +
       (it.dcardCollectionCount !== undefined ? 2 : 0) +
       (it.dcardComments?.length ? 3 : 0) +
       Math.min(4, Math.floor((it.text || '').length / 80));
-    const foundById = new Map();
+    const personaAvatarByKey = new Map();
+    const rawPostNodes = [];
     const stack = [{ node: parsed, depth: 0 }];
     let visited = 0;
     const normFallback = fallbackForum ? fallbackForum.toLowerCase() : '';
-    while (stack.length && visited < 2000 && foundById.size < MAX_ITEMS_PER_SCAN * 2) {
+    while (stack.length && visited < 2400 && rawPostNodes.length < MAX_ITEMS_PER_SCAN * 3) {
       const { node, depth } = stack.pop();
       if (!node || typeof node !== 'object' || depth > 14) continue;
       visited++;
@@ -1503,6 +1639,33 @@
           if (node[i] && typeof node[i] === 'object') stack.push({ node: node[i], depth: depth + 1 });
         }
         continue;
+      }
+      // Index persona/profile objects in __NEXT_DATA__ carrying custom avatar URLs using unique persona identifiers only
+      // (never post IDs or shared school departments like "資工系" that collide across unrelated students).
+      const isPostLikeNode =
+        typeof node.forumAlias === 'string' ||
+        typeof node.commentCount === 'number' ||
+        typeof node.likeCount === 'number' ||
+        typeof node.title === 'string';
+      const nodeAvatar = extractAvatarUrlCandidate(node.avatar || node.avatarUrl || node.personaAvatar);
+      if (nodeAvatar) {
+        const keysToIndex = [];
+        if (node.uid) keysToIndex.push(node.uid);
+        if (node.personaUid) keysToIndex.push(node.personaUid);
+        if (node.username) keysToIndex.push(node.username);
+        if (!isPostLikeNode && node.id !== undefined && node.id !== null) keysToIndex.push(node.id);
+        if (
+          typeof node.department === 'string' &&
+          DCARD_PERSONA_HANDLE_RE.test(node.department.trim()) &&
+          (!isPostLikeNode || node.withNickname === true)
+        ) {
+          keysToIndex.push(node.department);
+        }
+        for (const k of keysToIndex) {
+          if (typeof k !== 'string' && typeof k !== 'number') continue;
+          const normKey = String(k).trim().toLowerCase();
+          if (normKey && !personaAvatarByKey.has(normKey)) personaAvatarByKey.set(normKey, nodeAvatar);
+        }
       }
       const idStr = node.id !== undefined && node.id !== null ? String(node.id).trim() : '';
       if (
@@ -1520,17 +1683,27 @@
         if (normFallback && normFallback !== 'trending' && nodeForum && nodeForum !== normFallback) {
           continue;
         }
-        const item = extractDcardApiPost(node, Array.isArray(node.comments) ? node.comments : null, fallbackForum);
-        if (item) {
-          const prev = foundById.get(idStr);
-          if (!prev || scoreNextItem(item) > scoreNextItem(prev)) {
-            foundById.set(idStr, item);
-          }
-        }
+        rawPostNodes.push({ idStr, node });
         continue;
       }
       for (const val of Object.values(node)) {
         if (val && typeof val === 'object') stack.push({ node: val, depth: depth + 1 });
+      }
+    }
+    const foundById = new Map();
+    for (const { idStr, node } of rawPostNodes) {
+      const item = extractDcardApiPost(
+        node,
+        Array.isArray(node.comments) ? node.comments : null,
+        fallbackForum,
+        null,
+        personaAvatarByKey,
+      );
+      if (item) {
+        const prev = foundById.get(idStr);
+        if (!prev || scoreNextItem(item) > scoreNextItem(prev)) {
+          foundById.set(idStr, item);
+        }
       }
     }
     return [...foundById.values()].slice(0, MAX_ITEMS_PER_SCAN);
@@ -2335,18 +2508,18 @@
       }
       const domText = cleanText(excerptParts.join('\n\n'));
       const text = domText || hydrated?.text || '';
-      const domImages = collectImages(
-        card,
-        'img',
-        (img) => !isInsideShortMediaLinkAnchor(img, baseUrl) && !isShortMediaHostedUrl(resolveImageSrc(img)),
-      );
+      const authorGender = detectDcardGenderFromEl(card, card) || hydrated?.dcardAuthorGender;
+      const authorAvatar = extractDcardDomAvatar(card, card) || hydrated?.dcardAuthorAvatar;
+      const domImages = collectImages(card, 'img', (img) => {
+        const src = resolveImageSrc(img);
+        if (authorAvatar && src === authorAvatar) return false;
+        return !isInsideShortMediaLinkAnchor(img, baseUrl) && !isShortMediaHostedUrl(src);
+      });
       const images = domImages.length ? domImages : hydrated?.images || [];
       const counts = extractDcardCounts(card);
       const likeCount = counts.likeCount ?? hydrated?.dcardLikeCount;
       const commentCount = counts.commentCount ?? hydrated?.dcardCommentCount;
       const collectionCount = counts.collectionCount ?? hydrated?.dcardCollectionCount;
-      const authorGender = detectDcardGenderFromEl(card, card) || hydrated?.dcardAuthorGender;
-      const authorAvatar = extractDcardDomAvatar(card, card) || hydrated?.dcardAuthorAvatar;
       const domImpressions = extractDcardImpressionsFromContainer(card, card);
       const dcardImpressions = domImpressions.dcardImpressions ?? hydrated?.dcardImpressions;
       const dcardImpressionLabel = domImpressions.dcardImpressionLabel || hydrated?.dcardImpressionLabel;

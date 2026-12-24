@@ -30,7 +30,8 @@ const MAX_CANDIDATE_PASSWORDS = 4;
 const MAX_PASSWORD_CHARS = 32;
 const MAX_IMAGES = 6;
 const MAX_VIDEOS = 4;
-const USER_AGENT = 'Mozilla/5.0 (compatible; notes-app short-media preview)';
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export type ShortMediaResolveStatus = 'ok' | 'password_required' | 'external_only';
 export type ShortMediaExternalReason = 'challenge' | 'expired' | 'video' | 'no_image' | 'unreachable';
@@ -79,10 +80,10 @@ const NON_CONTENT_IMG_URL_RE =
 const NON_CONTENT_IMG_ATTR_RE =
   /(?:logo|favicon|(?:^|[\s_-])icons?(?:[\s_-]|$)|avatar|banner|advert|(?:^|[\s_-])ads?(?:[\s_-]|$)|qrcode|(?:^|[\s_-])qr(?:[\s_-]|$)|badge|button|brand|header|footer|navbar|sidebar|menu|promo|sponsor|social|share|watermark|tutorial|guide|(?:^|[\s_-])steps?(?:[\s_-]|$))/i;
 
-const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|短網址|縮網址)/i;
+const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|ppt\.cc|meee|duk\.tw|圖鴨|risu|短網址|縮網址)/i;
 
 const UPLOADED_MEDIA_HINT_RE =
-  /(?:^https:\/\/(?:img\d*|i\d*|cdn\d*|file\d*|files\d*|media\d*|storage\d*|pic\d*|pics\d*|photo\d*|photos\d*|s3|r2|mpr\d*|v\d*|up\d*|dl\d*)\.|\/(?:upload|uploads|files?|media|photos?|pics?|p|image_upload|user_uploads?|content|data|20\d{6})\/)/i;
+  /(?:^https:\/\/(?:img\d*|i\d*|cdn\d*|file\d*|files\d*|media\d*|storage\d*|pic\d*|pics\d*|photo\d*|photos\d*|s3|r2|mpr\d*|v\d*|up\d*|dl\d*)\.|(?:r2\.dev|cloudflarestorage\.com|amazonaws\.com|cloudfront\.net|b-cdn\.net|i\.meee\.com\.tw)\/|\/(?:upload|uploads|files?|media|photos?|pics?|p|image_upload|user_uploads?|content|data|20\d{6})\/)/i;
 
 const DIRECT_RASTER_HREF_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)(?:$|[?#])/i;
 
@@ -115,7 +116,7 @@ function isSameShortMediaFamily(urlStr: string, host: ShortMediaHost): boolean {
   }
 }
 
-/** Allowed same-host Referer for `POST /api/fetch-image` when loading images resolved from `lurl.cc` / `myppt.cc`. */
+/** Allowed same-host Referer for `POST /api/fetch-image` when loading images resolved from allowlisted short-media hosts. */
 export function allowlistedShortMediaReferer(imageUrl: string): string | null {
   try {
     const u = new URL(imageUrl);
@@ -123,6 +124,10 @@ export function allowlistedShortMediaReferer(imageUrl: string): string | null {
     const h = u.hostname.toLowerCase();
     if (h === 'lurl.cc' || h.endsWith('.lurl.cc')) return 'https://lurl.cc/';
     if (h === 'myppt.cc' || h.endsWith('.myppt.cc')) return 'https://myppt.cc/';
+    if (h === 'ppt.cc' || h.endsWith('.ppt.cc')) return 'https://ppt.cc/';
+    if (h === 'meee.com.tw' || h.endsWith('.meee.com.tw')) return 'https://meee.com.tw/';
+    if (h === 'duk.tw' || h.endsWith('.duk.tw')) return 'https://duk.tw/';
+    if (h === 'risu.io' || h.endsWith('.risu.io')) return 'https://risu.io/';
     return null;
   } catch {
     return null;
@@ -317,6 +322,7 @@ async function fetchAllowlistedStep(
 
     const headers: Record<string, string> = {
       accept: 'text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/jpeg,*/*;q=0.5',
+      'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8',
       'user-agent': USER_AGENT,
     };
     if (sameFamily) {
@@ -440,15 +446,25 @@ interface ParsedPasswordForm {
   hasExplicitAction: boolean;
 }
 
-const PASSWORD_HINT_NAME_RE = /(?:pass(?:word|wd|code)?|pwd|pasa|(?:^|[^a-z])pw(?:$|[^a-z])|密碼|secret)/i;
+const PASSWORD_HINT_NAME_RE = /(?:urlpass|pass(?:word|wd|code)?|pwd|pasa|(?:^|[^a-z])pw(?:$|[^a-z])|密碼|通關密語|secret)/i;
 const HONEYPOT_FIELD_RE = /(?:myppt_fuck|honeypot|hp_field|bot_trap)/i;
 
-function isHiddenOrHoneypotInput(attrs: Map<string, string>): boolean {
+const HIDDEN_CLASS_RE = /(?:^|\s)(?:d-none|hidden|is-hidden|sr-only|visually-hidden)(?:\s|$)/i;
+
+function isHiddenByAttrs(attrs: Map<string, string>): boolean {
   if (attrs.has('hidden')) return true;
-  const hay = `${attrs.get('name') ?? ''} ${attrs.get('id') ?? ''}`;
-  if (HONEYPOT_FIELD_RE.test(hay)) return true;
+  if ((attrs.get('aria-hidden') ?? '').toLowerCase() === 'true') return true;
+  const cls = attrs.get('class') ?? '';
+  if (cls && HIDDEN_CLASS_RE.test(cls)) return true;
   const style = (attrs.get('style') ?? '').replace(/\s+/g, '').toLowerCase();
   if (style.includes('display:none') || style.includes('visibility:hidden')) return true;
+  return false;
+}
+
+function isHiddenOrHoneypotInput(attrs: Map<string, string>): boolean {
+  if (isHiddenByAttrs(attrs)) return true;
+  const hay = `${attrs.get('name') ?? ''} ${attrs.get('id') ?? ''}`;
+  if (HONEYPOT_FIELD_RE.test(hay)) return true;
   return false;
 }
 
@@ -462,6 +478,70 @@ function isEditablePasswordCandidate(attrs: Map<string, string>): boolean {
   return PASSWORD_HINT_NAME_RE.test(hay);
 }
 
+const AGE_GATE_HINT_RE = /(?:over\s*18|over18|age[_-]?sync|age[_-]?verify|adult|年滿\s*18|滿\s*18\s*歲|18\s*歲以上|成年)/i;
+const AGE_GATE_BLOCKED_ACTION_RE = /\/(?:report|abuse|delete|remove|logout|contact|search|login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i;
+const AGE_GATE_NEGATIVE_VALUE_RE = /^(?:no|false|0|decline|leave|cancel|exit|back|under18|離開|取消|未滿|否)$/i;
+
+interface ParsedAgeVerifyForm {
+  actionUrl: string;
+  method: 'GET' | 'POST';
+  fields: Record<string, string>;
+}
+
+/** Detects a standalone 18+ age-confirmation `<form>` (without a password/account/text field or destructive action) so age gates can be confirmed before checking for password/media. */
+function parseAgeVerifyForm(html: string, pageUrl: string, hostFamily: ShortMediaHost): ParsedAgeVerifyForm | null {
+  const cleaned = stripNonVisibleHtml(html);
+  const forms = extractPairedTagBlocks(cleaned, 'form');
+  for (const fm of forms) {
+    const formAttrs = parseTagAttrs(fm.openAttrs);
+    if (isHiddenByAttrs(formAttrs)) continue;
+    const rawAction = (formAttrs.get('action') ?? '').trim();
+    const formText = `${fm.openAttrs} ${decodeEntities(fm.inner.replace(/<[^>]+>/g, ' '))}`;
+    if (!AGE_GATE_HINT_RE.test(formText)) continue;
+    if (/<textarea\b/i.test(fm.inner)) continue;
+    const inputs = [...fm.inner.matchAll(/<input\b[^>]*>/gi)].map((m) => parseTagAttrs(m[0]));
+    if (inputs.some((a) => isEditablePasswordCandidate(a))) continue;
+    // Reject any form that accepts free-text/email/account input (e.g. report/contact/login forms mentioning "adult").
+    const hasEditableTextOrAccount = inputs.some((a) => {
+      if (a.has('disabled') || a.has('readonly') || isHiddenOrHoneypotInput(a)) return false;
+      const t = (a.get('type') ?? 'text').toLowerCase();
+      if (t === 'email' || t === 'text' || t === 'search' || t === 'tel' || t === 'url' || t === 'number') return true;
+      const hay = `${a.get('name') ?? ''} ${a.get('id') ?? ''} ${a.get('placeholder') ?? ''}`;
+      return ACCOUNT_FIELD_RE.test(hay);
+    });
+    if (hasEditableTextOrAccount) continue;
+    let actionUrl = pageUrl;
+    if (rawAction && !rawAction.startsWith('#') && !/^javascript:/i.test(rawAction)) {
+      try {
+        const resolved = new URL(rawAction, pageUrl);
+        if (!isPublicWebUrl(resolved.href) || !isSameShortMediaFamily(resolved.href, hostFamily)) continue;
+        if (AGE_GATE_BLOCKED_ACTION_RE.test(resolved.pathname)) continue;
+        actionUrl = resolved.href;
+      } catch {
+        continue;
+      }
+    }
+    const rawMethod = (formAttrs.get('method') ?? 'POST').trim().toUpperCase();
+    const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
+    const fields: Record<string, string> = {};
+    for (const inp of inputs) {
+      const type = (inp.get('type') ?? '').toLowerCase();
+      const name = (inp.get('name') ?? '').trim();
+      if (!name) continue;
+      if (HONEYPOT_FIELD_RE.test(`${name} ${inp.get('id') ?? ''}`)) continue;
+      if (type === 'hidden') {
+        fields[name] = inp.get('value') ?? '';
+      } else if (type === 'submit' || type === 'checkbox' || type === 'radio') {
+        const val = (inp.get('value') ?? '').trim() || '1';
+        if (AGE_GATE_NEGATIVE_VALUE_RE.test(val)) continue;
+        if (!(name in fields)) fields[name] = val;
+      }
+    }
+    return { actionUrl, method, fields };
+  }
+  return null;
+}
+
 /** Detects a password unlock `<form>` (or standalone editable password `<input>`) on a short-media page. */
 export function parsePasswordForm(html: string, pageUrl: string, hostFamily: ShortMediaHost): ParsedPasswordForm | null {
   // Strip comments and inert/script blocks in a single O(N) pass so `<form><input type="password">` inside scripts/comments never triggers a false gate.
@@ -469,8 +549,7 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
   const forms = extractPairedTagBlocks(cleaned, 'form');
   for (const fm of forms) {
     const formAttrs = parseTagAttrs(fm.openAttrs);
-    const formStyle = (formAttrs.get('style') ?? '').replace(/\s+/g, '').toLowerCase();
-    if (formAttrs.has('hidden') || formStyle.includes('display:none')) continue;
+    if (isHiddenByAttrs(formAttrs)) continue;
     const inputs = [...fm.inner.matchAll(/<input\b[^>]*>/gi)].map((m) => parseTagAttrs(m[0]));
     const pwdInput =
       inputs.find(
@@ -657,9 +736,94 @@ function extractScriptBlocks(html: string): string[] {
   return blocks;
 }
 
-/** Extracts visible plain text (excluding comments, scripts, styles, and tags) for heuristic matching. */
+const HIDDEN_CONTAINER_TAGS = new Set(['div', 'span', 'p', 'section', 'aside', 'form', 'label', 'small', 'ul', 'li']);
+
+/**
+ * Linear-time (`O(N)`) removal of HTML elements hidden via `hidden`, `aria-hidden="true"`, `d-none`/`hidden` class,
+ * or inline `display:none`/`visibility:hidden`, respecting nested tags of the same name so static hidden error alerts
+ * (e.g. `<div class="alert d-none">密碼錯誤</div>`) never poison visible-text checks while genuinely shown alerts still match.
+ */
+function stripHiddenElements(html: string): string {
+  const lower = asciiLower(html);
+  const len = html.length;
+  let out = '';
+  let cursor = 0;
+
+  while (cursor < len) {
+    const lt = lower.indexOf('<', cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const openEnd = lower.indexOf('>', lt + 1);
+    if (openEnd < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const tagSlice = html.slice(lt + 1, openEnd);
+    const m = tagSlice.match(/^([a-zA-Z][a-zA-Z0-9]*)\b([\s\S]*)$/);
+    if (!m) {
+      out += html.slice(cursor, openEnd + 1);
+      cursor = openEnd + 1;
+      continue;
+    }
+    const tagName = asciiLower(m[1]);
+    const rest = m[2];
+    const isSelfClosing = rest.trimEnd().endsWith('/');
+    if (HIDDEN_CONTAINER_TAGS.has(tagName) && isHiddenByAttrs(parseTagAttrs(rest))) {
+      out += html.slice(cursor, lt) + ' ';
+      if (isSelfClosing) {
+        cursor = openEnd + 1;
+        continue;
+      }
+      // Advance past matching closing `</tagName>` tracking same-tag nesting depth.
+      let depth = 1;
+      let scan = openEnd + 1;
+      const openTok = `<${tagName}`;
+      const closeTok = `</${tagName}`;
+      while (scan < len && depth > 0) {
+        const nextOpen = lower.indexOf(openTok, scan);
+        const nextClose = lower.indexOf(closeTok, scan);
+        if (nextClose < 0) {
+          scan = len;
+          break;
+        }
+        if (nextOpen >= 0 && nextOpen < nextClose) {
+          const ch = lower.charCodeAt(nextOpen + openTok.length);
+          const endOfOpen = lower.indexOf('>', nextOpen + openTok.length);
+          if (endOfOpen < 0) {
+            scan = len;
+            break;
+          }
+          if ((ch === 62 || ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 47) && lower.charCodeAt(endOfOpen - 1) !== 47) {
+            depth++;
+          }
+          scan = endOfOpen + 1;
+        } else {
+          const ch = lower.charCodeAt(nextClose + closeTok.length);
+          const endOfClose = lower.indexOf('>', nextClose + closeTok.length);
+          if (endOfClose < 0) {
+            scan = len;
+            break;
+          }
+          if (ch === 62 || ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+            depth--;
+          }
+          scan = endOfClose + 1;
+        }
+      }
+      cursor = scan;
+      continue;
+    }
+    out += html.slice(cursor, openEnd + 1);
+    cursor = openEnd + 1;
+  }
+  return out;
+}
+
+/** Extracts visible plain text (excluding comments, scripts, styles, hidden elements, and tags) for heuristic matching. */
 function extractVisibleText(html: string): string {
-  const cleanHtml = stripNonVisibleHtml(html);
+  const cleanHtml = stripHiddenElements(stripNonVisibleHtml(html));
   return decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
 }
 
@@ -730,15 +894,15 @@ function extractRawTitle(html: string): string | undefined {
 }
 
 const GENERIC_SITE_TITLE_RE =
-  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|短網址|縮網址|免費縮網址|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址)$/i;
+  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|ppt(?:\.cc)?|meee(?:\.com\.tw)?|duk(?:\.tw)?|圖鴨上床|risu(?:\.io)?|短網址|縮網址|免費縮網址|免費圖床|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址|ppt\s*縮網址)$/i;
 
 const GENERIC_SITE_DESC_RE =
-  /(?:免費縮網址|短網址產生器|縮短網址|lurl\.cc|myppt\.cc|free url shortener|shorten your url)/i;
+  /(?:免費縮網址|短網址產生器|縮短網址|免費圖床|lurl\.cc|myppt\.cc|ppt\.cc|meee\.com\.tw|duk\.tw|risu\.io|free url shortener|shorten your url)/i;
 
 function cleanPageTitle(cleanHtml: string): string | undefined {
   const raw = extractRawTitleFromClean(cleanHtml);
   if (!raw) return undefined;
-  const stripped = raw.replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|短網址|縮網址).*$/i, '').trim();
+  const stripped = raw.replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|PPT\.cc|Meee|duk\.tw|圖鴨上床|Risu|短網址|縮網址).*$/i, '').trim();
   const candidate = (stripped || raw).slice(0, 120).trim();
   if (!candidate || GENERIC_SITE_TITLE_RE.test(candidate)) return undefined;
   return candidate;
@@ -1130,9 +1294,16 @@ export async function resolveShortMediaLink(
   const parsed: ParsedShortMediaLink | null = parseShortMediaLink(rawUrl);
   if (!parsed) return null;
 
+  // Seed public age-confirmation cookies used by `lurl.cc`, `myppt.cc`, and similar Taiwan hosts
+  // so 18+ confirmation modals (`#Modal_over18years` / `age_sync`) do not block the password form or unlocked image.
+  const seedAgeCookies = (targetJar: Map<string, string>) => {
+    targetJar.set('over18_years', 'true');
+    targetJar.set('age_sync', 'true');
+    targetJar.set('over18', '1');
+    targetJar.set('is_over18', '1');
+  };
   const jar = new Map<string, string>();
-  // Pre-seed the public age-confirmation cookie used by both `lurl.cc` and `myppt.cc` so `#Modal_over18years` doesn't block unlocked content.
-  jar.set('over18_years', 'true');
+  seedAgeCookies(jar);
   const sharedDeadline = AbortSignal.timeout(12_000);
   let initial: FetchStepResult | null;
   try {
@@ -1210,8 +1381,70 @@ export async function resolveShortMediaLink(
     };
   }
 
+  // If the initial response is a standalone 18+ age-confirmation interstitial `<form>` (no password form or media yet),
+  // confirm it once on the same allowlisted host so the underlying password form or media becomes visible.
+  let pwdForm = parsePasswordForm(initial.html, initial.url, parsed.host);
+  if (!pwdForm) {
+    const preMedia = extractShortMediaFromHtml(initial.html, initial.url);
+    if (preMedia.images.length === 0 && preMedia.videos.length === 0 && !preMedia.hasVideo) {
+      const ageForm = parseAgeVerifyForm(initial.html, initial.url, parsed.host);
+      if (ageForm) {
+        try {
+          const ageJar = new Map(jar);
+          seedAgeCookies(ageJar);
+          let afterAge: FetchStepResult | null = null;
+          if (ageForm.method === 'GET') {
+            const u = new URL(ageForm.actionUrl);
+            for (const [k, v] of Object.entries(ageForm.fields)) u.searchParams.set(k, v);
+            afterAge = await fetchAllowlistedStep(u.href, parsed.host, fetcher, ageJar, {
+              method: 'GET',
+              referer: initial.url,
+              signal: sharedDeadline,
+            });
+          } else {
+            const params = new URLSearchParams();
+            for (const [k, v] of Object.entries(ageForm.fields)) params.set(k, v);
+            afterAge = await fetchAllowlistedStep(ageForm.actionUrl, parsed.host, fetcher, ageJar, {
+              method: 'POST',
+              body: params.toString(),
+              contentType: 'application/x-www-form-urlencoded',
+              referer: initial.url,
+              signal: sharedDeadline,
+            });
+          }
+          if (afterAge && !isChallengeResponse(afterAge) && afterAge.status < 400) {
+            for (const [k, v] of ageJar.entries()) jar.set(k, v);
+            initial = afterAge;
+            if (initial.isRasterImage) {
+              return {
+                status: 'ok',
+                url: parsed.canonicalUrl,
+                host: parsed.host,
+                images: [initial.url],
+                mediaKind: 'image',
+              };
+            }
+            if (initial.isDirectVideo) {
+              return {
+                status: 'ok',
+                url: parsed.canonicalUrl,
+                host: parsed.host,
+                videos: [initial.url],
+                mediaKind: 'video',
+              };
+            }
+            pwdForm = parsePasswordForm(initial.html, initial.url, parsed.host);
+          }
+        } catch {
+          // Keep original `initial` response on transient age-gate error.
+        }
+      }
+    }
+  }
+
   const initialMeta = extractShortMediaPageMeta(initial.html);
-  const pwdForm = parsePasswordForm(initial.html, initial.url, parsed.host);
+  const initialLockedMedia = extractShortMediaFromHtml(initial.html, initial.url);
+  const initialLockedImageSet = new Set(initialLockedMedia.images);
 
   const buildOkResult = (
     media: ReturnType<typeof extractShortMediaFromHtml>,
@@ -1367,14 +1600,24 @@ export async function resolveShortMediaLink(
     const isWrongPwd = WRONG_PASSWORD_RE.test(stepVisibleText);
     if (isWrongPwd) sawWrongPassword = true;
     const media = extractShortMediaFromHtml(step.html, step.url);
+    const newlyAppearedImages = media.images.filter((u) => !initialLockedImageSet.has(u));
     const hasUploadedPreload =
       media.hasPreloadMedia === true && media.images.some((u) => UPLOADED_MEDIA_HINT_RE.test(u));
+    const hasNewUploadedImage =
+      newlyAppearedImages.length > 0 &&
+      (newlyAppearedImages.some((u) => UPLOADED_MEDIA_HINT_RE.test(u) || DIRECT_RASTER_HREF_RE.test(u)) || !stillLocked);
     const unlockedByMedia =
       !isWrongPwd &&
       ((!stillLocked && (media.images.length > 0 || media.videos.length > 0)) ||
-        (stillLocked && (hasUploadedPreload || media.videos.length > 0) && (media.images.length > 0 || media.videos.length > 0)));
+        (stillLocked &&
+          (hasUploadedPreload || hasNewUploadedImage || media.videos.length > 0) &&
+          (media.images.length > 0 || media.videos.length > 0)));
     if (unlockedByMedia) {
-      return buildOkResult(media, { passwordProtected: true, unlockedWith: candidate });
+      const effectiveMedia =
+        newlyAppearedImages.length > 0 && newlyAppearedImages.length < media.images.length
+          ? { ...media, images: newlyAppearedImages }
+          : media;
+      return buildOkResult(effectiveMedia, { passwordProtected: true, unlockedWith: candidate });
     }
     if (!stillLocked && media.hasVideo) {
       return {
@@ -1405,8 +1648,11 @@ export async function resolveShortMediaLink(
 
   const runCookieGetAttempt = async (candidate: string): Promise<FetchStepResult | null> => {
     const attemptJar = new Map(jar);
-    attemptJar.set('over18_years', 'true');
+    seedAgeCookies(attemptJar);
     attemptJar.set(`psc_${parsed.code}`, encodeURIComponent(candidate));
+    if (parsed.host === 'lurl.cc') {
+      attemptJar.set(`lurl_${parsed.code}`, encodeURIComponent(candidate));
+    }
     return fetchAllowlistedStep(initial.url, parsed.host, fetcher, attemptJar, {
       method: 'GET',
       referer: initial.url,
@@ -1416,8 +1662,11 @@ export async function resolveShortMediaLink(
 
   const runFormAttempt = async (candidate: string): Promise<FetchStepResult | null> => {
     const attemptJar = new Map(jar);
-    attemptJar.set('over18_years', 'true');
+    seedAgeCookies(attemptJar);
     attemptJar.set(`psc_${parsed.code}`, encodeURIComponent(candidate));
+    if (parsed.host === 'lurl.cc') {
+      attemptJar.set(`lurl_${parsed.code}`, encodeURIComponent(candidate));
+    }
     if (pwdForm.method === 'GET') {
       const u = new URL(pwdForm.actionUrl);
       for (const [k, v] of Object.entries(pwdForm.hiddenFields)) u.searchParams.set(k, v);

@@ -2771,8 +2771,24 @@ const ALLOWED_SHORT_MEDIA_HOSTS = new Map([
   ['www.myppt.cc', 'myppt.cc'],
   ['lurl.cc', 'lurl.cc'],
   ['www.lurl.cc', 'lurl.cc'],
+  ['ppt.cc', 'ppt.cc'],
+  ['www.ppt.cc', 'ppt.cc'],
+  ['meee.com.tw', 'meee.com.tw'],
+  ['www.meee.com.tw', 'meee.com.tw'],
+  ['duk.tw', 'duk.tw'],
+  ['www.duk.tw', 'duk.tw'],
+  ['risu.io', 'risu.io'],
+  ['www.risu.io', 'risu.io'],
 ]);
 const SHORT_MEDIA_CODE_RE = /^[A-Za-z0-9_-]{3,40}$/;
+
+const MEEE_SUBPATH_PREFIXES = new Set(['a', 'v', 'album', 's', 'p']);
+const SHORT_MEDIA_RESERVED_PATHS = new Set([
+  'about', 'api', 'contact', 'dmca', 'faq', 'help', 'img', 'index', 'index.php',
+  'login', 'logout', 'member', 'policy', 'privacy', 'register', 'report',
+  'robots.txt', 'service', 'signin', 'signup', 'terms', 'tos', 'upload', 'video',
+]);
+const SHORT_MEDIA_RASTER_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
 
 function parseAllowedShortMediaUrl(raw) {
   if (typeof raw !== 'string') return null;
@@ -2787,8 +2803,29 @@ function parseAllowedShortMediaUrl(raw) {
   const host = ALLOWED_SHORT_MEDIA_HOSTS.get(u.hostname.toLowerCase());
   if (!host) return null;
   const segs = u.pathname.split('/').filter(Boolean);
-  if (segs.length !== 1 || !SHORT_MEDIA_CODE_RE.test(segs[0])) return null;
-  return { host, code: segs[0], canonicalUrl: `https://${host}/${segs[0]}` };
+  if (host === 'meee.com.tw') {
+    const prefix = (segs[0] || '').toLowerCase();
+    const code = segs[1] || '';
+    if (
+      segs.length !== 2 ||
+      !MEEE_SUBPATH_PREFIXES.has(prefix) ||
+      SHORT_MEDIA_RASTER_EXT_RE.test(code) ||
+      !SHORT_MEDIA_CODE_RE.test(code)
+    ) {
+      return null;
+    }
+    return { host, code, canonicalUrl: `https://${host}/${prefix}/${code}` };
+  }
+  const code = segs[0] || '';
+  if (
+    segs.length !== 1 ||
+    SHORT_MEDIA_RASTER_EXT_RE.test(code) ||
+    SHORT_MEDIA_RESERVED_PATHS.has(code.toLowerCase()) ||
+    !SHORT_MEDIA_CODE_RE.test(code)
+  ) {
+    return null;
+  }
+  return { host, code, canonicalUrl: `https://${host}/${code}` };
 }
 
 function sanitizeShortMediaCandidates(rawList) {
@@ -2848,16 +2885,51 @@ async function openShortMediaWithDateInNewTab(payload) {
           ) {
             return { done: true, reason: 'challenge' };
           }
+          // Dismiss any visible 18+ age-confirmation modal BEFORE checking for the password input
+          // so standalone age-gate interstitials reveal the password form or media first.
+          try {
+            document.cookie = 'over18_years=true; path=/; SameSite=Lax';
+            document.cookie = 'age_sync=true; path=/; SameSite=Lax';
+            document.cookie = 'over18=1; path=/; SameSite=Lax';
+            document.cookie = 'is_over18=1; path=/; SameSite=Lax';
+          } catch {
+            // ignore
+          }
+          const ageModal = document.querySelector('#Modal_over18years, [id*="over18" i], [class*="over18" i]');
+          if (ageModal && isVisibleEl(ageModal)) {
+            const confirmBtn = [...ageModal.querySelectorAll('button, a, input[type="button"], input[type="submit"]')].find(
+              (el) => /(?:滿\s*18|年滿|已滿|over\s*18|yes|confirm|進入|確認|同意)/i.test((el.textContent || el.value || '').trim()),
+            );
+            if (confirmBtn) confirmBtn.click();
+          }
+
+          const isAccountAuthForm = (fm) => {
+            if (!fm) return false;
+            const act = (fm.getAttribute('action') || '').trim();
+            if (/\/(?:login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i.test(act)) return true;
+            for (const inp of fm.querySelectorAll('input')) {
+              const t = (inp.getAttribute('type') || 'text').toLowerCase();
+              if (t === 'email') return true;
+              if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'password'].includes(t)) continue;
+              const hay = `${inp.name || ''} ${inp.id || ''} ${inp.placeholder || ''}`;
+              if (/(?:email|e-mail|username|user_name|userid|account|帳號|信箱)/i.test(hay)) return true;
+            }
+            return false;
+          };
+
           const pwdCandidates = [
             document.querySelector('#pasahaicsword'),
             ...document.querySelectorAll('form input[type="password"]:not([disabled]):not([readonly])'),
+            ...document.querySelectorAll(
+              'form input[name*="pass" i]:not([type="hidden"]):not([disabled]):not([readonly]), form input[name*="pwd" i]:not([type="hidden"]):not([disabled]):not([readonly])',
+            ),
             document.querySelector('input#password:not([disabled]):not([readonly])'),
           ].filter(Boolean);
           const pwdInput = pwdCandidates.find((el) => {
             const idName = `${el.id || ''} ${el.name || ''}`;
             if (/myppt_fuck|honeypot|hp_field|bot_trap/i.test(idName)) return false;
             const fm = el.closest('form');
-            if (fm && !isVisibleEl(fm)) return false;
+            if (fm && (!isVisibleEl(fm) || isAccountAuthForm(fm))) return false;
             return isVisibleEl(el);
           });
           // Skip if media/video is already visible and no visible password input remains.
@@ -2912,8 +2984,8 @@ async function openShortMediaWithDateInNewTab(payload) {
           }
 
           try {
-            document.cookie = 'over18_years=true; path=/; SameSite=Lax';
             document.cookie = `psc_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
+            document.cookie = `lurl_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
           } catch {
             // ignore
           }

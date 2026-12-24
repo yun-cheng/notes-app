@@ -22,6 +22,7 @@ import {
   clampTzOffsetMinutes,
   compileInterestPromptTerms,
   DEFAULT_FEED_TASTE_PROFILE,
+  effectiveFeedCardSignals,
   FEED_CONTENT_KINDS,
   feedAuthorKey,
   feedLabelKey,
@@ -111,6 +112,8 @@ const VALID_SIGNALS = new Set<FeedFeedbackSignal>([
   'vote_up',
   'vote_down',
   'vote_clear',
+  'save',
+  'unsave',
   'open',
   'dwell',
   'skip',
@@ -796,21 +799,137 @@ async function loadEnrichmentsForCards(
   return out;
 }
 
-async function loadVotesForCards(
+/**
+ * Loads the user's saved/bookmarked feed cards across accessible non-encrypted open spaces using
+ * `idx_feed_feedback_user_saved` (never capped by the 300-card recency window or sensitive-board default filter).
+ */
+async function loadSavedFeedBookmarks(
   db: Database,
   userId: string,
-  cardIds: readonly string[],
+  opts: { vaultId?: string; at: number; limit?: number },
+): Promise<Map<string, number>> {
+  const limit = opts.limit ?? 500;
+  const { results } = opts.vaultId
+    ? await db
+        .prepare(
+          `SELECT ff.card_id, ff.saved_at
+           FROM feed_feedback ff
+           JOIN cards c ON c.id = ff.card_id
+           JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+           JOIN vaults v ON v.id = c.vault_id
+           LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+           WHERE ff.user_id = ? AND ff.saved = 1
+             AND c.vault_id = ? AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND ${NOT_VIEW_ONCE_SQL('c')}
+             AND v.encryption IS NULL AND v.cloud_translate = 1
+             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+           ORDER BY ff.saved_at DESC
+           LIMIT ?`,
+        )
+        .bind(userId, userId, userId, opts.vaultId, opts.at, limit)
+        .all<{ card_id: string; saved_at: number }>()
+    : await db
+        .prepare(
+          `SELECT ff.card_id, ff.saved_at
+           FROM feed_feedback ff
+           JOIN cards c ON c.id = ff.card_id
+           JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+           JOIN vaults v ON v.id = c.vault_id
+           LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+           WHERE ff.user_id = ? AND ff.saved = 1
+             AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND ${NOT_VIEW_ONCE_SQL('c')}
+             AND v.encryption IS NULL AND v.cloud_translate = 1
+             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+           ORDER BY ff.saved_at DESC
+           LIMIT ?`,
+        )
+        .bind(userId, userId, userId, opts.at, limit)
+        .all<{ card_id: string; saved_at: number }>();
+  const out = new Map<string, number>();
+  for (const r of results) {
+    out.set(r.card_id, r.saved_at > 0 ? r.saved_at : 1);
+  }
+  return out;
+}
+
+/**
+ * Loads recent explicit votes (`vote IN (-1, 1)`) for accessible non-encrypted open spaces using
+ * `idx_feed_feedback_user_updated` so likes on sensitive boards or older cards never vanish on reload.
+ */
+async function loadRecentFeedVotes(
+  db: Database,
+  userId: string,
+  opts: { vaultId?: string; at: number; limit?: number },
 ): Promise<Map<string, -1 | 0 | 1>> {
+  const limit = opts.limit ?? 500;
+  const { results } = opts.vaultId
+    ? await db
+        .prepare(
+          `SELECT ff.card_id, ff.vote
+           FROM feed_feedback ff
+           JOIN cards c ON c.id = ff.card_id
+           JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+           JOIN vaults v ON v.id = c.vault_id
+           LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+           WHERE ff.user_id = ? AND ff.vote != 0
+             AND c.vault_id = ? AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND ${NOT_VIEW_ONCE_SQL('c')}
+             AND v.encryption IS NULL AND v.cloud_translate = 1
+             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+           ORDER BY ff.updated_at DESC
+           LIMIT ?`,
+        )
+        .bind(userId, userId, userId, opts.vaultId, opts.at, limit)
+        .all<{ card_id: string; vote: number }>()
+    : await db
+        .prepare(
+          `SELECT ff.card_id, ff.vote
+           FROM feed_feedback ff
+           JOIN cards c ON c.id = ff.card_id
+           JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+           JOIN vaults v ON v.id = c.vault_id
+           LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+           WHERE ff.user_id = ? AND ff.vote != 0
+             AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND ${NOT_VIEW_ONCE_SQL('c')}
+             AND v.encryption IS NULL AND v.cloud_translate = 1
+             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+           ORDER BY ff.updated_at DESC
+           LIMIT ?`,
+        )
+        .bind(userId, userId, userId, opts.at, limit)
+        .all<{ card_id: string; vote: number }>();
   const out = new Map<string, -1 | 0 | 1>();
-  if (!cardIds.length) return out;
-  const { results } = await db
-    .prepare(`SELECT card_id, vote FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT value FROM json_each(?))`)
-    .bind(userId, JSON.stringify(cardIds))
-    .all<{ card_id: string; vote: number }>();
   for (const r of results) {
     if (r.vote === 1 || r.vote === -1) out.set(r.card_id, r.vote);
   }
   return out;
+}
+
+async function loadFeedbackForCards(
+  db: Database,
+  userId: string,
+  cardIds: readonly string[],
+): Promise<{ votes: Map<string, -1 | 0 | 1>; saved: Map<string, number> }> {
+  const votes = new Map<string, -1 | 0 | 1>();
+  const saved = new Map<string, number>();
+  if (!cardIds.length) return { votes, saved };
+  const { results } = await db
+    .prepare(
+      `SELECT card_id, vote, saved, saved_at FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(userId, JSON.stringify(cardIds))
+    .all<{ card_id: string; vote: number; saved: number; saved_at: number }>();
+  for (const r of results) {
+    if (r.vote === 1 || r.vote === -1) votes.set(r.card_id, r.vote);
+    if (r.saved === 1) saved.set(r.card_id, r.saved_at > 0 ? r.saved_at : 1);
+  }
+  return { votes, saved };
 }
 
 interface EnrichModelItem {
@@ -1958,10 +2077,11 @@ async function generateOrGetBriefingForUser(
   });
 
   const cardIds = cards.map((x) => x.id);
-  const [aiByCard, voteByCard] = await Promise.all([
+  const [aiByCard, feedbackByCard] = await Promise.all([
     loadEnrichmentsForCards(db, cardIds, lang),
-    loadVotesForCards(db, userId, cardIds),
+    loadFeedbackForCards(db, userId, cardIds),
   ]);
+  const voteByCard = feedbackByCard.votes;
 
   const compiledTerms = compileInterestPromptTerms(profile.interestPrompt);
   const scoped = cards
@@ -2426,17 +2546,25 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const at = now();
     const day = utcDay(at);
 
-    const [profile, usage, cards] = await Promise.all([
+    const [profile, usage, cards, savedBookmarks, recentVotes] = await Promise.all([
       loadTasteProfile(c.env.DB, userId),
       readFeedAiUsage(c.env.DB, userId, day),
       loadUserFeedCards(c.env.DB, userId, { vaultId, limit, at }),
+      loadSavedFeedBookmarks(c.env.DB, userId, { vaultId, at }),
+      loadRecentFeedVotes(c.env.DB, userId, { vaultId, at }),
     ]);
+
+    const saved: Record<string, number> = {};
+    for (const [k, v] of savedBookmarks) saved[k] = v;
+    const votes: Record<string, -1 | 0 | 1> = {};
+    for (const [k, v] of recentVotes) votes[k] = v;
 
     if (!cards.length) {
       return c.json<FeedDigestStateResponse>({
         enrichments: [],
         profile,
-        votes: {},
+        votes,
+        saved,
         unenrichedCount: 0,
         usage,
         aiAvailable: !!c.env.AI,
@@ -2449,9 +2577,9 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const readableSet = new Set(cardIds);
     const morningScopeKey = JSON.stringify(['24h', 'all', 'all', preferredLang]);
 
-    const [aiMap, voteMap, embMap, latestMorningRow, subFeedRows] = await Promise.all([
+    const [aiMap, feedbackMeta, embMap, latestMorningRow, subFeedRows] = await Promise.all([
       loadEnrichmentsForCards(c.env.DB, cardIds, preferredLang),
-      loadVotesForCards(c.env.DB, userId, cardIds),
+      loadFeedbackForCards(c.env.DB, userId, cardIds),
       loadEmbeddingsForCards(c.env.DB, cards),
       !vaultId
         ? c.env.DB.prepare(
@@ -2515,8 +2643,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const enrichments = [...aiMap.values()];
-    const votes: Record<string, -1 | 0 | 1> = {};
-    for (const [k, v] of voteMap) votes[k] = v;
+    for (const [k, v] of feedbackMeta.votes) votes[k] = v;
+    for (const [k, v] of feedbackMeta.saved) saved[k] = v;
     const embeddings: Record<string, string> = {};
     for (const [k, v] of embMap) embeddings[k] = v;
 
@@ -2549,6 +2677,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       enrichments,
       profile,
       votes,
+      saved,
       unenrichedCount: cards.filter((card) => !aiMap.has(card.id)).length,
       usage,
       aiAvailable: !!c.env.AI,
@@ -2785,12 +2914,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       .first<ReadableFeedCardRow>();
     const card = row ? decodeFeedCard(row, at) : null;
     if (!card) return c.json({ error: 'Feed post not found' }, 404);
+    const isSaveSignal = signal === 'save' || signal === 'unsave';
     // Read cached shared BGE-M3 embedding first; only call Workers AI if uncached AND within per-user daily embedding quota.
     let preEmbMap =
-      signal !== 'vote_clear'
+      signal !== 'vote_clear' && !isSaveSignal
         ? await loadEmbeddingsForCards(c.env.DB, [card]).catch(() => new Map<string, string>())
         : new Map<string, string>();
-    if (signal !== 'vote_clear' && signal !== 'skip' && c.env.AI && !preEmbMap.has(card.id)) {
+    if (signal !== 'vote_clear' && signal !== 'skip' && !isSaveSignal && c.env.AI && !preEmbMap.has(card.id)) {
       const embedBucket = `${utcDay(at)}:embed`;
       const usedEmbed = await consumeFeedAiUnit(c.env.DB, userId, embedBucket, DAILY_FEED_EMBED_CALLS);
       if (usedEmbed !== null) {
@@ -2807,18 +2937,22 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const [existingFb, profile] = await Promise.all([
-      c.env.DB.prepare(`SELECT vote, signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      c.env.DB.prepare(`SELECT vote, saved, saved_at, signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
         .bind(userId, cardId)
-        .first<{ vote: number; signals: string }>(),
+        .first<{ vote: number; saved: number; saved_at: number; signals: string }>(),
       loadTasteProfile(c.env.DB, userId),
     ]);
     const preferredLang = normalizeLang(profile.lang, 'en');
-    const aiMap = await loadEnrichmentsForCards(c.env.DB, [cardId], preferredLang);
-    const cardAi = aiMap.get(cardId) ?? null;
+    const aiMap = isSaveSignal ? new Map<string, FeedCardAi>() : await loadEnrichmentsForCards(c.env.DB, [cardId], preferredLang);
+    const cardAi = isSaveSignal ? null : effectiveFeedCardSignals(card, aiMap.get(cardId) ?? null);
 
     const prevVote = (existingFb?.vote === 1 || existingFb?.vote === -1 ? existingFb.vote : 0) as -1 | 0 | 1;
+    const prevSaved = existingFb?.saved === 1 ? 1 : 0;
+    const prevSavedAt = typeof existingFb?.saved_at === 'number' && existingFb.saved_at > 0 ? existingFb.saved_at : 0;
     const appliedSignals = new Set(parseJsonStringArray(existingFb?.signals, 24));
     let nextVote: -1 | 0 | 1 = prevVote;
+    let nextSaved: 0 | 1 = prevSaved;
+    let nextSavedAt = prevSavedAt;
     let nextProfile = profile;
     const author = card.feed?.author || card.feed?.source;
     const sourceKey = feedSourceKey(card.feed);
@@ -2836,7 +2970,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
 
     let appliedNonVoteSignal = false;
     let hadReadBefore = false;
-    if (isVoteSignal) {
+    if (isSaveSignal) {
+      nextSaved = signal === 'save' ? 1 : 0;
+      nextSavedAt = signal === 'save' ? (prevSaved === 1 && prevSavedAt > 0 ? prevSavedAt : at) : 0;
+    } else if (isVoteSignal) {
       nextVote = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
       if (nextVote !== prevVote) {
         if (nextVote === 1) {
@@ -2917,21 +3054,32 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
 
     nextProfile = applySingleTo(profile);
 
-    // Column-scoped upsert on `feed_feedback`: vote calls never clobber concurrent batch `signals`, and signal calls never clobber `vote`.
-    if (isVoteSignal) {
+    // Column-scoped upsert on `feed_feedback`: vote, bookmark, and signal writes never clobber each other concurrently.
+    if (isSaveSignal) {
       await c.env.DB.prepare(
-        `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO feed_feedback (user_id, card_id, vote, saved, saved_at, signals, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, card_id) DO UPDATE SET
+           saved = excluded.saved,
+           saved_at = excluded.saved_at,
+           updated_at = excluded.updated_at`,
+      )
+        .bind(userId, cardId, prevVote, nextSaved, nextSavedAt, JSON.stringify([...appliedSignals]), at)
+        .run();
+    } else if (isVoteSignal) {
+      await c.env.DB.prepare(
+        `INSERT INTO feed_feedback (user_id, card_id, vote, saved, saved_at, signals, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, card_id) DO UPDATE SET
            vote = excluded.vote,
            updated_at = excluded.updated_at`,
       )
-        .bind(userId, cardId, nextVote, JSON.stringify([...appliedSignals]), at)
+        .bind(userId, cardId, nextVote, prevSaved, prevSavedAt, JSON.stringify([...appliedSignals]), at)
         .run();
     } else {
       await c.env.DB.prepare(
-        `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO feed_feedback (user_id, card_id, vote, saved, saved_at, signals, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, card_id) DO UPDATE SET
            signals = COALESCE(
              (SELECT json_group_array(value) FROM (
@@ -2943,7 +3091,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
            ),
            updated_at = excluded.updated_at`,
       )
-        .bind(userId, cardId, nextVote, JSON.stringify([...appliedSignals]), at)
+        .bind(userId, cardId, nextVote, prevSaved, prevSavedAt, JSON.stringify([...appliedSignals]), at)
         .run();
     }
 
@@ -2964,7 +3112,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       }
     }
 
-    return c.json<FeedFeedbackResponse>({ profile: nextProfile, vote: nextVote });
+    return c.json<FeedFeedbackResponse>({ profile: nextProfile, vote: nextVote, saved: nextSaved === 1 });
   });
 
   app.post('/feeds/feedback/batch', async (c) => {
@@ -2981,8 +3129,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       const cardId = typeof obj.cardId === 'string' ? obj.cardId.trim() : '';
       const signal = obj.signal as FeedFeedbackSignal;
       if (!cardId || !VALID_SIGNALS.has(signal)) continue;
-      // Batch endpoint is for implicit signals (`open`, `dwell`, `skip`, `pin`, `dismiss`, etc.), not votes.
-      if (signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear') continue;
+      // Batch endpoint is for implicit signals (`open`, `dwell`, `skip`, `pin`, `dismiss`, etc.), not explicit votes or bookmarks.
+      if (signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear' || signal === 'save' || signal === 'unsave') continue;
       const pairKey = `${cardId}:${signal}`;
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
@@ -3079,7 +3227,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       let updated = base;
       const { localDay } = localDateAndHour(at, updated.tzOffsetMinutes, updated.timeZone);
       for (const item of acceptedEvents) {
-        const cardAi = aiMap.get(item.card.id) ?? null;
+        const cardAi = effectiveFeedCardSignals(item.card, aiMap.get(item.card.id) ?? null);
         const author = item.card.feed?.author || item.card.feed?.source;
         const sourceKey = feedSourceKey(item.card.feed);
         updated = applyTasteSignal(updated, cardAi, author, item.signal, at, { sourceKey, title: item.card.title });

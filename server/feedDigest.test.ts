@@ -2275,4 +2275,97 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     );
     expect(cachedAtLimit.status).toBe(200);
   });
+
+  it('persists per-user feed bookmarks (save/unsave) independently of likes/votes without mutating taste weights', async () => {
+    const start = Date.UTC(2026, 11, 24, 9, 0, 0);
+    const { signIn, call, db } = setup({ startAt: start });
+    const ann = await signIn('ann-save');
+    const feedVault = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Dcard' }) }, ann.cookie)
+    ).json()) as { id: string };
+    await call(
+      `/api/vaults/${feedVault.id}`,
+      { method: 'PATCH', body: JSON.stringify({ cloud_translate: true, chat: { kind: 'feed', feed: { defaultMode: 'for-you' } } }) },
+      ann.cookie,
+    );
+    const push = (await (
+      await call(
+        `/api/vaults/${feedVault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Push' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+    const pushed = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${push.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:260099111',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              author: '國立臺灣大學',
+              title: '面試準備整理',
+              text: '分享刷題與系統設計準備筆記',
+              dcardTopics: ['面試', '科技業'],
+              images: ['https://megapx-assets.dcard.tw/images/demo-save/full.jpeg'],
+              url: 'https://www.dcard.tw/f/tech_job/p/260099111',
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const cardId = pushed.cardIds[0]!;
+
+    // 1. Save (bookmark) post -> returns saved: true, vote: 0, and leaves learned taste weights untouched.
+    const saveRes = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId, signal: 'save' }) },
+      ann.cookie,
+    );
+    expect(saveRes.status).toBe(200);
+    const saveBody = (await saveRes.json()) as { vote: number; saved: boolean; profile: { learnedKinds: Record<string, number>; learnedLabels: Record<string, number> } };
+    expect(saveBody.saved).toBe(true);
+    expect(saveBody.vote).toBe(0);
+    expect(saveBody.profile.learnedKinds).toEqual({});
+    expect(saveBody.profile.learnedLabels).toEqual({});
+
+    // 2. Like post (`vote_up`) -> preserves saved: true AND trains zero-AI learnedKinds.visual + native #topics!
+    const likeRes = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId, signal: 'vote_up' }) },
+      ann.cookie,
+    );
+    expect(likeRes.status).toBe(200);
+    const likeBody = (await likeRes.json()) as { vote: number; saved: boolean; profile: { learnedKinds: Record<string, number>; learnedLabels: Record<string, number> } };
+    expect(likeBody.vote).toBe(1);
+    expect(likeBody.saved).toBe(true);
+    expect(likeBody.profile.learnedKinds.visual).toBeGreaterThan(0);
+    expect(likeBody.profile.learnedLabels['面試']).toBeGreaterThan(0);
+
+    // 3. GET /api/feeds/digest returns both `votes[cardId] === 1` and `saved[cardId] > 0`.
+    const digestRes = await call(`/api/feeds/digest?vaultId=${encodeURIComponent(feedVault.id)}`, {}, ann.cookie);
+    expect(digestRes.status).toBe(200);
+    const digest = (await digestRes.json()) as { votes: Record<string, number>; saved?: Record<string, number> };
+    expect(digest.votes[cardId]).toBe(1);
+    expect(digest.saved?.[cardId]).toBeGreaterThan(0);
+
+    // 4. Unsave clears bookmark while preserving `vote === 1`.
+    const unsaveRes = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId, signal: 'unsave' }) },
+      ann.cookie,
+    );
+    expect(unsaveRes.status).toBe(200);
+    const unsaveBody = (await unsaveRes.json()) as { vote: number; saved: boolean };
+    expect(unsaveBody.saved).toBe(false);
+    expect(unsaveBody.vote).toBe(1);
+    const row = await db
+      .prepare(`SELECT vote, saved, saved_at FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      .bind(ann.user.id, cardId)
+      .first<{ vote: number; saved: number; saved_at: number }>();
+    expect(row).toEqual({ vote: 1, saved: 0, saved_at: 0 });
+  });
 });

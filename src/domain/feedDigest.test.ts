@@ -7,6 +7,7 @@ import {
   computeLabelTrends,
   computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
+  effectiveFeedCardSignals,
   groupAndRankFeedCards,
   hasVisualFeedMedia,
   isSourceAutoSummarizeEnabled,
@@ -450,5 +451,67 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
       }),
     ).toBe('rss:stratechery.com');
     expect(spaceFeedSourceKey({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge', url: null })).toBe('dcard');
+  });
+
+  it('learns visual media kind, native Dcard topics, and weights Dcard impressions even with zero AI enrichment', () => {
+    const photoCard: NoteCard = {
+      id: 'dc-visual-1',
+      vaultId: 'v-feed',
+      type: 'note',
+      title: '日本京都楓葉實拍',
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '分享今天拍到的風景' }] }] },
+      tags: [],
+      createdAt: NOW - 8 * 3_600_000,
+      updatedAt: NOW - 8 * 3_600_000,
+      seq: 1,
+      deleted: false,
+      feed: {
+        platform: 'dcard',
+        dcardForum: 'travel',
+        dcardForumName: '旅遊',
+        dcardLikeCount: 15,
+        dcardCommentCount: 3,
+        dcardCollectionCount: 2,
+        dcardImpressions: 250_000,
+        dcardTopics: ['京都', '攝影'],
+        images: ['https://megapx-assets.dcard.tw/images/kyoto-1/full.jpeg'],
+        url: 'https://www.dcard.tw/f/travel/p/260000101',
+      },
+    };
+    const plainCard: NoteCard = {
+      ...photoCard,
+      id: 'dc-plain-1',
+      title: '純文字心得',
+      feed: {
+        platform: 'dcard',
+        dcardForum: 'travel',
+        dcardForumName: '旅遊',
+        dcardLikeCount: 15,
+        dcardCommentCount: 3,
+        dcardCollectionCount: 2,
+        images: [],
+        url: 'https://www.dcard.tw/f/travel/p/260000102',
+      },
+    };
+
+    // High-impression Dcard post gets higher velocity score than identical engagement with no impressions.
+    const basePhoto = scoreFeedCard(photoCard, undefined, DEFAULT_FEED_TASTE_PROFILE, 0, NOW);
+    const basePlain = scoreFeedCard(plainCard, undefined, DEFAULT_FEED_TASTE_PROFILE, 0, NOW);
+    expect(basePhoto.score).toBeGreaterThan(basePlain.score);
+
+    // Liking an unenriched visual Dcard post trains BOTH learnedKinds.visual and learnedLabels from native dcardTopics.
+    const inferred = effectiveFeedCardSignals(photoCard, null);
+    expect(inferred.kind).toBe('visual');
+    expect(inferred.labels).toEqual(['京都', '攝影']);
+    const trained = applyTasteSignal(DEFAULT_FEED_TASTE_PROFILE, inferred, undefined, 'vote_up', NOW + 1);
+    expect(trained.learnedKinds.visual).toBeGreaterThan(0);
+    expect(trained.learnedLabels['京都']).toBeGreaterThan(0);
+    expect(trained.learnedLabels['攝影']).toBeGreaterThan(0);
+
+    // Another unenriched visual post tagged #京都 immediately scores higher under the trained profile.
+    const nextPhoto: NoteCard = { ...photoCard, id: 'dc-visual-2', feed: { ...photoCard.feed!, dcardImpressions: undefined } };
+    const scoredNextPhoto = scoreFeedCard(nextPhoto, undefined, trained, 0, NOW + 2);
+    const scoredPlain = scoreFeedCard(plainCard, undefined, trained, 0, NOW + 2);
+    expect(scoredNextPhoto.score).toBeGreaterThan(scoredPlain.score);
   });
 });

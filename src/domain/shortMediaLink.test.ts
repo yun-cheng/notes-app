@@ -109,4 +109,40 @@ describe('shortMediaLink', () => {
     expect(canonicalFeedImageUrl('https://lurl.cc/Demo01', pollutedFeedImages)).toBeNull();
     expect(canonicalFeedImageUrl('https://myppt.cc/Demo02', pollutedFeedImages)).toBeNull();
   });
+
+  it('supports ppt.cc, duk.tw, risu.io, and meee.com.tw album/video shares while preserving single-image meee.com.tw inline links', () => {
+    expect(parseShortMediaLink('https://ppt.cc/fAbC12x')).toEqual({
+      host: 'ppt.cc',
+      label: 'ppt.cc',
+      code: 'fAbC12x',
+      canonicalUrl: 'https://ppt.cc/fAbC12x',
+    });
+    expect(parseShortMediaLink('https://duk.tw/Abc987')).toEqual({
+      host: 'duk.tw',
+      label: 'duk.tw',
+      code: 'Abc987',
+      canonicalUrl: 'https://duk.tw/Abc987',
+    });
+    expect(parseShortMediaLink('https://risu.io/XyZ123')).toEqual({
+      host: 'risu.io',
+      label: 'risu.io',
+      code: 'XyZ123',
+      canonicalUrl: 'https://risu.io/XyZ123',
+    });
+    expect(parseShortMediaLink('https://meee.com.tw/album/DemoAlb1')).toEqual({
+      host: 'meee.com.tw',
+      label: 'meee.com.tw',
+      code: 'DemoAlb1',
+      canonicalUrl: 'https://meee.com.tw/album/DemoAlb1',
+    });
+    expect(parseShortMediaLink('https://meee.com.tw/v/DemoVid1')).toEqual({
+      host: 'meee.com.tw',
+      label: 'meee.com.tw',
+      code: 'DemoVid1',
+      canonicalUrl: 'https://meee.com.tw/v/DemoVid1',
+    });
+    // Single-segment meee.com.tw/<id> stays a direct PTT-style inline image link.
+    expect(parseShortMediaLink('https://meee.com.tw/XyZ987')).toBeNull();
+    expect(resolveInlineImageUrl('https://meee.com.tw/XyZ987')).toBe('https://i.meee.com.tw/XyZ987.jpg');
+  });
 });

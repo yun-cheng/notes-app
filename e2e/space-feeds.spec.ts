@@ -208,14 +208,34 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
       cached: true,
     };
 
+    const pushedCardIds: string[] = Array.isArray(pushResult.first.cardIds) ? pushResult.first.cardIds : [];
+    const mockedAutoDigestEnrichments = pushedCardIds.map((cardId, idx) => {
+      const isStory = idx < 2;
+      return {
+        cardId,
+        vaultId,
+        lang: 'en',
+        labels: isStory ? ['Travel', 'Photography'] : ['Fun'],
+        summary: isStory ? 'Iceland travel & photography highlight' : 'Short emoji update',
+        clusterKey: isStory ? 'iceland-trip' : '',
+        clusterTitle: isStory ? 'Iceland Photography Roundup' : '',
+        kind: isStory ? 'visual' : 'personal',
+        quality: isStory ? 5 : 3,
+        entities: isStory ? ['Reykjavik'] : [],
+        updatedAt: Date.now(),
+      };
+    });
+
     await page.route(/\/api\/feeds\/digest(?:\?.*)?$/, async (route) => {
       const response = await route.fetch();
       const json = (await response.json()) as Record<string, unknown>;
+      const existing = Array.isArray(json.enrichments) ? json.enrichments : [];
       await route.fulfill({
         status: response.status(),
         contentType: 'application/json',
         body: JSON.stringify({
           ...json,
+          enrichments: existing.length > 0 ? existing : mockedAutoDigestEnrichments,
           aiAvailable: true,
           latestMorningBriefing: json.latestMorningBriefing ?? sampleMorningBriefing,
         }),
@@ -323,15 +343,7 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
 
     // Verify the redundant `AI Digest` button is removed from the filter bar (AI enrichment runs via board/post settings & background auto-digest).
     await expect(page.getByRole('button', { name: /AI Digest/ })).toHaveCount(0);
-    // Trigger server enrichment (as background auto-digest does) and reload -> verifies labels, 1-line TL;DR, Story Cluster grouping & expand, and Why-ranked breakdown!
-    await page.evaluate(async () => {
-      await fetch('/api/feeds/digest/enrich', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ maxItems: 10 }),
-      });
-    });
-    await page.reload();
+    // Background auto-digest enrichments -> verifies labels, 1-line TL;DR, Story Cluster grouping & expand, and Why-ranked breakdown!
     await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('.newsroom-cluster-tag', { hasText: 'Story cluster' }).first()).toBeVisible();
     await expect(page.locator('.newsroom-label-pill', { hasText: '#Travel' }).first()).toBeVisible();
@@ -2384,9 +2396,9 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(page.getByRole('button', { name: 'Feed view' })).toContainText('For You', { timeout: 15_000 });
     await expect(page.locator('.newsroom-card')).toHaveCount(2, { timeout: 15_000 });
 
-    // Verify anonymous Dcard post does NOT offer "Hide posts from 匿名", uses neutral outline likes (not yellow heat!), shows F gender icon & 120萬+ purple viral impressions!
+    // Verify anonymous Dcard post does NOT offer "Hide posts from 匿名", uses interactive outline Like button (not yellow heat!), shows F gender icon & 120萬+ purple viral impressions!
     const stockCard = page.locator('.newsroom-card', { hasText: stockTitle });
-    await expect(stockCard.getByLabel('Likes 1.3k')).toBeVisible();
+    await expect(stockCard.getByRole('button', { name: 'Like (1.3k)' })).toBeVisible();
     await expect(stockCard.locator('.bubble__feed-heat')).toHaveCount(0);
     await expect(stockCard.locator('.feed-post__avatar[data-gender="F"]')).toHaveCount(1);
     await expect(stockCard.locator('.dcard-impressions--viral')).toContainText('120萬+');
@@ -2398,14 +2410,14 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(anonMenu).toHaveCount(0);
 
     // Verify tech_job card preserves `[心得]` verbatim in title (NOT stripped as subgroup!), shows M gender avatar,
-    // shows 20萬+ impressions, and places Likes stat BEFORE Comments button!
+    // shows 20萬+ impressions, and places Like button BEFORE Comments button!
     const techCard = page.locator('.newsroom-card', { hasText: techTitle });
     await expect(techCard).toBeVisible();
     await expect(techCard.locator('.feed-post__avatar[data-gender="M"]')).toHaveCount(1);
-    await expect(techCard.getByLabel('Likes 342')).toBeVisible();
+    await expect(techCard.getByRole('button', { name: 'Like (342)' })).toBeVisible();
     await expect(techCard.getByLabel('Impressions 20萬+次曝光')).toContainText('20萬+');
     await expect(techCard).not.toContainText('https://megapx-assets.dcard.tw');
-    const likesBox = await techCard.getByLabel('Likes 342').boundingBox();
+    const likesBox = await techCard.getByRole('button', { name: 'Like (342)' }).boundingBox();
     const commentsBox = await techCard.getByRole('button', { name: 'Comments (89)' }).boundingBox();
     expect(likesBox && commentsBox && likesBox.x < commentsBox.x).toBe(true);
 

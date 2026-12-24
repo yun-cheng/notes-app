@@ -9,6 +9,7 @@ import {
   isFeedDigestCacheFresh,
   patchFeedDigestCacheEnrichments,
   patchFeedDigestCacheProfile,
+  persistFeedDigestScopeIfEligible,
   pruneIneligibleFeedDigestCache,
   putFeedDigestCacheEntry,
   seedFeedDigestCacheFromGlobal,
@@ -223,5 +224,24 @@ describe('feedDigestCache', () => {
     patchFeedDigestCacheProfile('acct-1', { ...DEFAULT_FEED_TASTE_PROFILE, lang: '' });
     expect(getFeedDigestCacheEntry('acct-1', 'v-inherit')).toBeNull();
     expect(getFeedDigestCacheEntry('acct-1', 'v-pinned', undefined, { expectedSpaceSummaryLang: 'ja' })?.enrichments.get('c2')?.summary).toBe('Pinned JA summary');
+  });
+
+  it('promotes an unpersisted RAM scope into localStorage once its vault loads and is confirmed eligible', () => {
+    const t0 = Date.now();
+    putFeedDigestCacheEntry('acct-1', 'v-new', mkRes([mkAi('n1', 'v-new', 'Fresh summary', 'zh-Hant')]), {
+      lang: 'zh-Hant',
+      spaceSummaryLang: '',
+      persistable: false,
+      now: t0,
+    });
+    expect(storage.size).toBe(0);
+
+    persistFeedDigestScopeIfEligible('acct-1', 'v-new', '');
+    const savedBlob = storage.get('notes.feedDigestCache.v1:acct-1');
+    expect(savedBlob).toBeTruthy();
+
+    clearFeedDigestCache('acct-1');
+    if (savedBlob) storage.set('notes.feedDigestCache.v1:acct-1', savedBlob);
+    expect(getFeedDigestCacheEntry('acct-1', 'v-new', undefined, { expectedSpaceSummaryLang: '' })?.enrichments.get('n1')?.summary).toBe('Fresh summary');
   });
 });

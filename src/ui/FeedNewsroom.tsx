@@ -65,6 +65,7 @@ import {
   isVaultFeedCacheEligible,
   patchFeedDigestCacheEnrichments,
   patchFeedDigestCacheProfile,
+  persistFeedDigestScopeIfEligible,
   putFeedDigestCacheEntry,
   seedFeedDigestCacheFromGlobal,
 } from './feedDigestCache';
@@ -105,7 +106,7 @@ import { cardPath, sheetState } from './paths';
 import { isPttArticleCard } from './PttComments';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, sameLanguageCode } from './translate';
-import { markFeedCardEngaged, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
+import { markFeedCardEngaged, queueFeedSignal, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
 import { usePermissions, useViewOnly } from './viewOnly';
 
 export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
@@ -873,6 +874,11 @@ export default function FeedNewsroom({
     profileRef.current = merged;
     setProfile(merged);
   });
+
+  useEffect(() => {
+    if (!vaultId || !currentVault || !isVaultFeedCacheEligible(currentVault)) return;
+    persistFeedDigestScopeIfEligible(accountId, vaultId, currentSpaceSummaryLang);
+  }, [accountId, vaultId, currentVault, currentSpaceSummaryLang, enrichments]);
 
   useEffect(() => {
     return subscribeFeedCardAiUpdates((updatedAccountId, items) => {
@@ -1799,7 +1805,11 @@ export default function FeedNewsroom({
                         onClick={(e) => {
                           e.stopPropagation();
                           if (e.detail > 0 && selectedWordsIn(e.currentTarget, window.getSelection())) return;
+                          const willOpen = !summaryOpen;
                           toggleSet(setExpandedSummaries, card.id);
+                          if (willOpen && canTrackCardSignals(card)) {
+                            queueFeedSignal(card.id, 'expand_summary');
+                          }
                         }}
                       >
                         <span className="newsroom-card__tldr-text">{ai.summary}</span>
@@ -1907,7 +1917,12 @@ export default function FeedNewsroom({
                 })()}
 
                 {!isRelated && whyOpen && (
-                  <div className="newsroom-why" role="region" aria-label="Ranking explanation">
+                  <div
+                    className="newsroom-why"
+                    role="region"
+                    aria-label="Ranking explanation"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <div className="newsroom-why__reasons">
                       <strong>Why ranked #{item.score}:</strong>
                       {item.reasons.length ? (

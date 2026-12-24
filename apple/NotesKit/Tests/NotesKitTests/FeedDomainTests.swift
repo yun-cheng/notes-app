@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Foundation
 import Testing
 @testable import NotesKit
@@ -384,5 +389,467 @@ struct FeedDomainTests {
         #expect(json.objectValue?["autoSummarizePosts"]?.boolValue == true)
         #expect(json.objectValue?["autoSummarizePostSources"]?.arrayValue?.compactMap(\.stringValue) == ["ptt:stock"])
         #expect(json.objectValue?["autoSummarizeComments"] == nil)
+    }
+
+    // MARK: - Wave B Tests (#117, #127, #128)
+
+    private func makeFeedCard(
+        id: String,
+        vaultId: String = "v-feed",
+        title: String,
+        text: String,
+        createdAt: Int64,
+        seq: Int64 = 1,
+        feed: CardFeedSource
+    ) -> Card {
+        Card(
+            id: id,
+            vaultId: vaultId,
+            updatedAt: createdAt,
+            deleted: false,
+            seq: seq,
+            payload: [
+                "type": .string("note"),
+                "title": .string(title),
+                "content": Doc.fromText(text),
+                "tags": .array([]),
+                "createdAt": .int(createdAt),
+                "feed": feed.json,
+            ]
+        )
+    }
+
+    @Test func sensitiveSourcesNormalizationMatchingAndUnknownFieldPreservation() throws {
+        // Normalization, deduplication, cap at 50, omission when empty.
+        let normalized = FeedDigest.normalizeSensitiveSources(["  PTT:Beauty ", "ptt:beauty", "dcard", ""])
+        #expect(normalized == ["ptt:beauty", "dcard"])
+        let overCap = (0..<70).map { "ptt:board\($0)" }
+        #expect(FeedDigest.normalizeSensitiveSources(overCap).count == Vault.FeedSettings.maxSensitiveSources)
+
+        let toggledOn = FeedDigest.toggleSensitiveSource([], sourceKey: "PTT:Beauty")
+        #expect(toggledOn == ["ptt:beauty"])
+        let toggledOff = FeedDigest.toggleSensitiveSource(toggledOn, sourceKey: "ptt:beauty")
+        #expect(toggledOff.isEmpty)
+
+        // Exact + bare-platform matching.
+        let settings = Vault.FeedSettings(enabled: true, sensitiveSources: ["ptt:beauty", "dcard"])
+        #expect(FeedDigest.isFeedSourceKeySensitive("ptt:beauty", settings: settings) == true)
+        #expect(FeedDigest.isFeedSourceKeySensitive("PTT:Beauty", settings: settings) == true)
+        #expect(FeedDigest.isFeedSourceKeySensitive("ptt:stock", settings: settings) == false)
+        #expect(FeedDigest.isFeedSourceKeySensitive("dcard:sex", settings: settings) == true)
+        #expect(FeedDigest.isFeedSourceKeySensitive("dcard", settings: settings) == true)
+
+        let sensitivePtt = CardFeedSource(platform: "ptt", source: "PTT Beauty", pttBoard: "Beauty")
+        let normalPtt = CardFeedSource(platform: "ptt", source: "PTT Stock", pttBoard: "Stock")
+        let sensitiveDcard = CardFeedSource(platform: "dcard", source: "Dcard 西斯", dcardForum: "sex")
+        #expect(FeedDigest.isFeedCardSensitive(sensitivePtt, settings: settings) == true)
+        #expect(FeedDigest.isFeedCardSensitive(normalPtt, settings: settings) == false)
+        #expect(FeedDigest.isFeedCardSensitive(sensitiveDcard, settings: settings) == true)
+
+        // Unknown JSON keys on ChatSettings and FeedSettings survive Codable round-trips.
+        let rawJson = Data(#"""
+        {
+          "description": "Taiwan Feeds",
+          "futureChatFlag": true,
+          "feed": {
+            "enabled": true,
+            "sensitiveSources": ["ptt:beauty", "DCARD:sex"],
+            "futureFeedOption": {"nested": 42}
+          }
+        }
+        """#.utf8)
+        let decoded = try JSONDecoder().decode(Vault.ChatSettings.self, from: rawJson)
+        #expect(decoded.feed?.sensitiveSources == ["ptt:beauty", "dcard:sex"])
+        #expect(decoded.extra["futureChatFlag"]?.boolValue == true)
+        #expect(decoded.feed?.extra["futureFeedOption"]?["nested"]?.intValue == 42)
+
+        let reencoded = try JSONEncoder().encode(decoded.normalized!)
+        let roundTripped = try JSONDecoder().decode(JSONValue.self, from: reencoded)
+        #expect(roundTripped["futureChatFlag"]?.boolValue == true)
+        #expect(roundTripped["feed"]?["futureFeedOption"]?["nested"]?.intValue == 42)
+        #expect(roundTripped["feed"]?["sensitiveSources"]?.arrayValue?.compactMap(\.stringValue) == ["ptt:beauty", "dcard:sex"])
+    }
+
+    @Test func sensitivePostsHiddenFromUnreadCountsSearchAndSidebarPreviews() {
+        let nowMs: Int64 = 1_760_000_000_000
+        let feedSettings = Vault.FeedSettings(enabled: true, sensitiveSources: ["ptt:beauty"])
+        let feedVault = Vault(
+            id: "v-feed",
+            name: "Taiwan Feeds",
+            owner_id: "u1",
+            lock: .none,
+            ai_access: .write,
+            created_at: 1000,
+            pin: nil,
+            hidden: false,
+            role: .owner,
+            members: 1,
+            chat: Vault.ChatSettings(feed: feedSettings)
+        )
+        let sensCard = makeFeedCard(
+            id: "c-sens",
+            title: "[正妹] Sensitive Secret Post",
+            text: "exclusive keyword alpha",
+            createdAt: nowMs - 10_000,
+            feed: CardFeedSource(platform: "ptt", source: "PTT Beauty", pttBoard: "Beauty", pttPushScore: 99)
+        )
+        let normalHot = makeFeedCard(
+            id: "c-hot",
+            title: "[新聞] Hot Stock News",
+            text: "market alpha rally",
+            createdAt: nowMs - 60_000,
+            feed: CardFeedSource(platform: "ptt", source: "PTT Stock", pttBoard: "Stock", pttPushScore: 80, pttCommentCount: 120)
+        )
+        let normalLow = makeFeedCard(
+            id: "c-low",
+            title: "[閒聊] Quiet Post",
+            text: "just chatting",
+            createdAt: nowMs - 5_000,
+            feed: CardFeedSource(platform: "ptt", source: "PTT Stock", pttBoard: "Stock", pttPushScore: 1, pttCommentCount: 1)
+        )
+        let index = CardIndex([sensCard, normalHot, normalLow], locked: [])
+
+        // Unread counts exclude sensitive feed posts.
+        let seen: [String: SeenEntry] = ["v-feed": SeenEntry(at: nowMs - 120_000)]
+        let unread = VaultSeen.unreadCounts(index: index, sharedInto: [:], vaults: [feedVault], locked: [], accountId: "u1", seen: seen)
+        #expect(unread["v-feed"] == 2)
+
+        // CardSearch excludes sensitive posts by default, reveals when includeSensitive is true.
+        let search = CardSearch(index)
+        let chats = ["v-feed": feedVault.chat!]
+        let defaultHits = search.search("alpha", vaultChats: chats)
+        #expect(defaultHits.map(\.card.id) == ["c-hot"])
+        let revealedHits = search.search("alpha", vaultChats: chats, includeSensitive: true)
+        #expect(Set(revealedHits.map(\.card.id)) == Set(["c-sens", "c-hot"]))
+
+        // Sidebar top-post preview picks highest-scoring non-sensitive unread post (not the sensitive post and not the low-engagement newer post).
+        let vaultById = ["v-feed": feedVault]
+        let picked = FeedDigest.pickTopFeedPreviewCard(
+            cards: [sensCard, normalHot, normalLow],
+            vault: feedVault,
+            vaultById: vaultById,
+            nowMs: nowMs,
+            readFeedIds: []
+        )
+        #expect(picked.card?.id == "c-hot")
+        #expect(picked.onlySensitiveHidden == false)
+
+        // When top post is marked read, preview moves to remaining unread non-sensitive post.
+        let pickedAfterRead = FeedDigest.pickTopFeedPreviewCard(
+            cards: [sensCard, normalHot, normalLow],
+            vault: feedVault,
+            vaultById: vaultById,
+            nowMs: nowMs,
+            readFeedIds: ["c-hot"]
+        )
+        #expect(pickedAfterRead.card?.id == "c-low")
+
+        // When only sensitive posts exist, returns nil with onlySensitiveHidden == true.
+        let onlySens = FeedDigest.pickTopFeedPreviewCard(
+            cards: [sensCard],
+            vault: feedVault,
+            vaultById: vaultById,
+            nowMs: nowMs
+        )
+        #expect(onlySens.card == nil)
+        #expect(onlySens.onlySensitiveHidden == true)
+
+        // When defaultMode == "latest", picks newest non-sensitive post instead of highest-ranked.
+        let latestVault = Vault(
+            id: "v-feed",
+            name: "Taiwan Feeds",
+            owner_id: "u1",
+            lock: .none,
+            ai_access: .write,
+            created_at: 1000,
+            pin: nil,
+            hidden: false,
+            role: .owner,
+            members: 1,
+            chat: Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true, defaultMode: "latest", sensitiveSources: ["ptt:beauty"]))
+        )
+        let pickedLatest = FeedDigest.pickTopFeedPreviewCard(
+            cards: [sensCard, normalHot, normalLow],
+            vault: latestVault,
+            vaultById: ["v-feed": latestVault],
+            nowMs: nowMs
+        )
+        #expect(pickedLatest.card?.id == "c-low")
+    }
+
+    @Test func shortMediaWaveBHostsAndHostingRules() {
+        // New hosts: ppt.cc, duk.tw, risu.io, and 2-segment meee.com.tw album/video routes.
+        let ppt = ShortMediaLink.parse("https://ppt.cc/fAb12x.")
+        #expect(ppt?.host == "ppt.cc")
+        #expect(ppt?.code == "fAb12x")
+        #expect(ppt?.canonicalUrl == "https://ppt.cc/fAb12x")
+
+        let duk = ShortMediaLink.parse("https://www.duk.tw/Abc987")
+        #expect(duk?.host == "duk.tw")
+        #expect(duk?.canonicalUrl == "https://duk.tw/Abc987")
+        #expect(ShortMediaLink.parse("https://duk.tw/Abc987.jpg") == nil)
+        #expect(ShortMediaLink.isHostedURL("https://duk.tw/Abc987.jpg") == false)
+        #expect(ShortMediaLink.isHostedURL("https://duk.tw/Abc987") == true)
+        #expect(ShortMediaLink.isHostedURL("https://duk.tw/images/logo.png") == true)
+
+        let risu = ShortMediaLink.parse("https://risu.io/XyZ123")
+        #expect(risu?.host == "risu.io")
+        #expect(risu?.canonicalUrl == "https://risu.io/XyZ123")
+        #expect(ShortMediaLink.isHostedURL("https://cdn.risu.io/thumb.jpg") == true)
+
+        let meeeAlbum = ShortMediaLink.parse("https://meee.com.tw/A/AbC123")
+        #expect(meeeAlbum?.host == "meee.com.tw")
+        #expect(meeeAlbum?.code == "AbC123")
+        #expect(meeeAlbum?.canonicalUrl == "https://meee.com.tw/a/AbC123")
+        #expect(ShortMediaLink.parse("https://meee.com.tw/v/Vid999")?.canonicalUrl == "https://meee.com.tw/v/Vid999")
+        #expect(ShortMediaLink.parse("https://meee.com.tw/album/Alb999")?.canonicalUrl == "https://meee.com.tw/album/Alb999")
+        #expect(ShortMediaLink.parse("https://meee.com.tw/s/Shr999")?.canonicalUrl == "https://meee.com.tw/s/Shr999")
+        #expect(ShortMediaLink.parse("https://meee.com.tw/p/Pst999")?.canonicalUrl == "https://meee.com.tw/p/Pst999")
+        // Single-segment meee.com.tw/<id> stays an inline image link, NOT short-media.
+        #expect(ShortMediaLink.parse("https://meee.com.tw/AbCdEf12") == nil)
+        #expect(ShortMediaLink.isHostedURL("https://meee.com.tw/AbCdEf12") == false)
+        #expect(ShortMediaLink.isHostedURL("https://i.meee.com.tw/AbCdEf12.jpg") == false)
+        #expect(ShortMediaLink.isHostedURL("https://meee.com.tw/a/AbC123") == true)
+        #expect(ShortMediaLink.isHostedURL("https://meee.com.tw/images/og.png") == true)
+    }
+
+    @Test func zeroAiEngagementDeterministicKindTopicsAndRanking() {
+        // Dcard smooth log-scale impressions bonus: 0 at 5k, ~41.6 at 100k, ~73.6 at 1M, capped at 95.
+        let belowThreshold = CardFeedSource(platform: "dcard", dcardImpressions: 4_999)
+        #expect(FeedDigest.computeRawEngagement(belowThreshold) == nil)
+        let at5k = CardFeedSource(platform: "dcard", dcardImpressions: 5_000)
+        #expect(FeedDigest.computeRawEngagement(at5k) == 0.0)
+        let at100k = FeedDigest.computeRawEngagement(CardFeedSource(platform: "dcard", dcardImpressions: 100_000)) ?? 0
+        #expect(abs(at100k - (log10(20.0) * 32.0)) < 0.01)
+        let huge = FeedDigest.computeRawEngagement(CardFeedSource(platform: "dcard", dcardImpressions: 100_000_000)) ?? 0
+        #expect(huge == 95.0)
+        let blended = FeedDigest.computeRawEngagement(CardFeedSource(platform: "dcard", dcardLikeCount: 100, dcardCommentCount: 20, dcardCollectionCount: 10, dcardImpressions: 100_000)) ?? 0
+        #expect(abs(blended - (100 * 0.6 + 20 * 0.9 + 10 * 1.1 + log10(20.0) * 32.0)) < 0.01)
+
+        // Deterministic kind inference.
+        let visualShortMediaCard = makeFeedCard(
+            id: "c-vis",
+            vaultId: "v1",
+            title: "Check clip",
+            text: "See https://risu.io/XyZ123",
+            createdAt: 1000,
+            feed: CardFeedSource(platform: "ptt", pttBoard: "Gossiping")
+        )
+        #expect(FeedDigest.inferDeterministicFeedKind(visualShortMediaCard) == "visual")
+        #expect(FeedDigest.hasVisualFeedMedia(card: visualShortMediaCard) == true)
+
+        let deepDiveCard = makeFeedCard(
+            id: "c-deep",
+            vaultId: "v1",
+            title: "Long essay",
+            text: String(repeating: "a", count: 750),
+            createdAt: 1000,
+            feed: CardFeedSource(platform: "rss")
+        )
+        #expect(FeedDigest.inferDeterministicFeedKind(deepDiveCard) == "deep-dive")
+
+        let opinionCard = makeFeedCard(
+            id: "c-op",
+            vaultId: "v1",
+            title: "[問卦] 有沒有八卦",
+            text: "短文",
+            createdAt: 1000,
+            feed: CardFeedSource(platform: "ptt", pttBoard: "Gossiping")
+        )
+        #expect(FeedDigest.inferDeterministicFeedKind(opinionCard) == "opinion")
+
+        // Dcard #topics fallback labels (deduped, stripped #, capped at 6) and scoring.
+        let topicsCard = makeFeedCard(
+            id: "c-topics",
+            vaultId: "v1",
+            title: "面試心得",
+            text: "內容",
+            createdAt: 1_760_000_000_000,
+            feed: CardFeedSource(
+                platform: "dcard",
+                dcardForum: "tech_job",
+                dcardTopics: ["#軟體工程師", "軟體工程師", "台積電", "面試", "薪資", "轉職", "工作", "Extra7"]
+            )
+        )
+        let fallbackLabels = FeedDigest.inferDeterministicFeedLabels(topicsCard)
+        #expect(fallbackLabels == ["軟體工程師", "台積電", "面試", "薪資", "轉職", "工作"])
+        let signals = FeedDigest.effectiveFeedCardSignals(card: topicsCard, ai: nil)
+        #expect(signals.labels == fallbackLabels)
+
+        let boostedProfile = FeedTasteProfile(
+            lang: "",
+            interestPrompt: "",
+            labelWeights: ["台積電": 2],
+            authorWeights: [:],
+            kindWeights: [:],
+            sourceWeights: [:],
+            learnedLabels: [:],
+            learnedAuthors: [:],
+            learnedKinds: [:],
+            learnedKeywords: [:],
+            sourceStats: [:],
+            posVec: nil,
+            negVec: nil,
+            readingBudget: nil,
+            serendipity: 0.15,
+            autoDigest: false,
+            autoDigestSources: nil,
+            autoSummarizePosts: false,
+            autoSummarizePostSources: nil,
+            autoSummarizeComments: false,
+            autoSummarizeSources: nil,
+            morningBriefingHour: nil,
+            tzOffsetMinutes: 480,
+            timeZone: "Asia/Taipei",
+            morningBriefingPush: false,
+            lastMorningBriefingDay: "",
+            checkinDismissedAt: 0,
+            updatedAt: 1
+        )
+        let sBase = FeedDigest.scoreForYouCard(card: topicsCard, ai: nil, profile: nil, vote: 0, nowMs: 1_760_000_000_000)
+        let sBoosted = FeedDigest.scoreForYouCard(card: topicsCard, ai: nil, profile: boostedProfile, vote: 1, nowMs: 1_760_000_000_000)
+        let sDemoted = FeedDigest.scoreForYouCard(card: topicsCard, ai: nil, profile: boostedProfile, vote: -1, nowMs: 1_760_000_000_000)
+        #expect(sBoosted > sBase)
+        #expect(sBase > sDemoted)
+    }
+
+    @Test func batchAutoSummarizeAndWaveBWirePayloads() throws {
+        // sourceKeySupportsComments
+        #expect(FeedDigest.sourceKeySupportsComments("ptt") == true)
+        #expect(FeedDigest.sourceKeySupportsComments("ptt:stock") == true)
+        #expect(FeedDigest.sourceKeySupportsComments("dcard") == true)
+        #expect(FeedDigest.sourceKeySupportsComments("dcard:tech_job") == true)
+        #expect(FeedDigest.sourceKeySupportsComments("rss:stratechery.com") == false)
+        #expect(FeedDigest.sourceKeySupportsComments("reddit:swift") == false)
+
+        // toggleBatchAutoSummarize preserves other Spaces' empty boards from allKnownKeys when expanding wildcards.
+        let allKnown = ["ptt:stock", "ptt:soft_job", "dcard:tech_job"]
+        let spaceATargets = ["ptt:stock", "ptt:soft_job"]
+        let offSpaceA = FeedDigest.toggleBatchAutoSummarize(
+            enabled: true,
+            selectedSources: [],
+            allKnownKeys: allKnown,
+            rawTargetKeys: spaceATargets,
+            nextOn: false
+        )
+        #expect(offSpaceA.enabled == true)
+        #expect(offSpaceA.sources == ["dcard:tech_job"])
+
+        // Turning off the last remaining board collapses to (false, []).
+        let offAll = FeedDigest.toggleBatchAutoSummarize(
+            enabled: offSpaceA.enabled,
+            selectedSources: offSpaceA.sources,
+            allKnownKeys: allKnown,
+            rawTargetKeys: ["dcard:tech_job"],
+            nextOn: false
+        )
+        #expect(offAll.enabled == false)
+        #expect(offAll.sources.isEmpty)
+
+        // Turning on a batch from disabled enables only those targets.
+        let onSpaceA = FeedDigest.toggleBatchAutoSummarize(
+            enabled: false,
+            selectedSources: [],
+            allKnownKeys: allKnown,
+            rawTargetKeys: spaceATargets,
+            nextOn: true
+        )
+        #expect(onSpaceA.enabled == true)
+        #expect(onSpaceA.sources == ["ptt:stock", "ptt:soft_job"])
+
+        // Bare-platform wildcard expansion: turning OFF `dcard:sex` when `["dcard"]` is selected expands to remaining Dcard boards.
+        let bareKnown = ["dcard", "dcard:tech_job", "dcard:sex", "ptt:stock"]
+        let offFromBare = FeedDigest.togglePerBoardAutoSummarize(
+            enabled: true,
+            selectedSources: ["dcard"],
+            allKnownKeys: bareKnown,
+            rawBoardKey: "dcard:sex",
+            nextOn: false
+        )
+        #expect(offFromBare.enabled == true)
+        #expect(offFromBare.sources == ["dcard:tech_job"])
+
+        // Turning OFF `dcard:sex` from wildcard `[]` excludes both `dcard:sex` and bare `dcard`.
+        let offFromAll = FeedDigest.togglePerBoardAutoSummarize(
+            enabled: true,
+            selectedSources: [],
+            allKnownKeys: bareKnown,
+            rawBoardKey: "dcard:sex",
+            nextOn: false
+        )
+        #expect(offFromAll.enabled == true)
+        #expect(offFromAll.sources == ["dcard:tech_job", "ptt:stock"])
+
+        // FeedDigestStateResponse decoding with `saved` and `configuredSources`, plus FeedFeedbackResponse with `saved`.
+        let digestJson = Data(#"""
+        {
+          "enrichments": [],
+          "profile": {
+            "lang": "zh-Hant",
+            "interestPrompt": "",
+            "labelWeights": {},
+            "authorWeights": {},
+            "kindWeights": {},
+            "learnedLabels": {},
+            "learnedAuthors": {},
+            "learnedKinds": {},
+            "learnedKeywords": {},
+            "serendipity": 0.15,
+            "autoDigest": true,
+            "autoDigestSources": ["ptt:stock"],
+            "tzOffsetMinutes": 480,
+            "timeZone": "Asia/Taipei",
+            "morningBriefingPush": false,
+            "lastMorningBriefingDay": "",
+            "checkinDismissedAt": 0,
+            "updatedAt": 10
+          },
+          "votes": {"c1": 1},
+          "saved": {"c1": 1760000001000, "c2": 1},
+          "unenrichedCount": 0,
+          "usage": {"used": 1, "limit": 100, "remaining": 99, "resetsAt": "2026-12-25T00:00:00Z"},
+          "aiAvailable": true,
+          "configuredSources": [
+            {"vaultId": "v-ptt", "key": "ptt:stock"},
+            {"vaultId": "v-dcard", "key": "dcard:tech_job"}
+          ]
+        }
+        """#.utf8)
+        let decodedDigest = try JSONDecoder().decode(FeedDigestStateResponse.self, from: digestJson)
+        #expect(decodedDigest.votes == ["c1": 1])
+        #expect(decodedDigest.saved == ["c1": 1_760_000_001_000, "c2": 1])
+        #expect(decodedDigest.configuredSources == [
+            FeedConfiguredSource(vaultId: "v-ptt", key: "ptt:stock"),
+            FeedConfiguredSource(vaultId: "v-dcard", key: "dcard:tech_job"),
+        ])
+
+        let feedbackJson = Data(#"""
+        {
+          "profile": {
+            "lang": "",
+            "interestPrompt": "",
+            "labelWeights": {},
+            "authorWeights": {},
+            "kindWeights": {},
+            "learnedLabels": {},
+            "learnedAuthors": {},
+            "learnedKinds": {},
+            "learnedKeywords": {},
+            "serendipity": 0.15,
+            "autoDigest": false,
+            "tzOffsetMinutes": 480,
+            "timeZone": "Asia/Taipei",
+            "morningBriefingPush": false,
+            "lastMorningBriefingDay": "",
+            "checkinDismissedAt": 0,
+            "updatedAt": 11
+          },
+          "vote": 1,
+          "saved": true
+        }
+        """#.utf8)
+        let decodedFeedback = try JSONDecoder().decode(FeedFeedbackResponse.self, from: feedbackJson)
+        #expect(decodedFeedback.vote == 1)
+        #expect(decodedFeedback.saved == true)
     }
 }

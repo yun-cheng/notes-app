@@ -44,6 +44,10 @@ final class FakeNotesHttpServer: Sendable {
         var shortMediaCalls: [(url: String, password: String?, candidates: [String]?)] = []
         var fetchImageCalls: [String] = []
         var feedEnrichCalls: [(cardIds: [String], lang: String?, force: Bool)] = []
+        var feedVotes: [String: Int] = [:]
+        var feedSaved: [String: Int64] = [:]
+        var feedConfiguredSources: [FeedConfiguredSource] = []
+        var failNextFeedFeedback = false
         var feedTasteProfile = FeedTasteProfile(
             lang: "",
             interestPrompt: "",
@@ -740,10 +744,12 @@ final class FakeNotesHttpServer: Sendable {
                 return encodeJSON(FeedDigestStateResponse(
                     enrichments: [],
                     profile: s.feedTasteProfile,
-                    votes: [:],
+                    votes: s.feedVotes,
+                    saved: s.feedSaved,
                     unenrichedCount: 0,
                     usage: FeedAiUsage(used: 2, limit: 100, remaining: 98, resetsAt: "2026-12-22T00:00:00Z"),
-                    aiAvailable: true
+                    aiAvailable: true,
+                    configuredSources: s.feedConfiguredSources.isEmpty ? nil : s.feedConfiguredSources
                 ))
             }
             if path == "/api/feeds/digest/enrich" && method == "POST" {
@@ -817,10 +823,27 @@ final class FakeNotesHttpServer: Sendable {
                 return encodeJSON(SaveFeedTasteResponse(profile: s.feedTasteProfile))
             }
             if path == "/api/feeds/feedback" && method == "POST" {
+                if s.failNextFeedFeedback {
+                    s.failNextFeedFeedback = false
+                    return (500, "application/json", Data(#"{"error":"temporary failure"}"#.utf8))
+                }
                 let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let cid = obj["cardId"]?.stringValue ?? ""
                 let sig = obj["signal"]?.stringValue ?? ""
-                let vote = sig == "vote_up" ? 1 : (sig == "vote_down" ? -1 : 0)
-                return encodeJSON(FeedFeedbackResponse(profile: s.feedTasteProfile, vote: vote))
+                if sig == "save" {
+                    if !cid.isEmpty { s.feedSaved[cid] = s.feedSaved[cid] ?? Int64(Date().timeIntervalSince1970 * 1000) }
+                } else if sig == "unsave" {
+                    if !cid.isEmpty { s.feedSaved.removeValue(forKey: cid) }
+                } else if sig == "vote_up" {
+                    if !cid.isEmpty { s.feedVotes[cid] = 1 }
+                } else if sig == "vote_down" {
+                    if !cid.isEmpty { s.feedVotes[cid] = -1 }
+                } else if sig == "vote_clear" {
+                    if !cid.isEmpty { s.feedVotes.removeValue(forKey: cid) }
+                }
+                let vote = s.feedVotes[cid] ?? 0
+                let saved = (s.feedSaved[cid] ?? 0) > 0
+                return encodeJSON(FeedFeedbackResponse(profile: s.feedTasteProfile, vote: vote, saved: saved))
             }
             if path == "/api/chat-folders" && method == "PUT" {
                 struct FoldersBody: Codable { let folders: [ChatFolder] }

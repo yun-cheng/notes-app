@@ -1252,7 +1252,10 @@ private struct DocNoteLinkPicker: View {
         if q.isEmpty {
             return Array(
                 model.index.live
-                    .filter { $0.isEntry && !$0.archived && $0.id != excludingId }
+                    .filter { card in
+                        card.isEntry && !card.archived && card.id != excludingId
+                            && !FeedDigest.isFeedCardSensitive(card.feed, settings: model.vault(card.vaultId)?.chat?.feed)
+                    }
                     .sorted { $0.updatedAt > $1.updatedAt }
                     .prefix(6)
             )

@@ -17,8 +17,12 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
         f.sort = .newest
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let rawCards: [Card] = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
+        let scopedFeedSettings = f.vaultId.flatMap { model.vault($0)?.chat?.feed }
         let visibleCards = rawCards.filter { card in
-            !card.viewOnce && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now)
+            !card.viewOnce
+                && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now)
+                && !FeedDigest.isFeedCardSensitive(card.feed, settings: model.vault(card.vaultId)?.chat?.feed)
+                && !FeedDigest.isFeedCardSensitive(card.feed, settings: scopedFeedSettings)
         }
         let cards = visibleCards.sorted { a, b in
             a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id
@@ -212,6 +216,7 @@ final class PhotoShelf {
         var personId: String?
         var selectedPersonPhotoIds: Set<String>
         var queryPersonPhotoIds: Set<String>
+        var sensitiveSignature: [String]
     }
 
     struct Day {
@@ -291,8 +296,12 @@ final class PhotoShelf {
         let read = searching ? model.photoTextMatches(key.query) : []
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let rawCards: [Card] = Stream.items(model.index, filter, today: key.today, sharedInto: key.sharedInto).map(\.card)
+        let scopedFeedSettings = filter.vaultId.flatMap { model.vault($0)?.chat?.feed }
         let visibleCards = rawCards.filter { card in
-            !card.viewOnce && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now)
+            !card.viewOnce
+                && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now)
+                && !FeedDigest.isFeedCardSensitive(card.feed, settings: model.vault(card.vaultId)?.chat?.feed)
+                && !FeedDigest.isFeedCardSensitive(card.feed, settings: scopedFeedSettings)
         }
         let cards = visibleCards.sorted { a, b in
             a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id
@@ -503,7 +512,11 @@ struct PhotosPage: View {
             favoritesOnly: favoritesOnly, query: q, search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
             semantic: q.isEmpty ? [] : semanticHits, stacks: prefs.photoStacks, unstacked: prefs.unstackedPhotoStacks, topPicks: prefs.photoStackTopPicks,
             looks: prefs.photoStacks ? model.looks.version : 0, places: model.photoPlaces, towns: PlaceNames.shared.ready != nil,
-            personId: selectedPersonId, selectedPersonPhotoIds: people.selectedPhotoIds, queryPersonPhotoIds: people.queryPhotoIds
+            personId: selectedPersonId, selectedPersonPhotoIds: people.selectedPhotoIds, queryPersonPhotoIds: people.queryPhotoIds,
+            sensitiveSignature: model.vaults.compactMap { v in
+                guard let s = v.chat?.feed?.sensitiveSources, !s.isEmpty else { return nil }
+                return "\(v.id):\(s.joined(separator: ","))"
+            }
         ), model: model)
         let all = shown.all
         let pageTitle = inSpace.flatMap { model.vault($0)?.name } ?? "Photos"

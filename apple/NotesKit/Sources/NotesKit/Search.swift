@@ -214,7 +214,11 @@ public struct CardSearch: Sendable {
         return best
     }
 
-    public func search(_ query: String) -> [Hit] {
+    public func search(
+        _ query: String,
+        vaultChats: [String: Vault.ChatSettings] = [:],
+        includeSensitive: Bool = false
+    ) -> [Hit] {
         let words = Self.tokenize(query).map { $0.lowercased() }
         guard !words.isEmpty, !docs.isEmpty else { return [] }
         var candidates: Set<Int>?
@@ -251,6 +255,10 @@ public struct CardSearch: Sendable {
         scored.reserveCapacity(matchedDocs.count)
         for docIdx in matchedDocs {
             let doc = docs[docIdx]
+            if !includeSensitive && doc.card.type != .tag,
+               FeedDigest.isFeedCardSensitive(doc.card.feed, settings: vaultChats[doc.card.vaultId]?.feed) {
+                continue
+            }
             var score = 0.0
             var all = true
             for matched in matchedPerWord {

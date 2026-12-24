@@ -101,7 +101,9 @@ public enum VaultSeen {
         var readableIds = Set<String>()
         var lockedSharedIds = Set<String>()
         var ownAliasByVault: [String: String] = [:]
+        var vaultFeedById: [String: Vault.FeedSettings] = [:]
         for v in vaults {
+            if let fs = v.chat?.feed { vaultFeedById[v.id] = fs }
             if v.isWithheld || v.isArchived { continue }
             // Hidden spaces that are locked must never inflate unread counts or badges.
             if v.hidden && locked.contains(v.id) { continue }
@@ -128,6 +130,7 @@ public enum VaultSeen {
             func countIfUnread(_ card: Card, authorId: String, isFeed: Bool, in vaultId: String) {
                 let tracked = sharedIds.contains(vaultId) || telegramIds.contains(vaultId) || (isFeed && feedEligibleIds.contains(vaultId))
                 guard tracked else { return }
+                if isFeed && FeedDigest.isFeedCardSensitive(card.feed, settings: vaultFeedById[vaultId]) { return }
                 if !isFeed, let aliasId = ownAliasByVault[vaultId], authorId == aliasId { return }
                 if card.createdAt > (seen[vaultId]?.at ?? 0) {
                     counts[vaultId, default: 0] += 1
@@ -136,6 +139,7 @@ public enum VaultSeen {
             for card in index.live {
                 guard card.isEntry, !card.archived, !card.template else { continue }
                 let isFeed = card.feed != nil
+                if isFeed && FeedDigest.isFeedCardSensitive(card.feed, settings: vaultFeedById[card.vaultId]) { continue }
                 if !isFeed {
                     guard let author = card.author, author.id != accountId else { continue }
                 }

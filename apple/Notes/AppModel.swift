@@ -22,6 +22,7 @@ final class AppModel {
             loadFeaturesCache()
             if oldValue?.id != account?.id {
                 FeedAutoSummarizeStore.shared.clear(accountId: oldValue?.id)
+                FeedInteractionsStore.shared.clear(accountId: oldValue?.id)
                 Task {
                     await PttCommentThumbLoader.shared.clearCache()
                     await ShortMediaCache.shared.clear()
@@ -108,7 +109,10 @@ final class AppModel {
 
     // MARK: - Per-Account Feed Read State
 
-    private(set) var feedReadTracker = FeedReadTracker()
+    private(set) var feedReadTracker = FeedReadTracker() {
+        didSet { feedReadRevision &+= 1 }
+    }
+    private(set) var feedReadRevision: UInt64 = 0
 
     private static func feedReadStateKey(for accountId: String) -> String { AppBuild.kept("feedReadTimes:\(accountId)") }
 
@@ -240,7 +244,7 @@ final class AppModel {
         let index: Int, sharedInto: SharedInto, seen: [String: SeenEntry], locked: Set<String>, vaults: [Vault]
     }
     private struct PreviewsKey: Equatable {
-        let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String, translationRev: Int
+        let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String, translationRev: Int, feedReadRev: UInt64, topFeedRev: UInt64
     }
     @ObservationIgnored private var unreadMemo: (key: SidebarKey, counts: [String: Int])?
     @ObservationIgnored private var previewsMemo: (key: PreviewsKey, previews: [String: VaultPreview], othersCount: [String: Int])?
@@ -252,7 +256,16 @@ final class AppModel {
     private var previewsKey: PreviewsKey {
         // `index` is read so a view asking redraws when it changes; its version is what's compared.
         _ = index
-        return PreviewsKey(index: indexVersion, sharedInto: sharedInto, locked: lockedVaults, vaults: vaults, accountId: accountId, translationRev: Translations.shared.revision)
+        return PreviewsKey(
+            index: indexVersion,
+            sharedInto: sharedInto,
+            locked: lockedVaults,
+            vaults: vaults,
+            accountId: accountId,
+            translationRev: Translations.shared.revision,
+            feedReadRev: feedReadRevision,
+            topFeedRev: FeedInteractionsStore.shared.topPostRevision
+        )
     }
 
     /// How many entries other members wrote in each shared or visited Telegram chat space since it was last seen,
@@ -298,7 +311,7 @@ final class AppModel {
     @ObservationIgnored private var searchedVersion = -1
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
-    func textSearchHits(_ query: String) -> [CardSearch.Hit] {
+    func textSearchHits(_ query: String, includeSensitive: Bool = false) -> [CardSearch.Hit] {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         if searchedVersion != indexVersion {
             let target = indexVersion
@@ -315,11 +328,19 @@ final class AppModel {
             }
         }
         guard let ready = readySearch else { return [] }
+        let hits: [CardSearch.Hit]
         // A page asks again each time it's drawn, with the same words.
-        if let last = lastSearch, last.query == query, last.version == searchVersion { return last.hits }
-        let hits = ready.search(query)
-        lastSearch = (query, searchVersion, hits)
-        return hits
+        if let last = lastSearch, last.query == query, last.version == searchVersion {
+            hits = last.hits
+        } else {
+            let computed = ready.search(query, includeSensitive: true)
+            lastSearch = (query, searchVersion, computed)
+            hits = computed
+        }
+        guard !includeSensitive else { return hits }
+        return hits.filter { hit in
+            hit.card.type == .tag || !FeedDigest.isFeedCardSensitive(hit.card.feed, settings: self.vault(hit.card.vaultId)?.chat?.feed)
+        }
     }
 
     /// What AI read in photos, to search: made off the main actor, as `readySearch`, when asked for after either changes.
@@ -368,7 +389,7 @@ final class AppModel {
         readyPhotoText = nil
     }
 
-    func searchHits(_ query: String) -> [CardSearch.Hit] {
+    func searchHits(_ query: String, includeSensitive: Bool = false) -> [CardSearch.Hit] {
         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let now = Date().timeIntervalSince1970
             if now - lastSearchTrackedAt >= 5 {
@@ -378,9 +399,14 @@ final class AppModel {
         }
         let nowMs = Repository.milliseconds()
         let isAllowed: (Card) -> Bool = { c in
-            !c.viewOnce && !c.isExpired(chat: self.vault(c.vaultId)?.chat, now: nowMs)
+            guard !c.viewOnce, !c.isExpired(chat: self.vault(c.vaultId)?.chat, now: nowMs) else { return false }
+            if !includeSensitive && c.type != .tag,
+               FeedDigest.isFeedCardSensitive(c.feed, settings: self.vault(c.vaultId)?.chat?.feed) {
+                return false
+            }
+            return true
         }
-        let base = textSearchHits(query).filter { isAllowed($0.card) }
+        let base = textSearchHits(query, includeSensitive: includeSensitive).filter { isAllowed($0.card) }
         let photos = photoTextMatches(query)
         let peopleHits = peopleSearchHits(query).filter { isAllowed($0.card) }
         guard !photos.isEmpty || !peopleHits.isEmpty else { return base }
@@ -654,10 +680,14 @@ final class AppModel {
     }
 
     private func computeVaultPreviews() -> (previews: [String: VaultPreview], othersCount: [String: Int]) {
-        // The newest entry in each vault, its own or shared into it, plus distinct non-self authors per vault.
+        // The newest entry in each vault, its own or shared into it, plus distinct non-self authors per vault
+        // and Feed Space candidate cards for top-ranked non-sensitive unread preview selection.
         var latestByVault: [String: Card] = [:]
+        var latestNonSensitiveByVault: [String: Card] = [:]
+        var feedCardsByVault: [String: [Card]] = [:]
         var othersByVault: [String: Set<String>] = [:]
         let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        let feedVaultIds = Set(vaults.filter(\.isFeedSpace).map(\.id))
         let nowCheck = Int64(Date().timeIntervalSince1970 * 1000)
         for card in index.live where card.isEntry && !card.archived && !card.template {
             if card.isExpired(chat: vaultById[card.vaultId]?.chat, now: nowCheck) { continue }
@@ -670,10 +700,20 @@ final class AppModel {
                 if card.createdAt > (latestByVault[vid]?.createdAt ?? .min) {
                     latestByVault[vid] = card
                 }
+                let cardSensitive = FeedDigest.isFeedCardSensitive(card.feed, settings: vaultById[card.vaultId]?.chat?.feed)
+                    || FeedDigest.isFeedCardSensitive(card.feed, settings: vaultById[vid]?.chat?.feed)
+                if !cardSensitive && card.createdAt > (latestNonSensitiveByVault[vid]?.createdAt ?? .min) {
+                    latestNonSensitiveByVault[vid] = card
+                }
+                if feedVaultIds.contains(vid) {
+                    feedCardsByVault[vid, default: []].append(card)
+                }
             }
         }
         let now = Date()
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let readFeedIds = Set(feedReadTracker.times.keys)
+        let rememberedTopIds = FeedInteractionsStore.shared.topFeedCardIds(accountId: accountId)
         var out: [String: VaultPreview] = [:]
         for v in vaults {
             if v.isWithheld {
@@ -686,7 +726,35 @@ final class AppModel {
                     preview: display.preview ?? "",
                     timeLabel: lastAt > 0 ? Self.formatChatTime(lastAt, now: now, nowMs: nowMs) : ""
                 )
-            } else if let last = latestByVault[v.id] {
+            } else if v.isFeedSpace, let last = latestByVault[v.id] {
+                let picked = FeedDigest.pickTopFeedPreviewCard(
+                    cards: feedCardsByVault[v.id] ?? [],
+                    vault: v,
+                    vaultById: vaultById,
+                    nowMs: nowMs,
+                    readFeedIds: readFeedIds,
+                    rememberedTopId: rememberedTopIds[v.id]
+                )
+                if let top = picked.card {
+                    let parsedTitle = top.feed.map { FeedDisplay.parseFeedTitle(feed: $0, rawTitle: top.title).displayTitle } ?? ""
+                    let text = Translations.shared.translatedSnippetForCard(top, model: self)
+                        ?? (parsedTitle.isEmpty ? top.displayTitle : parsedTitle)
+                    out[v.id] = VaultPreview(
+                        lastAt: last.createdAt,
+                        preview: text,
+                        timeLabel: Self.formatChatTime(top.createdAt, now: now, nowMs: nowMs)
+                    )
+                } else {
+                    let fallback = picked.onlySensitiveHidden
+                        ? "Sensitive posts hidden"
+                        : (v.chat?.description ?? "No posts yet")
+                    out[v.id] = VaultPreview(
+                        lastAt: last.createdAt,
+                        preview: fallback,
+                        timeLabel: Self.formatChatTime(last.createdAt, now: now, nowMs: nowMs)
+                    )
+                }
+            } else if let last = latestNonSensitiveByVault[v.id] {
                 let text: String
                 if last.viewOnce {
                     text = "View-once message"
@@ -705,8 +773,14 @@ final class AppModel {
                     preview = text
                 }
                 out[v.id] = VaultPreview(lastAt: last.createdAt, preview: preview, timeLabel: Self.formatChatTime(last.createdAt, now: now, nowMs: nowMs))
+            } else if let hiddenLast = latestByVault[v.id] {
+                out[v.id] = VaultPreview(
+                    lastAt: hiddenLast.createdAt,
+                    preview: "Sensitive posts hidden",
+                    timeLabel: Self.formatChatTime(hiddenLast.createdAt, now: now, nowMs: nowMs)
+                )
             } else {
-                out[v.id] = VaultPreview(lastAt: 0, preview: v.chat?.description ?? "No messages yet", timeLabel: "")
+                out[v.id] = VaultPreview(lastAt: 0, preview: v.chat?.description ?? (v.isFeedSpace ? "No posts yet" : "No messages yet"), timeLabel: "")
             }
         }
         return (out, othersByVault.mapValues(\.count))
@@ -1090,6 +1164,7 @@ final class AppModel {
         LinkPreviews.shared.reset()
         PhotoShapes.shared.reset()
         FeedAutoSummarizeStore.shared.clear()
+        FeedInteractionsStore.shared.clear()
         Reminders.clearAll()
         Task {
             await PttCommentThumbLoader.shared.clearCache()
@@ -1506,6 +1581,7 @@ final class AppModel {
         LinkPreviews.shared.reset()
         PhotoShapes.shared.reset()
         FeedAutoSummarizeStore.shared.clear(accountId: leaving.id)
+        FeedInteractionsStore.shared.clear(accountId: leaving.id)
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()
@@ -1826,6 +1902,9 @@ final class AppModel {
         PhotoShapes.shared.clearPrivate()
         looks.forget()
         FeedAutoSummarizeStore.shared.purgeLockedVaults(lockedIds)
+        FeedInteractionsStore.shared.purgeLockedVaults(lockedIds) { [index] id in
+            index.byId[id]?.vaultId ?? index.lockedCards[id]
+        }
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()

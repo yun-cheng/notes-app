@@ -87,6 +87,7 @@ final class MapShelf {
         var semantic: Set<String>
         var queryPersonPhotoIds: Set<String>
         var places: [String: KnownPhotoPlace]
+        var sensitiveSignature: [String]
     }
 
     struct Shown {
@@ -114,7 +115,12 @@ final class MapShelf {
     /// The entries a filter leaves, by the rules the web's Map has: a date is left to each point's own day.
     static func cards(_ filter: StreamFilter, _ model: AppModel) -> [Card] {
         let keep = Stream.matcher(filter.with { $0.when = nil }, today: model.today, sharedInto: model.sharedInto)
-        return model.index.live.filter { $0.isEntry && !$0.archived && !$0.template && keep($0, nil) }
+        let scopedFeedSettings = filter.vaultId.flatMap { model.vault($0)?.chat?.feed }
+        return model.index.live.filter { card in
+            card.isEntry && !card.archived && !card.template && keep(card, nil)
+                && !FeedDigest.isFeedCardSensitive(card.feed, settings: model.vault(card.vaultId)?.chat?.feed)
+                && !FeedDigest.isFeedCardSensitive(card.feed, settings: scopedFeedSettings)
+        }
     }
 
     static func points(
@@ -274,7 +280,11 @@ struct MapPage: View {
         let _ = shelf.update(MapShelf.Key(
             index: model.indexVersion, filter: window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto, show: show, query: q,
             search: q.isEmpty ? 0 : model.searchVersion, photoText: q.isEmpty ? 0 : model.photoTextVersion,
-            semantic: q.isEmpty ? [] : semanticHits, queryPersonPhotoIds: queryPersonPhotoIds, places: model.photoPlaces
+            semantic: q.isEmpty ? [] : semanticHits, queryPersonPhotoIds: queryPersonPhotoIds, places: model.photoPlaces,
+            sensitiveSignature: model.vaults.compactMap { v in
+                guard let s = v.chat?.feed?.sensitiveSources, !s.isEmpty else { return nil }
+                return "\(v.id):\(s.joined(separator: ","))"
+            }
         ), view: view, model: model)
         let shown = shelf.shown
         let points = shelf.clusters.points

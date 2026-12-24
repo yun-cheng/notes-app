@@ -46,7 +46,8 @@ import { formatPttPushLabel, normalizePttImageUrl } from '../domain/pttParser';
 import { isShortMediaHostedUrl } from '../domain/shortMediaLink';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { isPttArticleCard, pttPushTone } from './PttComments';
-import { useFeedImageSrc } from './useFeedImageSrc';
+import { canProxyFeedImageForVault, useFeedImageSrc } from './useFeedImageSrc';
+import { getRequestAccount } from '../sync/http';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import type { ScheduledCardItem } from '../sync/protocol';
@@ -315,16 +316,18 @@ function FeedMediaTile({
   src,
   alt,
   label,
+  allowHttpProxy = false,
   onOpen,
   onBroken,
 }: {
   src: string;
   alt: string;
   label: string;
+  allowHttpProxy?: boolean;
   onOpen: (src: string) => void;
   onBroken: (src: string) => void;
 }) {
-  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  const { displaySrc, broken, onError } = useFeedImageSrc(src, { allowHttpProxy });
   useEffect(() => {
     if (broken) onBroken(src);
   }, [broken, src, onBroken]);
@@ -363,6 +366,9 @@ export function FeedMedia({
   excludeUrls?: ReadonlySet<string>;
   excludeKeys?: ReadonlySet<string>;
 }) {
+  const { keyring } = useServices();
+  const homeVault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const allowHttpProxy = canProxyFeedImageForVault(homeVault, keyring.isEncrypted(card.vaultId));
   const rawImages = card.feed?.images;
   const images = useMemo(() => {
     if (!rawImages?.length) return [];
@@ -426,6 +432,7 @@ export function FeedMedia({
                 src={src}
                 alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
                 label={card.title ? `View photo ${idx + 1} of ${card.title}` : `View photo ${idx + 1}`}
+                allowHttpProxy={allowHttpProxy}
                 onOpen={setViewingUrl}
                 onBroken={markBroken}
               />
@@ -439,7 +446,9 @@ export function FeedMedia({
   return (
     <>
       {mediaEl}
-      {viewingUrl && <FeedPhotoLightbox card={card} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />}
+      {viewingUrl && (
+        <FeedPhotoLightbox card={card} startUrl={viewingUrl} allowHttpProxy={allowHttpProxy} onClose={() => setViewingUrl(null)} />
+      )}
     </>
   );
 }
@@ -832,13 +841,25 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const toast = useToast();
   const liveCommentCount = useLiveFeedCommentCount(card.id);
   const { votes: feedVotes, saved: feedSavedMap } = useFeedInteractions(accountId);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const feed = card.feed;
-  if (!feed || trashed || card.deleted || card.seq <= 0) return null;
-
-  const canInteract = canInteractWithFeedCard(card, homeVault, viewOnly);
+  const canInteract = !trashed && canInteractWithFeedCard(card, homeVault, viewOnly);
   useEffect(() => {
     if (canInteract) ensureFeedInteractionsHydrated(accountId, card.vaultId);
   }, [canInteract, accountId, card.vaultId]);
+  if (!feed || trashed || card.deleted || card.seq <= 0) return null;
+
+  const isSameActiveAccount = () => {
+    if (!mountedRef.current) return false;
+    const active = getRequestAccount();
+    return !active || active === accountId;
+  };
   const liked = (feedVotes.get(card.id) ?? 0) === 1;
   const saved = feedSavedMap.has(card.id);
   const isPtt = isPttArticleCard(card);
@@ -860,15 +881,25 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
     e.stopPropagation();
     const nextVote: 0 | 1 = liked ? 0 : 1;
     void setFeedCardVote(accountId, card.id, nextVote)
-      .then(() => toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like'))
-      .catch((err) => toast(err instanceof Error ? err.message : 'Could not update like.'));
+      .then(() => {
+        if (isSameActiveAccount()) toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like');
+      })
+      .catch((err) => {
+        if (!isSameActiveAccount() || (err instanceof Error && err.message === 'Account changed')) return;
+        toast(err instanceof Error ? err.message : 'Could not update like.');
+      });
   };
   const toggleSave = (e: ReactMouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     const nextSaved = !saved;
     void setFeedCardSaved(accountId, card.id, nextSaved)
-      .then(() => toast(nextSaved ? 'Saved post' : 'Removed from saved'))
-      .catch((err) => toast(err instanceof Error ? err.message : 'Could not update saved post.'));
+      .then(() => {
+        if (isSameActiveAccount()) toast(nextSaved ? 'Saved post' : 'Removed from saved');
+      })
+      .catch((err) => {
+        if (!isSameActiveAccount() || (err instanceof Error && err.message === 'Account changed')) return;
+        toast(err instanceof Error ? err.message : 'Could not update saved post.');
+      });
   };
 
   return (

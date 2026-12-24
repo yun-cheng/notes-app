@@ -1,8 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import { dcardMegapxFallbackUrls, normalizeDcardMegapxImageUrl } from '../domain/feedDisplay';
+import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import type { Vault } from '../domain/types';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchWebPicture } from '../sync/http';
 import { useViewOnly } from './viewOnly';
+
+/**
+ * Fail-closed gate for server-side `/api/fetch-image` proxying: never leak image URLs from
+ * encrypted, PIN-locked, hidden, withheld, `members_need_pin`, or Cloud-AI-disabled spaces.
+ */
+export function canProxyFeedImageForVault(
+  vault: Vault | null | undefined,
+  isKeyringEncrypted = false,
+): boolean {
+  if (!vault || isKeyringEncrypted) return false;
+  if (vault.encryption || vault.lock === 'pin' || vault.pin || vault.hidden || vault.members_need_pin || vault.withheld) {
+    return false;
+  }
+  return vaultAllowsCloudTranslate(vault);
+}
 
 /**
  * Resolves external feed image URLs cleanly on HTTPS pages, including legacy `http://` image links
@@ -190,7 +207,7 @@ function initStateFor(rawUrl: string | undefined): FeedImgState {
 
 export function useFeedImageSrc(
   rawUrl: string | undefined,
-  opts: { proxyOnError?: boolean } = {},
+  opts: { proxyOnError?: boolean; allowHttpProxy?: boolean } = {},
 ): {
   displaySrc: string | undefined;
   broken: boolean;
@@ -200,7 +217,10 @@ export function useFeedImageSrc(
   const safe = isPublicFeedImageUrl(rawUrl);
   const normalized = safe ? (normalizeDcardMegapxImageUrl(rawUrl) ?? rawUrl) : undefined;
   const isHttp = !!normalized && /^http:\/\//i.test(normalized);
-  const proxyAllowed = !!normalized && (isHttp || Boolean(opts.proxyOnError && /^https:\/\//i.test(normalized)));
+  // Respect explicit `allowHttpProxy: false` OR `proxyOnError: false` so E2EE/PIN-locked/hidden/no-AI spaces never leak http:// URLs to `/api/fetch-image`.
+  const allowHttpProxy = opts.allowHttpProxy ?? (opts.proxyOnError !== false);
+  const proxyAllowed =
+    !!normalized && ((isHttp && allowHttpProxy) || Boolean(opts.proxyOnError && /^https:\/\//i.test(normalized)));
 
   const [state, setState] = useState<FeedImgState>(() => initStateFor(rawUrl));
 

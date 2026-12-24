@@ -91,7 +91,9 @@ import {
 import { PickMenu, type PickItem } from './FilterPanel';
 import { FeedAvatar } from './FeedAvatar';
 import {
+  captureFeedInteractionsHydrationToken,
   hydrateFeedInteractions,
+  registerFeedInteractionsHydration,
   setFeedCardSaved,
   setFeedCardVote,
   useFeedInteractions,
@@ -657,6 +659,18 @@ export default function FeedNewsroom({
       const reqId = ++stateReqRef.current;
       const profSeq = ++profileSeqRef.current;
       const targetVault = vaultId ? latest().vaults.find((v) => v.id === vaultId) : undefined;
+      // Fail-closed: never call `/api/feeds/digest?vaultId=...` for E2EE, PIN-locked, hidden, withheld, or no-AI spaces.
+      if (vaultId && targetVault && !isVaultCloudAiAllowed(targetVault)) {
+        setEnrichments(new Map());
+        setEmbeddingsByCard(EMPTY_EMBEDDINGS);
+        setDiscoveries([]);
+        setLatestMorningBriefing(null);
+        setLoadError(null);
+        setLoading(false);
+        setProfileLoaded(false);
+        loadedVaultKeyRef.current = targetKey;
+        return;
+      }
       const cacheEligible = !targetVault || isVaultFeedCacheEligible(targetVault);
       const cached = cacheEligible ? getFeedDigestCacheEntry(targetAccountId, vaultId) : null;
       if (!opts.force && isFeedDigestCacheFresh(cached)) {
@@ -669,11 +683,35 @@ export default function FeedNewsroom({
       const hadCache = !!cached;
       if (!hadCache) setLoading(true);
       setLoadError(null);
+      const interactionScopeKey = vaultId ? `vault:${vaultId}` : 'all';
+      const startedToken = captureFeedInteractionsHydrationToken(targetAccountId);
       try {
         const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
-        const res = await fetchFeedDigestState({ vaultId, limit: 300, lang: browserLang }, targetAccountId);
-        if (!mountedRef.current || reqId !== stateReqRef.current) return;
-        if (targetAccountId !== 'local' && getRequestAccount() && getRequestAccount() !== targetAccountId) return;
+        const reqPromise = fetchFeedDigestState({ vaultId, limit: 300, lang: browserLang }, targetAccountId);
+        registerFeedInteractionsHydration(targetAccountId, interactionScopeKey, reqPromise);
+        const res = await reqPromise;
+        const isCurrent =
+          mountedRef.current &&
+          reqId === stateReqRef.current &&
+          !(targetAccountId !== 'local' && getRequestAccount() && getRequestAccount() !== targetAccountId);
+        const voteCount = Object.keys(res.votes ?? {}).length;
+        const savedCount = Object.keys(res.saved ?? {}).length;
+        const scopedCardIds =
+          isCurrent && vaultId && voteCount < 500 && savedCount < 500
+            ? latest()
+                .index.live.filter((c) => c.vaultId === vaultId && (c.type === 'note' || c.type === 'todo') && !!c.feed)
+                .map((c) => c.id)
+            : undefined;
+        // Always hydrate the shared interactions store (guarded by `startedToken` + active account) even if FeedNewsroom
+        // unmounted or switched spaces so callers deduped via `registerFeedInteractionsHydration` never starve.
+        hydrateFeedInteractions(targetAccountId, res.votes, res.saved, {
+          scopeKey: interactionScopeKey,
+          ...(scopedCardIds ? { scopedCardIds } : {}),
+          fullSavedScope: isCurrent && !vaultId && savedCount < 500,
+          fullVoteScope: isCurrent && !vaultId && voteCount < 500,
+          startedToken,
+        });
+        if (!isCurrent) return;
         const resolvedLang = res.profile.lang || browserLang;
         const allVaults = latest().vaults;
         const eligibleFeedIds = new Set(
@@ -709,11 +747,6 @@ export default function FeedNewsroom({
             for (const [k, v] of Object.entries(res.votes)) m.set(k, v);
             return m;
           })();
-        hydrateFeedInteractions(accountId, res.votes, res.saved, {
-          scopeKey: vaultId ? `vault:${vaultId}` : 'all',
-          fullSavedScope: !vaultId,
-          fullVoteScope: !vaultId,
-        });
         setEnrichments(aiMap);
         setEmbeddingsByCard(cacheEntry?.embeddingsByCard ?? EMPTY_EMBEDDINGS);
         setDiscoveries(res.discoveries ?? []);

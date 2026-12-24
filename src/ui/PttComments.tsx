@@ -23,7 +23,7 @@ import {
 import { senderColor } from '../domain/senderColor';
 import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { NoteCard, TodoCard } from '../domain/types';
-import { useCardsSelect } from '../state/CardsContext';
+import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
   fetchPttComments,
   summarizePttComments,
@@ -40,7 +40,7 @@ import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
-import { useFeedImageSrc } from './useFeedImageSrc';
+import { canProxyFeedImageForVault, useFeedImageSrc } from './useFeedImageSrc';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
@@ -74,14 +74,16 @@ export function PttPushBadge({ label, score }: { label?: string; score?: number 
 
 function PttCommentThumb({
   src,
+  allowHttpProxy = false,
   onOpen,
   onBroken,
 }: {
   src: string;
+  allowHttpProxy?: boolean;
   onOpen: (src: string) => void;
   onBroken: (src: string) => void;
 }) {
-  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  const { displaySrc, broken, onError } = useFeedImageSrc(src, { allowHttpProxy });
   useEffect(() => {
     if (broken) onBroken(src);
   }, [broken, src, onBroken]);
@@ -112,10 +114,12 @@ function CommentBodyText({
   text,
   postCreatedAt,
   autoLoadShortMedia = false,
+  allowHttpProxy = false,
 }: {
   text: string;
   postCreatedAt?: number;
   autoLoadShortMedia?: boolean;
+  allowHttpProxy?: boolean;
 }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const media = useMemo(() => extractPttCommentMedia(text), [text]);
@@ -195,6 +199,7 @@ function CommentBodyText({
             <PttCommentThumb
               key={src}
               src={src}
+              allowHttpProxy={allowHttpProxy}
               onOpen={setViewingUrl}
               onBroken={(u) =>
                 setBroken((cur) => {
@@ -230,7 +235,7 @@ function CommentBodyText({
         </div>
       )}
       {viewingUrl && (
-        <FeedPhotoLightbox urls={visibleImages} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />
+        <FeedPhotoLightbox urls={visibleImages} startUrl={viewingUrl} allowHttpProxy={allowHttpProxy} onClose={() => setViewingUrl(null)} />
       )}
     </>
   );
@@ -612,6 +617,8 @@ export function PttComments({
   const toggleHighlightUser = (user: string) => {
     setHighlightedUser((cur) => (cur?.toLowerCase() === user.toLowerCase() ? null : user));
   };
+  const { keyring } = useServices();
+  const allowHttpProxy = canProxyFeedImageForVault(vault, keyring.isEncrypted(card.vaultId));
   const cloudAiAllowed =
     !viewOnly &&
     aiAvailable &&
@@ -992,6 +999,7 @@ export function PttComments({
                       text={c.content}
                       postCreatedAt={card.createdAt}
                       autoLoadShortMedia={autoLoadShortMedia}
+                      allowHttpProxy={allowHttpProxy}
                     />
                   </div>
                 </article>

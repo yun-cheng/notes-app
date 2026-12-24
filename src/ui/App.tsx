@@ -312,6 +312,8 @@ export function App() {
 function ToastAccountGuard() {
   const { account } = useAccount();
   const dismiss = useDismissToast();
+  const location = useLocation();
+  const navigate = useNavigate();
   const prevId = useRef(account.id);
   const mounted = useRef(true);
   useEffect(() => {
@@ -319,8 +321,15 @@ function ToastAccountGuard() {
       prevId.current = account.id;
       resetSpaceHistory();
       dismiss();
+      // Never carry a session-revealed `?sensitive=1` flag across an account switch.
+      const sp = new URLSearchParams(location.search);
+      if (sp.has('sensitive')) {
+        sp.delete('sensitive');
+        const qs = sp.toString();
+        navigate({ pathname: location.pathname, search: qs ? `?${qs}` : '', hash: location.hash }, { replace: true });
+      }
     }
-  }, [account.id, dismiss]);
+  }, [account.id, dismiss, location.pathname, location.search, location.hash, navigate]);
   useEffect(() => {
     mounted.current = true;
     return () => {

@@ -15,7 +15,7 @@ import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
 import { isShortMediaHostedUrl, parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard } from '../domain/types';
-import { useCardsSelect } from '../state/CardsContext';
+import { useCardsSelect, useServices } from '../state/CardsContext';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
@@ -23,7 +23,7 @@ import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
 import { cardPath, sheetState } from './paths';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
-import { useFeedImageSrc } from './useFeedImageSrc';
+import { canProxyFeedImageForVault, useFeedImageSrc } from './useFeedImageSrc';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
 
@@ -102,14 +102,16 @@ function FeedInlineImage({
   src,
   rawHref,
   alt,
+  allowHttpProxy = false,
   onOpen,
 }: {
   src: string;
   rawHref: string;
   alt: string;
+  allowHttpProxy?: boolean;
   onOpen: (src: string) => void;
 }) {
-  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  const { displaySrc, broken, onError } = useFeedImageSrc(src, { allowHttpProxy });
   if (broken || !displaySrc) {
     const fallback = safeHttpHref(rawHref) ?? src;
     return (
@@ -157,6 +159,7 @@ interface RenderContext {
   vaultId: string;
   postCreatedAt: number;
   autoLoadShortMedia: boolean;
+  allowHttpProxy: boolean;
   feedImageSet: ReadonlySet<string>;
   seenImages: Set<string>;
   seenImageKeys: Set<string>;
@@ -446,6 +449,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
                 src={img.src}
                 rawHref={img.rawHref}
                 alt={ctx.title ? `${ctx.title} image` : 'Post image'}
+                allowHttpProxy={ctx.allowHttpProxy}
                 onOpen={ctx.onOpenImage}
               />,
             );
@@ -488,6 +492,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
               src={img.src}
               rawHref={img.rawHref}
               alt={ctx.title ? `${ctx.title} image` : 'Post image'}
+              allowHttpProxy={ctx.allowHttpProxy}
               onOpen={ctx.onOpenImage}
             />
           ))}
@@ -571,7 +576,16 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
           : ctx.title
             ? `${ctx.title} image`
             : 'Post image';
-      return <FeedInlineImage key={key} src={imgSrc} rawHref={rawSrc} alt={alt} onOpen={ctx.onOpenImage} />;
+      return (
+        <FeedInlineImage
+          key={key}
+          src={imgSrc}
+          rawHref={rawSrc}
+          alt={alt}
+          allowHttpProxy={ctx.allowHttpProxy}
+          onOpen={ctx.onOpenImage}
+        />
+      );
     }
     default:
       if (node.content?.length) {
@@ -597,6 +611,9 @@ export function FeedReaderBody({
   preserveLineBreaks?: boolean;
   autoLoadShortMedia?: boolean;
 }) {
+  const { keyring } = useServices();
+  const homeVault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const allowHttpProxy = canProxyFeedImageForVault(homeVault, keyring.isEncrypted(card.vaultId));
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
   const { renderedBlocks, embeddedUrls, embeddedKeys } = useMemo(() => {
     const rawFeedImages = card.feed?.images ?? [];
@@ -627,6 +644,7 @@ export function FeedReaderBody({
       vaultId: card.vaultId,
       postCreatedAt: card.createdAt,
       autoLoadShortMedia,
+      allowHttpProxy,
       feedImageSet,
       seenImages: seen,
       seenImageKeys: seenKeys,
@@ -652,6 +670,7 @@ export function FeedReaderBody({
     content,
     card.vaultId,
     card.createdAt,
+    allowHttpProxy,
     card.feed?.platform,
     card.feed?.images,
     card.feed?.archivedImages,
@@ -666,7 +685,9 @@ export function FeedReaderBody({
       <div className="feed-reader-prose">{renderedBlocks}</div>
       <FeedMedia card={card} excludeUrls={embeddedUrls} excludeKeys={embeddedKeys} />
       <AttachedPhotos card={card} includePureMedia />
-      {viewingUrl && <FeedPhotoLightbox card={card} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />}
+      {viewingUrl && (
+        <FeedPhotoLightbox card={card} startUrl={viewingUrl} allowHttpProxy={allowHttpProxy} onClose={() => setViewingUrl(null)} />
+      )}
     </div>
   );
 }

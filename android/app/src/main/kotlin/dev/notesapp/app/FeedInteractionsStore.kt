@@ -1,5 +1,7 @@
 package dev.notesapp.app
 
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -8,29 +10,78 @@ import dev.notesapp.core.ConfiguredFeedSource
 import dev.notesapp.core.FeedCardAi
 import dev.notesapp.core.FeedTasteProfile
 import dev.notesapp.core.ServerApi
+import dev.notesapp.core.TranslationCore
 import dev.notesapp.core.Vault
+import dev.notesapp.core.json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+
+@Serializable
+private data class PersistedFeedScope(
+    val fetchedAt: Long = 0L,
+    val aiAvailable: Boolean = false,
+    val enrichments: List<FeedCardAi> = emptyList(),
+    val votes: Map<String, Int> = emptyMap(),
+    val saved: Map<String, Long> = emptyMap(),
+)
+
+@Serializable
+private data class PersistedFeedDigestBlob(
+    val profile: FeedTasteProfile? = null,
+    val scopes: Map<String, PersistedFeedScope> = emptyMap(),
+)
 
 /**
- * Per-account reactive store for Feed interactions (`votes` / Likes, `saved` bookmarks),
- * taste profile / AI enrichments (for `For You` scoring), cross-space `configuredSources`,
- * and remembered `#1 For You` post IDs (for Feed Space sidebar preview sync),
- * matching Web's `src/ui/feedInteractions.ts`.
+ * Per-account, per-space Stale-While-Revalidate (SWR) Feed cache & reactive interaction store
+ * (`votes` / Likes, `saved` bookmarks, taste `profile`, 2-tier `FeedCardAi` summaries, cross-space
+ * `configuredSources`, and remembered `#1 For You` post IDs), matching Web's `src/ui/feedInteractions.ts`
+ * and `src/ui/feedDigestCache.ts`.
  *
- * All per-card vote/save mutations are strictly FIFO-serialized per card (allocated atomically
- * with their monotonic sequence number) with optimistic UI updates and confirmed-state rollback
- * on server error or cancellation. Hydration is scoped per space (`vaultId`) to avoid multi-space
- * enrichment starvation. Cleared on sign-out/account switch and fail-closed evicted on lock/restriction.
+ * - RAM LRU: up to 16 scopes and 600 card AI enrichments per account, with a 30s fresh TTL (`FEED_DIGEST_FRESH_MS`).
+ *   Re-entering a space within 30s is a zero-network hit; past 30s (or after cold-launch disk hydration),
+ *   cached summaries paint immediately at t=0ms while fresh data revalidates quietly in the background.
+ * - Disk persistence (`SharedPreferences`): strictly limited to open, non-encrypted, unlocked, visible,
+ *   Cloud-AI-enabled Feed Spaces (`vault.allowsOpenCloudAi`). Populated scopes are prioritized over empty
+ *   ones so empty background-warmed spaces never evict active summaries.
+ * - All per-card vote/save mutations are strictly FIFO-serialized per card with optimistic UI updates
+ *   and confirmed-state rollback on server error or cancellation.
+ * - Cleared on sign-out/account switch and fail-closed evicted (RAM + disk) on lock/restriction.
  */
 object FeedInteractionsStore {
+    const val FEED_DIGEST_FRESH_MS = 30_000L
+    private const val MAX_SCOPES_PER_ACCOUNT = 16
+    private const val MAX_PERSISTED_SCOPES = 16
+    private const val MAX_PERSISTED_ENRICHMENTS_PER_SCOPE = 200
+    private const val MAX_CACHED_CARD_AI = 600
+    private const val PERSISTED_MAX_AGE_MS = 7L * 86_400_000L
+    private const val MAX_WARMUP_SPACES = 6
     private const val MAX_REMEMBERED_TOP = 64
 
+    internal var nowMsProvider: () -> Long = { System.currentTimeMillis() }
+
+    private var prefs: SharedPreferences? = null
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences("feed_digest_cache", Context.MODE_PRIVATE)
+    }
+
+    private fun prefKey(accountId: String): String = "cache:$accountId"
+
     private class AccountState(val generation: Long) {
-        val hydratedScopes = HashSet<String>()
+        /** LRU map of scopeKey (`vaultId` or `"all"`) -> epoch ms of last fresh server fetch (`0L` = hydrated from disk). */
+        val scopeFetchedAt = LinkedHashMap<String, Long>()
+        /** Scope vault IDs already hydrated from disk in this session (per-scope so narrow predicates never lock out sibling spaces). */
+        val diskHydratedScopes = HashSet<String>()
+        var diskProfileHydrated: Boolean = false
+        var diskCacheKnownEmpty: Boolean = false
+        var warmedUp: Boolean = false
         val inflightScopes = HashMap<String, CompletableDeferred<Boolean>>()
         val inflightForcedScopes = HashSet<String>()
         var profileEpoch: Long = 0L
+        var langEpoch: Long = 0L
         var evictionEpoch: Long = 0L
         val vaultEvictionEpoch = HashMap<String, Long>()
         val votes = HashMap<String, Int>()
@@ -38,7 +89,7 @@ object FeedInteractionsStore {
         val saved = HashMap<String, Long>()
         val confirmedSaved = HashMap<String, Long>()
         val cardVaults = HashMap<String, String>()
-        val cardAiById = HashMap<String, FeedCardAi>()
+        val cardAiById = LinkedHashMap<String, FeedCardAi>()
         var profile: FeedTasteProfile = FeedTasteProfile()
         var configuredSources: List<ConfiguredFeedSource> = emptyList()
         var aiAvailable: Boolean = false
@@ -51,6 +102,8 @@ object FeedInteractionsStore {
     }
 
     private val lock = Any()
+    /** Serializes all SharedPreferences disk reads/writes; lock order is strictly `diskLock` outer -> `lock` inner. */
+    private val diskLock = Any()
     private var nextGeneration: Long = 1L
     private val states = HashMap<String, AccountState>()
 
@@ -113,6 +166,189 @@ object FeedInteractionsStore {
         synchronized(lock) { return states[accountId]?.cardAiById?.toMap() ?: emptyMap() }
     }
 
+    fun cardAiOf(accountId: String?, cardId: String, expectedLang: String? = null): FeedCardAi? {
+        if (accountId.isNullOrBlank() || accountId == "local" || cardId.isBlank()) return null
+        val entry = synchronized(lock) { states[accountId]?.cardAiById?.get(cardId) } ?: return null
+        if (!expectedLang.isNullOrBlank() && entry.lang.isNotBlank() &&
+            !TranslationCore.sameLanguageCode(entry.lang, expectedLang)
+        ) {
+            return null
+        }
+        return entry
+    }
+
+    private fun touchScopeLruLocked(st: AccountState, scopeKey: String, fetchedAt: Long) {
+        st.scopeFetchedAt.remove(scopeKey)
+        st.scopeFetchedAt[scopeKey] = fetchedAt
+        while (st.scopeFetchedAt.size > MAX_SCOPES_PER_ACCOUNT) {
+            val oldest = st.scopeFetchedAt.entries.firstOrNull()?.key ?: break
+            st.scopeFetchedAt.remove(oldest)
+        }
+    }
+
+    private fun putCardAiLocked(st: AccountState, ai: FeedCardAi): Boolean {
+        if (ai.cardId.isBlank()) return false
+        val changed = st.cardAiById[ai.cardId] != ai
+        st.cardAiById.remove(ai.cardId)
+        st.cardAiById[ai.cardId] = ai
+        if (ai.vaultId.isNotBlank()) st.cardVaults[ai.cardId] = ai.vaultId
+        while (st.cardAiById.size > MAX_CACHED_CARD_AI) {
+            val oldest = st.cardAiById.entries.firstOrNull()?.key ?: break
+            st.cardAiById.remove(oldest)
+        }
+        return changed
+    }
+
+    private fun readPersistedBlobLocked(accountId: String): PersistedFeedDigestBlob? {
+        val raw = prefs?.getString(prefKey(accountId), null) ?: return null
+        return runCatching { json.decodeFromString(PersistedFeedDigestBlob.serializer(), raw) }.getOrNull()
+    }
+
+    private fun writePersistedBlobLocked(accountId: String, blob: PersistedFeedDigestBlob) {
+        val sp = prefs ?: return
+        // Prioritize scopes that actually hold cached summaries so empty background-warmed spaces
+        // never evict active summaries.
+        val trimmedScopes = blob.scopes.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, PersistedFeedScope>> { if (it.value.enrichments.isNotEmpty()) 1 else 0 }
+                    .thenByDescending { it.value.fetchedAt },
+            )
+            .take(MAX_PERSISTED_SCOPES)
+            .associate { it.key to it.value }
+        val payload = PersistedFeedDigestBlob(profile = blob.profile, scopes = trimmedScopes)
+        runCatching { sp.edit().putString(prefKey(accountId), json.encodeToString(PersistedFeedDigestBlob.serializer(), payload)).apply() }
+    }
+
+    private fun removePersistedScopes(accountId: String, vaultIds: Set<String>) {
+        if (prefs == null || vaultIds.isEmpty()) return
+        synchronized(diskLock) {
+            val existing = readPersistedBlobLocked(accountId) ?: return
+            val filtered = existing.scopes.filterKeys { it !in vaultIds }
+            if (filtered.size == existing.scopes.size) return
+            if (filtered.isEmpty()) {
+                runCatching { prefs?.edit()?.remove(prefKey(accountId))?.apply() }
+            } else {
+                writePersistedBlobLocked(accountId, existing.copy(scopes = filtered))
+            }
+        }
+    }
+
+    /**
+     * Prunes any persisted disk scopes not present in [allowedVaultIds] (e.g. a space that was converted
+     * to E2EE/PIN/hidden/Cloud-AI-off or deleted on another device while Android was closed).
+     */
+    fun prunePersistedScopes(accountId: String?, allowedVaultIds: Set<String>) {
+        if (prefs == null || accountId.isNullOrBlank() || accountId == "local") return
+        synchronized(diskLock) {
+            val existing = readPersistedBlobLocked(accountId) ?: return
+            val filtered = existing.scopes.filterKeys { it in allowedVaultIds }
+            if (filtered.size == existing.scopes.size) return
+            if (filtered.isEmpty()) {
+                runCatching { prefs?.edit()?.remove(prefKey(accountId))?.apply() }
+            } else {
+                writePersistedBlobLocked(accountId, existing.copy(scopes = filtered))
+            }
+        }
+    }
+
+    /**
+     * Hydrates cached open-space summaries from disk into RAM per scope (with `fetchedAt = 0L`
+     * so cached summaries render immediately at t=0ms and quietly revalidate once in the background).
+     * Tracked per scope ID so a narrow `isVaultAllowed` predicate never permanently locks out sibling spaces.
+     */
+    private suspend fun ensureDiskHydrated(
+        accountId: String,
+        targetScopeKey: String,
+        isVaultAllowed: ((String) -> Boolean)?,
+    ) {
+        if (prefs == null || isVaultAllowed == null) return
+        val startState: AccountState
+        val startEvictionEpoch: Long
+        synchronized(lock) {
+            val st = stateOf(accountId)
+            if (st.diskCacheKnownEmpty) return
+            if (targetScopeKey != "all" && targetScopeKey in st.diskHydratedScopes) return
+            startState = st
+            startEvictionEpoch = st.evictionEpoch
+        }
+        val blob = withContext(Dispatchers.IO) {
+            synchronized(diskLock) { readPersistedBlobLocked(accountId) }
+        }
+        val now = nowMsProvider()
+        var populated = false
+        val hydratedAi = ArrayList<FeedCardAi>()
+        synchronized(lock) {
+            val st = states[accountId]
+            if (st !== startState || st.generation != startState.generation || st.evictionEpoch != startEvictionEpoch) {
+                return
+            }
+            if (blob == null) {
+                st.diskCacheKnownEmpty = true
+                return
+            }
+            if (!st.diskProfileHydrated && st.profileEpoch == 0L && blob.profile != null) {
+                st.profile = blob.profile
+                st.diskProfileHydrated = true
+                populated = true
+            }
+            val effectiveLang = st.profile.lang.trim().ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
+            for ((vid, scope) in blob.scopes) {
+                if (vid.isBlank() || vid == "all") continue
+                if (vid in st.diskHydratedScopes) continue
+                if (!isVaultAllowed(vid)) continue
+                st.diskHydratedScopes.add(vid)
+                // Never overwrite a scope that already completed a fresh server fetch while disk IO was in flight.
+                if ((st.scopeFetchedAt[vid] ?: 0L) > 0L) continue
+                if (now - scope.fetchedAt > PERSISTED_MAX_AGE_MS) continue
+                if (vid !in st.scopeFetchedAt) {
+                    touchScopeLruLocked(st, vid, 0L)
+                }
+                if (scope.aiAvailable) st.aiAvailable = true
+                for (ai in scope.enrichments) {
+                    val langMatches = ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                    if (langMatches && ai.cardId.isNotBlank() && ai.summary.isNotBlank() && (ai.vaultId.isBlank() || isVaultAllowed(ai.vaultId))) {
+                        if (ai.cardId !in st.cardAiById) {
+                            val normalizedAi = if (ai.vaultId.isBlank()) ai.copy(vaultId = vid) else ai
+                            putCardAiLocked(st, normalizedAi)
+                            hydratedAi.add(normalizedAi)
+                            populated = true
+                        }
+                    }
+                }
+                for ((cid, v) in scope.votes) {
+                    if ((v == 1 || v == -1) && cid !in st.votes && cid !in st.voteSeq && (st.inflightVotes[cid] ?: 0) == 0) {
+                        st.votes[cid] = v
+                        st.confirmedVotes[cid] = v
+                        st.cardVaults[cid] = vid
+                        populated = true
+                    }
+                }
+                for ((cid, ts) in scope.saved) {
+                    if (cid !in st.saved && cid !in st.saveSeq && (st.inflightSaves[cid] ?: 0) == 0) {
+                        st.saved[cid] = ts
+                        st.confirmedSaved[cid] = ts
+                        st.cardVaults[cid] = vid
+                        populated = true
+                    }
+                }
+            }
+            if (targetScopeKey != "all" && isVaultAllowed(targetScopeKey)) {
+                st.diskHydratedScopes.add(targetScopeKey)
+            }
+        }
+        if (populated) {
+            val stillValid = synchronized(lock) {
+                val st = states[accountId]
+                st === startState && st.generation == startState.generation && st.evictionEpoch == startEvictionEpoch
+            }
+            if (stillValid) {
+                if (hydratedAi.isNotEmpty()) FeedAutoSummarizeCache.putCachedCardAiBatch(accountId, hydratedAi)
+                version++
+                explicitProfileVersion++
+            }
+        }
+    }
+
     fun configuredSourcesOf(accountId: String?): List<ConfiguredFeedSource> {
         if (accountId.isNullOrBlank() || accountId == "local") return emptyList()
         synchronized(lock) { return states[accountId]?.configuredSources ?: emptyList() }
@@ -149,10 +385,42 @@ object FeedInteractionsStore {
 
     fun updateProfile(accountId: String?, profile: FeedTasteProfile, explicit: Boolean = true) {
         if (accountId.isNullOrBlank() || accountId == "local") return
+        var langChanged = false
+        var effectiveLang = ""
         synchronized(lock) {
             val st = stateOf(accountId)
+            val prevLang = st.profile.lang.trim()
+            val nextLang = profile.lang.trim()
+            langChanged = prevLang != nextLang && !(
+                prevLang.isNotBlank() && nextLang.isNotBlank() && TranslationCore.sameLanguageCode(prevLang, nextLang)
+                )
             st.profile = profile
             st.profileEpoch++
+            if (langChanged) {
+                // Force immediate re-hydration for the new AI language and drop stale-language summaries.
+                st.langEpoch++
+                st.scopeFetchedAt.clear()
+                effectiveLang = nextLang.ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
+                st.cardAiById.entries.removeAll { (_, ai) ->
+                    ai.lang.isNotBlank() && !TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                }
+            }
+        }
+        if (langChanged && prefs != null) {
+            // Update persisted profile & strip stale-language summaries outside `lock` (diskLock outer).
+            synchronized(diskLock) {
+                val existing = readPersistedBlobLocked(accountId)
+                if (existing != null) {
+                    val cleanedScopes = existing.scopes.mapValues { (_, scope) ->
+                        scope.copy(
+                            enrichments = scope.enrichments.filter { ai ->
+                                ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                            },
+                        )
+                    }
+                    writePersistedBlobLocked(accountId, existing.copy(profile = profile, scopes = cleanedScopes))
+                }
+            }
         }
         version++
         if (explicit) explicitProfileVersion++
@@ -164,26 +432,78 @@ object FeedInteractionsStore {
         synchronized(lock) {
             val st = stateOf(accountId)
             for (ai in items) {
-                if (ai.cardId.isBlank()) continue
-                st.cardAiById[ai.cardId] = ai
-                if (ai.vaultId.isNotBlank()) st.cardVaults[ai.cardId] = ai.vaultId
-                added = true
+                if (putCardAiLocked(st, ai)) added = true
             }
         }
         if (added) version++
     }
 
-    /** Marks all scopes stale so the next `ensureHydrated` re-fetches server state. */
+    /** Marks all scopes stale so the next `ensureHydrated` re-fetches server state (keeping cached summaries visible while revalidating). */
     fun invalidateHydration(accountId: String?) {
         if (accountId.isNullOrBlank() || accountId == "local") return
         synchronized(lock) {
-            states[accountId]?.hydratedScopes?.clear()
+            states[accountId]?.scopeFetchedAt?.clear()
         }
     }
 
     /**
-     * Lazily hydrates votes, saved bookmarks, profile, enrichments, and `configuredSources`
-     * via `GET /api/feeds/digest` scoped to [vaultId] (or `"all"` when null).
+     * Background boot-time warmup across open Cloud-AI Feed Spaces (strictly excluding encrypted,
+     * PIN-locked, hidden, withheld, `members_need_pin`, or Cloud-AI-off spaces). Runs once per account session.
+     */
+    suspend fun warmOpenFeedSpaces(
+        accountId: String?,
+        api: ServerApi,
+        vaults: List<Vault>,
+        viewOnly: Boolean,
+        vaultIdOfCard: ((String) -> String?)? = null,
+        isVaultAllowed: ((String) -> Boolean)? = null,
+    ) {
+        if (viewOnly || accountId.isNullOrBlank() || accountId == "local") return
+        val allEligibleIds = vaults
+            .filter { it.isFeedSpace && !it.isArchived && it.allowsOpenCloudAi }
+            .mapTo(HashSet()) { it.id }
+        val eligibleVaults = vaults
+            .filter { it.isFeedSpace && !it.isArchived && it.allowsOpenCloudAi }
+            .take(MAX_WARMUP_SPACES)
+        if (eligibleVaults.isEmpty()) return
+        val liveAllowed: (String) -> Boolean = { vid ->
+            isVaultAllowed?.invoke(vid) ?: (vid in allEligibleIds)
+        }
+        val startState: AccountState
+        synchronized(lock) {
+            val st = stateOf(accountId)
+            if (st.warmedUp) return
+            st.warmedUp = true
+            startState = st
+        }
+        for (v in eligibleVaults) {
+            val stillCurrent = synchronized(lock) {
+                val st = states[accountId]
+                st === startState && st.generation == startState.generation
+            }
+            if (!stillCurrent) return
+            if (!liveAllowed(v.id)) continue
+            try {
+                ensureHydrated(
+                    accountId = accountId,
+                    api = api,
+                    vaultId = v.id,
+                    force = false,
+                    vaultIdOfCard = vaultIdOfCard,
+                    isVaultAllowed = liveAllowed,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Non-blocking warmup: move on cleanly.
+            }
+        }
+    }
+
+    /**
+     * Lazily hydrates votes, saved bookmarks, profile, 2-tier AI enrichments, and `configuredSources`
+     * via `GET /api/feeds/digest` scoped to [vaultId] (or `"all"` when null), using Stale-While-Revalidate
+     * with a 30s fresh TTL (`FEED_DIGEST_FRESH_MS`).
      */
     suspend fun ensureHydrated(
         accountId: String?,
@@ -194,10 +514,17 @@ object FeedInteractionsStore {
         isVaultAllowed: ((String) -> Boolean)? = null,
     ) {
         if (accountId.isNullOrBlank() || accountId == "local") return
-        val scopeKey = vaultId?.takeIf { it.isNotBlank() } ?: "all"
+        val trimmedVaultId = vaultId?.takeIf { it.isNotBlank() }
+        // Fail-closed: if a caller passes a vaultId that is explicitly disallowed, do not fetch or touch cache.
+        if (trimmedVaultId != null && isVaultAllowed != null && !isVaultAllowed(trimmedVaultId)) return
+        val scopeKey = trimmedVaultId ?: "all"
+        ensureDiskHydrated(accountId, scopeKey, isVaultAllowed)
         var needForcedRefetch = force
         var evictionRetries = 0
         while (true) {
+            // Re-check vault eligibility on every loop iteration (after disk IO, coalesced awaits, or eviction retries).
+            if (trimmedVaultId != null && isVaultAllowed != null && !isVaultAllowed(trimmedVaultId)) return
+            val now = nowMsProvider()
             val existingDeferred: CompletableDeferred<Boolean>?
             val existingWasForced: Boolean
             val ownedDeferred: CompletableDeferred<Boolean>?
@@ -207,10 +534,15 @@ object FeedInteractionsStore {
             val startInflightVotes: Set<String>
             val startInflightSaves: Set<String>
             val startProfileEpoch: Long
+            val startLangEpoch: Long
             val startEvictionEpoch: Long
             synchronized(lock) {
                 val st = stateOf(accountId)
-                if (scopeKey in st.hydratedScopes && !needForcedRefetch) return
+                val lastFetched = st.scopeFetchedAt[scopeKey]
+                if (!needForcedRefetch && lastFetched != null && lastFetched > 0L && (now - lastFetched) < FEED_DIGEST_FRESH_MS) {
+                    touchScopeLruLocked(st, scopeKey, lastFetched)
+                    return
+                }
                 val inflight = st.inflightScopes[scopeKey]
                 if (inflight != null) {
                     existingDeferred = inflight
@@ -222,6 +554,7 @@ object FeedInteractionsStore {
                     startInflightVotes = emptySet()
                     startInflightSaves = emptySet()
                     startProfileEpoch = st.profileEpoch
+                    startLangEpoch = st.langEpoch
                     startEvictionEpoch = st.evictionEpoch
                 } else {
                     val created = CompletableDeferred<Boolean>()
@@ -236,6 +569,7 @@ object FeedInteractionsStore {
                     startInflightVotes = st.inflightVotes.filterValues { it > 0 }.keys.toSet()
                     startInflightSaves = st.inflightSaves.filterValues { it > 0 }.keys.toSet()
                     startProfileEpoch = st.profileEpoch
+                    startLangEpoch = st.langEpoch
                     startEvictionEpoch = st.evictionEpoch
                 }
             }
@@ -248,7 +582,11 @@ object FeedInteractionsStore {
             var completedNormally = false
             var retryAfterEviction = false
             try {
-                val res = api.fetchFeedDigestState(vaultId = vaultId?.takeIf { it.isNotBlank() }, limit = 250)
+                val res = api.fetchFeedDigestState(
+                    vaultId = trimmedVaultId,
+                    limit = 250,
+                    lang = FeedAutoSummarizeCache.canonicalDeviceLang(),
+                )
                 val filteredEnrichments = if (isVaultAllowed != null) {
                     res.enrichments.filter { it.vaultId.isBlank() || isVaultAllowed(it.vaultId) }
                 } else res.enrichments
@@ -272,14 +610,20 @@ object FeedInteractionsStore {
                 var wasScopeHydrated = false
                 var enrichmentsAdded = false
                 var evictedMidFlight = false
+                var scopeDisallowedNow = false
+                var persistScopeSnapshot: PersistedFeedScope? = null
+                var persistProfileSnapshot: FeedTasteProfile? = null
+                val fetchedAtNow = nowMsProvider()
                 synchronized(lock) {
                     val st = states[accountId]
                     if (st === startState && st.generation == startState.generation) {
                         stillOwnedSession = true
-                        if (st.evictionEpoch != startEvictionEpoch) {
+                        if (trimmedVaultId != null && isVaultAllowed != null && !isVaultAllowed(trimmedVaultId)) {
+                            scopeDisallowedNow = true
+                        } else if (st.evictionEpoch != startEvictionEpoch || st.langEpoch != startLangEpoch) {
                             evictedMidFlight = true
                         } else {
-                            wasScopeHydrated = scopeKey in st.hydratedScopes
+                            wasScopeHydrated = (st.scopeFetchedAt[scopeKey] ?: 0L) > 0L
                             // Preserve any card with an in-flight (at start or end) OR completed mutation since hydration began.
                             val touchedVotes = HashSet<String>(startInflightVotes)
                             for ((cid, seq) in st.voteSeq) {
@@ -298,8 +642,8 @@ object FeedInteractionsStore {
                             }
                             fun shouldPruneVote(cid: String): Boolean {
                                 if (cid in touchedVotes || cid in serverVotes) return false
-                                if (vaultId.isNullOrBlank()) return true
-                                return st.cardVaults[cid] == vaultId
+                                if (trimmedVaultId == null) return true
+                                return st.cardVaults[cid] == trimmedVaultId
                             }
                             st.confirmedVotes.keys.removeAll(::shouldPruneVote)
                             for ((cid, v) in serverVotes) {
@@ -326,8 +670,8 @@ object FeedInteractionsStore {
                             }
                             fun shouldPruneSave(cid: String): Boolean {
                                 if (cid in touchedSaves || cid in serverSaved) return false
-                                if (vaultId.isNullOrBlank()) return true
-                                return st.cardVaults[cid] == vaultId
+                                if (trimmedVaultId == null) return true
+                                return st.cardVaults[cid] == trimmedVaultId
                             }
                             st.confirmedSaved.keys.removeAll(::shouldPruneSave)
                             for ((cid, ts) in serverSaved) {
@@ -339,24 +683,60 @@ object FeedInteractionsStore {
                             }
 
                             if (st.profileEpoch == startProfileEpoch) {
+                                val prevLang = st.profile.lang.trim()
+                                val nextLang = res.profile.lang.trim()
+                                val remoteLangChanged = (st.scopeFetchedAt.isNotEmpty() || st.cardAiById.isNotEmpty()) &&
+                                    prevLang != nextLang && !(
+                                        prevLang.isNotBlank() && nextLang.isNotBlank() &&
+                                            TranslationCore.sameLanguageCode(prevLang, nextLang)
+                                        )
                                 st.profile = res.profile
                                 profileUpdated = true
+                                if (remoteLangChanged) {
+                                    // Remote language change detected: invalidate sibling scopes' 30s TTL and
+                                    // drop stale-language summaries so sibling spaces re-fetch in the new language.
+                                    st.scopeFetchedAt.clear()
+                                    val effectiveLang = nextLang.ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
+                                    st.cardAiById.entries.removeAll { (_, ai) ->
+                                        ai.lang.isNotBlank() && !TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                                    }
+                                }
                             }
                             st.configuredSources = filteredConfigured
                             st.aiAvailable = res.aiAvailable
                             for (ai in filteredEnrichments) {
-                                if (ai.cardId.isNotBlank()) {
-                                    if (st.cardAiById[ai.cardId] != ai) enrichmentsAdded = true
-                                    st.cardAiById[ai.cardId] = ai
-                                    if (ai.vaultId.isNotBlank()) st.cardVaults[ai.cardId] = ai.vaultId
-                                }
+                                if (putCardAiLocked(st, ai)) enrichmentsAdded = true
                             }
-                            st.hydratedScopes.add(scopeKey)
+                            touchScopeLruLocked(st, scopeKey, fetchedAtNow)
+                            if (prefs != null && trimmedVaultId != null && isVaultAllowed?.invoke(trimmedVaultId) == true) {
+                                val scopeEnrichments = filteredEnrichments
+                                    .filter { it.summary.isNotBlank() && (it.vaultId.isBlank() || it.vaultId == trimmedVaultId) }
+                                    .take(MAX_PERSISTED_ENRICHMENTS_PER_SCOPE)
+                                val scopeVotes = serverVotes.filterKeys { cid ->
+                                    val vid = st.cardVaults[cid]
+                                    vid == null || vid == trimmedVaultId
+                                }
+                                val scopeSaved = serverSaved.filterKeys { cid ->
+                                    val vid = st.cardVaults[cid]
+                                    vid == null || vid == trimmedVaultId
+                                }
+                                persistScopeSnapshot = PersistedFeedScope(
+                                    fetchedAt = fetchedAtNow,
+                                    aiAvailable = res.aiAvailable,
+                                    enrichments = scopeEnrichments,
+                                    votes = scopeVotes,
+                                    saved = scopeSaved,
+                                )
+                                persistProfileSnapshot = st.profile
+                            }
                             updated = true
                         }
                     }
                 }
-                if (evictedMidFlight) {
+                if (scopeDisallowedNow) {
+                    completedNormally = stillOwnedSession
+                    return
+                } else if (evictedMidFlight) {
                     if (evictionRetries < 2) {
                         evictionRetries++
                         retryAfterEviction = true
@@ -367,6 +747,54 @@ object FeedInteractionsStore {
                     if (updated) {
                         if (profileUpdated) FeedAutoSummarizeCache.updatePrefs(accountId, res.profile)
                         FeedAutoSummarizeCache.putCachedCardAiBatch(accountId, filteredEnrichments)
+                        val snap = persistScopeSnapshot
+                        if (snap != null && trimmedVaultId != null) {
+                            withContext(Dispatchers.IO) {
+                                // Lock order: diskLock outer -> lock inner. Re-check safety atomically with the
+                                // disk read-modify-write so concurrent evictVaults()/clear(forgetDisk=true) can
+                                // never be overwritten or race with sibling spaces.
+                                synchronized(diskLock) {
+                                    var useFetchedProfile = false
+                                    val stillSafe = synchronized(lock) {
+                                        val st = states[accountId]
+                                        val ok = st === startState &&
+                                            st.generation == startState.generation &&
+                                            st.evictionEpoch == startEvictionEpoch &&
+                                            st.langEpoch == startLangEpoch &&
+                                            isVaultAllowed?.invoke(trimmedVaultId) == true
+                                        if (ok) {
+                                            st.diskCacheKnownEmpty = false
+                                            useFetchedProfile = st.profileEpoch == startProfileEpoch
+                                        }
+                                        ok
+                                    }
+                                    if (stillSafe) {
+                                        val prev = readPersistedBlobLocked(accountId) ?: PersistedFeedDigestBlob()
+                                        val finalProfile = if (useFetchedProfile) (persistProfileSnapshot ?: prev.profile) else prev.profile
+                                        val effectiveLang = finalProfile?.lang?.trim()?.ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
+                                            ?: FeedAutoSummarizeCache.canonicalDeviceLang()
+                                        val mergedScopes = prev.scopes
+                                            .filterKeys { k -> isVaultAllowed?.invoke(k) == true }
+                                            .mapValues { (_, scope) ->
+                                                scope.copy(
+                                                    enrichments = scope.enrichments.filter { ai ->
+                                                        ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                                                    },
+                                                )
+                                            }
+                                            .toMutableMap()
+                                        mergedScopes[trimmedVaultId] = snap
+                                        writePersistedBlobLocked(
+                                            accountId,
+                                            PersistedFeedDigestBlob(
+                                                profile = finalProfile,
+                                                scopes = mergedScopes,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         version++
                         if (profileUpdated || !wasScopeHydrated || enrichmentsAdded) explicitProfileVersion++
                     }
@@ -659,48 +1087,51 @@ object FeedInteractionsStore {
         var changed = false
         var previewChanged = false
         synchronized(lock) {
-            val st = states[accountId] ?: return
-            // Bump eviction epochs & clear hydrated scopes so in-flight responses can't re-poison caches.
-            st.evictionEpoch++
-            st.hydratedScopes.clear()
-            for (vid in vaultIds) {
-                st.vaultEvictionEpoch[vid] = st.evictionEpoch
-                if (st.topFeedCardByVault.remove(vid) != null) previewChanged = true
-            }
-            val filteredCfg = st.configuredSources.filterNot { it.vaultId in vaultIds }
-            if (filteredCfg.size != st.configuredSources.size) {
-                st.configuredSources = filteredCfg
-                changed = true
-            }
-            val allKnownCardIds = LinkedHashSet<String>().apply {
-                addAll(st.cardVaults.keys)
-                addAll(st.votes.keys)
-                addAll(st.confirmedVotes.keys)
-                addAll(st.saved.keys)
-                addAll(st.confirmedSaved.keys)
-                addAll(st.cardAiById.keys)
-            }
-            for (cid in allKnownCardIds) {
-                val vid = st.cardVaults[cid] ?: vaultIdOfCard(cid)
-                val activeInKnownOpenVault = vid != null && vid !in vaultIds &&
-                    ((st.inflightVotes[cid] ?: 0) > 0 || (st.inflightSaves[cid] ?: 0) > 0)
-                if (!activeInKnownOpenVault && (vid == null || vid in vaultIds)) {
-                    st.cardVaults.remove(cid)
-                    st.votes.remove(cid)
-                    st.confirmedVotes.remove(cid)
-                    st.saved.remove(cid)
-                    st.confirmedSaved.remove(cid)
-                    st.cardAiById.remove(cid)
+            val st = states[accountId]
+            if (st != null) {
+                // Bump eviction epochs & clear scope timestamps so in-flight responses can't re-poison caches.
+                st.evictionEpoch++
+                st.scopeFetchedAt.clear()
+                for (vid in vaultIds) {
+                    st.vaultEvictionEpoch[vid] = st.evictionEpoch
+                    if (st.topFeedCardByVault.remove(vid) != null) previewChanged = true
+                }
+                val filteredCfg = st.configuredSources.filterNot { it.vaultId in vaultIds }
+                if (filteredCfg.size != st.configuredSources.size) {
+                    st.configuredSources = filteredCfg
                     changed = true
+                }
+                val allKnownCardIds = LinkedHashSet<String>().apply {
+                    addAll(st.cardVaults.keys)
+                    addAll(st.votes.keys)
+                    addAll(st.confirmedVotes.keys)
+                    addAll(st.saved.keys)
+                    addAll(st.confirmedSaved.keys)
+                    addAll(st.cardAiById.keys)
+                }
+                for (cid in allKnownCardIds) {
+                    val vid = st.cardVaults[cid] ?: vaultIdOfCard(cid)
+                    val activeInKnownOpenVault = vid != null && vid !in vaultIds &&
+                        ((st.inflightVotes[cid] ?: 0) > 0 || (st.inflightSaves[cid] ?: 0) > 0)
+                    if (!activeInKnownOpenVault && (vid == null || vid in vaultIds)) {
+                        st.cardVaults.remove(cid)
+                        st.votes.remove(cid)
+                        st.confirmedVotes.remove(cid)
+                        st.saved.remove(cid)
+                        st.confirmedSaved.remove(cid)
+                        st.cardAiById.remove(cid)
+                        changed = true
+                    }
                 }
             }
         }
+        removePersistedScopes(accountId, vaultIds)
         if (changed) version++
         if (previewChanged) topPreviewVersion++
     }
 
-    /** Clears interaction state for one account or all accounts (called on sign-out / account switch). */
-    fun clear(accountId: String? = null) {
+    /** Clears interaction & SWR cache state for one account or all accounts (optionally wiping persisted disk cache on sign-out). */
+    fun clear(accountId: String? = null, forgetDisk: Boolean = false) {
         val orphanedHydrations = ArrayList<CompletableDeferred<Boolean>>()
         synchronized(lock) {
             if (accountId == null) {
@@ -716,6 +1147,12 @@ object FeedInteractionsStore {
                     st.inflightScopes.clear()
                     st.inflightForcedScopes.clear()
                 }
+            }
+        }
+        if (forgetDisk) {
+            synchronized(diskLock) {
+                if (accountId == null) prefs?.edit()?.clear()?.apply()
+                else prefs?.edit()?.remove(prefKey(accountId))?.apply()
             }
         }
         for (deferred in orphanedHydrations) deferred.complete(false)

@@ -361,6 +361,9 @@ private fun tabLabel(tab: String) = when (tab) {
 @Composable
 private fun WideFrame() {
     val model = LocalModel.current
+    // Space-scoped Back on Tablet: unwind sub-pages inside the active Space (FeedPost, SpaceSettings, Archive/Trash)
+    // without jumping across Spaces once at the Space root.
+    BackHandler(model.trail.isNotEmpty()) { model.back() }
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
             if (!Settings.sidebarHidden) {
@@ -452,7 +455,22 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
             VaultDetail(page.vaultId, back = spaceBackAction(model, page.vaultId), fromSpace = true)
         }
         is Page.FeedPost -> key(page.cardId) {
-            FeedPostDetailPage(page.cardId, back = { model.back() })
+            val postBack: () -> Unit = {
+                val targetVid = page.vaultId ?: model.card(page.cardId)?.vaultId
+                if (model.trail.isNotEmpty()) {
+                    model.back()
+                } else if (targetVid != null) {
+                    val v = model.vault(targetVid)
+                    model.page = if (v != null) Page.forSpace(v, targetVid in model.lockedVaults)
+                    else Page.Journal(StreamFilter(vaultId = targetVid))
+                } else {
+                    model.back()
+                }
+            }
+            // Intercept System Back on both Phone & Tablet so empty-trail FeedPost returns to its Space feed
+            // rather than exiting the app on Tablet or skipping the Space feed on Phone.
+            BackHandler(onBack = postBack)
+            FeedPostDetailPage(page.cardId, back = postBack)
         }
         Page.Tags -> TagsPage(openDrawer)
         Page.Reminders -> RemindersPage(openDrawer)
@@ -1200,7 +1218,10 @@ object WebImages {
         synchronized(lock) { failed.clear() }
     }
 
+    private const val MAX_REDIRECTS = 3
+
     private fun isAllowedUrl(url: String): Boolean {
+        if (dev.notesapp.core.ShortMediaLink.isDestructiveUrl(url)) return false
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
         return when (uri.scheme?.lowercase()) {
             "https" -> !uri.host.isNullOrBlank()
@@ -1236,24 +1257,39 @@ object WebImages {
         var image: ImageBitmap? = null
         try {
             image = withContext(Dispatchers.IO) {
-                var conn: java.net.HttpURLConnection? = null
-                try {
-                    val c = URI(url).toURL().openConnection() as? java.net.HttpURLConnection ?: return@withContext null
-                    conn = c
-                    c.connectTimeout = 10_000
-                    c.readTimeout = 15_000
-                    c.instanceFollowRedirects = true
-                    if (c.responseCode !in 200..299) return@withContext null
-                    if (c.contentLengthLong > MAX_BYTES) return@withContext null
-                    val bytes = c.inputStream.use { it.readBounded(MAX_BYTES) } ?: return@withContext null
-                    Attachments.decodeScaled(bytes, EDGE)?.asImageBitmap()
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    conn?.disconnect()
+                var current = url
+                var decoded: ImageBitmap? = null
+                for (hop in 0..MAX_REDIRECTS) {
+                    if (!isAllowedUrl(current)) break
+                    var conn: java.net.HttpURLConnection? = null
+                    try {
+                        val currentUri = URI(current)
+                        val c = currentUri.toURL().openConnection() as? java.net.HttpURLConnection ?: break
+                        conn = c
+                        c.connectTimeout = 10_000
+                        c.readTimeout = 15_000
+                        c.instanceFollowRedirects = false
+                        val code = c.responseCode
+                        if (code in 300..399) {
+                            val loc = c.getHeaderField("Location")?.trim() ?: break
+                            if (hop == MAX_REDIRECTS) break
+                            current = runCatching { currentUri.resolve(loc).toString() }.getOrNull() ?: break
+                            continue
+                        }
+                        if (code !in 200..299) break
+                        if (c.contentLengthLong > MAX_BYTES) break
+                        val bytes = c.inputStream.use { it.readBounded(MAX_BYTES) } ?: break
+                        decoded = Attachments.decodeScaled(bytes, EDGE)?.asImageBitmap()
+                        break
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        break
+                    } finally {
+                        conn?.disconnect()
+                    }
                 }
+                decoded
             }
             if (image != null) {
                 cache.put(url, image)

@@ -325,7 +325,12 @@ object FeedDisplay {
     /** Resolves a link or bare URL into a public HTTP(S) image URL if it points to an image, Imgur/meee page, Dcard megapx asset, or known feed image. */
     fun resolveInlineImageUrl(raw: String, feedImageSet: Set<String> = emptySet()): String? {
         val trimmed = raw.trim().trimEnd('.', ',', ';', ':', '!', '?', ')', '】', '」', '）', '。', '，', '、')
-        if (trimmed.isEmpty() || ShortMediaLink.isShortMediaUrl(trimmed) || ShortMediaLink.isHostedUrl(trimmed)) return null
+        if (
+            trimmed.isEmpty() ||
+            ShortMediaLink.isDestructiveUrl(trimmed) ||
+            ShortMediaLink.isShortMediaUrl(trimmed) ||
+            ShortMediaLink.isHostedUrl(trimmed)
+        ) return null
         normalizeDcardMegapxImageUrl(trimmed, feedImageSet)?.let { return it }
         PttFeeds.normalizeImageUrl(trimmed)?.let { return it }
         val safe = PttFeeds.safeHttpUrl(trimmed) ?: return null

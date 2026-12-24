@@ -126,7 +126,7 @@ private suspend fun androidx.compose.foundation.lazy.LazyListState.scrollToFoot(
 @Composable
 fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
-    var filter by remember { mutableStateOf(initial) }
+    var filter by remember(initial) { mutableStateOf(initial) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var shown by remember(filter) { mutableIntStateOf(PAGE_SIZE) }
@@ -288,7 +288,19 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val effectiveShowSensitive = showSensitive || isSelectedSourceSensitive
     val hideSensitiveChip = isSelectedSourceSensitive
 
-    LaunchedEffect(openReadableId, model.accountId, isFeedSpace, model.viewOnly, openReadableVault?.allowsOpenCloudAi) {
+    val feedCanInteractEarly = isFeedSpace && !model.viewOnly && openReadableVault?.allowsOpenCloudAi == true
+    val feedAutoSummarizeRev = FeedAutoSummarizeCache.version
+    val feedAiLang = remember(feedAutoSummarizeRev, feedInteractRev, model.accountId, feedCanInteractEarly) {
+        if (!feedCanInteractEarly) null
+        else {
+            val prefs = FeedAutoSummarizeCache.peekPrefs(model.accountId)
+            val prefLang = prefs?.lang?.takeIf { it.isNotBlank() }
+                ?: FeedInteractionsStore.profileOf(model.accountId).lang.trim().takeIf { it.isNotBlank() }
+            prefLang ?: FeedAutoSummarizeCache.canonicalDeviceLang()
+        }
+    }
+
+    LaunchedEffect(openReadableId, model.accountId, isFeedSpace, model.viewOnly, openReadableVault?.allowsOpenCloudAi, feedAiLang) {
         val v = openReadableVault ?: return@LaunchedEffect
         if (isFeedSpace && !model.viewOnly && v.allowsOpenCloudAi) {
             FeedInteractionsStore.ensureHydrated(
@@ -302,7 +314,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     }
 
     var searchHits by remember { mutableStateOf<Set<String>?>(null) }
-    LaunchedEffect(searching, query, model.index, model.readySearch, model.photoVision, model.readyPhotoText, model.vaults, isFeedSpace, effectiveShowSensitive) {
+    LaunchedEffect(searching, query, model.index, model.photoVision, model.readyPhotoText, model.vaults, isFeedSpace, effectiveShowSensitive) {
         searchHits = if (searching && query.isNotBlank()) {
             model.searchAsync(query, includeSensitiveFeed = isFeedSpace && effectiveShowSensitive).mapTo(HashSet()) { it.card.id }
         } else null
@@ -425,6 +437,17 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     }
     val feedSavedIds = remember(feedInteractRev, model.accountId, feedCanInteract) {
         if (feedCanInteract) FeedInteractionsStore.savedIds(model.accountId) else emptySet()
+    }
+    val feedCardAiById = remember(feedInteractRev, feedAutoSummarizeRev, model.accountId, feedCanInteract, feedAiLang) {
+        if (!feedCanInteract) emptyMap()
+        else {
+            val snap = FeedInteractionsStore.cardAiSnapshot(model.accountId)
+            val lang = feedAiLang
+            if (lang.isNullOrBlank()) snap
+            else snap.filterValues { ai ->
+                ai.lang.isBlank() || dev.notesapp.core.TranslationCore.sameLanguageCode(ai.lang, lang)
+            }
+        }
     }
     val feedBoards = remember(isFeedSpace, unfilteredAll, feedSettings) {
         if (!isFeedSpace) emptyList()
@@ -1271,6 +1294,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     if (muteReason != null && item.card.id !in peekedMuffled) {
                                                         FeedMuffledRow(muteReason) { peekedMuffled = peekedMuffled + item.card.id }
                                                     } else {
+                                                        val allowCardAi = FeedInteractionsStore.canInteractWithFeedCard(
+                                                            item.card,
+                                                            openReadableVault,
+                                                            model.viewOnly,
+                                                        )
                                                         FeedPostCard(
                                                             card = item.card,
                                                             vault = openReadableVault,
@@ -1293,6 +1321,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                             onFilterTopic = { topic ->
                                                                 openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.TOPIC, topic, "#$topic") }
                                                             },
+                                                            aiSummary = if (allowCardAi) feedCardAiById[item.card.id] else null,
+                                                            allowAiExpand = allowCardAi,
                                                         )
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {
@@ -1559,10 +1589,15 @@ private fun dayLabel(day: String, sort: StreamFilter.Sort, model: AppModel): Str
 
 /** A day's badge over its entries, pinned under the title bar while they scroll past. Pressing it opens the date picker there. */
 @Composable
-fun DayBadge(day: String, sort: StreamFilter.Sort, pick: (String) -> Unit) {
+fun DayBadge(
+    day: String,
+    sort: StreamFilter.Sort,
+    alignment: Alignment = Alignment.Center,
+    pick: (String) -> Unit,
+) {
     val model = LocalModel.current
     val label = dayLabel(day, sort, model)
-    Box(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), contentAlignment = alignment) {
         Text(
             label,
             Modifier.shadow(2.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { pick(day) }.padding(horizontal = 10.dp, vertical = 2.dp),

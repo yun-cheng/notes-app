@@ -2051,6 +2051,7 @@ fun MediaSendSheet(
 }
 
 /** Non-destructive Photo Editor dialog on Android: rotate 90°, flip, interactive free-form & aspect-locked crop, brightness/contrast/saturation/warmth, compare original, Reset, Revert, Save. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhotoEditorDialog(
     photoId: String,
@@ -2308,10 +2309,11 @@ private fun PhotoEditorDialog(
                             )
                         }
 
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                             if (edit.crop != null) {

@@ -128,11 +128,20 @@ object LinkPreviews {
     private const val HOUR = 3_600_000L
     private const val WEEK = 7 * 86_400_000L
 
+    private fun isBlockedPreviewUrl(url: String): Boolean =
+        dev.notesapp.core.ShortMediaLink.isDestructiveUrl(url) ||
+            dev.notesapp.core.ShortMediaLink.isShortMediaUrl(url) ||
+            dev.notesapp.core.ShortMediaLink.isHostedUrl(url)
+
     /** The preview kept for a link, however old, asking nothing of the server: shown at once. */
-    fun kept(url: String): LinkPreview? = if (loaded) synchronized(this) { kept[url]?.preview } else null
+    fun kept(url: String): LinkPreview? {
+        if (isBlockedPreviewUrl(url)) return null
+        return if (loaded) synchronized(this) { kept[url]?.preview } else null
+    }
 
     /** The link's preview: the one kept while it's fresh, else asked of the server and kept. */
     suspend fun preview(url: String, api: ServerApi): LinkPreview? {
+        if (isBlockedPreviewUrl(url)) return null
         val acc = activeAccountId
         val startEpoch = clearEpoch
         if (!loaded) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() }
@@ -186,9 +195,14 @@ fun LinkCard(
     val model = LocalModel.current
     val uri = LocalUriHandler.current
     val context = LocalContext.current
+    // Never auto-unfurl destructive short-media delete/manage links or hosted short-media share pages.
+    val allowPreview = preview &&
+        !dev.notesapp.core.ShortMediaLink.isDestructiveUrl(url) &&
+        !dev.notesapp.core.ShortMediaLink.isShortMediaUrl(url) &&
+        !dev.notesapp.core.ShortMediaLink.isHostedUrl(url)
     // What was kept from before shows at once, however old, while the server is asked again past a week.
-    val linkPreview by produceState(if (preview) LinkPreviews.kept(url) else null, url, preview) {
-        if (preview) value = LinkPreviews.preview(url, model.api)
+    val linkPreview by produceState(if (allowPreview) LinkPreviews.kept(url) else null, url, allowPreview) {
+        if (allowPreview) value = LinkPreviews.preview(url, model.api)
     }
     var menu by remember { mutableStateOf(false) }
     val path = remember(url) { runCatching { java.net.URI(url).let { (it.path ?: "") + (it.query?.let { q -> "?$q" } ?: "") }.trimEnd('/') }.getOrDefault("") }
@@ -225,7 +239,7 @@ fun LinkCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = if (rich && !fullWidth) Alignment.Top else Alignment.CenterVertically,
             ) {
-                val src = linkPreview?.image
+                val src = linkPreview?.image?.takeUnless { dev.notesapp.core.ShortMediaLink.isDestructiveUrl(it) }
                 val image by produceState<ImageBitmap?>(null, src) { value = src?.let { WebImages.load(it) } }
                 val img = image
                 if (img != null) Image(img, null, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)

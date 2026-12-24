@@ -203,6 +203,8 @@ class EmulatorScreenshotTest {
         }
 
         Log.i("EmuShots", "Mounting Root (liveDemo=$liveDemo, cards=${m.cards.size}, vaults=${m.vaults.size})")
+        // Start directly on Personal so WideFrame never races an initial `mixesSpaces` redirect during first steps.
+        m.page = Page.Journal(StreamFilter(vaultId = mainVault))
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             NotesTheme {
@@ -228,7 +230,11 @@ class EmulatorScreenshotTest {
 
         val pages = listOf(
             CaptureStep("journal", photoSettleMs) { go(Page.Journal(StreamFilter(vaultId = mainVault))) },
-            CaptureStep("board", 600L) { go(Page.Journal(StreamFilter(vaultId = mainVault, board = "state"))) },
+            CaptureStep(
+                "board",
+                800L,
+                ready = { composeRule.onAllNodesWithTag("board-column-open", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() },
+            ) { go(Page.Journal(StreamFilter(vaultId = mainVault, board = "state"))) },
             CaptureStep("today", 600L) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true))) },
             CaptureStep("upcoming", 600L) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true))) },
             CaptureStep("calendar", 600L) { go(Page.Calendar()) },
@@ -317,6 +323,13 @@ class EmulatorScreenshotTest {
                     step.navigate()
                 }
                 pumpFrames(step.settleMs)
+                step.ready?.let { isReady ->
+                    val deadline = SystemClock.uptimeMillis() + 5_000L
+                    while (!isReady() && SystemClock.uptimeMillis() < deadline) {
+                        pumpFrames(200L)
+                    }
+                    assertTrue("Expected screen ${step.id} to settle before capture", isReady())
+                }
                 dismissKeyboard()
                 composeRule.runOnUiThread { m.toast = null }
                 pumpFrames(250L)
@@ -1055,9 +1068,18 @@ class EmulatorScreenshotTest {
             navigateClean(m, Page.Search, bounce = true)
             pumpFrames(500L)
             composeRule.onAllNodes(hasSetTextAction(), useUnmergedTree = true)[0].performTextInput("plan")
-            pumpFrames(450L)
+            val deadline = SystemClock.uptimeMillis() + 8_000L
+            while (SystemClock.uptimeMillis() < deadline) {
+                pumpFrames(250L)
+                val stillSearching = composeRule.onAllNodesWithText("Searching…", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                if (m.readySearch != null && !stillSearching) break
+            }
             dismissKeyboard()
-            pumpFrames(200L)
+            pumpFrames(250L)
+            assertTrue(
+                "Expected feature-search-results to finish searching before screenshot",
+                composeRule.onAllNodesWithText("Searching…", useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+            )
             saveShot("feature-search-results")
             navigateClean(m, Page.Vaults)
             count++
@@ -1081,6 +1103,7 @@ class EmulatorScreenshotTest {
         val id: String,
         val settleMs: Long,
         val fullPage: Boolean = false,
+        val ready: (() -> Boolean)? = null,
         val navigate: () -> Unit,
     )
 
@@ -1212,6 +1235,7 @@ class EmulatorScreenshotTest {
         PhotoPeopleStore.init(context)
         TelegramLiveService.init(context)
         LinkPreviews.init(context)
+        FeedInteractionsStore.init(context)
     }
 
     private fun seedOfflineFallback(m: AppModel, mainVault: String): String {

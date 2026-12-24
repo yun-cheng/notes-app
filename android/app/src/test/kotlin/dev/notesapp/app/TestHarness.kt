@@ -761,6 +761,7 @@ class FakeNotesHttpServer : AutoCloseable {
                                 lang = reqLang,
                                 labels = listOf("Engineering", "AI"),
                                 summary = if (force) "Fresh regenerated post summary for $cid." else "Concise AI summary for $cid.",
+                                detailSummary = if (force) "Detailed refreshed breakdown for $cid." else "Detailed breakdown for $cid.",
                                 kind = "deep-dive",
                                 quality = 4,
                                 updatedAt = System.currentTimeMillis(),

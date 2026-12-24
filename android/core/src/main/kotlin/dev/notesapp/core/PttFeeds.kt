@@ -207,6 +207,7 @@ object PttFeeds {
 
     fun normalizeImageUrl(raw: String?): String? {
         val trimmed = raw?.trim()?.trimEnd('.', ',', ';', ':', '!', '?', ')', '】', '」') ?: return null
+        if (ShortMediaLink.isDestructiveUrl(trimmed) || ShortMediaLink.isHostedUrl(trimmed)) return null
         val imgur = IMGUR_PAGE_RE.matchEntire(trimmed)
         val meee = if (imgur == null) MEEE_PAGE_RE.matchEntire(trimmed) else null
         val candidate = when {

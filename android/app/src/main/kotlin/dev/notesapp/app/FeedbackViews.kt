@@ -423,11 +423,7 @@ private fun ReportForm(asked: Feedback.Asked) {
 /** The status bar's icons over a full-screen dialog, which is a window of its own. */
 @Composable
 private fun BarIcons(dark: Boolean) {
-    val view = LocalView.current
-    LaunchedEffect(dark) {
-        val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
-        WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = dark; isAppearanceLightNavigationBars = dark }
-    }
+    SyncDialogSystemBars(dark = !dark)
 }
 
 @Composable

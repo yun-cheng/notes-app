@@ -174,7 +174,7 @@ object FeedAutoSummarizeCache {
         val deferred = myDeferred!!
         var resolved: FeedAutoSummarizePrefs? = null
         try {
-            val res = api.fetchFeedDigestState(limit = 1)
+            val res = api.fetchFeedDigestState(limit = 1, lang = canonicalDeviceLang())
             val next = FeedAutoSummarizePrefs(
                 autoSummarizePosts = res.profile.autoSummarizePosts,
                 autoSummarizePostSources = FeedDigest.sanitizeSourceKeyList(res.profile.autoSummarizePostSources),

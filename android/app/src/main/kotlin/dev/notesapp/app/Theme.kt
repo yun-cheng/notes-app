@@ -2,18 +2,21 @@ package dev.notesapp.app
 
 import android.app.Activity
 import android.content.ContextWrapper
+import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.Window
+import android.view.WindowManager
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -39,7 +42,7 @@ val LightPalette = Palette(
     c(0x8A3F9E), c(0x3D7A35), c(0xA35A12), c(0x7D837F), c(0x2160A8), c(0x1F6F74), c(0xA3434F),
     listOf(c(0xC03D33), c(0xB45A0C), c(0x7C4DBD), c(0x3A8A2E), c(0x1A7F8E), c(0x2F6FC0), c(0xB8407C)),
 )
-private val DarkPalette = Palette(
+internal val DarkPalette = Palette(
     c(0x111312), c(0x1A1E1D), c(0x242A28), c(0x333B38), c(0x2D3431), c(0xF0EEE9), c(0xA1ABA7), c(0x5DB5A6), c(0x1C3833), c(0x0A1715), c(0xEF8B7A), c(0x1D3A24), c(0x42221E),
     c(0xD19AE0), c(0xA6D189), c(0xEFB37A), c(0x8B938F), c(0x8CB8F0), c(0x7FD0C8), c(0xF19AA5),
     listOf(c(0xFF8A80), c(0xFFB36B), c(0xC4A1FF), c(0x8FD17F), c(0x74D0DE), c(0x8AB8FF), c(0xFF97C6)),
@@ -137,17 +140,23 @@ private fun findDialogWindow(view: View): Window? =
         .firstOrNull()
         ?.window
 
-private fun resolveTargetWindow(view: View, syncActivityBars: Boolean): Window? =
-    findDialogWindow(view) ?: if (syncActivityBars) {
-        generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
-            .filterIsInstance<Activity>()
-            .firstOrNull()
-            ?.window
-    } else null
+private fun findActivityWindow(view: View): Window? =
+    generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+        .filterIsInstance<Activity>()
+        .firstOrNull()
+        ?.window
 
 @Suppress("DEPRECATION")
-private fun applySystemBarAppearance(window: Window?, dark: Boolean) {
+internal fun applySystemBarAppearance(window: Window?, dark: Boolean, windowBgColor: Color? = null) {
     window ?: return
+    if (windowBgColor != null) {
+        window.setBackgroundDrawable(ColorDrawable(windowBgColor.toArgb()))
+    }
+    window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+    window.clearFlags(
+        WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION,
+    )
     window.statusBarColor = android.graphics.Color.TRANSPARENT
     window.navigationBarColor = android.graphics.Color.TRANSPARENT
     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -164,9 +173,13 @@ private fun applySystemBarAppearance(window: Window?, dark: Boolean) {
 @Composable
 fun SyncDialogSystemBars(dark: Boolean = LocalPalette.current === DarkPalette) {
     val view = LocalView.current
+    val dialogWindow = findDialogWindow(view)
     // Resolve only the enclosing Dialog/ModalBottomSheet window so a forced-dark dialog
     // never mutates the underlying Activity window's system bars.
-    SideEffect { applySystemBarAppearance(findDialogWindow(view), dark) }
+    DisposableEffect(dialogWindow, dark) {
+        applySystemBarAppearance(dialogWindow, dark)
+        onDispose {}
+    }
 }
 
 @Composable
@@ -174,7 +187,21 @@ fun NotesTheme(dark: Boolean = appDark(), syncActivityBars: Boolean = true, cont
     val p = if (dark) DarkPalette else LightPalette
     val scheme = if (dark) DarkColorScheme else LightColorScheme
     val view = LocalView.current
-    SideEffect { applySystemBarAppearance(resolveTargetWindow(view, syncActivityBars), dark) }
+    val dialogWindow = findDialogWindow(view)
+    val targetWindow = dialogWindow ?: if (syncActivityBars) findActivityWindow(view) else null
+    val isDialog = dialogWindow != null
+    // Enable edge-to-edge once per Window (never inside SideEffect, which re-runs on every
+    // recomposition and triggers an infinite inset loop under ForcedSize in NotesAppE2ETest).
+    DisposableEffect(targetWindow, isDialog) {
+        if (targetWindow != null && !isDialog) {
+            WindowCompat.setDecorFitsSystemWindows(targetWindow, false)
+        }
+        onDispose {}
+    }
+    DisposableEffect(targetWindow, dark, isDialog) {
+        applySystemBarAppearance(targetWindow, dark, windowBgColor = if (isDialog) null else p.bg)
+        onDispose {}
+    }
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

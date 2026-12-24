@@ -131,7 +131,7 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
         androidx.activity.compose.BackHandler(searching) { searching = false; query = "" }
         FilterRow(filter, { filter = it }, mode = FilterRowMode.Trash, space = filter.vaultId == null || filter.across)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().imePadding()) {
-            val width = if (maxWidth < 600.dp) maxWidth - 32.dp else minOf(560.dp, (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f)
+            val width = minOf(maxWidth, 720.dp) - 32.dp
             val list = androidx.compose.foundation.lazy.rememberLazyListState()
             val attachmentsShown = !filter.copy(vaultId = null).isFiltered
             // Rows in the list, for the rail to go to an entry: the photos and files, then each day and its entries.
@@ -145,9 +145,9 @@ fun TrashPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (attachmentsShown) item { TrashedAttachments(filter.vaultId) }
                 for ((day, cards) in days) {
-                    item(key = "day:$day") { DayBadge(day, StreamFilter.Sort.Edited) {} }
+                    item(key = "day:$day") { DayBadge(day, StreamFilter.Sort.Edited, alignment = Alignment.CenterStart) {} }
                     items(cards, key = { it.id }) { card ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             BubbleView(card, width, card.id in picked, picking = true) { picked = if (card.id in picked) picked - card.id else picked + card.id }
                             if (card.isStack && card.id in model.openStacks) StackCards(card, width)
                         }
@@ -207,7 +207,11 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
     var rawHits by remember { mutableStateOf<List<CardSearch.Hit>>(emptyList()) }
     var searchedQuery by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    LaunchedEffect(trimmed, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto, model.vaults) {
+    // Pre-warm the search index on mount so first queries settle immediately.
+    LaunchedEffect(model.index) { model.warmSearch(model.index) }
+    // Intentionally omit `model.readySearch` from keys: `searchAsync` warms & joins `searchJob` internally;
+    // keying on `readySearch` cancelled and restarted the in-flight search the moment the index finished building.
+    LaunchedEffect(trimmed, model.index, model.photoVision, model.readyPhotoText, scope, model.sharedInto, model.vaults) {
         if (trimmed.isEmpty()) {
             rawHits = emptyList()
             searchedQuery = ""

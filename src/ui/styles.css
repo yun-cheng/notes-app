@@ -8377,11 +8377,36 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   border: 1px solid var(--line);
   background: var(--sunken);
 }
-.newsroom-taste__board-scope {
+.newsroom-board-ai {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-left: 24px;
+  gap: 8px;
+}
+.newsroom-board-ai__hint {
+  margin: 0;
+  font-size: 12px;
+}
+.newsroom-board-ai__all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--line);
+  background: var(--surface);
+}
+.newsroom-board-ai__all .feed-cfg__ai-row {
+  margin-top: 0;
+}
+.newsroom-board-ai__all-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.feed-cfg__dcard-ai-row.newsroom-board-ai__row {
+  background: var(--surface);
 }
 .newsroom-toggle-row {
   display: flex;

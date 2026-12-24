@@ -352,16 +352,30 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.locator('.newsroom-score-pill').first().click();
     await expect(page.getByRole('region', { name: 'Ranking explanation' })).toBeVisible();
 
-    // Open Feed Settings (/settings/feeds) via the quiet header gear icon and save Interest Prompt + Auto-Digest + Morning Briefing to D1!
+    // Open Feed Settings (/settings/feeds) via the quiet header gear icon and save Interest Prompt + per-board Auto-Digest + Morning Briefing to D1!
     await page.getByRole('link', { name: 'Feed settings' }).click();
     await expect(page).toHaveURL(/\/settings\/feeds$/, { timeout: 10_000 });
     await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeEnabled({ timeout: 15_000 });
+    const igAutoDigestBtn = page
+      .getByRole('region', { name: 'Per-board AI summaries' })
+      .getByRole('button', { name: /Background auto-digest for Instagram/i });
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      igAutoDigestBtn.click(),
+    ]);
+    await expect(igAutoDigestBtn).toHaveAttribute('aria-pressed', 'true');
     await page.getByLabel('Interest prompt').fill('More travel photography; less promos');
-    await page.getByLabel('Background AI auto-digest').check();
     await page.getByLabel('Morning briefing hour').selectOption('8');
     await page.getByLabel('Morning briefing push notification').check();
     await page.getByRole('button', { name: 'Save algorithm preferences' }).click();
     await expect(page.getByText(/Algorithm preferences saved/)).toBeVisible();
+    // Saving the form must NOT clobber the instant-saving per-board Auto-digest pill.
+    await expect(igAutoDigestBtn).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    await expect(
+      page.getByRole('region', { name: 'Per-board AI summaries' }).getByRole('button', { name: /Background auto-digest for Instagram/i }),
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
 
     // Return to /journal?feeds=1 -> trigger genuine D1 learned preference (>= 0.75) on `@natgeo` via context menu More like this + Pin + Open -> verifies Taste Check-In card & Apply all!
     await page.goto('/journal?feeds=1');
@@ -1106,14 +1120,43 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(postPage.getByRole('region', { name: 'AI post summary' })).toBeVisible();
     await expect(postPage.getByRole('button', { name: 'Summarize post' })).toHaveCount(0);
 
-    // 5. Configure per-board Auto-Summarize Post & Comments directly on the board row in Sources & sync (`/vault/:id/feeds`),
-    //    verify persistence across reload AND automatic sync with Feed algorithm (`/vault/:id/algorithm`), then confirm
-    //    opening a post auto-summarizes BOTH the post and comments (showing `Cached` + `Refresh` sending `force: true`).
+    // 5. Add a second empty PTT board (`PTT Stock`) to this Space so `All in this space (2)` renders in Feed algorithm,
+    //    and seed unrelated Dcard board weights + "All boards" (`[]`) wildcard auto-digest in the user's global taste profile
+    //    to prove:
+    //    (a) PTT Space settings (`/vault/:id/feeds` & `/vault/:id/algorithm`) strictly show THIS Space's boards (ZERO Dcard bleed!)
+    //    (b) Toggling `All in this space (2)` OFF from `"All boards"` (`[]`) preserves other Spaces' `dcard:tech_job` setting!
+    await page.evaluate(async (vid) => {
+      const r = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'rss', platform: 'ptt', pttBoard: 'Stock', intervalMinutes: 30, syncNow: false }),
+      });
+      if (!r.ok) throw new Error(`add PTT Stock failed: ${r.status}`);
+    }, vaultId);
+
+    await context.request.put('/api/feeds/taste', {
+      data: {
+        sourceWeights: { 'dcard:tech_job': 2 },
+        autoDigest: true,
+        autoDigestSources: ['dcard:tech_job'],
+      },
+    });
+
+    // Configure per-board Auto-Digest, Post on open & Comments on open directly on the board row in Sources & sync (`/vault/:id/feeds`),
+    // verify persistence across reload AND automatic sync with Feed algorithm (`/vault/:id/algorithm`), then confirm
+    // opening a post auto-summarizes BOTH the post and comments (showing `Cached` + `Refresh` sending `force: true`).
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
     const boardAutoGroup = page.getByRole('group', { name: /Board options for PTT Soft_Job/i });
     await expect(boardAutoGroup).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Dcard 科技業/)).toHaveCount(0);
+    const boardDigestToggle = boardAutoGroup.getByRole('button', { name: /Background auto-digest for PTT Soft_Job/i });
     const boardPostToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i });
     const boardCommentsToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize comments on open for PTT Soft_Job/i });
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      boardDigestToggle.click(),
+    ]);
+    await expect(boardDigestToggle).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
     await Promise.all([
       page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
       boardPostToggle.click(),
@@ -1135,6 +1178,9 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
 
     await page.reload();
     await expect(
+      page.getByRole('button', { name: /Background auto-digest for PTT Soft_Job/i }),
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
+    await expect(
       page.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i }),
     ).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
     await expect(
@@ -1144,25 +1190,61 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/algorithm`);
     await expect(page.getByRole('heading', { name: 'Feed algorithm', exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeEnabled({ timeout: 15_000 });
-    // Both toggles & PTT Soft_Job board chips are already synced from Sources & sync!
-    await expect(page.getByLabel('Auto-summarize post on open')).toBeChecked();
-    await expect(page.getByRole('group', { name: 'Auto-summarize post boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByLabel('Auto-summarize comments on open')).toBeChecked();
-    await expect(page.getByRole('group', { name: 'Auto-summarize comment boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
-    await page.getByLabel('Background AI auto-digest').check();
-    const digestBoards = page.getByRole('group', { name: 'Auto-digest boards' });
-    await expect(digestBoards).toBeVisible();
-    await digestBoards.getByRole('button', { name: 'PTT Soft_Job' }).click();
-    await page.getByRole('button', { name: 'Save algorithm preferences' }).click();
-    await expect(page.getByText(/Algorithm preferences saved/)).toBeVisible();
+    // Strictly scoped to THIS PTT Space: ZERO Dcard boards appear in Per-board AI summaries or Boards in this space!
+    await expect(page.getByText(/Dcard 科技業/)).toHaveCount(0);
+    const perBoardAi = page.getByRole('region', { name: 'Per-board AI summaries' });
+    await expect(perBoardAi).toBeVisible();
+    // All 3 PTT sources in this Space (PTT Stock, PTT push bridge, PTT Soft_Job) + `All in this space (3)` batch row render!
+    await expect(perBoardAi.getByText('All in this space (3)')).toBeVisible();
+    const algoDigestBtn = perBoardAi.getByRole('button', { name: /Background auto-digest for PTT Soft_Job/i });
+    const algoStockDigestBtn = perBoardAi.getByRole('button', { name: /Background auto-digest for PTT Stock/i });
+    const algoPostBtn = perBoardAi.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i });
+    const algoCommentsBtn = perBoardAi.getByRole('button', { name: /Auto-summarize comments on open for PTT Soft_Job/i });
+    await expect(algoDigestBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(algoStockDigestBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(algoPostBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(algoCommentsBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Toggle `All in this space (2)` Auto-digest ON -> enables both PTT boards; then OFF -> preserves `dcard:tech_job`!
+    const batchDigestBtn = perBoardAi.getByRole('button', { name: /Background auto-digest for all boards in this space/i });
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      batchDigestBtn.click(),
+    ]);
+    await expect(batchDigestBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(algoStockDigestBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const offRes = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      batchDigestBtn.click(),
+    ]);
+    const offJson = (await offRes[0].json()) as { profile: { autoDigest: boolean; autoDigestSources: string[] } };
+    expect(offJson.profile.autoDigest).toBe(true);
+    expect(offJson.profile.autoDigestSources).toContain('dcard:tech_job');
+    expect(offJson.profile.autoDigestSources).not.toContain('ptt:soft_job');
+    expect(offJson.profile.autoDigestSources).not.toContain('ptt:stock');
+    await expect(algoDigestBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(algoStockDigestBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Re-enable PTT Soft_Job Auto-digest so subsequent reload assertions verify persistence cleanly.
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      algoDigestBtn.click(),
+    ]);
+    await expect(algoDigestBtn).toHaveAttribute('aria-pressed', 'true');
+    await assertLayoutInvariants(page, 'Feed Algorithm Per-Board Automation Desktop');
+
+    // Verify 390px Dark mobile invariants on Feed algorithm per-board AI list.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Feed Algorithm Per-Board Automation Mobile Dark', { expectDark: true });
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     await page.reload();
-    await expect(page.getByLabel('Auto-summarize post on open')).toBeChecked({ timeout: 15_000 });
-    await expect(page.getByLabel('Auto-summarize comments on open')).toBeChecked({ timeout: 15_000 });
-    await expect(page.getByRole('group', { name: 'Auto-digest boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByRole('group', { name: 'Auto-summarize post boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByRole('group', { name: 'Auto-summarize comment boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
-    await assertLayoutInvariants(page, 'Feed Algorithm Per-Board Automation Desktop');
+    await expect(page.getByRole('button', { name: /Background auto-digest for PTT Soft_Job/i })).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
+    await expect(page.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i })).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
+    await expect(page.getByRole('button', { name: /Auto-summarize comments on open for PTT Soft_Job/i })).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
 
     // Return to PTT space and open the unread `Re:` post -> BOTH post summary AND comments summary auto-trigger on open, showing Cached + Refresh!
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
@@ -1199,7 +1281,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
 
     guard.assertClean();
   } finally {
-    // Reset auto-summarize & auto-digest taste flags via API context so cleanup runs even if the page timed out.
+    // Reset auto-summarize, auto-digest & seeded sourceWeights via API context so cleanup runs even if the page timed out.
     await context.request
       .put('/api/feeds/taste', {
         data: {
@@ -1209,6 +1291,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
           autoSummarizePostSources: [],
           autoSummarizeComments: false,
           autoSummarizeSources: [],
+          sourceWeights: {},
         },
       })
       .catch(() => undefined);
@@ -1451,7 +1534,7 @@ test('Adaptive personal feed engine: velocity ranking, implicit read learning, B
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/algorithm`);
     await expect(page.getByRole('heading', { name: 'Feed algorithm', exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.newsroom-pace-pill')).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator('.newsroom-taste')).toContainText('Boards & sources');
+    await expect(page.locator('.newsroom-taste')).toContainText('Boards in this space');
     await expect(page.locator('.newsroom-taste')).toContainText('PTT Soft_Job');
 
     guard.assertClean();

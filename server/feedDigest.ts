@@ -35,6 +35,7 @@ import {
   sanitizeTimeZone,
   sanitizeWeightMap,
   scoreFeedCard,
+  spaceFeedSourceKey,
   tzOffsetMinutesForZone,
   VOTE_WEIGHT,
   type FeedBriefing,
@@ -47,7 +48,7 @@ import {
 } from '../src/domain/feedDigest';
 import { decodeEmbedding } from '../src/domain/photoVision';
 import { parsePayload } from '../src/domain/payload';
-import type { DcardComment, NoteCard, TodoCard } from '../src/domain/types';
+import type { DcardComment, FeedPlatform, NoteCard, TodoCard } from '../src/domain/types';
 import type {
   EnrichFeedDigestResponse,
   FeedAiUsage,
@@ -2537,6 +2538,47 @@ export async function runScheduledFeedAi(
 }
 
 /** Session-authenticated routes for the AI Personal Newsroom. */
+/** Lists configured `space_feeds` board/source keys across all open, non-encrypted, Cloud-AI-enabled spaces the user can read. */
+async function loadConfiguredOpenFeedSources(
+  db: Database,
+  userId: string,
+): Promise<Array<{ vaultId: string; key: string }>> {
+  const { results } = await db
+    .prepare(
+      `SELECT sf.vault_id, sf.kind, sf.platform, sf.title, sf.url, v.chat_settings
+       FROM space_feeds sf
+       JOIN vault_access va ON va.vault_id = sf.vault_id AND va.user_id = ?
+       JOIN vaults v ON v.id = sf.vault_id
+       LEFT JOIN vault_members vm ON vm.vault_id = sf.vault_id AND vm.user_id = ?
+       WHERE v.encryption IS NULL AND v.cloud_translate = 1
+         AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+       LIMIT 200`,
+    )
+    .bind(userId, userId)
+    .all<{
+      vault_id: string;
+      kind: 'rss' | 'push';
+      platform: FeedPlatform;
+      title: string;
+      url: string | null;
+      chat_settings: string | null;
+    }>();
+
+  const seen = new Set<string>();
+  const out: Array<{ vaultId: string; key: string }> = [];
+  for (const row of results) {
+    const dcardBoards = jsonColumn(row.chat_settings, parseVaultChatSettings)?.feed?.dcardBoards ?? [];
+    if (row.kind === 'push' && row.platform === 'dcard' && dcardBoards.length > 0) continue;
+    const key = spaceFeedSourceKey({ kind: row.kind, platform: row.platform, title: row.title, url: row.url });
+    if (!key) continue;
+    const dedupe = `${row.vault_id}\0${key}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    out.push({ vaultId: row.vault_id, key });
+  }
+  return out;
+}
+
 export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/feeds/digest', async (c) => {
     const userId = c.get('user').id;
@@ -2546,12 +2588,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const at = now();
     const day = utcDay(at);
 
-    const [profile, usage, cards, savedBookmarks, recentVotes] = await Promise.all([
+    const [profile, usage, cards, savedBookmarks, recentVotes, configuredSources] = await Promise.all([
       loadTasteProfile(c.env.DB, userId),
       readFeedAiUsage(c.env.DB, userId, day),
       loadUserFeedCards(c.env.DB, userId, { vaultId, limit, at }),
       loadSavedFeedBookmarks(c.env.DB, userId, { vaultId, at }),
       loadRecentFeedVotes(c.env.DB, userId, { vaultId, at }),
+      loadConfiguredOpenFeedSources(c.env.DB, userId),
     ]);
 
     const saved: Record<string, number> = {};
@@ -2569,6 +2612,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         usage,
         aiAvailable: !!c.env.AI,
         latestMorningBriefing: null,
+        configuredSources,
       });
     }
 
@@ -2684,6 +2728,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       latestMorningBriefing,
       embeddings,
       discoveries,
+      configuredSources,
     });
   });
 

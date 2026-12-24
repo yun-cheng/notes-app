@@ -731,6 +731,8 @@ export interface FeedDigestStateResponse {
   embeddings?: Record<string, string>;
   /** Unfollowed PTT boards matching the user's learned interests. */
   discoveries?: FeedBoardDiscovery[];
+  /** Configured board/source keys across open, non-encrypted, Cloud-AI-enabled Feed Spaces (even before cards sync). */
+  configuredSources?: Array<{ vaultId: string; key: string }>;
 }
 
 export interface EnrichFeedDigestResponse {

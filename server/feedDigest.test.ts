@@ -2368,4 +2368,69 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       .first<{ vote: number; saved: number; saved_at: number }>();
     expect(row).toEqual({ vote: 1, saved: 0, saved_at: 0 });
   });
+
+  it('returns configuredSources from open Cloud-AI spaces (even with 0 cards) and excludes PIN-locked/hidden/no-AI spaces', async () => {
+    const { signIn, call, db } = setup({ startAt: 1_766_100_000_000 });
+    const ann = await signIn('ann-cfg');
+
+    const mkVault = async (name: string) => {
+      const res = await call(
+        '/api/vaults',
+        { method: 'POST', body: JSON.stringify({ name, chat: { feed: { enabled: true } } }) },
+        ann.cookie,
+      );
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { id: string }).id;
+    };
+
+    const openVaultId = await mkVault('Open PTT');
+    const noAiVaultId = await mkVault('No-AI PTT');
+    const lockedVaultId = await mkVault('Locked PTT');
+    const dcardRes = await call(
+      '/api/vaults',
+      { method: 'POST', body: JSON.stringify({ name: 'Open Dcard', chat: { feed: { enabled: true, dcardBoards: ['tech_job'] } } }) },
+      ann.cookie,
+    );
+    expect(dcardRes.status).toBe(201);
+    const dcardVaultId = ((await dcardRes.json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id IN (?, ?, ?)`).bind(openVaultId, lockedVaultId, dcardVaultId).run();
+    const dcardBridgeRes = await call(
+      `/api/vaults/${dcardVaultId}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }) },
+      ann.cookie,
+    );
+    expect(dcardBridgeRes.status).toBe(201);
+
+    await db.prepare(`UPDATE vaults SET cloud_translate = 0 WHERE id = ?`).bind(noAiVaultId).run();
+    await db.prepare(`UPDATE vaults SET lock = 'pin' WHERE id = ?`).bind(lockedVaultId).run();
+
+    for (const [vid, board] of [
+      [openVaultId, 'Stock'],
+      [noAiVaultId, 'Tech_Job'],
+      [lockedVaultId, 'Gossiping'],
+    ] as const) {
+      const r = await call(
+        `/api/vaults/${vid}/feeds`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            kind: 'rss',
+            platform: 'ptt',
+            pttBoard: board,
+            intervalMinutes: 30,
+            syncNow: false,
+          }),
+        },
+        ann.cookie,
+      );
+      expect(r.status).toBe(201);
+    }
+
+    // Even with 0 cards in the DB, `GET /api/feeds/digest` returns ONLY the open Cloud-AI space's configured board
+    // (and skips bare `dcard` push bridge when the Dcard space has explicit `dcardBoards`).
+    const res = await call('/api/feeds/digest', {}, ann.cookie);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as FeedDigestStateResponse;
+    expect(body.configuredSources).toEqual([{ vaultId: openVaultId, key: 'ptt:stock' }]);
+  });
 });

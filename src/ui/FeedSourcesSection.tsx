@@ -173,6 +173,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [feeds, setFeeds] = useState<SpaceFeedItem[]>([]);
   const [aiProfile, setAiProfile] = useState<FeedTasteProfile | null>(null);
   const [aiAvailable, setAiAvailable] = useState(false);
+  const [configuredAiSources, setConfiguredAiSources] = useState<Array<{ vaultId: string; key: string }>>([]);
   const [aiSavingKeys, setAiSavingKeys] = useState<Record<string, number>>({});
   const aiProfileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const lastConfirmedAiProfileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
@@ -269,22 +270,26 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   useEffect(() => {
     const seq = ++aiSeqRef.current;
     const targetVaultId = vault.id;
+    const targetAccountId = accountId;
+    setAiSavingKeys({});
     if (!admin || viewOnly || !cloudAiEnabled) {
       setAiProfile(null);
       setAiAvailable(false);
-      setAiSavingKeys({});
+      setConfiguredAiSources([]);
       return;
     }
     let cancelled = false;
-    void fetchFeedDigestState({ vaultId: targetVaultId, limit: 1 })
+    void fetchFeedDigestState({ vaultId: targetVaultId, limit: 1 }, targetAccountId)
       .then((res) => {
         if (cancelled || !mountedRef.current || vaultIdRef.current !== targetVaultId || seq !== aiSeqRef.current) return;
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
         const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
         aiProfileRef.current = p;
         lastConfirmedAiProfileRef.current = p;
         setAiProfile(p);
         setAiAvailable(res.aiAvailable);
-        updateFeedAutoSummarizePrefs(accountId, p);
+        setConfiguredAiSources(res.configuredSources ?? []);
+        updateFeedAutoSummarizePrefs(targetAccountId, p);
       })
       .catch(() => {
         if (!cancelled && mountedRef.current && vaultIdRef.current === targetVaultId && seq === aiSeqRef.current) {
@@ -1125,9 +1130,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       }
     }
     for (const f of feeds) {
-      if (f.kind === 'push' && f.platform === 'dcard') continue;
+      if (f.kind === 'push' && f.platform === 'dcard' && (vault.chat?.feed?.dcardBoards?.length ?? 0) > 0) continue;
       const k = spaceFeedSourceKey(f);
       if (k) set.add(k);
+    }
+    for (const cs of configuredAiSources) {
+      if (cs.key) set.add(cs.key);
     }
     for (const c of index.live) {
       if (c.type === 'tag' || !c.feed || !openVaultIds.has(c.vaultId)) continue;
@@ -1142,10 +1150,10 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     return [...set];
   })();
 
-  const toggleBoardOnOpenSummary = (
+  const toggleBoardAiSetting = (
     sourceKey: string,
     boardLabel: string,
-    kind: 'post' | 'comments',
+    kind: 'digest' | 'post' | 'comments',
     nextOn: boolean,
   ) => {
     if (viewOnly || !aiAvailable || !aiProfile) return;
@@ -1154,25 +1162,32 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const seq = ++aiSeqRef.current;
     const cur = aiProfileRef.current;
     const toggle =
-      kind === 'post'
-        ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, allBoardSourceKeys, sourceKey, nextOn)
-        : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, allBoardSourceKeys, sourceKey, nextOn);
+      kind === 'digest'
+        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, allBoardSourceKeys, sourceKey, nextOn)
+        : kind === 'post'
+          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, allBoardSourceKeys, sourceKey, nextOn)
+          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, allBoardSourceKeys, sourceKey, nextOn);
     const optimistic: FeedTasteProfile =
-      kind === 'post'
-        ? { ...cur, autoSummarizePosts: toggle.enabled, autoSummarizePostSources: toggle.sources }
-        : { ...cur, autoSummarizeComments: toggle.enabled, autoSummarizeSources: toggle.sources };
+      kind === 'digest'
+        ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
+        : kind === 'post'
+          ? { ...cur, autoSummarizePosts: toggle.enabled, autoSummarizePostSources: toggle.sources }
+          : { ...cur, autoSummarizeComments: toggle.enabled, autoSummarizeSources: toggle.sources };
     aiProfileRef.current = optimistic;
     setAiProfile(optimistic);
     updateFeedAutoSummarizePrefs(targetAccountId, optimistic);
     const savingTag = `${sourceKey}:${kind}`;
     setAiSavingKeys((prev) => ({ ...prev, [savingTag]: (prev[savingTag] ?? 0) + 1 }));
 
+    const kindLabel = kind === 'digest' ? 'background auto-digest' : kind === 'post' ? 'post summary on open' : 'comments summary on open';
     const run = async () => {
-      if (!targetAccountId || getRequestAccount() !== targetAccountId) return;
-      const latest = aiProfileRef.current;
       try {
+        if (!targetAccountId || getRequestAccount() !== targetAccountId) return;
+        const latest = aiProfileRef.current;
         const res = await saveFeedTasteProfile(
           {
+            autoDigest: Boolean(latest.autoDigest),
+            autoDigestSources: latest.autoDigestSources ?? [],
             autoSummarizePosts: Boolean(latest.autoSummarizePosts),
             autoSummarizePostSources: latest.autoSummarizePostSources ?? [],
             autoSummarizeComments: Boolean(latest.autoSummarizeComments),
@@ -1180,29 +1195,28 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           },
           targetAccountId,
         );
+        if (getRequestAccount() !== targetAccountId) return;
         const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
         lastConfirmedAiProfileRef.current = p;
         if (seq === aiSeqRef.current) {
           aiProfileRef.current = p;
-          if (getRequestAccount() === targetAccountId) updateFeedAutoSummarizePrefs(targetAccountId, p);
+          updateFeedAutoSummarizePrefs(targetAccountId, p);
           if (mountedRef.current && vaultIdRef.current === targetVaultId) {
             setAiProfile(p);
-            toast(
-              `${nextOn ? 'Enabled' : 'Disabled'} auto-summarize ${kind === 'post' ? 'post' : 'comments'} on open for ${boardLabel}`,
-            );
+            toast(`${nextOn ? 'Enabled' : 'Disabled'} ${kindLabel} for ${boardLabel}`);
           }
         }
       } catch (err) {
-        if (seq === aiSeqRef.current) {
+        if (seq === aiSeqRef.current && getRequestAccount() === targetAccountId) {
           const confirmed = lastConfirmedAiProfileRef.current;
           aiProfileRef.current = confirmed;
-          if (getRequestAccount() === targetAccountId) updateFeedAutoSummarizePrefs(targetAccountId, confirmed);
+          updateFeedAutoSummarizePrefs(targetAccountId, confirmed);
           if (mountedRef.current && vaultIdRef.current === targetVaultId) {
             setAiProfile(confirmed);
           }
         }
         if (mountedRef.current && vaultIdRef.current === targetVaultId) {
-          toast(err instanceof Error ? err.message : 'Could not update auto-summarize setting.');
+          toast(err instanceof Error ? err.message : 'Could not update AI board setting.');
         }
       } finally {
         if (mountedRef.current && vaultIdRef.current === targetVaultId) {
@@ -2132,6 +2146,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                       if (!sourceKey) return null;
                       const isSens = sensitiveSources.includes(sourceKey);
                       const showAi = aiAvailable && !!aiProfile;
+                      const digestOn = showAi
+                        ? isSourceAutoSummarizeEnabled(aiProfile.autoDigest, aiProfile.autoDigestSources, sourceKey)
+                        : false;
                       const postOn = showAi
                         ? isSourceAutoSummarizeEnabled(
                             aiProfile.autoSummarizePosts,
@@ -2162,27 +2179,40 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                           </button>
                           {showAi && (
                             <>
-                              <span className="feed-cfg__ai-label">On open:</span>
+                              <span className="feed-cfg__ai-label">AI:</span>
+                              <button
+                                type="button"
+                                aria-pressed={digestOn}
+                                aria-label={`Background auto-digest for ${label}`}
+                                title="Auto-digest new posts in the background (pauses at 20 calls remaining; shared cache = 0 quota)"
+                                disabled={!!aiSavingKeys[`${sourceKey}:digest`]}
+                                className={`feed-cfg__ai-pill${digestOn ? ' is-active' : ''}`}
+                                onClick={() => toggleBoardAiSetting(sourceKey, label, 'digest', !digestOn)}
+                              >
+                                Auto-digest
+                              </button>
                               <button
                                 type="button"
                                 aria-pressed={postOn}
                                 aria-label={`Auto-summarize post on open for ${label}`}
+                                title="Auto-summarize the post when you click inside (120+ chars; shared cache = 0 quota)"
                                 disabled={!!aiSavingKeys[`${sourceKey}:post`]}
                                 className={`feed-cfg__ai-pill${postOn ? ' is-active' : ''}`}
-                                onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'post', !postOn)}
+                                onClick={() => toggleBoardAiSetting(sourceKey, label, 'post', !postOn)}
                               >
-                                Post summary
+                                Post on open
                               </button>
                               {supportsComments && (
                                 <button
                                   type="button"
                                   aria-pressed={commentsOn}
                                   aria-label={`Auto-summarize comments on open for ${label}`}
+                                  title="Auto-summarize comments when you click inside (5+ comments; shared cache = 0 quota)"
                                   disabled={!!aiSavingKeys[`${sourceKey}:comments`]}
                                   className={`feed-cfg__ai-pill${commentsOn ? ' is-active' : ''}`}
-                                  onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'comments', !commentsOn)}
+                                  onClick={() => toggleBoardAiSetting(sourceKey, label, 'comments', !commentsOn)}
                                 >
-                                  Comments summary
+                                  Comments on open
                                 </button>
                               )}
                             </>
@@ -2387,9 +2417,18 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               </button>
             </div>
           )}
+          {cloudAiEnabled && aiAvailable && feeds.some((f) => !(f.kind === 'push' && f.platform === 'dcard')) && (
+            <p className="prose-note">
+              AI per board: <strong>Auto-digest</strong> summarizes new posts in the background (pauses at 20 calls remaining) · <strong>Post on open</strong> (120+ chars) · <strong>Comments on open</strong> (5+ comments) · Shared cache uses 0 quota.
+            </p>
+          )}
           {!cloudAiEnabled && (
             <p className="prose-note">
-              Enable Cloud AI in Privacy &amp; AI to turn on per-board auto-summaries when opening posts.
+              {vault.encryption
+                ? 'End-to-end encrypted spaces do not use Cloud AI summaries.'
+                : vault.lock === 'pin' || vault.pin || vault.hidden || vault.members_need_pin || vault.withheld
+                  ? 'PIN-locked and hidden spaces do not use Cloud AI summaries.'
+                  : 'Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries.'}
             </p>
           )}
         </>
@@ -2575,14 +2614,22 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             return (
             <div className="feed-cfg__dcard-ai">
               <span className="newsroom-taste__sub">
-                {aiAvailable && aiProfile ? 'Per-board settings (sensitive & auto-summarize on open)' : 'Per-board sensitive label'}
+                {aiAvailable && aiProfile ? 'Per-board settings (sensitive & AI summaries)' : 'Per-board sensitive label'}
               </span>
+              {aiAvailable && aiProfile && (
+                <p className="prose-note newsroom-board-ai__hint">
+                  <strong>Auto-digest</strong> runs in the background (pauses at 20 calls left) · <strong>Post on open</strong> (120+ chars) · <strong>Comments on open</strong> (5+ comments) · Shared cache uses 0 quota.
+                </p>
+              )}
               <ul className="feed-cfg__dcard-ai-list">
                 {boardAliases.map((alias) => {
                   const sourceKey = `dcard:${alias.toLowerCase()}`;
                   const label = `Dcard ${dcardForumDisplayName(alias)}`;
                   const isSens = sensitiveSources.includes(sourceKey);
                   const showAi = aiAvailable && !!aiProfile;
+                  const digestOn = showAi
+                    ? isSourceAutoSummarizeEnabled(aiProfile.autoDigest, aiProfile.autoDigestSources, sourceKey)
+                    : false;
                   const postOn = showAi
                     ? isSourceAutoSummarizeEnabled(
                         aiProfile.autoSummarizePosts,
@@ -2618,23 +2665,36 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                           <>
                             <button
                               type="button"
+                              aria-pressed={digestOn}
+                              aria-label={`Background auto-digest for ${label}`}
+                              title="Auto-digest new posts in the background (pauses at 20 calls remaining; shared cache = 0 quota)"
+                              disabled={!!aiSavingKeys[`${sourceKey}:digest`]}
+                              className={`feed-cfg__ai-pill${digestOn ? ' is-active' : ''}`}
+                              onClick={() => toggleBoardAiSetting(sourceKey, label, 'digest', !digestOn)}
+                            >
+                              Auto-digest
+                            </button>
+                            <button
+                              type="button"
                               aria-pressed={postOn}
                               aria-label={`Auto-summarize post on open for ${label}`}
+                              title="Auto-summarize the post when you click inside (120+ chars; shared cache = 0 quota)"
                               disabled={!!aiSavingKeys[`${sourceKey}:post`]}
                               className={`feed-cfg__ai-pill${postOn ? ' is-active' : ''}`}
-                              onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'post', !postOn)}
+                              onClick={() => toggleBoardAiSetting(sourceKey, label, 'post', !postOn)}
                             >
-                              Post summary
+                              Post on open
                             </button>
                             <button
                               type="button"
                               aria-pressed={commentsOn}
                               aria-label={`Auto-summarize comments on open for ${label}`}
+                              title="Auto-summarize comments when you click inside (5+ comments; shared cache = 0 quota)"
                               disabled={!!aiSavingKeys[`${sourceKey}:comments`]}
                               className={`feed-cfg__ai-pill${commentsOn ? ' is-active' : ''}`}
-                              onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'comments', !commentsOn)}
+                              onClick={() => toggleBoardAiSetting(sourceKey, label, 'comments', !commentsOn)}
                             >
-                              Comments summary
+                              Comments on open
                             </button>
                           </>
                         )}

@@ -362,6 +362,31 @@ export function togglePerBoardAutoSummarize(
   return { enabled: true, sources: remaining };
 }
 
+/**
+ * Turns a batch of board/source keys (e.g. all boards in one Space) ON or OFF without clobbering
+ * boards in other Spaces, reusing `togglePerBoardAutoSummarize` for wildcard expansion.
+ */
+export function toggleBatchAutoSummarize(
+  enabled: boolean | undefined,
+  selectedSources: readonly string[] | undefined | null,
+  allKnownKeys: readonly string[],
+  rawTargetKeys: readonly string[],
+  nextOn: boolean,
+): { enabled: boolean; sources: string[] } {
+  const targets = sanitizeSourceKeyList(rawTargetKeys);
+  let state = { enabled: Boolean(enabled), sources: sanitizeSourceKeyList(selectedSources) };
+  for (const key of targets) {
+    state = togglePerBoardAutoSummarize(state.enabled, state.sources, allKnownKeys, key, nextOn);
+  }
+  return state;
+}
+
+/** Returns true when a normalized board/source key belongs to a platform with an in-app comment thread (PTT / Dcard). */
+export function sourceKeySupportsComments(sourceKey: string): boolean {
+  const norm = normalizeSourceKey(sourceKey);
+  return norm === 'ptt' || norm.startsWith('ptt:') || norm === 'dcard' || norm.startsWith('dcard:');
+}
+
 /** Maps a subscribed Space Feed item (PTT RSS, Dcard RSSHub, generic RSS, or push bridge) to its canonical normalized source key. */
 export function spaceFeedSourceKey(feed: {
   kind: 'rss' | 'push';

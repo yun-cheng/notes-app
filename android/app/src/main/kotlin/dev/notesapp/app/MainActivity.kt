@@ -33,6 +33,7 @@ class NotesApplication : Application() {
         PhotoPeopleStore.init(this)
         TelegramLiveService.init(this)
         LinkPreviews.init(this)
+        FeedInteractionsStore.init(this)
         ViewOnceState.init(this)
         model = AppModel(this, BuildConfig.SERVER)
         model.syncPeriodically()
@@ -63,6 +64,7 @@ class MainActivity : FragmentActivity() {
                     SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                applySystemBarAppearance(window, dark, windowBgColor = if (dark) DarkPalette.bg else LightPalette.bg)
             }
             // Keep unlocked private spaces out of Android Recents / screenshots.
             val hasUnlockedPrivate = model.openVaults.isNotEmpty()

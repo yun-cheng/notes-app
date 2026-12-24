@@ -7,10 +7,14 @@ import java.time.Instant
 import java.time.ZoneOffset
 
 data class ShortMediaMatch(
-    val host: String, // "lurl.cc" | "myppt.cc" | "ppt.cc" | "meee.com.tw" | "duk.tw" | "risu.io"
+    val host: String, // "lurl.cc" | "myppt.cc" | "ppt.cc" | "meee.com.tw" | "duk.tw" | "risu.io" | "drrop.cc" | "oktw.cc"
     val code: String,
     val canonicalUrl: String,
-)
+) {
+    /** Full canonical host + path without scheme (e.g. `drrop.cc/v/abc123`, `meee.com.tw/a/abc123`, `oktw.cc/xyz99`). */
+    val displayPath: String
+        get() = canonicalUrl.removePrefix("https://").removePrefix("http://")
+}
 
 @Serializable
 data class ShortMediaResolveResponse(
@@ -36,7 +40,7 @@ data class ShortMediaResolveResponse(
 
 /**
  * Matching and Taipei UTC+8 date-password derivation for allowlisted Taiwan short-media hosts
- * (`lurl.cc`, `myppt.cc`, `ppt.cc`, `meee.com.tw`, `duk.tw`, `risu.io`),
+ * (`lurl.cc`, `myppt.cc`, `ppt.cc`, `meee.com.tw`, `duk.tw`, `risu.io`, `drrop.cc`, `oktw.cc`),
  * matching Web's `src/domain/shortMediaLink.ts`.
  */
 object ShortMediaLink {
@@ -48,16 +52,146 @@ object ShortMediaLink {
     private val STATIC_OG_PATH_RE = Regex("(?:^|/)(?:images?|static|assets|og|share|meta|logo|brand|default)\\b", RegexOption.IGNORE_CASE)
     private val BARE_URL_RE = Regex("https?://[^\\s<>\"'\\]）」。，、]+", RegexOption.IGNORE_CASE)
     private val MEEE_SUBPATH_PREFIXES = setOf("a", "v", "album", "s", "p")
+    // Intentionally excludes "d" (`drrop.cc/d/<token>` is the uploader's self-serve delete link).
+    private val DRROP_SUBPATH_PREFIXES = setOf("v", "l", "f", "i", "p", "s", "a")
+
+    private val SHORT_MEDIA_ROOT_HOSTS = setOf(
+        "lurl.cc",
+        "myppt.cc",
+        "ppt.cc",
+        "meee.com.tw",
+        "duk.tw",
+        "risu.io",
+        "drrop.cc",
+        "oktw.cc",
+    )
+
+    private val HOST_MAP = mapOf(
+        "lurl.cc" to "lurl.cc",
+        "www.lurl.cc" to "lurl.cc",
+        "myppt.cc" to "myppt.cc",
+        "www.myppt.cc" to "myppt.cc",
+        "ppt.cc" to "ppt.cc",
+        "www.ppt.cc" to "ppt.cc",
+        "meee.com.tw" to "meee.com.tw",
+        "www.meee.com.tw" to "meee.com.tw",
+        "duk.tw" to "duk.tw",
+        "www.duk.tw" to "duk.tw",
+        "risu.io" to "risu.io",
+        "www.risu.io" to "risu.io",
+        "drrop.cc" to "drrop.cc",
+        "www.drrop.cc" to "drrop.cc",
+        "oktw.cc" to "oktw.cc",
+        "www.oktw.cc" to "oktw.cc",
+    )
 
     private val RESERVED_PATHS = setOf(
-        "about", "api", "contact", "dmca", "faq", "help", "img", "index", "index.php",
-        "login", "logout", "member", "policy", "privacy", "register", "report", "robots.txt",
-        "service", "signin", "signup", "terms", "tos", "upload", "video",
+        "about", "abuse", "account", "admin", "api", "contact", "dashboard", "del", "delete",
+        "destroy", "dmca", "edit", "faq", "help", "img", "index", "index.php", "login", "logout",
+        "manage", "member", "policy", "privacy", "profile", "register", "remove", "report",
+        "revoke", "robots.txt", "service", "settings", "signin", "signup", "terms", "tos",
+        "upload", "video",
     )
+
+    private val DESTRUCTIVE_PATH_RE = Regex(
+        "(?:^|/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout)(?:/|$)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val DESTRUCTIVE_QUERY_RE = Regex(
+        "(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isShortMediaHostFamily(hostname: String): Boolean {
+        val h = hostname.lowercase().trimEnd('.')
+        return SHORT_MEDIA_ROOT_HOSTS.any { root -> h == root || h.endsWith(".$root") }
+    }
+
+    private val LOOSE_HTTP_URL_RE = Regex("^https?://([^/?#]+)(/[^?#]*)?(\\?[^#]*)?", RegexOption.IGNORE_CASE)
+
+    /**
+     * Leniently percent-decodes valid `%XX` hex pairs without converting `+` to space, leaving any
+     * malformed `%` sequences literal so a trailing `%ZZ` cannot bypass decoding an earlier `%64`.
+     */
+    private fun percentDecodeLenient(raw: String): String {
+        if ('%' !in raw) return raw
+        val bytes = java.io.ByteArrayOutputStream(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '%' && i + 2 < raw.length) {
+                val hi = Character.digit(raw[i + 1], 16)
+                val lo = Character.digit(raw[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    bytes.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            for (b in ch.toString().toByteArray(Charsets.UTF_8)) bytes.write(b.toInt() and 0xFF)
+            i++
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
+    }
+
+    /**
+     * Extracts `(host, rawPath, rawQueryWithQuestionMark)` from an `http(s)` URL, falling back to
+     * loose WHATWG-style authority/path splitting when `java.net.URI` rejects non-RFC-2396 chars
+     * (spaces, `|`, `[`/`]`, malformed `%ZZ`, backslashes, or underscores in hostnames).
+     */
+    private fun extractHttpPartsForSafety(raw: String): Triple<String, String, String>? {
+        val normalized = raw.trim().replace('\\', '/')
+        if (normalized.isEmpty()) return null
+        val uri = runCatching { URI(normalized) }.getOrNull()
+        val uriScheme = uri?.scheme?.lowercase()
+        val uriHost = uri?.host
+        if (uri != null && (uriScheme == "http" || uriScheme == "https") && !uriHost.isNullOrBlank()) {
+            return Triple(uriHost, uri.rawPath.orEmpty(), uri.rawQuery?.let { "?$it" }.orEmpty())
+        }
+        val m = LOOSE_HTTP_URL_RE.find(normalized) ?: return null
+        val authority = m.groupValues[1]
+        val hostPort = authority.substringAfterLast('@')
+        val host = if (hostPort.startsWith('[')) {
+            hostPort.substringBefore(']') + "]"
+        } else {
+            hostPort.substringBefore(':')
+        }.trim()
+        if (host.isEmpty()) return null
+        return Triple(host, m.groupValues[2], m.groupValues[3])
+    }
+
+    /**
+     * True when [raw] targets a destructive/management endpoint on an allowlisted short-media host or subdomain
+     * (e.g. `drrop.cc/d/<token>`, `/delete/...`, `/manage/...`, percent-encoded `/%64/...`, backslash paths,
+     * non-RFC-2396 URLs with spaces/`%ZZ`, or `?action=delete`).
+     * Callers (`unfurl`, `fetchPicture`, `resolveShortMedia`, `LinkCard`, `FeedRemoteImages`, `WebImages`)
+     * must NEVER auto-fetch, preview, redirect to, or unfurl these URLs.
+     */
+    fun isDestructiveUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val (host, rawPath, rawQuery) = extractHttpPartsForSafety(trimmed) ?: return false
+        if (!isShortMediaHostFamily(host)) return false
+        if (DESTRUCTIVE_PATH_RE.containsMatchIn(rawPath)) return true
+        val decodedPath = percentDecodeLenient(rawPath)
+        if (decodedPath != rawPath && DESTRUCTIVE_PATH_RE.containsMatchIn(decodedPath)) {
+            return true
+        }
+        if (rawQuery.isNotEmpty()) {
+            if (DESTRUCTIVE_QUERY_RE.containsMatchIn(rawQuery)) return true
+            val decodedQuery = percentDecodeLenient(rawQuery)
+            if (decodedQuery != rawQuery && DESTRUCTIVE_QUERY_RE.containsMatchIn(decodedQuery)) {
+                return true
+            }
+        }
+        return false
+    }
 
     /**
      * Parses and validates an allowlisted short-media share page URL (`lurl.cc`, `myppt.cc`, `ppt.cc`,
-     * `duk.tw`, `risu.io`, and 2-segment `meee.com.tw/<a|v|album|s|p>/<code>` routes).
+     * `duk.tw`, `risu.io`, `drrop.cc` 1- & 2-segment routes, `oktw.cc`, and 2-segment `meee.com.tw/<a|v|album|s|p>/<code>`).
+     * Rejects destructive/management URLs (e.g. `drrop.cc/d/<token>`), explicit non-default/cross-scheme ports,
+     * embedded credentials, raster image files, and reserved site routes.
      * Single-segment `meee.com.tw/<id>` returns `null` so direct inline image expansion (`i.meee.com.tw/<id>.jpg`) keeps working.
      */
     fun parse(raw: String?): ShortMediaMatch? {
@@ -66,23 +200,35 @@ object ShortMediaLink {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "http" && scheme != "https") return null
         if (uri.userInfo != null) return null
-        if (uri.port != -1 && uri.port != 80 && uri.port != 443) return null
+        val defaultPort = if (scheme == "https") 443 else 80
+        if (uri.port != -1 && uri.port != defaultPort) return null
+        if (isDestructiveUrl(trimmed)) return null
         val rawHost = uri.host?.lowercase() ?: return null
-        val host = when (rawHost) {
-            "lurl.cc", "www.lurl.cc" -> "lurl.cc"
-            "myppt.cc", "www.myppt.cc" -> "myppt.cc"
-            "ppt.cc", "www.ppt.cc" -> "ppt.cc"
-            "meee.com.tw", "www.meee.com.tw" -> "meee.com.tw"
-            "duk.tw", "www.duk.tw" -> "duk.tw"
-            "risu.io", "www.risu.io" -> "risu.io"
-            else -> return null
-        }
+        val host = HOST_MAP[rawHost] ?: return null
         val segments = (uri.rawPath ?: "").split('/').filter { it.isNotEmpty() }
         if (host == "meee.com.tw") {
             if (segments.size != 2) return null
             val prefix = segments[0].lowercase()
             val code = segments[1]
-            if (prefix !in MEEE_SUBPATH_PREFIXES || !CODE_RE.matches(code) || RASTER_EXT_RE.containsMatchIn(code)) {
+            if (
+                prefix !in MEEE_SUBPATH_PREFIXES ||
+                !CODE_RE.matches(code) ||
+                RASTER_EXT_RE.containsMatchIn(code) ||
+                code.lowercase() in RESERVED_PATHS
+            ) {
+                return null
+            }
+            return ShortMediaMatch(host = host, code = code, canonicalUrl = "https://$host/$prefix/$code")
+        }
+        if (host == "drrop.cc" && segments.size == 2) {
+            val prefix = segments[0].lowercase()
+            val code = segments[1]
+            if (
+                prefix !in DRROP_SUBPATH_PREFIXES ||
+                !CODE_RE.matches(code) ||
+                RASTER_EXT_RE.containsMatchIn(code) ||
+                code.lowercase() in RESERVED_PATHS
+            ) {
                 return null
             }
             return ShortMediaMatch(host = host, code = code, canonicalUrl = "https://$host/$prefix/$code")
@@ -100,29 +246,41 @@ object ShortMediaLink {
     /**
      * True for generic link-card / site-hosted preview URLs on allowlisted short-media hosts
      * (suppresses generic OG cards while keeping direct image URLs like `i.meee.com.tw/<id>.jpg`,
-     * single-segment `meee.com.tw/<id>`, and `duk.tw/<id>.jpg` working inline).
+     * single-segment `meee.com.tw/<id>`, `ppt.cc/<id>@.jpg`, `duk.tw/<id>.jpg`,
+     * `cdn.drrop.cc/images/a.jpg`, and `i.oktw.cc/a.webp` working inline).
      */
     fun isHostedUrl(raw: String?): Boolean {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase() ?: return false
         if (scheme != "http" && scheme != "https") return false
-        val host = uri.host?.lowercase() ?: return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
         if (
             host == "lurl.cc" || host.endsWith(".lurl.cc") ||
             host == "myppt.cc" || host.endsWith(".myppt.cc") ||
-            host == "ppt.cc" || host.endsWith(".ppt.cc") ||
             host == "risu.io" || host.endsWith(".risu.io")
         ) {
             return true
         }
         val path = uri.rawPath ?: ""
+        if (host == "ppt.cc" || host.endsWith(".ppt.cc")) {
+            if (RASTER_EXT_RE.containsMatchIn(path)) {
+                return STATIC_OG_PATH_RE.containsMatchIn(path)
+            }
+            return true
+        }
         if (host == "meee.com.tw" || host == "www.meee.com.tw") {
             val segs = path.split('/').filter { it.isNotEmpty() }
             if (segs.size == 2 && segs[0].lowercase() in MEEE_SUBPATH_PREFIXES) return true
             return STATIC_OG_PATH_RE.containsMatchIn(path)
         }
         if (host == "duk.tw" || host == "www.duk.tw") {
+            if (RASTER_EXT_RE.containsMatchIn(path)) {
+                return STATIC_OG_PATH_RE.containsMatchIn(path)
+            }
+            return true
+        }
+        if (host == "drrop.cc" || host == "www.drrop.cc" || host == "oktw.cc" || host == "www.oktw.cc") {
             if (RASTER_EXT_RE.containsMatchIn(path)) {
                 return STATIC_OG_PATH_RE.containsMatchIn(path)
             }

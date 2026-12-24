@@ -254,7 +254,7 @@ fun FeedSourcesSection(vault: Vault) {
         val targetVaultId = vault.id
         val targetAccountId = model.accountId
         try {
-            val res = model.api.fetchFeedDigestState(limit = 1)
+            val res = model.api.fetchFeedDigestState(limit = 1, lang = FeedAutoSummarizeCache.canonicalDeviceLang())
             if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@LaunchedEffect
             aiAvailable = res.aiAvailable
             aiProfile = res.profile
@@ -1775,7 +1775,7 @@ fun FeedAlgorithmSection(
         loading = true
         loadError = null
         try {
-            val res = model.api.fetchFeedDigestState(vaultId = targetVaultId, limit = 200)
+            val res = model.api.fetchFeedDigestState(vaultId = targetVaultId, limit = 200, lang = FeedAutoSummarizeCache.canonicalDeviceLang())
             if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return
             val openEnrichments = res.enrichments.filter { it.vaultId.isBlank() || model.vault(it.vaultId)?.allowsOpenCloudAi == true }
             profile = res.profile

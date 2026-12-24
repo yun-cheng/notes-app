@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Female
 import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Male
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -80,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
 import dev.notesapp.core.DcardParser
 import dev.notesapp.core.Doc
+import dev.notesapp.core.FeedCardAi
 import dev.notesapp.core.FeedDisplay
 import dev.notesapp.core.PttFeeds
 import dev.notesapp.core.PttPushTone
@@ -205,6 +209,7 @@ object FeedRemoteImages {
     private fun fetchDirectHttps(url: String, maxDim: Int): Pair<ImageBitmap?, DirectFetchResult?> {
         var current = url
         for (hop in 0..MAX_REDIRECTS) {
+            if (dev.notesapp.core.ShortMediaLink.isDestructiveUrl(current)) return null to DirectFetchResult.BLOCKED_PRIVATE
             val safe = PttFeeds.safeHttpUrl(current) ?: return null to DirectFetchResult.FAILED
             val uri = runCatching { URI(safe) }.getOrNull() ?: return null to DirectFetchResult.FAILED
             // Validate host, public IP, and port BEFORE checking scheme so a 302 redirect to http://127.0.0.1
@@ -265,7 +270,9 @@ object FeedRemoteImages {
         allowProxy: Boolean = false,
         maxDim: Int = 1080,
     ): ImageBitmap? {
+        if (dev.notesapp.core.ShortMediaLink.isDestructiveUrl(rawUrl)) return null
         val normalized = FeedDisplay.normalizeDcardMegapxImageUrl(rawUrl) ?: PttFeeds.safeHttpUrl(rawUrl) ?: return null
+        if (dev.notesapp.core.ShortMediaLink.isDestructiveUrl(normalized)) return null
         val cacheKey = "$normalized|$maxDim"
         val failKey = "$cacheKey|$allowProxy|$proxyOnError"
         cache.get(cacheKey)?.let { return it }
@@ -808,6 +815,8 @@ fun FeedPostCard(
     onFilterSource: (String) -> Unit,
     onFilterCategory: (String) -> Unit,
     onFilterTopic: (String) -> Unit,
+    aiSummary: FeedCardAi? = null,
+    allowAiExpand: Boolean = false,
 ) {
     val feed = card.feed ?: return
     val model = LocalModel.current
@@ -1089,6 +1098,15 @@ fun FeedPostCard(
                     )
                 }
 
+                // Expandable 2-tier AI summary (1-line TL;DR -> inline fuller detailSummary + Read full post)
+                if (allowAiExpand && aiSummary != null && aiSummary.summary.isNotBlank()) {
+                    FeedCardExpandableAiSummary(
+                        card = card,
+                        ai = aiSummary,
+                        onOpenFullPost = onOpen,
+                    )
+                }
+
                 // Multi-line excerpt
                 if (excerpt.isNotBlank() && excerpt != displayTitle) {
                     Text(
@@ -1146,6 +1164,168 @@ fun FeedPostCard(
 
                 // Footer stats & interactive Like / Save row (synced across For You, Latest, and Detail)
                 FeedStatsStrip(card = card, commentCount = commentCount, vault = homeVault, interactive = true)
+            }
+        }
+    }
+}
+
+/**
+ * Expandable 2-tier AI summary bar on Feed cards, matching Web PR #130 (`FeedNewsroom.tsx`):
+ * - Collapsed: 1-line `ai.summary` clickable toggle with expand/collapse chevron (does not open post).
+ * - Expanded: reveals richer `ai.detailSummary` inline (or a "Generate fuller summary" fallback for legacy rows)
+ *   plus a `"Read full post →"` action.
+ */
+@Composable
+private fun FeedCardExpandableAiSummary(
+    card: Card,
+    ai: FeedCardAi,
+    onOpenFullPost: () -> Unit,
+) {
+    val model = LocalModel.current
+    var expanded by remember(card.id) { mutableStateOf(false) }
+    var loadingDetail by remember(card.id) { mutableStateOf(false) }
+    var detailError by remember(card.id) { mutableStateOf<String?>(null) }
+    val detailText = ai.detailSummary.trim()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (expanded) Theme.accentSoft.copy(alpha = 0.55f) else Theme.sunken)
+            .border(
+                1.dp,
+                if (expanded) Theme.accent.copy(alpha = 0.45f) else Theme.line,
+                RoundedCornerShape(10.dp),
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = if (expanded) "Collapse AI summary" else "Expand AI summary"
+                }
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(13.5.dp), tint = Theme.accent)
+            Text(
+                text = ai.summary,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Medium,
+                color = Theme.text,
+                maxLines = if (expanded) 4 else 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = Theme.muted,
+            )
+        }
+        if (expanded) {
+            HorizontalDivider(color = Theme.line.copy(alpha = 0.7f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 9.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (detailText.isNotEmpty()) {
+                    Text(
+                        text = detailText,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = Theme.text,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (loadingDetail) "Generating fuller summary…" else "Fuller summary not generated yet.",
+                            fontSize = 12.sp,
+                            color = Theme.muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!loadingDetail) {
+                            Text(
+                                text = "Generate fuller summary",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Theme.accent,
+                                modifier = Modifier
+                                    .clickable {
+                                        if (loadingDetail) return@clickable
+                                        val accId = model.accountId
+                                        val api = model.api
+                                        if (model.viewOnly || card.vaultId in model.lockedVaults || model.vault(card.vaultId)?.allowsOpenCloudAi != true) return@clickable
+                                        val targetLang = FeedAutoSummarizeCache.peekPrefs(accId)?.lang?.takeIf { it.isNotBlank() }
+                                            ?: FeedInteractionsStore.profileOf(accId).lang.trim().takeIf { it.isNotBlank() }
+                                            ?: FeedAutoSummarizeCache.canonicalDeviceLang()
+                                        loadingDetail = true
+                                        detailError = null
+                                        model.scope.launch {
+                                            try {
+                                                if (model.accountId != accId) return@launch
+                                                val res = api.enrichFeedDigest(
+                                                    cardIds = listOf(card.id),
+                                                    vaultId = card.vaultId,
+                                                    lang = targetLang,
+                                                    maxItems = 1,
+                                                    force = true,
+                                                )
+                                                if (
+                                                    model.accountId != accId ||
+                                                    model.viewOnly ||
+                                                    card.vaultId in model.lockedVaults ||
+                                                    model.vault(card.vaultId)?.allowsOpenCloudAi != true
+                                                ) return@launch
+                                                val match = res.enriched.firstOrNull { it.cardId == card.id }
+                                                if (match != null && match.summary.isNotBlank()) {
+                                                    FeedInteractionsStore.putCardAiBatch(accId, listOf(match))
+                                                    FeedAutoSummarizeCache.putCachedCardAiBatch(accId, listOf(match))
+                                                }
+                                                if (match == null || match.detailSummary.isBlank()) {
+                                                    detailError = "Could not generate fuller summary."
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                if (model.accountId == accId) {
+                                                    detailError = PttFeeds.friendlyError(e, "Could not generate fuller summary.")
+                                                }
+                                            } finally {
+                                                if (model.accountId == accId) loadingDetail = false
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                detailError?.let { Text(it, fontSize = 11.5.sp, color = Theme.alert) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        text = "Read full post →",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Theme.accent,
+                        modifier = Modifier
+                            .clickable(onClick = onOpenFullPost)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
     }

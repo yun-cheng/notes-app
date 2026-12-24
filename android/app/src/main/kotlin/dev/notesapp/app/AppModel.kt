@@ -196,11 +196,28 @@ val Page.place: String
         else -> this::class.simpleName ?: "page"
     }
 
-/** The pages under the one shown, after going from `old` to `new`: going somewhere puts `old` under it. */
-private fun trailAfter(trail: List<Page>, old: Page, new: Page): List<Page> = when {
-    new.isList || old.isList -> emptyList()
-    old.place == new.place -> trail
-    else -> (trail + old).takeLast(20)
+/**
+ * The pages under the one shown, after going from `old` to `new`, matching Web PR #130 space-scoped Back isolation:
+ * - Staying inside the same Space pushes sub-pages (`FeedPost`, `SpaceSettings`, space `Archive`/`Trash`/`History`,
+ *   quoted-post chains) onto the Back stack.
+ * - Switching to another Space (or entering any Space root from outside) resets `trail` so Back never jumps across
+ *   Spaces (keeping Phone Back from a Space root -> `SpacesHome` intact).
+ * - Jumping from a Space into a cross-space `#tag` view preserves `old` so Back returns to the Space.
+ */
+internal fun trailAfter(trail: List<Page>, old: Page, new: Page): List<Page> {
+    if (new.isList || old.isList) return emptyList()
+    val oldVault = old.scopedVaultId
+    val newVault = new.scopedVaultId
+    // Navigating to any Space root (whether switching spaces or returning from a sub-page via
+    // sidebar tap / TopBar fallback) starts a clean Space-scoped trail so Back never loops into a sub-page.
+    if (newVault != null && new.place == "space:$newVault") return emptyList()
+    if (oldVault != newVault) {
+        if (oldVault != null && newVault != null) return emptyList()
+        val jumpingToTag = new is Page.Journal && new.filter.tagId != null
+        if (oldVault != null && !jumpingToTag) return emptyList()
+    }
+    if (old.place == new.place) return trail
+    return (trail + old).takeLast(20)
 }
 
 /** A panel an entry's menu opened: its tags, due date, vaults, sharing or history. */
@@ -1552,6 +1569,9 @@ class AppModel(private val context: Context, val site: String) {
         Transcriber.clear()
         photoPlacesJob?.cancel()
         photoPlacesJob = null
+        feedWarmupJob?.cancel()
+        feedWarmupJob = null
+        lastPrunedFeedDiskScopes = null
         photoPlacesGen++
         photoPlaceOpGen.clear()
         pendingPutPhotoPlaces.clear()
@@ -1761,13 +1781,35 @@ class AppModel(private val context: Context, val site: String) {
         ensureQuickNotes()
         autoArchiveIfDue()
         pruneExpiredDisappearingIfDue()
+        val warmupAccountId = account.id
+        val warmupApi = initialApi
         scope.launch {
-            ViewOnceState.refresh(api)
+            ViewOnceState.refresh(warmupApi)
             syncPhotoPlaces()
             syncPhotoVision()
             Translations.syncFromServer(this@AppModel)
             Translations.refreshUsage(this@AppModel)
             Translations.upgradeDeviceFallbacksIfNeeded(this@AppModel)
+        }
+        feedWarmupJob?.cancel()
+        feedWarmupJob = scope.launch {
+            if (this@AppModel.account?.id != warmupAccountId || viewOnly) return@launch
+            FeedInteractionsStore.warmOpenFeedSpaces(
+                accountId = warmupAccountId,
+                api = warmupApi,
+                vaults = vaults,
+                viewOnly = viewOnly,
+                vaultIdOfCard = { cid ->
+                    if (this@AppModel.account?.id == warmupAccountId) {
+                        index.byId[cid]?.vaultId ?: index.lockedCards[cid]
+                    } else null
+                },
+                isVaultAllowed = { vid ->
+                    this@AppModel.account?.id == warmupAccountId &&
+                        !this@AppModel.viewOnly &&
+                        this@AppModel.vault(vid)?.allowsOpenCloudAi == true
+                },
+            )
         }
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
         if (engine.status.value.state != SyncEngine.State.signedOut && liveActiveState) liveClient.start()
@@ -1872,6 +1914,8 @@ class AppModel(private val context: Context, val site: String) {
                 // A sync still running, or one about to start, would open the database again after it's deleted.
                 engine?.stop()
                 old.onChange = null
+                // Always wipe cached server Feed AI summaries/votes/bookmarks on sign-out (zero unsent user data).
+                FeedInteractionsStore.clear(leaving.id, forgetDisk = true)
                 val keep = keepingUnsent && (runCatching { old.hasUnsent() }.getOrDefault(true) || Attachments.pending.any { it.account == leaving.id })
                 if (keep) {
                     old.keyring.forgetAll()
@@ -1996,6 +2040,17 @@ class AppModel(private val context: Context, val site: String) {
             }
         } else if (reopenedCloudAi) {
             FeedInteractionsStore.invalidateHydration(accountId)
+        }
+        if (vaults.isNotEmpty() && account != null) {
+            val targetAccId = accountId
+            val openAllowedIds = vaults.filter { it.allowsOpenCloudAi }.mapTo(HashSet()) { it.id }
+            val pruneKey = targetAccId to openAllowedIds
+            if (lastPrunedFeedDiskScopes != pruneKey) {
+                lastPrunedFeedDiskScopes = pruneKey
+                scope.launch(Dispatchers.IO) {
+                    FeedInteractionsStore.prunePersistedScopes(targetAccId, openAllowedIds)
+                }
+            }
         }
         chatFolders = folders
         notifyDefault = notifyDef
@@ -3179,6 +3234,8 @@ class AppModel(private val context: Context, val site: String) {
     private val photoPlacesLock = kotlinx.coroutines.sync.Mutex()
     private var photoPlacesGen = 0
     private var photoPlacesJob: Job? = null
+    private var feedWarmupJob: Job? = null
+    private var lastPrunedFeedDiskScopes: Pair<String, Set<String>>? = null
     private val photoPlaceOpGen = HashMap<String, Long>()
     private data class PendingPhotoPlaceWrite(
         val vaultId: String,

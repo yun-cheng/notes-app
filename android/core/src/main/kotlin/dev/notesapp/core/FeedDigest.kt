@@ -39,6 +39,7 @@ data class FeedCardAi(
     val lang: String = "",
     val labels: List<String> = emptyList(),
     val summary: String = "",
+    val detailSummary: String = "",
     val clusterKey: String = "",
     val clusterTitle: String = "",
     val kind: String = "news",

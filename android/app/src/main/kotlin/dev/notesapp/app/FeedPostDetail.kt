@@ -1161,8 +1161,8 @@ fun ShortMediaLinkCard(
     val scope = rememberCoroutineScope()
     val group = LocalShortMediaGroup.current
 
-    // E2EE fail-closed: never call server or read cross-space cache.
-    if (!allowServerPreview) {
+    // E2EE & destructive-URL fail-closed: never call server or read cross-space cache.
+    if (!allowServerPreview || ShortMediaLink.isDestructiveUrl(match.canonicalUrl)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1176,7 +1176,7 @@ fun ShortMediaLinkCard(
         ) {
             Icon(Icons.Outlined.Lock, null, Modifier.size(16.dp), tint = Theme.muted)
             Column(Modifier.weight(1f)) {
-                Text("${match.host}/${match.code}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+                Text(match.displayPath, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.text)
                 Text("Preview disabled in encrypted or view-only mode · Open externally ↗", fontSize = 11.5.sp, color = Theme.muted)
             }
         }
@@ -1264,7 +1264,7 @@ fun ShortMediaLinkCard(
                     .padding(horizontal = 7.dp, vertical = 1.dp),
             )
             Text(
-                text = state?.title?.takeIf { it.isNotBlank() } ?: "${match.host}/${match.code}",
+                text = state?.title?.takeIf { it.isNotBlank() } ?: match.displayPath,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Theme.text,
@@ -1301,7 +1301,7 @@ fun ShortMediaLinkCard(
             state?.status == "password_required" -> {
                 val res = state!!
                 Text(
-                    if (res.wrongPassword) "Incorrect password. Try another password for ${match.host}/${match.code}."
+                    if (res.wrongPassword) "Incorrect password. Try another password for ${match.displayPath}."
                     else "This ${match.host} link is password-protected.",
                     fontSize = 12.5.sp,
                     color = if (res.wrongPassword) Theme.alert else Theme.muted,
@@ -1344,7 +1344,7 @@ fun ShortMediaLinkCard(
                 Text(
                     when (res.reason) {
                         "expired" -> "This ${match.host} link has expired or been removed."
-                        else -> res.message?.takeIf { it.isNotBlank() } ?: "Open ${match.host}/${match.code} in your browser to view."
+                        else -> res.message?.takeIf { it.isNotBlank() } ?: "Open ${match.displayPath} in your browser to view."
                     },
                     fontSize = 12.5.sp,
                     color = Theme.muted,
@@ -1368,6 +1368,7 @@ fun ShortMediaLinkCard(
                 }
                 if (!mediaHidden) {
                     for (vid in res.videos) {
+                        if (ShortMediaLink.isDestructiveUrl(vid)) continue
                         val safeVid = PttFeeds.safeHttpUrl(vid)?.takeIf { u ->
                             val uri = runCatching { java.net.URI(u) }.getOrNull()
                             uri != null &&
@@ -2197,18 +2198,48 @@ fun FeedPostAiSummary(
     val scope = rememberCoroutineScope()
     val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
     val resolvedLang = FeedAutoSummarizeCache.resolvedLang(autoSummarizePrefs)
+    val interactRev = FeedInteractionsStore.version
+
+    fun lookupCachedAi(): dev.notesapp.core.FeedCardAi? {
+        val fromAuto = FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang)
+        val fromStore = FeedInteractionsStore.cardAiOf(accountId, card.id, resolvedLang)
+        return when {
+            fromAuto != null && fromAuto.detailSummary.isNotBlank() -> fromAuto
+            fromStore != null && fromStore.detailSummary.isNotBlank() -> fromStore
+            else -> fromAuto ?: fromStore
+        }
+    }
 
     var ai by remember(card.id, accountId) {
-        mutableStateOf(FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang))
+        mutableStateOf(if (cloudAiAllowed) lookupCachedAi() else null)
     }
     var cached by remember(card.id, accountId) {
-        mutableStateOf(FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang) != null)
+        mutableStateOf(cloudAiAllowed && lookupCachedAi() != null)
     }
     var summarizing by remember(card.id, accountId) { mutableStateOf(false) }
     var error by remember(card.id, accountId) { mutableStateOf<String?>(null) }
     var reqSeq by remember(card.id, accountId) { mutableIntStateOf(0) }
     var autoSummarizedFor by remember(card.id, accountId) { mutableStateOf<String?>(null) }
     var lastHandledManualSeq by remember(card.id, accountId) { mutableIntStateOf(0) }
+
+    // Hydrate cleanly when per-space SWR cache populates asynchronously or when AI language/permission changes.
+    LaunchedEffect(cloudAiAllowed, interactRev, resolvedLang, accountId, card.id) {
+        if (!cloudAiAllowed) return@LaunchedEffect
+        val current = ai
+        val langMismatch = current != null &&
+            !resolvedLang.isNullOrBlank() &&
+            current.lang.isNotBlank() &&
+            !dev.notesapp.core.TranslationCore.sameLanguageCode(current.lang, resolvedLang)
+        val hit = lookupCachedAi()
+        if (langMismatch) {
+            ai = hit
+            cached = hit != null
+            if (hit == null) autoSummarizedFor = null
+        } else if (hit != null && (current == null || (current.detailSummary.isBlank() && hit.detailSummary.isNotBlank()))) {
+            ai = hit
+            cached = true
+        }
+    }
 
     val bodyLength = remember(card.id, card.updatedAt) {
         Doc.plainText(card.content).trim().length
@@ -2220,7 +2251,7 @@ fun FeedPostAiSummary(
         if (!resolvedLang.isNullOrBlank() && current.lang.isNotBlank() &&
             !dev.notesapp.core.TranslationCore.sameLanguageCode(current.lang, resolvedLang)
         ) {
-            val match = FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang)
+            val match = lookupCachedAi()
             ai = match
             cached = match != null
             if (match == null) autoSummarizedFor = null
@@ -2267,6 +2298,7 @@ fun FeedPostAiSummary(
                     ai = match
                     cached = res.cacheHits > 0 && res.freshCount == 0
                     FeedAutoSummarizeCache.putCachedCardAiBatch(targetAccountId, listOf(match))
+                    FeedInteractionsStore.putCardAiBatch(targetAccountId, listOf(match))
                 } else {
                     error = "Could not generate a summary for this post."
                 }
@@ -2397,7 +2429,14 @@ fun FeedPostAiSummary(
             }
         }
         SelectionContainer {
-            Text(currentAi!!.summary, fontSize = 13.5.sp, lineHeight = 20.sp, color = Theme.text)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(currentAi!!.summary, fontSize = 13.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+                val detail = currentAi.detailSummary.trim()
+                if (detail.isNotEmpty()) {
+                    HorizontalDivider(color = Theme.line.copy(alpha = 0.7f))
+                    Text(detail, fontSize = 13.sp, lineHeight = 19.sp, color = Theme.text)
+                }
+            }
         }
         if (currentAi!!.labels.isNotEmpty()) {
             FlowRow(

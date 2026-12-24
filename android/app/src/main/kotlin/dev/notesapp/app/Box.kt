@@ -459,7 +459,7 @@ fun JournalBox(
         model.scope.launch {
             try {
                 val inline = Doc.decodeDataImage(url)
-                if (inline == null && encrypted) {
+                if (inline == null && (encrypted || dev.notesapp.core.ShortMediaLink.isDestructiveUrl(url))) {
                     if (fallback != null || expectedAfterStrip != null) restoreImageUrl(url, fallback, expectedAfterStrip)
                     return@launch
                 }

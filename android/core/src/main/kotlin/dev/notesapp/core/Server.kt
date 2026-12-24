@@ -736,10 +736,16 @@ class ServerApi(
     // Links, pictures, translation
 
     /** The server reads the page's Open Graph tags, as the web app's `fetchLinkPreview`. */
-    suspend fun unfurl(url: String) = json(LinkPreview.serializer(), "/unfurl", "POST", jobj("url" to j(url)))
+    suspend fun unfurl(url: String): LinkPreview {
+        if (ShortMediaLink.isDestructiveUrl(url)) throw IllegalArgumentException("Blocked destructive short-media URL")
+        return json(LinkPreview.serializer(), "/unfurl", "POST", jobj("url" to j(url)))
+    }
 
     /** A picture on the web, fetched by the server, since most sites don't let others fetch their pictures. */
-    suspend fun fetchPicture(url: String): ByteArray = ok(send("/fetch-image", "POST", jobj("url" to j(url)))).body
+    suspend fun fetchPicture(url: String): ByteArray {
+        if (ShortMediaLink.isDestructiveUrl(url)) throw IllegalArgumentException("Blocked destructive short-media URL")
+        return ok(send("/fetch-image", "POST", jobj("url" to j(url)))).body
+    }
 
     sealed class Translated {
         data class Done(
@@ -1335,6 +1341,7 @@ class ServerApi(
         password: String? = null,
         candidatePasswords: List<String>? = null,
     ): ShortMediaResolveResponse {
+        if (ShortMediaLink.isDestructiveUrl(url)) throw IllegalArgumentException("Blocked destructive short-media URL")
         val fields = mutableMapOf<String, JsonElement>("url" to j(url))
         password?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["password"] = j(it) }
         candidatePasswords?.takeIf { it.isNotEmpty() }?.let { list ->
@@ -1343,10 +1350,15 @@ class ServerApi(
         return json(ShortMediaResolveResponse.serializer(), "/feeds/resolve-short-media", "POST", JsonObject(fields))
     }
 
-    suspend fun fetchFeedDigestState(vaultId: String? = null, limit: Int? = null): FeedDigestStateResponse {
+    suspend fun fetchFeedDigestState(
+        vaultId: String? = null,
+        limit: Int? = null,
+        lang: String? = null,
+    ): FeedDigestStateResponse {
         val params = buildList {
             vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("vaultId" to it) }
             limit?.takeIf { it > 0 }?.let { add("limit" to it.toString()) }
+            lang?.trim()?.takeIf { it.isNotEmpty() }?.let { add("lang" to it) }
         }
         val path = if (params.isEmpty()) "/feeds/digest" else "/feeds/digest" + query(params)
         return json(FeedDigestStateResponse.serializer(), path)

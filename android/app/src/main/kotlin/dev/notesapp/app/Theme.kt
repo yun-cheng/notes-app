@@ -190,14 +190,9 @@ fun NotesTheme(dark: Boolean = appDark(), syncActivityBars: Boolean = true, cont
     val dialogWindow = findDialogWindow(view)
     val targetWindow = dialogWindow ?: if (syncActivityBars) findActivityWindow(view) else null
     val isDialog = dialogWindow != null
-    // Enable edge-to-edge once per Window (never inside SideEffect, which re-runs on every
-    // recomposition and triggers an infinite inset loop under ForcedSize in NotesAppE2ETest).
-    DisposableEffect(targetWindow, isDialog) {
-        if (targetWindow != null && !isDialog) {
-            WindowCompat.setDecorFitsSystemWindows(targetWindow, false)
-        }
-        onDispose {}
-    }
+    // Activity edge-to-edge (`enableEdgeToEdge`) is configured at the Activity boundary (`MainActivity`,
+    // `EmulatorScreenshotTest`) rather than inside `NotesTheme`, because mutating `decorFitsSystemWindows`
+    // here breaks `DeviceConfigurationOverride.ForcedSize` + IME insets in `NotesAppE2ETest`.
     DisposableEffect(targetWindow, dark, isDialog) {
         applySystemBarAppearance(targetWindow, dark, windowBgColor = if (isDialog) null else p.bg)
         onDispose {}

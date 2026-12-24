@@ -30,7 +30,7 @@ import { isShortMediaDestructiveUrl, isShortMediaHostedUrl, parseShortMediaLink 
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useBackdropClose } from './useBackdrop';
 import { useCopyPhoto } from './copyPhoto';
-import { useFeedImageSrc } from './useFeedImageSrc';
+import { isPublicFeedImageUrl, useFeedImageSrc } from './useFeedImageSrc';
 import { useInView } from './useInView';
 import { HoverPlay, VideoMark, VideoPlayer, VideoStill } from './video';
 import { VoiceMessage } from './voice';
@@ -111,6 +111,23 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card, includePureMe
   // A photo right-clicked: a menu to copy it, or a video's to download it, in place of the entry's.
   const [photoMenu, setPhotoMenu] = useState<{ id: string; photoId: string; video?: FileInfo; facts?: PhotoFacts; at: Point } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setViewing(null);
+    setPhotoMenu(null);
+    setHoverId(null);
+  }, [card.id]);
+
+  useEffect(() => {
+    if (!photos.length) {
+      setViewing(null);
+      setPhotoMenu(null);
+      setHoverId(null);
+      return;
+    }
+    setPhotoMenu((cur) => (cur && !photos.some((m) => m.id === cur.photoId) ? null : cur));
+  }, [photos]);
+
   if ((!includePureMedia && isPureMedia(card)) || !photos.length) return null;
   const shown = photos.slice(0, MAX_PHOTOS);
   const extra = photos.length - MAX_PHOTOS;
@@ -197,13 +214,13 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card, includePureMe
 export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card }) {
   const { repo } = useServices();
   const prefs = usePreview(card);
-  // Links in an encrypted vault, or in a card from a vault this account can't see, aren't sent anywhere to preview.
+  // Links in an encrypted, locked, withheld, or invisible vault aren't sent anywhere to preview.
   const previews = useCardsSelect((v) => {
     const vault = v.vaults.find((x) => x.id === card.vaultId);
-    return !!vault && !vault.encryption && !v.keyring.isEncrypted(card.vaultId);
+    return !!vault && !vault.encryption && !vault.withheld && !v.locked.has(card.vaultId) && !v.keyring.isEncrypted(card.vaultId);
   });
   const { voices, files, found } = useAttached(card);
-  const links = prefs.links === 'off' ? [] : found;
+  const links = prefs.links === 'off' ? [] : found.filter((url) => !isShortMediaDestructiveUrl(url));
   if (isPureMedia(card) || (!voices.length && !files.length && !links.length)) return null;
   return (
     <div className="attached-files">
@@ -243,8 +260,15 @@ function Thumb({ id, ratio }: { id: string; ratio?: number }) {
   // As wide as its bubble, at most about 560 points on a sharp screen; alone, whole at its own shape, smaller when
   // tall rather than cut (only an extreme one is, `shownRatio`).
   const { url } = usePhotoUrl(id, 1200);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const shape = ratio ? { aspectRatio: String(shownRatio(ratio)) } : undefined;
-  return url ? <img src={url} alt="" draggable={false} style={shape} /> : <span className="thumb__empty" style={shape}><Icon name="image" size={18} /></span>;
+  return url && failedUrl !== url ? (
+    <img src={url} alt="" draggable={false} style={shape} onError={() => setFailedUrl(url)} />
+  ) : (
+    <span className="thumb__empty" style={shape}>
+      <Icon name="image" size={18} />
+    </span>
+  );
 }
 
 /**
@@ -253,37 +277,73 @@ function Thumb({ id, ratio }: { id: string; ratio?: number }) {
  * address shows under it in place of the site, as the Links page has it.
  */
 export function LinkCard({ url, preview: allowed, compact = false, address = false }: { url: string; preview: boolean; compact?: boolean; address?: boolean }) {
-  const shortMedia = parseShortMediaLink(url);
+  const safeHref = safeHttpHref(url);
+  const destructive = !!safeHref && isShortMediaDestructiveUrl(safeHref);
+  const shortMedia = safeHref && !destructive ? parseShortMediaLink(safeHref) : null;
   const preview = useLinkPreview(
-    url,
-    allowed && !shortMedia && !isShortMediaHostedUrl(url) && !isShortMediaDestructiveUrl(url),
+    safeHref ?? '',
+    !!safeHref && allowed && !shortMedia && !isShortMediaHostedUrl(safeHref) && !destructive,
   );
-  const [imageFailed, setImageFailed] = useState(false);
+  const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null);
+  if (!safeHref) return null;
   if (shortMedia) {
     return <ShortMediaLinkCard link={shortMedia} compact allowServerPreview={allowed} autoLoad={false} />;
   }
+  const safePreviewImage = (() => {
+    if (destructive || !preview?.image) return null;
+    const candidate = safeHttpHref(preview.image);
+    if (
+      !candidate ||
+      !isPublicFeedImageUrl(candidate) ||
+      isShortMediaDestructiveUrl(candidate) ||
+      isShortMediaHostedUrl(candidate)
+    ) {
+      return null;
+    }
+    return candidate;
+  })();
   let path = '';
-  let whole = url;
+  let whole = safeHref;
   try {
-    const u = new URL(url);
+    const u = new URL(safeHref);
     path = decodeURI(u.pathname + u.search).replace(/\/$/, '');
-    whole = decodeURI(url);
+    whole = decodeURI(safeHref);
   } catch {
     // Shown as typed.
   }
+  if (destructive) {
+    return (
+      <span className={`link-card${compact ? ' link-card--compact' : ''}`} title={safeHref}>
+        <span className="link-card__icon">
+          <Icon name="link" size={compact ? 14 : 16} />
+        </span>
+        <span className="link-card__text">
+          <span className="link-card__title">Delete / manage link · preview disabled</span>
+          <span className="link-card__site">{siteName(safeHref)}</span>
+        </span>
+      </span>
+    );
+  }
   if (compact) {
     return (
-      <a className="link-card link-card--compact" href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={url}>
+      <a className="link-card link-card--compact" href={safeHref} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title={safeHref}>
         <Icon name="link" size={14} />
-        <span className="link-card__title">{preview?.title ?? (path ? `${siteName(url)}${path}` : siteName(url))}</span>
-        {preview?.title && <span className="link-card__site">{preview.site ?? siteName(url)}</span>}
+        <span className="link-card__title">{preview?.title ?? (path ? `${siteName(safeHref)}${path}` : siteName(safeHref))}</span>
+        {preview?.title && <span className="link-card__site">{preview.site ?? siteName(safeHref)}</span>}
       </a>
     );
   }
   return (
-    <a className={`link-card${preview?.title ? ' link-card--rich' : ''}`} href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-      {preview?.image && !imageFailed ? (
-        <img className="link-card__image" src={preview.image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImageFailed(true)} />
+    <a className={`link-card${preview?.title ? ' link-card--rich' : ''}`} href={safeHref} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+      {safePreviewImage && failedImageSrc !== safePreviewImage ? (
+        <img
+          className="link-card__image"
+          src={safePreviewImage}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedImageSrc(safePreviewImage)}
+        />
       ) : (
         <span className="link-card__icon">
           <Icon name="link" size={16} />
@@ -292,7 +352,7 @@ export function LinkCard({ url, preview: allowed, compact = false, address = fal
       <span className="link-card__text">
         {preview?.title && <span className="link-card__title">{preview.title}</span>}
         {preview?.description && <span className="link-card__desc">{preview.description}</span>}
-        {(!address || !preview?.title) && <span className="link-card__site">{preview?.site ?? siteName(url)}</span>}
+        {(!address || !preview?.title) && <span className="link-card__site">{preview?.site ?? siteName(safeHref)}</span>}
         {address ? <span className="link-card__address">{whole}</span> : path && !preview?.title && <span className="link-card__path">{path}</span>}
       </span>
     </a>
@@ -360,7 +420,7 @@ export function PhotoViewer({
   const { said } = useUndo();
   useBackToClose(onClose);
   const [rawAt, setAt] = useState(start);
-  const at = ids.length ? Math.min(rawAt, ids.length - 1) : 0;
+  const at = ids.length ? Math.max(0, Math.min(Number.isFinite(rawAt) ? rawAt : 0, ids.length - 1)) : 0;
   const shownIdRef = useRef(ids[at] ?? '');
   useEffect(() => {
     if (!ids.length) {
@@ -386,7 +446,9 @@ export function PhotoViewer({
   };
   const currentId = ids[at] ?? '';
   const rawExternalUrl = externalUrls?.get(currentId);
-  const externalUrl = rawExternalUrl ? (safeHttpHref(rawExternalUrl) ?? undefined) : undefined;
+  const safeExt = rawExternalUrl ? safeHttpHref(rawExternalUrl) : null;
+  const externalUrl = safeExt && !isShortMediaDestructiveUrl(safeExt) ? safeExt : undefined;
+  const [fullFailedUrl, setFullFailedUrl] = useState<string | null>(null);
   const currentCard = ids.length && !externalUrl ? cardFor?.(at) : undefined;
   const canEdit = !!currentCard && !currentCard.deleted && may(currentCard).edit;
   const video = externalUrl ? undefined : videos?.get(currentId);
@@ -401,7 +463,7 @@ export function PhotoViewer({
   const url = externalUrl ? (externalImg.broken ? null : (externalImg.displaySrc ?? null)) : storedUrl;
   const step = (d: number) => {
     if (!ids.length) return;
-    pickAt((Math.min(rawAt, ids.length - 1) + d + ids.length) % ids.length);
+    pickAt((at + d + ids.length) % ids.length);
   };
   const zoom = usePhotoZoom(displayId);
   const favorite = !!shown?.favorite;
@@ -449,15 +511,21 @@ export function PhotoViewer({
     if (!playingLive || !liveUrl) return;
     const el = liveVideoRef.current;
     if (!el) return;
+    let cancelled = false;
     el.currentTime = 0;
     const attempt = el.play();
     if (attempt && typeof attempt.catch === 'function') {
       void attempt.catch(() => {
-        if (!liveVideoRef.current) return;
+        if (cancelled || liveVideoRef.current !== el) return;
         el.muted = true;
-        void el.play().catch(() => setPlayingLive(false));
+        void el.play().catch(() => {
+          if (!cancelled && liveVideoRef.current === el) setPlayingLive(false);
+        });
       });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [playingLive, liveUrl]);
 
   // Stop Live Photo playback when zooming in or opening the photo editor so the crisp still takes over.
@@ -479,54 +547,56 @@ export function PhotoViewer({
     said(next ? 'Added to Favorites' : 'Removed from Favorites', action);
   };
 
+  const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKeyRef.current = (e: KeyboardEvent) => {
+    if (composing(e)) return;
+    // A menu or dialog open over the photo takes the keys: Escape closes it alone.
+    if (document.querySelector('.context-menu, .reaction-menu, .place-picker, .photo-editor, .shortcuts, .palette')) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    const unmodified = !e.metaKey && !e.ctrlKey && !e.altKey;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      onClose();
+    } else if (e.key === 'ArrowRight' && unmodified) {
+      e.preventDefault();
+      step(1);
+    } else if (e.key === 'ArrowLeft' && unmodified) {
+      e.preventDefault();
+      step(-1);
+    } else if (e.key === 'i' && unmodified && !externalUrl) toggleInfo();
+    else if (e.key === 'f' && unmodified && canEdit) {
+      e.preventDefault();
+      toggleFavorite();
+    } else if (e.key === 'e' && unmodified && canEdit && !video) {
+      e.preventDefault();
+      setEditing(true);
+    } else if (e.key === 'l' && unmodified && motion) {
+      e.preventDefault();
+      toggleLive();
+    } else if (video) return;
+    else if ((e.key === '+' || e.key === '=') && unmodified) {
+      e.preventDefault();
+      zoom.zoomIn();
+    } else if (e.key === '-' && unmodified) {
+      e.preventDefault();
+      zoom.zoomOut();
+    } else if (e.key === '0' && unmodified) {
+      e.preventDefault();
+      zoom.fit();
+    } else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !externalUrl && !window.getSelection()?.toString()) {
+      // The photo alone: not the entries picked under the viewer too.
+      e.preventDefault();
+      e.stopPropagation();
+      copyPhoto(displayId);
+    }
+  };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (composing(e)) return;
-      // A menu or dialog open over the photo takes the keys: Escape closes it alone.
-      if (document.querySelector('.context-menu, .reaction-menu, .place-picker, .photo-editor, .shortcuts, .palette')) return;
-      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
-      const unmodified = !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        onClose();
-      } else if (e.key === 'ArrowRight' && unmodified) {
-        e.preventDefault();
-        step(1);
-      } else if (e.key === 'ArrowLeft' && unmodified) {
-        e.preventDefault();
-        step(-1);
-      } else if (e.key === 'i' && unmodified && !externalUrl) toggleInfo();
-      else if (e.key === 'f' && unmodified && canEdit) {
-        e.preventDefault();
-        toggleFavorite();
-      } else if (e.key === 'e' && unmodified && canEdit && !video) {
-        e.preventDefault();
-        setEditing(true);
-      } else if (e.key === 'l' && unmodified && motion) {
-        e.preventDefault();
-        toggleLive();
-      } else if (video) return;
-      else if ((e.key === '+' || e.key === '=') && unmodified) {
-        e.preventDefault();
-        zoom.zoomIn();
-      } else if (e.key === '-' && unmodified) {
-        e.preventDefault();
-        zoom.zoomOut();
-      } else if (e.key === '0' && unmodified) {
-        e.preventDefault();
-        zoom.fit();
-      } else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !externalUrl && !window.getSelection()?.toString()) {
-        // The photo alone: not the entries picked under the viewer too.
-        e.preventDefault();
-        e.stopPropagation();
-        copyPhoto(displayId);
-      }
-    };
     // Before the sheet's own Escape handler, so Escape closes only the photo.
+    const onKey = (e: KeyboardEvent) => onKeyRef.current(e);
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  });
+  }, []);
 
   if (!ids.length) return null;
 
@@ -590,10 +660,16 @@ export function PhotoViewer({
       ) : url ? (
         <img
           className="viewer__img"
-          src={full ?? url}
+          src={!externalUrl && full && full !== fullFailedUrl ? full : url}
           alt={`Photo ${at + 1} of ${ids.length}`}
           referrerPolicy={externalUrl ? 'no-referrer' : undefined}
-          onError={externalUrl ? externalImg.onError : undefined}
+          onError={
+            externalUrl
+              ? externalImg.onError
+              : () => {
+                  if (full && full !== fullFailedUrl) setFullFailedUrl(full);
+                }
+          }
           {...zoom.image}
           style={zoom.zoom.scale === 1 && swipe.style ? { ...zoom.image.style, ...swipe.style } : zoom.image.style}
           onContextMenu={(e) => {
@@ -611,7 +687,13 @@ export function PhotoViewer({
           }}
         />
       ) : (
-        <p className="viewer__note">{state === 'loading' ? 'Loading photo…' : 'This photo isn’t available yet.'}</p>
+        <p className="viewer__note">
+          {externalUrl && externalImg.broken
+            ? 'This image couldn’t be loaded.'
+            : state === 'loading'
+              ? 'Loading photo…'
+              : 'This photo isn’t available yet.'}
+        </p>
       )}
       {!video && zoom.zoom.scale > 1 && (
         <button type="button" className="viewer__fit" title="Fit the photo to the screen (0)" onClick={zoom.fit}>
@@ -635,7 +717,8 @@ export function PhotoViewer({
           <div className="viewer__strip" role="group" aria-label="All of them">
             {ids.map((id, i) => {
               const rawExt = externalUrls?.get(id);
-              const ext = rawExt ? (safeHttpHref(rawExt) ?? undefined) : undefined;
+              const safe = rawExt ? safeHttpHref(rawExt) : null;
+              const ext = safe && !isShortMediaDestructiveUrl(safe) ? safe : undefined;
               return (
                 <StripThumb
                   key={id}
@@ -910,7 +993,12 @@ function ExternalStripImage({
 
 function StripImage({ id }: { id: string }) {
   const { url } = usePhotoUrl(id, 240);
-  return url ? <img src={url} alt="" draggable={false} /> : <Icon name="image" size={16} />;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  return url && failedUrl !== url ? (
+    <img src={url} alt="" draggable={false} onError={() => setFailedUrl(url)} />
+  ) : (
+    <Icon name="image" size={16} />
+  );
 }
 
 const INFO_KEY = 'notes-app:photo-info';
@@ -938,30 +1026,44 @@ function rememberInfo(open: boolean) {
  */
 function useOriginalWhenZoomed(id: string, original: PhotoOriginal | undefined, zoomed: boolean): string | null {
   const { photos } = useServices();
-  const [loaded, setLoaded] = useState<{ id: string; url: string } | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; url: string; photos: typeof photos } | null>(null);
   const owned = useRef<string | null>(null);
   const originalId = original?.id;
   const want = zoomed && !!originalId;
 
-  useEffect(
-    () => () => {
-      if (owned.current) URL.revokeObjectURL(owned.current);
+  const revokeOwned = () => {
+    if (owned.current) {
+      URL.revokeObjectURL(owned.current);
       owned.current = null;
-    },
-    [],
-  );
+    }
+  };
+
+  useEffect(() => revokeOwned, []);
+
+  // Revoke any decoded HEIC blob URL as soon as we switch photos or accounts instead of retaining it until viewer close.
+  useEffect(() => {
+    if (loaded && (loaded.id !== originalId || loaded.photos !== photos)) {
+      revokeOwned();
+      setLoaded(null);
+    }
+  }, [originalId, photos, loaded]);
 
   useEffect(() => {
-    if (!want || !original || !originalId || loaded?.id === originalId) return;
+    if (!want || !original || !originalId || (loaded?.id === originalId && loaded.photos === photos)) return;
     let live = true;
+    const ac = new AbortController();
     void photos.playAddress(originalId).then(
       (url) => {
         if (!url || !live) return;
         const img = new Image();
-        img.onload = () => live && setLoaded({ id: originalId, url });
+        img.onload = () => {
+          if (!live) return;
+          revokeOwned();
+          setLoaded({ id: originalId, url, photos });
+        };
         img.onerror = () => {
           if (!live || !isHeicMimeOrName(original.mime, original.name)) return;
-          void fetch(url, { credentials: 'same-origin' })
+          void fetch(url, { credentials: 'same-origin', signal: ac.signal })
             .then((res) => (res.ok ? res.blob() : null))
             .then((blob) => (blob && live ? renderHeicToJpeg(blob, null, 0.92) : null))
             .then((rendered) => {
@@ -971,9 +1073,9 @@ function useOriginalWhenZoomed(id: string, original: PhotoOriginal | undefined, 
                 URL.revokeObjectURL(decodedUrl);
                 return;
               }
-              if (owned.current) URL.revokeObjectURL(owned.current);
+              revokeOwned();
               owned.current = decodedUrl;
-              setLoaded({ id: originalId, url: decodedUrl });
+              setLoaded({ id: originalId, url: decodedUrl, photos });
             })
             .catch(() => undefined);
         };
@@ -983,7 +1085,8 @@ function useOriginalWhenZoomed(id: string, original: PhotoOriginal | undefined, 
     );
     return () => {
       live = false;
+      ac.abort();
     };
   }, [want, original, originalId, loaded, photos]);
-  return loaded && loaded.id === originalId && id ? loaded.url : null;
+  return loaded && loaded.id === originalId && loaded.photos === photos && id ? loaded.url : null;
 }

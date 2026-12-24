@@ -264,4 +264,59 @@ describe('shortMediaLink', () => {
       'https://oktw.cc/OkDemo1',
     ]);
   });
+
+  it('blocks percent-encoded, double-encoded, malformed, suffix, query-flag, hash, and raster-extension delete-URL bypasses', () => {
+    const bypasses = [
+      'https://drrop.cc/%64/SecretToken%ZZ',
+      'https://drrop.cc/d%2fSecretToken%ZZ',
+      'https://drrop.cc/%2564/SecretToken',
+      'https://drrop.cc/d%252fSecretToken',
+      'https://drrop.cc/d%5cSecretToken',
+      'https://drrop.cc/delete.php?id=abc',
+      'https://oktw.cc/del.php?t=abc',
+      'https://drrop.cc/d.php?t=1',
+      'https://drrop.cc/delete_file/abc',
+      'https://drrop.cc/delete-item/abc',
+      'https://drrop.cc/del_token/abc',
+      'https://drrop.cc/d;v=1/SecretToken',
+      'https://drrop.cc/v/AbCd123?action=%64elete',
+      'https://drrop.cc/v/AbCd123?%64elete=1',
+      'https://drrop.cc/v/AbCd123?delete',
+      'https://drrop.cc/v/AbCd123?delete_token=xyz',
+      'https://drrop.cc/v/AbCd123?del_key=xyz',
+      'https://drrop.cc/v/AbCd123?do=delete',
+      'https://drrop.cc/v/AbCd123?act=delete',
+      'https://drrop.cc/v/AbCd123?method=delete',
+      'https://drrop.cc/#/d/SecretToken',
+      'https://drrop.cc/v/AbCd123#/delete/SecretToken',
+      'https://drrop.cc/v/AbCd123#action=delete',
+      'https://drrop.cc/delete。',
+      'https://oktw.cc/delete)',
+      'https://drrop.cc/d/SecretToken.jpg',
+      'https://oktw.cc/delete/abc.png',
+      'https://drrop.cc/v/abc.jpg?delete=1',
+      'https://cdn.drrop.cc/d/SecretToken.jpg',
+      'https://meee.com.tw/delete',
+    ];
+    for (const u of bypasses) {
+      expect(isShortMediaDestructiveUrl(u), `expected destructive: ${u}`).toBe(true);
+      expect(isShortMediaHostedUrl(u), `expected hosted-suppressed: ${u}`).toBe(true);
+      expect(parseShortMediaLink(u), `expected unparsed: ${u}`).toBeNull();
+      expect(resolveInlineImageUrl(u), `expected inline blocked: ${u}`).toBeNull();
+    }
+
+    // Mobile share hosts are suppressed from auto-unfurl/inline img; direct CDN images remain allowed.
+    expect(isShortMediaHostedUrl('https://m.drrop.cc/v/AbCd123')).toBe(true);
+    expect(isShortMediaHostedUrl('https://m.oktw.cc/OkDemo1')).toBe(true);
+    expect(isShortMediaDestructiveUrl('https://drrop.cc/d_Ab12')).toBe(false);
+    expect(isShortMediaDestructiveUrl('https://drrop.cc/del_9x')).toBe(false);
+    expect(isShortMediaDestructiveUrl('https://oktw.cc/edition1')).toBe(false);
+    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe(false);
+    expect(isShortMediaHostedUrl('https://i.oktw.cc/uploads/photo2.webp')).toBe(false);
+
+    // Expanded trailing punctuation stripping (`》`, `}`, `”`, `…`).
+    expect(parseShortMediaLink('https://drrop.cc/v/AbCd123》')?.canonicalUrl).toBe('https://drrop.cc/v/AbCd123');
+    expect(parseShortMediaLink('https://oktw.cc/OkDemo1”')?.canonicalUrl).toBe('https://oktw.cc/OkDemo1');
+    expect(parseShortMediaLink('https://drrop.cc/v/AbCd123}…')?.canonicalUrl).toBe('https://drrop.cc/v/AbCd123');
+  });
 });

@@ -54,6 +54,8 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     });
     expect(parseDcardPostUrl('https://evil-dcard.tw/f/tech_job/p/256789012')).toBeNull();
     expect(parseDcardPostUrl('https://user:pass@www.dcard.tw/f/tech_job/p/256789012')).toBeNull();
+    expect(parseDcardPostUrl('https://www.dcard.tw:8443/f/tech_job/p/256789012')).toBeNull();
+    expect(normalizeDcardForumAlias('https://www.dcard.tw:8443/f/tech_job')).toBeNull();
     expect(parseDcardPostUrl('javascript:alert(1)')).toBeNull();
     expect(parseDcardPostUrl('data:text/html,hi')).toBeNull();
     expect(parseDcardPostUrl('https://www.dcard.tw/f/tech_job')).toBeNull();
@@ -1312,5 +1314,23 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     expect(shortMediaDomItems[0]?.text).toContain('https://drrop.cc/v/DrDemo1');
     expect(shortMediaDomItems[0]?.text).toContain('https://oktw.cc/OkDemo1');
     expect(shortMediaDomItems[0]?.images).toEqual(['https://megapx-assets.dcard.tw/images/real-photo-02/full.jpeg']);
+  });
+
+  it('rejects short-media delete/share URLs, CGNAT/metadata/LAN hosts, and .svgz in sanitizeDcardAvatarUrl, and preserves URLs before trailing punctuation in truncatePreservingUrls', () => {
+    expect(sanitizeDcardAvatarUrl('https://megapx-assets.dcard.tw/images/avatar1/640.jpeg')).toBe(
+      'https://megapx-assets.dcard.tw/images/avatar1/640.jpeg',
+    );
+    expect(sanitizeDcardAvatarUrl('https://drrop.cc/d/SecretDeleteToken')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://drrop.cc/v/AbCd123')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://lurl.cc/AbCd1')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://100.64.0.1/avatar.jpg')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://metadata.goog/avatar.png')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://router.lan/avatar.png')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://cdn.example.com/icon.svgz')).toBeUndefined();
+
+    // URL fits completely within maxChars (420), with only a trailing period at index 420.
+    const prefix = 'a'.repeat(395);
+    const url = 'https://drrop.cc/v/AbCd1'; // length 24 -> 395 + 1 + 24 = 420
+    expect(truncatePreservingUrls(`${prefix} ${url}.`, 420)).toBe(`${prefix} ${url}`);
   });
 });

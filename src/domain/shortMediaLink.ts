@@ -98,14 +98,42 @@ const RESERVED_PATHS = new Set([
 ]);
 
 export const DESTRUCTIVE_SHORT_MEDIA_PATH_RE =
-  /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout)(?:\/|$)/i;
+  /(?:^|[/\\])(?:(?:d|del|edit)(?:[/\\;.]|$)|(?:delete|remove|destroy|revoke|manage|admin|report|abuse|logout)(?:[/\\;._-]|$)|del[_-](?:file|item|link|media|post|img|image|video|url|token|key|id)\b)/i;
 
 export const DESTRUCTIVE_SHORT_MEDIA_QUERY_RE =
-  /(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=/i;
+  /(?:^|[?&])(?:action|mode|op|cmd|do|act|method|task)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)(?:$|&|=|[_-]?(?:token|key|id|code|hash|file|link|url)\b)/i;
+
+const DESTRUCTIVE_QUERY_KEY_RE =
+  /^(?:delete|del|remove|destroy|revoke|manage)(?:$|[_-]?(?:token|key|id|code|hash|file|link|url))$/i;
+const DESTRUCTIVE_ACTION_KEY_RE = /^(?:action|mode|op|cmd|do|act|method|task)$/i;
+const DESTRUCTIVE_ACTION_VAL_RE = /^(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)$/i;
 
 const SHORT_CODE_RE = /^[A-Za-z0-9_-]{3,40}$/;
 const RASTER_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
-const TRAILING_PUNCT_RE = /[.,;:!?)\]）】」』》。，、；：！？]+$/;
+const TRAILING_PUNCT_RE = /[.,;:!?)\]｝}）】」』》"'”’>…，。、；：！？]+$/;
+
+function safeDecodePercentOnce(raw: string): string {
+  return raw.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%[0-9A-Fa-f]{2}/g, (hex) => {
+        const code = parseInt(hex.slice(1), 16);
+        return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : hex;
+      });
+    }
+  });
+}
+
+function safeDecodePercent(raw: string, maxPasses = 3): string {
+  let cur = raw;
+  for (let i = 0; i < maxPasses; i++) {
+    const next = safeDecodePercentOnce(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
 
 const MEEE_SUBPATH_PREFIXES = new Set(['a', 'v', 'album', 's', 'p']);
 // Note: intentionally excludes `'d'` (`drrop.cc/d/<token>` is the uploader's self-serve delete link).
@@ -199,36 +227,71 @@ function isShortMediaHostFamily(hostname: string): boolean {
   return SHORT_MEDIA_ROOT_HOSTS.some((root) => h === root || h.endsWith(`.${root}`));
 }
 
+function checkParsedDestructiveUrl(u: URL): boolean {
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  if (!isShortMediaHostFamily(u.hostname)) return false;
+
+  const decodedPath = safeDecodePercent(u.pathname);
+  if (DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(u.pathname) || DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(decodedPath)) {
+    return true;
+  }
+
+  if (u.search) {
+    const decodedSearch = safeDecodePercent(u.search);
+    if (DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(u.search) || DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(decodedSearch)) {
+      return true;
+    }
+    for (const [rawK, rawV] of u.searchParams.entries()) {
+      const k = safeDecodePercent(rawK).trim();
+      const v = safeDecodePercent(rawV).trim();
+      if (DESTRUCTIVE_QUERY_KEY_RE.test(k)) return true;
+      if (DESTRUCTIVE_ACTION_KEY_RE.test(k) && DESTRUCTIVE_ACTION_VAL_RE.test(v)) return true;
+    }
+  }
+
+  if (u.hash && u.hash.length > 1) {
+    const hashBody = u.hash.slice(1);
+    const decodedHash = safeDecodePercent(hashBody);
+    if (
+      DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(hashBody) ||
+      DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(decodedHash) ||
+      DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(hashBody) ||
+      DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(decodedHash)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * True when `raw` targets a destructive/management endpoint on an allowlisted short-media host
- * (such as `drrop.cc/d/<token>` self-serve delete links, `/delete/...`, `/manage/...`, or `?action=delete`).
+ * (such as `drrop.cc/d/<token>` self-serve delete links, `/delete/...`, `/manage/...`, `?action=delete`,
+ * percent-encoded/double-encoded variants, or SPA hash delete routes).
  * Callers (`unfurl`, `clip-url`, `fetch-image`, `shortMedia`, `LinkCard`) must NEVER fetch or submit to these URLs.
  */
 export function isShortMediaDestructiveUrl(raw: string | null | undefined): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  try {
-    const u = new URL(trimmed);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    if (!isShortMediaHostFamily(u.hostname)) return false;
-    if (DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(u.pathname)) return true;
+  const cleaned = trimmed.replace(TRAILING_PUNCT_RE, '');
+  const candidates = cleaned && cleaned !== trimmed ? [cleaned, trimmed] : [trimmed];
+  for (const candidate of candidates) {
     try {
-      const decoded = decodeURIComponent(u.pathname);
-      if (decoded !== u.pathname && DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(decoded)) return true;
+      if (checkParsedDestructiveUrl(new URL(candidate))) return true;
     } catch {
-      // Malformed percent-encoding: inspect raw pathname only.
+      // Try next candidate.
     }
-    return DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(u.search);
-  } catch {
-    return false;
   }
+  return false;
 }
 
 /**
  * True when `raw` is a generic link-card / site-hosted preview graphic on an allowlisted short-media host
- * (such as `https://myppt.cc/images/link-card.png` or `https://lurl.cc/...`).
- * Note: direct raster image URLs on image-hosting CDN subdomains (e.g. `https://i.meee.com.tw/abc.jpg`,
+ * (such as `https://myppt.cc/images/link-card.png` or `https://lurl.cc/...`), OR any destructive/delete URL
+ * on an allowlisted short-media host family (even with a `.jpg` suffix or CDN subdomain).
+ * Note: non-destructive direct raster image URLs on image-hosting CDN subdomains (e.g. `https://i.meee.com.tw/abc.jpg`,
  * `https://duk.tw/abc.jpg`, `https://cdn.drrop.cc/images/a.jpg`, `https://i.oktw.cc/a.webp`) are NOT
  * suppressed so direct uploaded images still render inline!
  */
@@ -236,6 +299,8 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed) return false;
+  // Never treat any destructive/delete URL on a short-media host family as an auto-loaded inline image.
+  if (isShortMediaDestructiveUrl(trimmed)) return true;
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
@@ -271,7 +336,14 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
       }
       return true;
     }
-    if (h === 'drrop.cc' || h === 'www.drrop.cc' || h === 'oktw.cc' || h === 'www.oktw.cc') {
+    if (
+      h === 'drrop.cc' ||
+      h === 'www.drrop.cc' ||
+      h === 'm.drrop.cc' ||
+      h === 'oktw.cc' ||
+      h === 'www.oktw.cc' ||
+      h === 'm.oktw.cc'
+    ) {
       const path = u.pathname.toLowerCase();
       if (RASTER_EXT_RE.test(path)) {
         return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);

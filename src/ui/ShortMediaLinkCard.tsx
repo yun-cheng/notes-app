@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { safeHttpHref } from '../domain/feedParser';
-import { buildDatePasswordCandidates, type ParsedShortMediaLink } from '../domain/shortMediaLink';
+import {
+  buildDatePasswordCandidates,
+  isShortMediaDestructiveUrl,
+  parseShortMediaLink,
+  type ParsedShortMediaLink,
+} from '../domain/shortMediaLink';
 import type { ShortMediaResolveResponse } from '../sync/protocol';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { Icon } from './Icon';
@@ -20,18 +25,22 @@ import { useToast } from './Toast';
 import { isPublicFeedImageUrl, useFeedImageSrc } from './useFeedImageSrc';
 import { useViewOnly } from './viewOnly';
 
+const EMPTY_BROKEN_SET = new Set<string>();
+
 function ResolvedShortImage({
   src,
   alt,
   fallbackUrl,
   onOpen,
   onBroken,
+  onRetry,
 }: {
   src: string;
   alt: string;
   fallbackUrl: string;
   onOpen: (src: string) => void;
   onBroken: (src: string) => void;
+  onRetry?: () => void;
 }) {
   const { displaySrc, broken, onError } = useFeedImageSrc(src, { proxyOnError: true });
   useEffect(() => {
@@ -42,6 +51,20 @@ function ResolvedShortImage({
     return (
       <p className="short-media-card__img-fallback">
         <span>Preview image could not be displayed.</span>{' '}
+        {onRetry && (
+          <>
+            <button
+              type="button"
+              className="btn btn--quiet short-media-card__load"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRetry();
+              }}
+            >
+              Retry
+            </button>{' '}
+          </>
+        )}
         <a href={fallbackUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
           Open link ↗
         </a>
@@ -192,20 +215,36 @@ export function ShortMediaLinkCard({
   const memberId = useId();
   const viewOnly = useViewOnly();
   const toast = useToast();
-  const canFetch = allowServerPreview && !viewOnly;
+  // Defense-in-depth: never resolve, auto-load, or render preview media for destructive/unvalidated URLs.
+  const isBlockedLink = isShortMediaDestructiveUrl(link.canonicalUrl) || !parseShortMediaLink(link.canonicalUrl);
+  const safeCanonicalUrl = safeHttpHref(link.canonicalUrl);
+  const effectiveAllowServerPreview = allowServerPreview && !isBlockedLink;
+  const canFetch = effectiveAllowServerPreview && !viewOnly;
   const group = useShortMediaGroup();
-  const cached = useCachedShortMedia(allowServerPreview ? link.canonicalUrl : null);
+  const cached = useCachedShortMedia(effectiveAllowServerPreview ? link.canonicalUrl : null);
 
-  const [loading, setLoading] = useState(false);
-  const [localResult, setLocalResult] = useState<ShortMediaResolveResponse | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [hidden, setHidden] = useState(false);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [brokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
-  const [viewingUrl, setViewingUrl] = useState<string | null>(null);
+  const [stateForUrl, setStateForUrl] = useState(link.canonicalUrl);
+  const [rawLoading, setLoading] = useState(false);
+  const [rawLocalResult, setLocalResult] = useState<ShortMediaResolveResponse | null>(null);
+  const [rawErrorMsg, setErrorMsg] = useState<string | null>(null);
+  const [rawHidden, setHidden] = useState(false);
+  const [rawPasswordInput, setPasswordInput] = useState('');
+  const [rawBrokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
+  const [rawViewingUrl, setViewingUrl] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  // Guard against 1-frame stale UI flash & wrong `memberStatus` when `link.canonicalUrl` changes on a mounted card.
+  const sameUrl = stateForUrl === link.canonicalUrl;
+  const loading = sameUrl ? rawLoading : false;
+  const localResult = sameUrl ? rawLocalResult : null;
+  const errorMsg = sameUrl ? rawErrorMsg : null;
+  const hidden = sameUrl ? rawHidden : false;
+  const passwordInput = sameUrl ? rawPasswordInput : '';
+  const brokenImages = sameUrl ? rawBrokenImages : EMPTY_BROKEN_SET;
+  const viewingUrl = sameUrl ? rawViewingUrl : null;
 
   // Shared cache takes precedence over transient local results so unlocking in one view updates all cards for this URL.
-  const result = allowServerPreview ? (cached ?? localResult) : null;
+  const result = effectiveAllowServerPreview ? (cached ?? localResult) : null;
 
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
@@ -214,6 +253,7 @@ export function ShortMediaLinkCard({
   const unreachableRetriedRef = useRef(false);
   const retryTimerRef = useRef<number | null>(null);
   const triedSharedPwdsRef = useRef<Set<string>>(new Set());
+  const prevCachedRef = useRef<ShortMediaResolveResponse | null>(cached);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -236,6 +276,7 @@ export function ShortMediaLinkCard({
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
     }
+    setStateForUrl(link.canonicalUrl);
     setLoading(false);
     setLocalResult(null);
     setErrorMsg(null);
@@ -243,19 +284,67 @@ export function ShortMediaLinkCard({
     setPasswordInput('');
     setBrokenImages(new Set());
     setViewingUrl(null);
+    setRetryNonce(0);
     triedSharedPwdsRef.current = new Set();
     autoAttemptedForRef.current = null;
     unreachableRetriedRef.current = false;
   }, [link.canonicalUrl]);
 
-  // Clear transient uncached localResult once a canonical cached result arrives.
+  // Abort in-flight work immediately if preview permission or write/fetch access is revoked (e.g. vault locked/encrypted or View-Only).
   useEffect(() => {
+    if (!canFetch) {
+      seqRef.current++;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      setLoading(false);
+      autoAttemptedForRef.current = null;
+    }
+    if (!effectiveAllowServerPreview) {
+      setLocalResult(null);
+      setErrorMsg(null);
+      setViewingUrl(null);
+      setBrokenImages(new Set());
+      setPasswordInput('');
+      triedSharedPwdsRef.current = new Set();
+      unreachableRetriedRef.current = false;
+    }
+  }, [canFetch, effectiveAllowServerPreview]);
+
+  // Clear stale error/broken/lightbox state when canonical cache updates, and reset completely on account-switch cache eviction.
+  useEffect(() => {
+    const prev = prevCachedRef.current;
+    prevCachedRef.current = cached;
     if (cached) {
       setLocalResult(null);
+      setErrorMsg(null);
+      setBrokenImages(new Set());
+      const nextImgs = Array.isArray(cached.images) ? cached.images : [];
+      setViewingUrl((cur) => (cur && nextImgs.includes(cur) ? cur : null));
       if (Array.isArray(cached.triedPasswords)) {
         for (const p of cached.triedPasswords) triedSharedPwdsRef.current.add(p);
       }
       if (cached.unlockedWith) triedSharedPwdsRef.current.add(cached.unlockedWith);
+    } else if (prev !== null) {
+      seqRef.current++;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      setLoading(false);
+      setLocalResult(null);
+      setErrorMsg(null);
+      setPasswordInput('');
+      setBrokenImages(new Set());
+      setViewingUrl(null);
+      triedSharedPwdsRef.current = new Set();
+      unreachableRetriedRef.current = false;
+      autoAttemptedForRef.current = null;
     }
   }, [cached]);
 
@@ -387,16 +476,43 @@ export function ShortMediaLinkCard({
     void runResolveRef.current();
   }, [autoLoad, canFetch, link.canonicalUrl, cached, group]);
 
+  const images =
+    result?.status === 'ok' && Array.isArray(result.images)
+      ? result.images
+          .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
+          .filter((u): u is string => !!u && isPublicFeedImageUrl(u) && !isShortMediaDestructiveUrl(u))
+      : [];
+  const videos =
+    result?.status === 'ok' && Array.isArray(result.videos)
+      ? result.videos
+          .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
+          .filter((u): u is string => !!u && u.startsWith('https://') && isPublicFeedImageUrl(u) && !isShortMediaDestructiveUrl(u))
+      : [];
+  const safePoster = result?.poster ? safeHttpHref(result.poster) : null;
+  const poster =
+    safePoster && safePoster.startsWith('https://') && isPublicFeedImageUrl(safePoster) && !isShortMediaDestructiveUrl(safePoster)
+      ? safePoster
+      : undefined;
+
+  const visibleImages = images.filter((u) => !brokenImages.has(u));
+  const isUnlocked = result?.status === 'ok' && (images.length > 0 || videos.length > 0);
+  const allImagesBroken = isUnlocked && images.length > 0 && visibleImages.length === 0 && videos.length === 0;
+  const needsPassword = canFetch && result?.status === 'password_required';
+  const isExpired = result?.status === 'external_only' && result.reason === 'expired';
+  const isExternalOnly =
+    (result?.status === 'external_only' && !isExpired) || (result?.status === 'ok' && !isUnlocked);
+  const groupLockedCount = group?.lockedCount ?? 0;
+
   // Register live status with the entry's shared-password group so filling a password unlocks all links in the same entry.
   const memberStatus: ShortMediaMemberStatus = loading
     ? 'loading'
-    : result?.status === 'ok'
+    : isUnlocked
       ? 'ok'
       : result?.status === 'password_required'
         ? 'password_required'
         : result?.status === 'external_only' && result.reason === 'unreachable'
           ? 'unreachable'
-          : result?.status === 'external_only'
+          : isExternalOnly || isExpired
             ? 'external_only'
             : 'idle';
 
@@ -414,31 +530,6 @@ export function ShortMediaLinkCard({
     if (!group || !canFetch) return;
     return () => group.unregisterMember(memberId);
   }, [group, canFetch, memberId]);
-
-  const images =
-    result?.status === 'ok' && Array.isArray(result.images)
-      ? result.images
-          .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
-          .filter((u): u is string => !!u && isPublicFeedImageUrl(u))
-      : [];
-  const videos =
-    result?.status === 'ok' && Array.isArray(result.videos)
-      ? result.videos
-          .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
-          .filter((u): u is string => !!u && u.startsWith('https://') && isPublicFeedImageUrl(u))
-      : [];
-  const safePoster = result?.poster ? safeHttpHref(result.poster) : null;
-  const poster =
-    safePoster && safePoster.startsWith('https://') && isPublicFeedImageUrl(safePoster)
-      ? safePoster
-      : undefined;
-
-  const visibleImages = images.filter((u) => !brokenImages.has(u));
-  const isUnlocked = result?.status === 'ok' && (images.length > 0 || videos.length > 0);
-  const needsPassword = canFetch && result?.status === 'password_required';
-  const isExpired = result?.status === 'external_only' && result.reason === 'expired';
-  const isExternalOnly = result?.status === 'external_only' && !isExpired;
-  const groupLockedCount = group?.lockedCount ?? 0;
 
   const metaParts: string[] = [];
   if (result?.uploadDate) metaParts.push(result.uploadDate);
@@ -481,7 +572,13 @@ export function ShortMediaLinkCard({
     push(passwordInput);
     if (result?.uploadDate) {
       const m = result.uploadDate.match(/(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/);
-      if (m) push(`${String(Number(m[1])).padStart(2, '0')}${String(Number(m[2])).padStart(2, '0')}`);
+      if (m) {
+        const mm = Number(m[1]);
+        const dd = Number(m[2]);
+        if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+          push(`${String(mm).padStart(2, '0')}${String(dd).padStart(2, '0')}`);
+        }
+      }
     }
     for (const c of buildDatePasswordCandidates({ postCreatedAt })) push(c);
     return out;
@@ -494,17 +591,30 @@ export function ShortMediaLinkCard({
     }
   }, [canFetch]);
 
+  const handleRetryMedia = useCallback(() => {
+    if (!canFetch) return;
+    setBrokenImages(new Set());
+    setRetryNonce((n) => n + 1);
+    void runResolve({
+      force: true,
+      ...(result?.unlockedWith ? { explicitPassword: result.unlockedWith } : {}),
+    });
+  }, [canFetch, result?.unlockedWith, runResolve]);
+
   const handleOpenWithDateInNewTab = useCallback(() => {
+    if (isBlockedLink || !safeCanonicalUrl) return;
     const cands = dateUnlockCandidates;
     const primary = cands[0];
     const openFallback = () => {
       if (primary && navigator.clipboard?.writeText) {
         void navigator.clipboard
           .writeText(primary)
-          .then(() => toast(`Copied date password ${primary} — paste on ${link.label}`))
+          .then(() => {
+            if (mountedRef.current) toast(`Copied date password ${primary} — paste on ${link.label}`);
+          })
           .catch(() => undefined);
       }
-      window.open(link.canonicalUrl, '_blank', 'noopener,noreferrer');
+      window.open(safeCanonicalUrl, '_blank', 'noopener,noreferrer');
     };
     // Only take the async extension path when the extension is already confirmed installed;
     // otherwise open synchronously in the click gesture so popup blockers never swallow the tab.
@@ -514,16 +624,32 @@ export function ShortMediaLinkCard({
     }
     void (async () => {
       const extRes = await openShortMediaWithDateViaExtension({
-        url: link.canonicalUrl,
+        url: safeCanonicalUrl,
         passwords: cands,
       });
       if (extRes?.ok && extRes.opened) {
-        if (primary) toast(`Opened ${link.label} in a new tab · trying date ${primary}`);
+        if (primary && mountedRef.current) toast(`Opened ${link.label} in a new tab · trying date ${primary}`);
         return;
       }
-      openFallback();
+      if (mountedRef.current) openFallback();
     })();
-  }, [dateUnlockCandidates, link.canonicalUrl, link.label, toast]);
+  }, [dateUnlockCandidates, isBlockedLink, safeCanonicalUrl, link.label, toast]);
+
+  if (isBlockedLink) {
+    return (
+      <div
+        className={`short-media-card${compact ? ' short-media-card--compact' : ''}`}
+        data-short-media-status="blocked"
+      >
+        <div className="short-media-card__bar">
+          <span className="short-media-card__host">{link.label}</span>
+          <span className="short-media-card__url" title={link.canonicalUrl}>
+            Delete / manage link · preview disabled
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -565,6 +691,17 @@ export function ShortMediaLinkCard({
             >
               <Icon name="image" size={13} />
               <span>{loading ? 'Loading…' : needsPassword ? 'Retry date' : 'Load preview'}</span>
+            </button>
+          )}
+          {canFetch && allImagesBroken && (
+            <button
+              type="button"
+              className="btn btn--quiet short-media-card__load"
+              disabled={loading}
+              onClick={handleRetryMedia}
+            >
+              <Icon name="image" size={13} />
+              <span>{loading ? 'Loading…' : 'Retry'}</span>
             </button>
           )}
           {isUnlocked && (
@@ -647,7 +784,7 @@ export function ShortMediaLinkCard({
         </form>
       )}
 
-      {(isExternalOnly || errorMsg) && !loading && (
+      {effectiveAllowServerPreview && (isExternalOnly || errorMsg) && !loading && (
         <div className="short-media-card__status" role="status">
           <span>{errorMsg || result?.message || `Open ${link.label} directly to view.`}</span>
           {result?.reason === 'video' ? (
@@ -670,7 +807,7 @@ export function ShortMediaLinkCard({
         <div className="short-media-card__media">
           {videos.map((videoUrl, idx) => (
             <ResolvedShortVideo
-              key={videoUrl}
+              key={`${retryNonce}:${videoUrl}`}
               src={videoUrl}
               poster={idx === 0 ? poster : undefined}
               fallbackUrl={link.canonicalUrl}
@@ -683,12 +820,13 @@ export function ShortMediaLinkCard({
           ))}
           {images.map((src, idx) => (
             <ResolvedShortImage
-              key={src}
+              key={`${retryNonce}:${src}`}
               src={src}
               alt={result?.title ? `${result.title} (${idx + 1})` : `${link.label} image ${idx + 1}`}
               fallbackUrl={link.canonicalUrl}
               onOpen={setViewingUrl}
               onBroken={markBroken}
+              onRetry={canFetch ? handleRetryMedia : undefined}
             />
           ))}
         </div>

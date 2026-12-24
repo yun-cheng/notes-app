@@ -21,7 +21,7 @@ import { quickNotesId } from '../domain/access';
 import { isChatSpace, isFeedCardSensitive, isFeedSpace, isSavedMessages } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { canOpenAiSession, quickAiSessionAccess, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
-import { sortVaults } from '../domain/locks';
+import { BEFORE_LOCK_EVENT, sortVaults } from '../domain/locks';
 import { useAiSession, useAiSessionActions, useEndAiSessionOnLock } from './AiSession';
 import type { CardIndex } from '../domain/cardIndex';
 import type { Card, TagCard, Vault } from '../domain/types';
@@ -81,7 +81,7 @@ import {
   requestFeedScrollRestore,
   useRememberedFeedTopPosts,
 } from './feedSpaceSession';
-import { switchToSpace } from './spaceHistory';
+import { currentHistoryIdx, getActiveSpaceHistory, resetSpaceHistory, setBlockedSpaceChecker, switchToSpace } from './spaceHistory';
 import { useReadFeedIds } from './feedReadState';
 import { hasPlace, type Bounds } from '../domain/mapPoints';
 import { hasMediaInRange } from '../domain/photos';
@@ -107,6 +107,35 @@ export function useJournalFilter(): StreamFilter {
   return pathname === '/journal' || pathname === '/history' ? within(parseFilter(params)) : {};
 }
 
+let liveBlockedServices: { accountId: string; latest: () => { vaults: readonly Vault[]; locked: ReadonlySet<string> } } | null = null;
+let liveBlockedRefs = 0;
+let spaceHistoryAccountId: string | null = null;
+let seenVaultsAccountId: string | null = null;
+const seenVaultIds = new Set<string>();
+
+function recordSeenVaults(accountId: string, vaults: readonly Vault[]) {
+  if (seenVaultsAccountId !== accountId) {
+    seenVaultsAccountId = accountId;
+    seenVaultIds.clear();
+  }
+  for (const v of vaults) seenVaultIds.add(v.id);
+}
+
+function isSpaceBlockedLive(spaceId: string): boolean {
+  const svc = liveBlockedServices;
+  if (!svc) return false;
+  const { vaults, locked } = svc.latest();
+  let found = false;
+  for (const v of vaults) {
+    if (seenVaultsAccountId === svc.accountId) seenVaultIds.add(v.id);
+    if (v.id === spaceId) {
+      found = true;
+      if (v.hidden && locked.has(v.id)) return true;
+    }
+  }
+  return !found && seenVaultsAccountId === svc.accountId && seenVaultIds.has(spaceId);
+}
+
 /**
  * Where a filter leads from here: the history, the Trash, the calendar or the timeline while that's the page
  * showing, otherwise the journal (the Archive, with `archived`). A filter the calendar can't show (notes, say, or when written) leads to the journal.
@@ -114,6 +143,28 @@ export function useJournalFilter(): StreamFilter {
 export function useFilterPath(): (filter: StreamFilter) => string {
   const { pathname } = useLocation();
   const [params] = useSearchParams();
+  const { accountId, latest } = useServices();
+  useEffect(() => {
+    liveBlockedRefs++;
+    if (spaceHistoryAccountId !== null && spaceHistoryAccountId !== accountId) {
+      // Live in-tab account switch (e.g. `AuthContext.switchTo`): raise the account history floor and scrub
+      // previous-account Space metadata before registering the new account's blocked-space checker.
+      resetSpaceHistory();
+    }
+    spaceHistoryAccountId = accountId;
+    liveBlockedServices = { accountId, latest };
+    recordSeenVaults(accountId, latest().vaults);
+    setBlockedSpaceChecker(isSpaceBlockedLive);
+    return () => {
+      liveBlockedRefs = Math.max(0, liveBlockedRefs - 1);
+      if (liveBlockedRefs === 0) {
+        liveBlockedServices = null;
+        seenVaultsAccountId = null;
+        seenVaultIds.clear();
+        setBlockedSpaceChecker(null);
+      }
+    };
+  }, [accountId, latest]);
   if (isDatedPage(pathname)) {
     return (filter) => {
       const dated = datedFilter(filter);
@@ -167,6 +218,8 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
   const [from, setFrom] = useState<When | null>(null);
   const navigate = useNavigate();
   const path = useFilterPath();
+  const cancelAfterCloseRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelAfterCloseRef.current?.(), []);
   const dialog =
     from !== null ? (
       <DatesDialog
@@ -175,7 +228,11 @@ export function useDatesPicker(filter: StreamFilter): { open: (when?: When) => v
         onClose={() => setFrom(null)}
         onPick={(when) => {
           setFrom(null);
-          void navigate(path({ ...filter, when }), { replace: true });
+          cancelAfterCloseRef.current?.();
+          cancelAfterCloseRef.current = afterClosing(() => {
+            cancelAfterCloseRef.current = null;
+            void navigate(path({ ...filter, when }), { replace: true });
+          });
         }}
       />
     ) : null;
@@ -528,6 +585,13 @@ export function FilterBar({ filter, lead, leadOn = false, onClear, mapBounds, en
 }
 
 let lastActivity: { args: unknown[]; activity: Map<string, VaultActivity> } | null = null;
+let mountedFilterPanels = 0;
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener(BEFORE_LOCK_EVENT, () => {
+    lastActivity = null;
+  });
+}
 
 /**
  * Each space's last message and its time, for the sidebar: a pass over every card, kept until the cards or spaces
@@ -655,6 +719,12 @@ export function PickMenu({
   // A phone's sheet.
   const [sheet, setSheet] = useState(false);
   const shown = !!popover.open || sheet;
+  useEffect(() => {
+    if (!shown) {
+      setOpened(null);
+      setQuery('');
+    }
+  }, [shown]);
   const close = () => {
     popover.close();
     setSheet(false);
@@ -664,6 +734,8 @@ export function PickMenu({
   useBackToClose(leaveSection, shown && !!opened);
   const navigate = useNavigate();
   const path = useFilterPath();
+  const cancelAfterCloseRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelAfterCloseRef.current?.(), []);
 
   const all = shown ? items() : [];
   // A menu with no icons at all keeps no room for them.
@@ -686,7 +758,13 @@ export function PickMenu({
       return;
     }
     // The one in use again changes nothing.
-    if (!o.checked) void navigate(o.to ?? path(o.next ?? {}), { replace: true });
+    if (!o.checked) {
+      cancelAfterCloseRef.current?.();
+      cancelAfterCloseRef.current = afterClosing(() => {
+        cancelAfterCloseRef.current = null;
+        void navigate(o.to ?? path(o.next ?? {}), { replace: true });
+      });
+    }
   };
   /**
    * The keys a menu takes: Up and Down move between its rows (from the search too), Home and End to the first and
@@ -989,7 +1067,11 @@ function SpaceBack({ name, vaultId }: { name: string; vaultId: string }) {
       className="icon-btn page__back"
       aria-label={`Back to ${name}`}
       title={`Back to ${name}`}
-      onClick={() => void (fromSpace ? navigate(-1) : navigate(fallback, { replace: true }))}
+      onClick={() =>
+        void (fromSpace && currentHistoryIdx() > getActiveSpaceHistory().rootIdx
+          ? navigate(-1)
+          : navigate(fallback, { replace: true }))
+      }
     >
       <Icon name="left" />
     </button>
@@ -1505,6 +1587,21 @@ export const FilterPanel = memo(function FilterPanel({
     },
   );
   const { pathname } = useLocation();
+  useEffect(() => {
+    mountedFilterPanels++;
+    return () => {
+      mountedFilterPanels = Math.max(0, mountedFilterPanels - 1);
+      if (mountedFilterPanels === 0) {
+        lastActivity = null;
+      }
+    };
+  }, []);
+  useEffect(() => {
+    lastActivity = null;
+  }, [accountId]);
+  useEffect(() => {
+    recordSeenVaults(accountId, vaults);
+  }, [accountId, vaults]);
   const onJournal = pathname === '/journal';
   const onArchive = pathname === ARCHIVE_PATH;
   const onHistory = pathname === '/history';
@@ -1655,7 +1752,8 @@ export const FilterPanel = memo(function FilterPanel({
               // doesn't bounce back through previously visited spaces; mobile SpacesHome (`account` present) still pushes.
               const replaceSpaceSwitch = narrowSheet || !account;
               const feedSpace = isFeedSpace(v);
-              const rememberedPost = !active && feedSpace && !isLocked && !narrowSheet ? getRememberedFeedPost(accountId, v.id) : undefined;
+              const canRestoreFeedPost = !active && feedSpace && !isLocked && !v.withheld && !narrowSheet;
+              const rememberedPost = canRestoreFeedPost ? getRememberedFeedPost(accountId, v.id) : undefined;
               const rememberedCard = rememberedPost ? indexById.get(rememberedPost.cardId) : undefined;
               const rememberedAllowsSensitive =
                 !!rememberedPost &&
@@ -1675,7 +1773,9 @@ export const FilterPanel = memo(function FilterPanel({
                   : undefined;
               const usesJournalLayout = feedSpace || !v.chat?.defaultLayout || v.chat.defaultLayout === 'list';
               const rememberedView =
-                !active && usesJournalLayout && !isLocked && !narrowSheet ? getRememberedSpaceViewPath(accountId, v.id) : undefined;
+                !active && usesJournalLayout && !isLocked && !v.withheld && !narrowSheet
+                  ? getRememberedSpaceViewPath(accountId, v.id)
+                  : undefined;
               const to = restorePost
                 ? entryPath(restorePost.cardId)
                 : isLocked
@@ -1685,17 +1785,21 @@ export const FilterPanel = memo(function FilterPanel({
                     : (rememberedView ?? spacePath(v, navSort, lastBoard(tagGroups)));
               const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
               const handleSpaceClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+                let targetTo = to;
                 if (active && feedSpace) {
                   const prev = getRememberedFeedPost(accountId, v.id);
                   clearRememberedFeedPost(accountId, v.id);
-                  if (prev) requestFeedScrollRestore(accountId, prev.backgroundPath);
+                  if (prev) {
+                    requestFeedScrollRestore(accountId, prev.backgroundPath);
+                    if (isVaultJournalPath(prev.backgroundPath, v.id)) targetTo = prev.backgroundPath;
+                  }
                 }
                 if (!narrowSheet && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                   e.preventDefault();
                   onPick?.();
                   switchToSpace(navigate, {
                     targetSpaceId: v.id,
-                    to,
+                    to: targetTo,
                     state: linkState,
                     restorePost: restorePost
                       ? { cardId: restorePost.cardId, backgroundPath: restorePost.backgroundPath }
@@ -1785,19 +1889,32 @@ export const FilterPanel = memo(function FilterPanel({
                     const narrowSheet = !!onPick && !!filter.across;
                     const replaceSpaceSwitch = narrowSheet || !account;
                     const feedSpace = isFeedSpace(v);
-                    const rememberedPost = !active && feedSpace && !isLocked && !narrowSheet ? getRememberedFeedPost(accountId, v.id) : undefined;
+                    const rememberedPost =
+                      !active && feedSpace && !isLocked && !v.withheld && !narrowSheet
+                        ? getRememberedFeedPost(accountId, v.id)
+                        : undefined;
                     const rememberedCard = rememberedPost ? indexById.get(rememberedPost.cardId) : undefined;
+                    const rememberedAllowsSensitive =
+                      !!rememberedPost &&
+                      new URLSearchParams(rememberedPost.backgroundPath.split('?')[1] ?? '').get('sensitive') === '1';
+                    const rememberedIsSensitive =
+                      !!rememberedCard &&
+                      rememberedCard.type !== 'tag' &&
+                      isFeedCardSensitive(rememberedCard.feed, v.chat?.feed);
                     const restorePost =
                       rememberedPost &&
                       isVaultJournalPath(rememberedPost.backgroundPath, v.id) &&
                       rememberedCard &&
                       !rememberedCard.deleted &&
-                      rememberedCard.vaultId === v.id
+                      rememberedCard.vaultId === v.id &&
+                      (!rememberedIsSensitive || rememberedAllowsSensitive)
                         ? rememberedPost
                         : undefined;
                     const usesJournalLayout = feedSpace || !v.chat?.defaultLayout || v.chat.defaultLayout === 'list';
                     const rememberedView =
-                      !active && usesJournalLayout && !isLocked && !narrowSheet ? getRememberedSpaceViewPath(accountId, v.id) : undefined;
+                      !active && usesJournalLayout && !isLocked && !v.withheld && !narrowSheet
+                        ? getRememberedSpaceViewPath(accountId, v.id)
+                        : undefined;
                     const to = restorePost
                       ? entryPath(restorePost.cardId)
                       : isLocked
@@ -1807,17 +1924,21 @@ export const FilterPanel = memo(function FilterPanel({
                           : (rememberedView ?? spacePath(v, navSort, lastBoard(tagGroups)));
                     const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
                     const handleSpaceClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+                      let targetTo = to;
                       if (active && feedSpace) {
                         const prev = getRememberedFeedPost(accountId, v.id);
                         clearRememberedFeedPost(accountId, v.id);
-                        if (prev) requestFeedScrollRestore(accountId, prev.backgroundPath);
+                        if (prev) {
+                          requestFeedScrollRestore(accountId, prev.backgroundPath);
+                          if (isVaultJournalPath(prev.backgroundPath, v.id)) targetTo = prev.backgroundPath;
+                        }
                       }
                       if (!narrowSheet && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                         e.preventDefault();
                         onPick?.();
                         switchToSpace(navigate, {
                           targetSpaceId: v.id,
-                          to,
+                          to: targetTo,
                           state: linkState,
                           restorePost: restorePost
                             ? { cardId: restorePost.cardId, backgroundPath: restorePost.backgroundPath }
@@ -1867,6 +1988,8 @@ export const FilterPanel = memo(function FilterPanel({
               return (
                 <SpaceRowMenu
                   vault={liveVault}
+                  activeVaultId={filter.vaultId}
+                  pushFromMobileHome={!!account}
                   locked={locked.has(liveVault.id)}
                   at={spaceMenu.at}
                   unread={(unread.get(liveVault.id) ?? 0) > 0}
@@ -2027,6 +2150,7 @@ function useHoldForMenu<T>(open: (what: T, at: Point) => void) {
     window.clearTimeout(timer.current);
     timer.current = undefined;
   };
+  useEffect(() => stop, []);
   return (what: T) => ({
     onPointerDown: (e: PointerEvent<HTMLElement>) => {
       held.current = false;
@@ -2066,6 +2190,8 @@ function useHoldForMenu<T>(open: (what: T, at: Point) => void) {
 /** What a space's row offers in its menu: pinning it to the top, marking it read or unread, its settings. */
 function SpaceRowMenu({
   vault,
+  activeVaultId,
+  pushFromMobileHome = false,
   locked,
   at,
   unread,
@@ -2077,6 +2203,8 @@ function SpaceRowMenu({
   onClose,
 }: {
   vault: Vault;
+  activeVaultId?: string;
+  pushFromMobileHome?: boolean;
   locked: boolean;
   at: Point;
   unread: boolean;
@@ -2125,7 +2253,23 @@ function SpaceRowMenu({
       </div>
       {!locked && (
         <div className="style-menu__group">
-          <Item icon="settings" onClick={run(() => afterClosing(() => void navigate(`/vault/${encodeURIComponent(vault.id)}`)))}>
+          <Item
+            icon="settings"
+            onClick={run(() => {
+              const settingsTo = `/vault/${encodeURIComponent(vault.id)}`;
+              if (vault.id !== activeVaultId) {
+                switchToSpace(navigate, {
+                  targetSpaceId: vault.id,
+                  to: settingsTo,
+                  pushFromMobileHome,
+                  dismissOverlays: dismissOverlaysHere,
+                  afterOverlayClose: afterClosing,
+                });
+              } else {
+                afterClosing(() => void navigate(settingsTo));
+              }
+            })}
+          >
             Space settings
           </Item>
         </div>

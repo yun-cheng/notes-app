@@ -200,10 +200,10 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
   } finally {
     if (sharedVaultId) {
       await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
-      await cleanupCallCards(demoPage, since);
+      await cleanupCallCards(demoPage, since).catch(() => undefined);
     }
-    await demoCtx.close();
-    await samCtx.close();
+    await demoCtx.close().catch(() => undefined);
+    await samCtx.close().catch(() => undefined);
   }
 });
 
@@ -272,9 +272,12 @@ test('invite-to-call: host starts call link from solo space, unauthenticated gue
     hostGuard.assertClean();
     guestGuard.assertClean();
   } finally {
-    if (personalVaultId) await cleanupCallCards(hostPage, since);
-    await hostCtx.close();
-    await guestCtx.close();
+    if (personalVaultId) {
+      await endActiveCallsInVault(hostPage, personalVaultId).catch(() => undefined);
+      await cleanupCallCards(hostPage, since).catch(() => undefined);
+    }
+    await hostCtx.close().catch(() => undefined);
+    await guestCtx.close().catch(() => undefined);
   }
 });
 
@@ -318,6 +321,7 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     sharedVaultId = shared!.id;
 
     await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
+    const seqBeforeRoom = await latestSeq(demoPage);
     const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
     await Promise.all([demoPage.goto(url), samPage.goto(url)]);
     await expect(demoPage.locator('[aria-label="Start voice room"]')).toBeVisible({ timeout: 15_000 });
@@ -352,11 +356,36 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     await demoPage.locator('[aria-label="Open Space chat side by side"]').click();
     await expect(demoPage.locator('.call-overlay--docked')).toBeVisible();
 
-    // 4. Both leave -> room closes cleanly with NO noisy call-log card created for the drop-in room.
-    await demoPage.locator('[aria-label="Leave voice room"]').click();
-    await samPage.locator('[aria-label="Leave voice room"]').click();
+    // 4. Both leave -> await both server POST /leave responses so room closes cleanly before checking for zero call-log cards.
+    await Promise.all([
+      demoPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      demoPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
+    await Promise.all([
+      samPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      samPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
     await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     await expect(samPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
+    await expect(demoPage.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
+    const hasCallCardOnServer = await demoPage.evaluate(
+      async ({ cid, after }) => {
+        let cursor = after;
+        for (let i = 0; i < 40; i++) {
+          const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+            records: { id: string; deleted: boolean }[];
+            next: number;
+            more: boolean;
+          };
+          if (pull.records.some((r) => !r.deleted && r.id === `call-${cid}`)) return true;
+          cursor = pull.next;
+          if (!pull.more) break;
+        }
+        return false;
+      },
+      { cid: roomId, after: seqBeforeRoom },
+    );
+    expect(hasCallCardOnServer).toBe(false);
     await expect(demoPage.locator(`[data-entry-id="call-${roomId}"]`)).toHaveCount(0);
 
     demoGuard.assertClean();
@@ -365,8 +394,8 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     if (sharedVaultId) {
       await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
     }
-    await demoCtx.close();
-    await samCtx.close();
+    await demoCtx.close().catch(() => undefined);
+    await samCtx.close().catch(() => undefined);
   }
 });
 
@@ -511,18 +540,26 @@ test('live streaming captions (WS PCM + CJK sentence join + P2P DataChannel) and
     await expect(demoPage.locator('.call-hands-queue')).toBeHidden();
     await expect(samPage.locator('.call-hands-queue')).toBeHidden({ timeout: 5_000 });
 
-    // Clean leave
-    await demoPage.locator('[aria-label="Leave voice room"]').click();
-    await samPage.locator('[aria-label="Leave voice room"]').click();
+    // Clean leave — await both server /leave POSTs and overlays closing before assertClean().
+    await Promise.all([
+      demoPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      demoPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
+    await Promise.all([
+      samPage.waitForResponse((res) => res.url().includes('/leave') && res.request().method() === 'POST'),
+      samPage.locator('[aria-label="Leave voice room"]').click(),
+    ]);
+    await expect(demoPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
+    await expect(samPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     demoGuard.assertClean();
     samGuard.assertClean();
   } finally {
     if (sharedVaultId) {
       await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
     }
-    await demoCtx.close();
-    await samCtx.close();
-    await mediaBrowser.close();
+    await demoCtx.close().catch(() => undefined);
+    await samCtx.close().catch(() => undefined);
+    await mediaBrowser.close().catch(() => undefined);
   }
 });
 
@@ -623,6 +660,7 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
     // Already-joined guest still receives live host mute after link revocation!
     await hostPage.locator('[aria-label="Host controls"]').click();
     await hostPage.locator('.call-popover--host').getByRole('button', { name: 'Mute everyone' }).click();
+    await expect(hostPage.locator('.call-popover--host')).toBeHidden({ timeout: 5_000 });
     await expect(guestPage.locator('.call-overlay')).toBeVisible();
 
     // Clean end -> guest receives 'ended' cleanly even after invite link was revoked!
@@ -634,9 +672,12 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
     guestGuard.assertClean();
     blockedGuard.assertClean();
   } finally {
-    if (personalVaultId) await cleanupCallCards(hostPage, since);
-    await hostCtx.close();
-    await guestCtx.close();
-    await blockedCtx.close();
+    if (personalVaultId) {
+      await endActiveCallsInVault(hostPage, personalVaultId).catch(() => undefined);
+      await cleanupCallCards(hostPage, since).catch(() => undefined);
+    }
+    await hostCtx.close().catch(() => undefined);
+    await guestCtx.close().catch(() => undefined);
+    await blockedCtx.close().catch(() => undefined);
   }
 });

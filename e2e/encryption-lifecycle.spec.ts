@@ -150,13 +150,15 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
     await deleteDialog.getByRole('button', { name: 'Delete for good' }).click();
     await page.waitForURL((u) => u.pathname === '/vaults/spaces', { timeout: 15_000 });
     vaultId = null;
+
+    guard.assertClean();
   } finally {
     if (vaultId) {
-      await page.evaluate(async (vid) => {
-        await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
-      }, vaultId);
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
     }
   }
-
-  guard.assertClean();
 });

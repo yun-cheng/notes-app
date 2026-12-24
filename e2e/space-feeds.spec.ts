@@ -1109,7 +1109,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     // Verify 390px Dark mobile layout invariants on Sources & sync per-board pills.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'Feed Sources Per-Board Auto-Summarize Mobile Dark');
+    await assertLayoutInvariants(page, 'Feed Sources Per-Board Auto-Summarize Mobile Dark', { expectDark: true });
     await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     await page.setViewportSize({ width: 1280, height: 800 });
 
@@ -1173,7 +1173,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await assertLayoutInvariants(page, 'Feed Post Page Auto-Summarize Compact 768px');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'Feed Post Page Auto-Summarize Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'Feed Post Page Auto-Summarize Mobile 390px Dark', { expectDark: true });
     await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     await page.setViewportSize({ width: 1280, height: 800 });
 
@@ -1504,6 +1504,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await hubMain.getByRole('link', { name: /Reader/ }).click();
     await expect(page.getByLabel('Default feed view')).toHaveValue('for-you', { timeout: 15_000 });
     await page.goto(`/vault/${encodeURIComponent(feedVaultId)}/general`);
+    await expect(page.getByRole('heading', { name: 'General' })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByLabel('Default layout')).toHaveCount(0);
     await expect(page.getByLabel('Archive done todos')).toHaveCount(0);
     await expect(page.getByLabel('Auto-delete')).toHaveCount(0);
@@ -1711,6 +1712,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(savedSheet.getByRole('button', { name: 'Formatting' })).toBeVisible();
     await page.getByRole('button', { name: 'Done' }).click();
     await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);
+    await expect(page.getByRole('link', { name: /General/ })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('link', { name: /Sources & sync/ })).toHaveCount(0);
 
     // 6. Back to Feed Space -> switch Read status to All posts (postSoft moved to Read after Step 4!) -> Latest mode -> right-click EntryMenu shows clean feed actions and Hide posts from sysdev collapses the post.
@@ -1736,14 +1738,14 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await pickMenu(page, /^Feed view/, 'For You');
     await assertLayoutInvariants(page, 'Feed Space Desktop Light');
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'Feed Space Desktop Dark');
+    await assertLayoutInvariants(page, 'Feed Space Desktop Dark', { expectDark: true });
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'Feed Space 768px Compact Seam Dark');
+    await assertLayoutInvariants(page, 'Feed Space 768px Compact Seam Dark', { expectDark: true });
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'Feed Space Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'Feed Space Mobile 390px Dark', { expectDark: true });
     await page.locator('.newsroom-card', { hasText: postStockClean }).getByRole('button', { name: postStockClean }).click();
     await expect(page.locator('.feed-post-page')).toBeVisible({ timeout: 10_000 });
-    await assertLayoutInvariants(page, 'Feed Post Page Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'Feed Post Page Mobile 390px Dark', { expectDark: true });
     await page.locator('.feed-post-page').getByRole('button', { name: 'Back' }).click();
 
     guard.assertClean();
@@ -1943,19 +1945,19 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
     // 4. Layout invariants in Dark mode at 768px and 390px with full-page Post Detail + native FeedComments open, plus Feed Space Settings.
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'Hardened Feed Post Page + FeedComments 768px Dark');
+    await assertLayoutInvariants(page, 'Hardened Feed Post Page + FeedComments 768px Dark', { expectDark: true });
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'Hardened Feed Post Page + FeedComments 390px Dark');
+    await assertLayoutInvariants(page, 'Hardened Feed Post Page + FeedComments 390px Dark', { expectDark: true });
     await postPage.getByRole('button', { name: 'Back' }).click();
-    await assertLayoutInvariants(page, 'Hardened Feed Space 390px Dark');
+    await assertLayoutInvariants(page, 'Hardened Feed Space 390px Dark', { expectDark: true });
 
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('link', { name: /Sources & sync/ })).toBeVisible({ timeout: 15_000 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'Grouped Space Settings Hub 390px Dark');
+    await assertLayoutInvariants(page, 'Grouped Space Settings Hub 390px Dark', { expectDark: true });
     await page.getByRole('link', { name: /Sources & sync/ }).click();
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
-    await assertLayoutInvariants(page, 'FeedSourcesSection 390px Dark');
+    await assertLayoutInvariants(page, 'FeedSourcesSection 390px Dark', { expectDark: true });
 
     guard.assertClean();
   } finally {
@@ -2590,12 +2592,13 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
 
     // Layout invariants across Desktop Light, Desktop Dark, 768px seam, and 390px Mobile Dark.
     await assertLayoutInvariants(page, 'Dcard Space Desktop Light');
+    await page.emulateMedia({ colorScheme: 'dark' });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'Dcard Space Desktop Dark');
+    await assertLayoutInvariants(page, 'Dcard Space Desktop Dark', { expectDark: true });
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'Dcard Space 768px Seam Dark');
+    await assertLayoutInvariants(page, 'Dcard Space 768px Seam Dark', { expectDark: true });
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'Dcard Space Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'Dcard Space Mobile 390px Dark', { expectDark: true });
 
     // 5. Verify grouped Space Settings Hub (`/vault/:id` -> `Sources & sync`), zero-copy-paste extension pairing,
     //    app-managed Dcard boards/schedule pushing `SYNC_DCARD_CONFIG`, background board sync, click-to-sync on post open,
@@ -2603,7 +2606,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('main').getByRole('link', { name: /Sources & sync/ })).toBeVisible({ timeout: 15_000 });
-    await assertLayoutInvariants(page, 'Dcard Grouped Space Settings Hub Desktop Dark');
+    await assertLayoutInvariants(page, 'Dcard Grouped Space Settings Hub Desktop Dark', { expectDark: true });
 
     // Install a test double for `extension/notes-bridge.js` (v0.3.0) backed by real `/api/feeds/push` BEFORE entering Sources & sync!
     const bgPostTitle = `自動背景同步文章 ${stamp}`;
@@ -2890,7 +2893,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
       postsPerBoard: 30,
       autoSyncMinutes: 60,
     });
-    await assertLayoutInvariants(page, 'Dcard FeedSourcesSection Desktop Dark');
+    await assertLayoutInvariants(page, 'Dcard FeedSourcesSection Desktop Dark', { expectDark: true });
 
     // Navigate back to the Dcard space via SPA back link (keeps our in-page bridge mock listener alive!),
     // click Sync feeds -> triggers SYNC_DCARD_BOARDS in background -> click new post -> triggers SYNC_DCARD_POST on click!
@@ -2920,7 +2923,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     const spaceVerifyBanner = page.getByRole('status', { name: 'Dcard browser verification' });
     await expect(spaceVerifyBanner).toBeVisible({ timeout: 10_000 });
     await expect(spaceVerifyBanner).toContainText('Open Dcard to verify');
-    await assertLayoutInvariants(page, 'Dcard Space Verification Banner Desktop Dark');
+    await assertLayoutInvariants(page, 'Dcard Space Verification Banner Desktop Dark', { expectDark: true });
 
     // Simulate user completing Cloudflare check in Dcard tab -> click Retry sync on Space banner -> banner clears!
     await page.evaluate(() => {
@@ -3212,7 +3215,7 @@ test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-l
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
     });
-    await assertLayoutInvariants(page, 'ShortMedia Post Desktop Dark');
+    await assertLayoutInvariants(page, 'ShortMedia Post Desktop Dark', { expectDark: true });
 
     await pwdInput.fill('custom88');
     await mypptCard.getByRole('button', { name: 'Unlock' }).click();
@@ -3220,10 +3223,10 @@ test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-l
     expect(resolveCalls.at(-1)).toMatchObject({ url: 'https://myppt.cc/Demo02', password: 'custom88' });
 
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'ShortMedia Post 768px Dark');
+    await assertLayoutInvariants(page, 'ShortMedia Post 768px Dark', { expectDark: true });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'ShortMedia Post Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'ShortMedia Post Mobile 390px Dark', { expectDark: true });
 
     guard.assertClean();
   } finally {
@@ -3573,9 +3576,7 @@ test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatar
     // 5. Space-switch persistence: scroll down feed -> open post #9 -> scroll inside post -> switch to other space -> return -> stay in post #9 -> click Back -> feed scroll position preserved!
     const targetCard = page.locator('.newsroom-card', { hasText: `捲動定位測試文章 #9 ${stamp}` });
     await targetCard.scrollIntoViewIfNeeded();
-    await page.waitForTimeout(100);
-    const feedScrollBeforeOpen = await page.evaluate(() => window.scrollY);
-    expect(feedScrollBeforeOpen).toBeGreaterThan(250);
+    await expect.poll(() => page.evaluate(() => window.scrollY), { timeout: 5_000 }).toBeGreaterThan(250);
 
     await targetCard.click();
     await expect(postPage).toBeVisible({ timeout: 10_000 });
@@ -3601,9 +3602,7 @@ test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatar
     await postPage.getByRole('button', { name: 'Back' }).click();
     await expect(postPage).toHaveCount(0, { timeout: 10_000 });
     await expect(page).toHaveURL(new RegExp(`vault=${vaultId}`));
-    await page.waitForTimeout(150);
-    const restoredFeedScroll = await page.evaluate(() => window.scrollY);
-    expect(restoredFeedScroll).toBeGreaterThan(200);
+    await expect.poll(() => page.evaluate(() => window.scrollY), { timeout: 5_000 }).toBeGreaterThan(200);
 
     // 6. Hot-post prefetch setting in Space Settings -> Sources & sync defaults to 0 (Off · Passive capture only) and persists 10/30 to extension!
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
@@ -3625,11 +3624,11 @@ test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatar
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
     });
-    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings Desktop Dark');
+    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings Desktop Dark', { expectDark: true });
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings 768px Dark');
+    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings 768px Dark', { expectDark: true });
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings Mobile 390px Dark', { expectDark: true });
 
     guard.assertClean();
   } finally {
@@ -3869,13 +3868,13 @@ test('Global short-media (personal notes): auto-loads date-unlocked video + rich
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
     });
-    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note Desktop Dark');
+    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note Desktop Dark', { expectDark: true });
 
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note 768px Dark');
+    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note 768px Dark', { expectDark: true });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note Mobile 390px Dark', { expectDark: true });
 
     guard.assertClean();
   } finally {
@@ -4081,7 +4080,7 @@ test('Feed text selection right-click menu works across Newsroom cards, feed bub
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
     });
-    await assertLayoutInvariants(page, 'Feed Post TextMenu Desktop Dark');
+    await assertLayoutInvariants(page, 'Feed Post TextMenu Desktop Dark', { expectDark: true });
     await page.evaluate(() => {
       document.documentElement.dataset.theme = '';
     });
@@ -4513,7 +4512,7 @@ test('Dcard gender filter, anonymous silhouette avatar, column post images, post
     await assertLayoutInvariants(page, 'v011 Fetch Log Compact 768px');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'v011 Fetch Log Mobile 390px Dark');
+    await assertLayoutInvariants(page, 'v011 Fetch Log Mobile 390px Dark', { expectDark: true });
     if (visualDir) {
       await page.getByRole('heading', { name: 'Fetch log' }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${visualDir}/03-fetch-log-mobile-dark.png` });
@@ -4635,7 +4634,7 @@ test('feed title keeps steady color on hover, sensitive board setting hides/togg
       await page.setViewportSize({ width: 390, height: 844 });
       await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
       await sensBtn.scrollIntoViewIfNeeded();
-      await assertLayoutInvariants(page, 'Sensitive board setting Mobile 390px Dark');
+      await assertLayoutInvariants(page, 'Sensitive board setting Mobile 390px Dark', { expectDark: true });
       await page.screenshot({ path: `${visualDir}/04-sensitive-board-settings-mobile-dark.png` });
       await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -4680,7 +4679,7 @@ test('feed title keeps steady color on hover, sensitive board setting hides/togg
 
     if (visualDir) {
       await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-      await assertLayoutInvariants(page, 'Sensitive toggle ON Desktop Dark');
+      await assertLayoutInvariants(page, 'Sensitive toggle ON Desktop Dark', { expectDark: true });
       await page.screenshot({ path: `${visualDir}/06-sensitive-shown-desktop-dark.png` });
       await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     }

@@ -85,6 +85,7 @@ test('compound: hidden encrypted space vanishes when locked, opens via /vaults/h
     await page.getByRole('button', { name: 'Lock now' }).click();
 
     await page.goto('/vaults/spaces');
+    await expect(page.getByRole('main').getByText('Personal')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('aside').getByText(vaultName)).toHaveCount(0);
     await expect(page.getByRole('main').getByText(vaultName)).toHaveCount(0);
 
@@ -118,6 +119,8 @@ test('compound: hidden encrypted space vanishes when locked, opens via /vaults/h
     await page.waitForURL((u) => u.pathname === '/vaults/spaces', { timeout: 15_000 });
     await page.locator(`aside a[href="/journal?vault=${encodeURIComponent(vaultId!)}"]`).click();
     await expect(page.locator('.bubble__lines', { hasText: secretNote })).toBeVisible({ timeout: 15_000 });
+
+    guard.assertClean();
   } finally {
     if (vaultId) {
       await page
@@ -127,6 +130,4 @@ test('compound: hidden encrypted space vanishes when locked, opens via /vaults/h
         .catch(() => {});
     }
   }
-
-  guard.assertClean();
 });

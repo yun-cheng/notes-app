@@ -164,9 +164,11 @@ const FLOW_HANDLERS = {
       const targetBox = await targetCol.boundingBox();
       const vpSize = page.viewportSize();
       if (targetBox && vpSize && targetBox.x + targetBox.width / 2 < vpSize.width) {
+        const grip = card.locator('.board__grip').first();
+        const dragHandle = (await grip.isVisible().catch(() => false)) ? grip : card;
         await card.hover();
         await page.waitForTimeout(450);
-        await card.dragTo(targetCol, { targetPosition: { x: 40, y: 60 } }).catch(() => {});
+        await dragHandle.dragTo(targetCol, { targetPosition: { x: 40, y: 60 } }).catch(() => {});
         await page.waitForTimeout(900);
       } else {
         await page.waitForTimeout(600);

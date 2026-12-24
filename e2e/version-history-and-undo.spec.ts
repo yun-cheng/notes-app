@@ -123,41 +123,42 @@ test('compound: multi-device version history, multi-page entry, restore earlier 
       )
       .toBe(true);
 
-    // 4. Click Undo on the restore toast (if still visible) to verify undo reverses the restore cleanly.
+    // 4. Undo the restore deterministically (click toast Undo if visible, otherwise Ctrl+Z) and verify v2 returns on server.
     const undoBtn = pageB.locator('.toast').getByRole('button', { name: 'Undo', exact: true });
-    if ((await undoBtn.count()) > 0 && (await undoBtn.isVisible())) {
-      await undoBtn.click();
-      await expect
-        .poll(
-          async () =>
-            pageB.evaluate(
-              async ({ after, cid, restored }) => {
-                let cursor = after;
-                let latest: { payload: string } | null = null;
-                for (let i = 0; i < 20; i++) {
-                  const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
-                    records: { id: string; payload: string }[];
-                    next: number;
-                    more: boolean;
-                  };
-                  for (const r of pull.records) if (r.id === cid) latest = r;
-                  cursor = pull.next;
-                  if (!pull.more) break;
-                }
-                return !!latest && latest.payload.includes(restored);
-              },
-              { after: since, cid: cardId, restored: v2Marker },
-            ),
-          { timeout: 15_000 },
-        )
-        .toBe(true);
+    const clickedToastUndo = await undoBtn.click({ timeout: 2_000 }).then(() => true, () => false);
+    if (!clickedToastUndo) {
+      await pageB.keyboard.press('ControlOrMeta+z');
     }
-  } finally {
-    if (since > 0) await cleanupDemoCardsContaining(pageA, v1Marker, since).catch(() => {});
-    await ctxB.close();
-    await ctxA.close();
-  }
+    await expect
+      .poll(
+        async () =>
+          pageB.evaluate(
+            async ({ after, cid, restored }) => {
+              let cursor = after;
+              let latest: { payload: string } | null = null;
+              for (let i = 0; i < 20; i++) {
+                const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+                  records: { id: string; payload: string }[];
+                  next: number;
+                  more: boolean;
+                };
+                for (const r of pull.records) if (r.id === cid) latest = r;
+                cursor = pull.next;
+                if (!pull.more) break;
+              }
+              return !!latest && latest.payload.includes(restored);
+            },
+            { after: since, cid: cardId, restored: v2Marker },
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true);
 
-  guardA.assertClean();
-  guardB.assertClean();
+    guardA.assertClean();
+    guardB.assertClean();
+  } finally {
+    if (since > 0) await cleanupDemoCardsContaining(pageA, v1Marker, since).catch(() => undefined);
+    await ctxB.close().catch(() => undefined);
+    await ctxA.close().catch(() => undefined);
+  }
 });

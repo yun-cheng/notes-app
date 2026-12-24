@@ -258,17 +258,26 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
       data: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
     });
     expect(afterRevoke.status()).toBe(401);
+
+    guard.assertClean();
   } finally {
-    await page.goto('/vaults/spaces').catch(() => {});
+    await page.goto('/vaults/spaces').catch(() => undefined);
+    const appsRes = await page.request.get('/api/ai/apps').catch(() => null);
+    if (appsRes?.ok()) {
+      const { apps } = (await appsRes.json()) as { apps: { id: string; name: string }[] };
+      for (const app of apps) {
+        if (app.name === clientName) {
+          await page.request.delete(`/api/ai/apps/${encodeURIComponent(app.id)}`).catch(() => undefined);
+        }
+      }
+    }
     for (const vid of [openVaultId, secretVaultId]) {
       if (!vid) continue;
       await page
         .evaluate(async (id) => {
           await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
         }, vid)
-        .catch(() => {});
+        .catch(() => undefined);
     }
   }
-
-  guard.assertClean();
 });

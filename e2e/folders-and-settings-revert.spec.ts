@@ -103,23 +103,33 @@ test('compound: custom sidebar Folder filtering + Settings History audit log & C
     await page.getByRole('button', { name: 'Delete folder' }).click();
     await expect(page.getByRole('tab', { name: folderName })).toHaveCount(0, { timeout: 15_000 });
     folderCreated = false;
+
+    guard.assertClean();
   } finally {
     if (folderCreated) {
-      await page.goto('/folders').catch(() => {});
-      const link = page.getByRole('main').getByText(folderName);
-      if ((await link.count()) > 0) {
-        await link.click().catch(() => {});
-        await page.getByRole('button', { name: 'Delete folder' }).click().catch(() => {});
-      }
+      // Remove any leaked folder via real GET /api/shared + PUT /api/chat-folders so failures never leave stray tabs.
+      await page
+        .evaluate(async (name) => {
+          const res = await fetch('/api/shared');
+          if (!res.ok) return;
+          const { folders } = (await res.json()) as { folders?: { id: string; name: string; vaultIds: string[] }[] };
+          const next = (folders ?? []).filter((f) => f.name !== name);
+          if (next.length !== (folders ?? []).length) {
+            await fetch('/api/chat-folders', {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ folders: next }),
+            });
+          }
+        }, folderName)
+        .catch(() => undefined);
     }
     if (vaultId) {
       await page
         .evaluate(async (vid) => {
           await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
         }, vaultId)
-        .catch(() => {});
+        .catch(() => undefined);
     }
   }
-
-  guard.assertClean();
 });

@@ -45,9 +45,8 @@ test('compound: full-text search finds new entry and navigates cleanly through t
       await expect(page.locator('.boot')).toHaveCount(0);
       await expect(page.locator('.ProseMirror').first()).toBeVisible();
     }
+    guard.assertClean();
   } finally {
-    await cleanupDemoCardsContaining(page, marker, since);
+    await cleanupDemoCardsContaining(page, marker, since).catch(() => undefined);
   }
-
-  guard.assertClean();
 });

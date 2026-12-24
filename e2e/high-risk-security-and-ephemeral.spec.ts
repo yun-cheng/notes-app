@@ -425,6 +425,7 @@ test('high-risk: disappearing timer expiry sweep and view-once single-open lifec
 
     await expect(demoPage.getByRole('article').filter({ hasText: disappearMarker })).toHaveCount(0);
     await openRoute(demoPage, '/trash');
+    await expect(demoPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
     await expect(demoPage.getByRole('main').getByText(disappearMarker)).toHaveCount(0);
 
     // ── Part B: View-once lifecycle across Demo (sender) -> Sam (recipient, phone + dark mode) ──

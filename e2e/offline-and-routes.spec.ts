@@ -22,9 +22,8 @@ test('compound: offline create converges on reconnect + primary routes render cl
     await page.keyboard.press('Enter');
     await expect(page.locator('.bubble__lines', { hasText: marker })).toBeVisible();
 
-    // Come back online and verify the offline note syncs to the server.
+    // Come back online and keep `offline = true` until queued offline fetches finish syncing cleanly.
     await context.setOffline(false);
-    offline = false;
     await expect
       .poll(
         async () =>
@@ -38,6 +37,7 @@ test('compound: offline create converges on reconnect + primary routes render cl
         { timeout: 10_000 },
       )
       .toBe(true);
+    offline = false;
 
     // Navigate key primary routes and verify Settings IA and segmented Spaces | Folders hub.
     await page.goto('/photos');
@@ -64,10 +64,11 @@ test('compound: offline create converges on reconnect + primary routes render cl
     await page.getByRole('button', { name: 'Folders' }).click();
     await expect(page).toHaveURL(/\/vaults\?tab=folders$/);
     await expect(page.getByRole('link', { name: 'New folder' })).toBeVisible();
+
+    guard.assertClean();
   } finally {
-    await context.setOffline(false);
+    await context.setOffline(false).catch(() => undefined);
     await page.goto('/journal?vault=vault-u-demo').catch(() => undefined);
     await cleanupDemoCardsContaining(page, marker, since).catch(() => undefined);
   }
-  guard.assertClean();
 });

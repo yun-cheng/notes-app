@@ -162,7 +162,7 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
     await expect(reloadedBar.getByLabel('Translate space to')).toHaveValue('fr');
     await expect(reloadedBar.getByRole('button', { name: 'Translated' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.bubble', { hasText: `[fr] おはよう ${stamp}` }).first()).toBeVisible();
-    await page.waitForTimeout(300);
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
     expect(batchCalls.length).toBe(callsBeforeReload);
 
     // 6. Turn off space translation: bar disappears and originals return immediately (including quoted reply).
@@ -236,6 +236,16 @@ test('whole-space translation: SpaceMenu toggle, bilingual & replace modes, lang
 
     guard.assertClean();
   } finally {
+    // Reset account-wide translate skip-language preferences via PUT /api/drafts tombstone so mid-test failures never leak `skipLangs: ['ja']`.
+    await page
+      .evaluate(async () => {
+        await fetch('/api/drafts', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ drafts: [{ kind: 'translate', key: '_prefs', value: null }] }),
+        }).catch(() => undefined);
+      })
+      .catch(() => undefined);
     if (vaultId) {
       await page.evaluate(async (id) => {
         await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);

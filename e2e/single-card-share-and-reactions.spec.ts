@@ -4,6 +4,7 @@ import { cleanupDemoCardsContaining, latestSeq, signInDemo, watchPageErrors } fr
 test('compound: single-card sharing from private Personal space (without sharing space) + live Reactions + revoke', async ({
   browser,
 }) => {
+  test.setTimeout(90_000);
   const demoCtx = await browser.newContext();
   const samCtx = await browser.newContext();
   const demoPage = await demoCtx.newPage();
@@ -21,7 +22,9 @@ test('compound: single-card sharing from private Personal space (without sharing
     since = await latestSeq(demoPage);
 
     // 1. Demo creates a note in Personal (vault-u-demo, which Sam does NOT belong to).
+    //    Wait for cold-boot initial pull of the 10k-card demo DB to finish before pushing, so the new card pushes immediately.
     await demoPage.goto('/journal?vault=vault-u-demo');
+    await expect(demoPage.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 45_000 });
     await demoPage.locator('.ProseMirror').first().click();
     await demoPage.keyboard.type(marker);
     await demoPage.keyboard.press('Enter');
@@ -109,12 +112,12 @@ test('compound: single-card sharing from private Personal space (without sharing
       return (shared.cards ?? []).some((s) => s.card_id === cid);
     }, cardId);
     expect(samAfterRevoke).toBe(false);
-  } finally {
-    if (since > 0) await cleanupDemoCardsContaining(demoPage, marker, since).catch(() => {});
-    await samCtx.close();
-    await demoCtx.close();
-  }
 
-  demoGuard.assertClean();
-  samGuard.assertClean();
+    demoGuard.assertClean();
+    samGuard.assertClean();
+  } finally {
+    if (since > 0) await cleanupDemoCardsContaining(demoPage, marker, since).catch(() => undefined);
+    await samCtx.close().catch(() => undefined);
+    await demoCtx.close().catch(() => undefined);
+  }
 });

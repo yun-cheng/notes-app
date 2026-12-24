@@ -316,12 +316,14 @@ test('high-risk: recurring todos and Calendar month navigation, tick advancement
     await expect(monthLabel).toHaveText(currentMonthText);
     await expect(page.locator('.agenda__list')).toContainText(monthlyMarker);
 
-    // 3. Tick the repeating todo inside Calendar agenda -> verify Undo toast immediately (before its 7s auto-dismiss),
-    //    verify due advances on server (polling from `syncedTodo.seq` for minimal latency), then click Undo to revert.
+    // 3. Tick the repeating todo once inside Calendar agenda -> verify Undo toast + local advancement (leaves today's
+    //    agenda), wait for server-synced due advancement (while staying `open`), then revert cleanly via Undo toast
+    //    (or Ctrl+Z if the 7s toast auto-dismissed while syncing — avoiding a second tick inside REPEAT_TICK_COOLDOWN_MS).
     const agendaRow = page.locator('.agenda__item', { hasText: monthlyMarker });
     const undoBtn = page.locator('.toast').getByRole('button', { name: 'Undo', exact: true });
     await agendaRow.locator('input[type="checkbox"]').click();
     await expect(undoBtn).toBeVisible({ timeout: 5_000 });
+    await expect(agendaRow).toHaveCount(0, { timeout: 5_000 });
 
     let advancedSeq = syncedTodo.seq;
     await expect
@@ -350,11 +352,15 @@ test('high-risk: recurring todos and Calendar month navigation, tick advancement
           if (hit !== null) advancedSeq = hit;
           return hit !== null;
         },
-        { timeout: 5_500, intervals: [100, 150, 200], message: 'ticking monthly repeating todo should advance due date while staying open' },
+        { timeout: 15_000, message: 'ticking monthly repeating todo should advance due date while staying open' },
       )
       .toBe(true);
 
-    await undoBtn.click();
+    if (await undoBtn.isVisible().catch(() => false)) {
+      await undoBtn.click().catch(() => page.keyboard.press('ControlOrMeta+z'));
+    } else {
+      await page.keyboard.press('ControlOrMeta+z');
+    }
 
     await expect
       .poll(

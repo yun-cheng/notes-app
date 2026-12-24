@@ -1142,6 +1142,7 @@ struct EntryPanelView: View {
         }
     }
 
+    @ViewBuilder
     private var framed: some View {
         #if os(macOS)
         VStack(spacing: 0) {

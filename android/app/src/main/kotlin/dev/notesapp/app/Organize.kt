@@ -630,8 +630,14 @@ private fun diffLines(a: List<String>, b: List<String>): List<Pair<Char, String>
 @Composable
 fun BoardView(filter: StreamFilter, board: String) {
     val model = LocalModel.current
-    val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
-        Stream.items(model.index, model.scoped(filter).copy(board = null), model.today, model.sharedInto)
+    val items = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, model.vaults) {
+        val filterVaultFeed = filter.vaultId?.let { model.vault(it)?.chat?.feed }
+        Stream.items(model.index, model.scoped(filter).copy(board = null), model.today, model.sharedInto).filterNot { item ->
+            val f = item.card.feed ?: return@filterNot false
+            val homeFeed = model.vault(item.card.vaultId)?.chat?.feed
+            dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, homeFeed) ||
+                (filterVaultFeed != null && filterVaultFeed !== homeFeed && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, filterVaultFeed))
+        }
     }
     val group = remember(model.index, board) { model.index.tagGroups.groups.firstOrNull { it.id == board } }
     val columns = remember(items, board, group) {

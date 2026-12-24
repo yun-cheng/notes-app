@@ -95,8 +95,17 @@ private data class HeldDay<T>(val day: String, val items: List<Pair<T, Card>>)
  */
 private fun <T> heldDays(model: AppModel, filter: StreamFilter, once: Boolean, id: (T) -> String, take: (Card) -> List<T>): List<HeldDay<T>> {
     val now = System.currentTimeMillis()
+    val filterVaultFeed = filter.vaultId?.let { model.vault(it)?.chat?.feed }
     val cards = Stream.items(model.index, model.scoped(filter).copy(sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
-        .filterNot { it.viewOnce || it.isExpired(model.vault(it.vaultId)?.chat, now) }
+        .filterNot {
+            val v = model.vault(it.vaultId)
+            it.viewOnce ||
+                it.isExpired(v?.chat, now) ||
+                (it.feed != null && (
+                    dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, v?.chat?.feed) ||
+                        (filterVaultFeed != null && filterVaultFeed !== v?.chat?.feed && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, filterVaultFeed))
+                    ))
+        }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
     val seen = mutableSetOf<String>()
     val days = mutableListOf<Pair<String, MutableList<Pair<T, Card>>>>()
@@ -123,8 +132,17 @@ private fun photoDays(
 ): Pair<List<HeldDay<Doc.Media>>, Map<String, PhotoFacts>> {
     val now = System.currentTimeMillis()
     val range = filter.`when`?.let { Stream.whenRange(it, model.today) }
+    val filterVaultFeed = filter.vaultId?.let { model.vault(it)?.chat?.feed }
     val cards = Stream.items(model.index, filter.copy(`when` = null, sort = StreamFilter.Sort.Newest), model.today, model.sharedInto).map { it.card }
-        .filterNot { it.viewOnce || it.isExpired(model.vault(it.vaultId)?.chat, now) }
+        .filterNot {
+            val v = model.vault(it.vaultId)
+            it.viewOnce ||
+                it.isExpired(v?.chat, now) ||
+                (it.feed != null && (
+                    dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, v?.chat?.feed) ||
+                        (filterVaultFeed != null && filterVaultFeed !== v?.chat?.feed && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, filterVaultFeed))
+                    ))
+        }
         .sortedWith(compareByDescending<Card> { it.createdAt }.thenBy { it.id })
     val seen = HashSet<String>()
     val facts = HashMap<String, PhotoFacts>()
@@ -200,7 +218,7 @@ private fun <T> HeldList(
     var datesFrom by remember { mutableStateOf<String?>(null) }
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText, model.vaults) { model.searchFor(q).map { it.card.id }.toSet() }
     val shown = remember(days, hits, q) {
         days.map { d -> d.copy(items = d.items.filter { hits == null || it.second.id in hits || text(it.first).contains(q, ignoreCase = true) }) }.filter { it.items.isNotEmpty() }
     }
@@ -295,7 +313,7 @@ private fun <T> HeldList(
 fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilter(across = true)) {
     val model = LocalModel.current
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
-    val days = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+    val days = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, model.vaults) {
         heldDays(model, filter, once = false, id = { it }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }.distinct() }
     }
     HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isNarrowed, { it },
@@ -378,7 +396,7 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             }
         }
     }
-    val every = remember(model.index, filter, model.folderScope, model.today, model.sharedInto) {
+    val every = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, model.vaults) {
         heldDays(model, filter, once = true, id = { it.id }) { card -> (listOf(card.content) + card.morePages).flatMap { Doc.files(it) }.filter { !it.isVideo } }
     }
     val held = remember(every) { every.flatMap { d -> d.items.map { FileKind.of(it.first) } }.toSet() }
@@ -557,7 +575,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         }
     }
     val q = query.trim()
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch) { model.textSearchFor(q).map { it.card.id }.toSet() }
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.vaults) { model.textSearchFor(q).map { it.card.id }.toSet() }
     val read = if (q.isEmpty()) emptySet() else {
         val known = model.photoTextMatches(q)
         remember(known) { known }
@@ -592,7 +610,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         scannableInScope.count { it.photoId !in scanned }
     }
     // Worked out again only when something it's made of changes: the page is drawn again for much less.
-    val (days, facts) = remember(model.index, model.today, model.sharedInto, scoped, kind, favoritesOnly, hits, read, semantic, selectedPersonPhotos, personQueryPhotos) {
+    val (days, facts) = remember(model.index, model.today, model.sharedInto, model.vaults, scoped, kind, favoritesOnly, hits, read, semantic, selectedPersonPhotos, personQueryPhotos) {
         photoDays(model, scoped, { card, m ->
             !((kind == "Photos" && m is Doc.Media.Video) || (kind == "Videos" && m is Doc.Media.Photo)) &&
                 (selectedPersonPhotos == null || m.id in selectedPersonPhotos) &&

@@ -160,7 +160,18 @@ fun LocationItems(place: PhotoPlace, cardId: String, photoId: String?, showIcons
 /** The points a filter leaves, by the rules the web's Map has: a date is left to each point's own day. */
 fun mapPoints(model: AppModel, filter: StreamFilter, show: MapShown, hits: Set<String>? = null): List<MapPoint> {
     val keep = Stream.matcher(filter.copy(`when` = null), model.today, model.sharedInto)
-    val cards = model.index.live.filter { it.isEntry && !it.archived && !it.template && (hits == null || it.id in hits) && keep(it, null) }
+    val filterVaultFeed = filter.vaultId?.let { model.vault(it)?.chat?.feed }
+    val cards = model.index.live.filter {
+        if (!it.isEntry || it.archived || it.template) return@filter false
+        if (it.feed != null) {
+            val homeFeed = model.vault(it.vaultId)?.chat?.feed
+            if (
+                dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, homeFeed) ||
+                (filterVaultFeed != null && filterVaultFeed !== homeFeed && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, filterVaultFeed))
+            ) return@filter false
+        }
+        (hits == null || it.id in hits) && keep(it, null)
+    }
     return MapPoints.of(cards, show, model.photoPlaces, filter.`when`?.let { w -> Stream.whenRange(w, model.today).let { it.first..it.second } })
 }
 
@@ -245,7 +256,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     }
     val q = query.trim()
     val peopleData = PhotoPeopleStore.data
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText, peopleData, semanticHits) {
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText, model.vaults, peopleData, semanticHits) {
         val ids = model.searchFor(q).mapTo(HashSet()) { it.card.id }
         if (semanticHits.isNotEmpty()) {
             for ((card, photoIds) in model.readyPhotoText?.holders.orEmpty()) {
@@ -255,7 +266,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
         ids
     }
     val scoped = model.scoped(filter)
-    val clusters = remember(model.index, model.today, model.sharedInto, scoped, show, hits, model.photoPlaces) { MapClusters(mapPoints(model, scoped, show, hits)) }
+    val clusters = remember(model.index, model.today, model.sharedInto, model.vaults, scoped, show, hits, model.photoPlaces) { MapClusters(mapPoints(model, scoped, show, hits)) }
     val points = clusters.points
     val shown = remember(clusters, view) { view?.let { v -> points.filter { it.place in v } } ?: points }
     val towns = if (points.isEmpty() && q.isEmpty()) null else PlaceNames.ready

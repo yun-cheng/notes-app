@@ -34,7 +34,7 @@ data class WhatsAppSpaceLink(
     val personal: Boolean? = null,
 )
 
-/** Reader settings for a Feed-Linked Space (`enabled`, `defaultMode`, retention, soft-mute mufflers, `calmMode`, Dcard sync prefs). */
+/** Reader settings for a Feed-Linked Space (`enabled`, `defaultMode`, retention, soft-mute mufflers, `calmMode`, sensitive boards, Dcard sync prefs). */
 @Serializable
 data class SpaceFeedSettings(
     val enabled: Boolean? = null,
@@ -43,6 +43,7 @@ data class SpaceFeedSettings(
     val mutedKeywords: List<String>? = null,
     val mutedAuthors: List<String>? = null,
     val calmMode: Boolean? = null,
+    val sensitiveSources: List<String>? = null,
     val dcardBoards: List<String>? = null,
     val dcardPostsPerBoard: Int? = null,
     val dcardAutoSyncMinutes: Int? = null,
@@ -55,17 +56,19 @@ data class SpaceFeedSettings(
         val kw = mutedKeywords?.let { normalizeMuteList(it, stripLeadingAt = false) }?.takeIf { it.isNotEmpty() }
         val au = mutedAuthors?.let { normalizeMuteList(it, stripLeadingAt = true) }?.takeIf { it.isNotEmpty() }
         val calm = calmMode?.takeIf { it }
+        val sensitive = normalizeSensitiveSources(sensitiveSources)
         val boards = dcardBoards?.mapNotNull { it.trim().take(64).takeIf(String::isNotEmpty) }?.distinct()?.take(8)?.takeIf { it.isNotEmpty() }
         val perBoard = dcardPostsPerBoard?.takeIf { it in 5..40 && it != 20 }
         val autoSync = dcardAutoSyncMinutes?.takeIf { it == 30 || it == 60 || it == 180 }
         val hotPrefetch = dcardHotPrefetchLimit?.takeIf { it == 0 || it == 30 }
-        return if (en == null && mode == null && ret == null && kw == null && au == null && calm == null && boards == null && perBoard == null && autoSync == null && hotPrefetch == null) null
-        else SpaceFeedSettings(en, mode, ret, kw, au, calm, boards, perBoard, autoSync, hotPrefetch)
+        return if (en == null && mode == null && ret == null && kw == null && au == null && calm == null && sensitive == null && boards == null && perBoard == null && autoSync == null && hotPrefetch == null) null
+        else SpaceFeedSettings(en, mode, ret, kw, au, calm, sensitive, boards, perBoard, autoSync, hotPrefetch)
     }
 
     companion object {
         const val MAX_MUTES = 50
         const val MAX_MUTE_LEN = 64
+        const val MAX_SENSITIVE_SOURCES = 50
 
         val RETENTION_OPTIONS: List<Pair<Int, String>> = listOf(
             0 to "Keep forever",
@@ -89,6 +92,83 @@ data class SpaceFeedSettings(
                 }
             }
             return out
+        }
+
+        /** Normalizes and deduplicates canonical sensitive source keys (max 50), returning `null` when empty. */
+        fun normalizeSensitiveSources(rawList: List<String>?): List<String>? {
+            if (rawList.isNullOrEmpty()) return null
+            val list = FeedDigest.sanitizeSourceKeyList(rawList, max = MAX_SENSITIVE_SOURCES)
+            return list.takeIf { it.isNotEmpty() }
+        }
+
+        /**
+         * Toggles a normalized source key in or out of `sensitiveSources` (capped at [MAX_SENSITIVE_SOURCES]).
+         * When unmarking a board key (e.g. `dcard:sex`) covered by a bare platform wildcard (e.g. `dcard`),
+         * expands the wildcard into the remaining known sibling boards on that platform.
+         */
+        fun toggleSensitiveSource(
+            current: List<String>?,
+            sourceKey: String,
+            allKnownKeys: List<String> = emptyList(),
+        ): List<String>? {
+            val norm = FeedDigest.normalizeSourceKey(sourceKey)
+            val clean = normalizeSensitiveSources(current).orEmpty()
+            if (norm.isEmpty()) return clean.takeIf { it.isNotEmpty() }
+            val sep = norm.indexOf(':')
+            val barePlatform = if (sep > 0) norm.substring(0, sep) else ""
+            val hasExact = norm in clean
+            val hasBare = barePlatform.isNotEmpty() && barePlatform in clean
+            if (hasExact || hasBare) {
+                val prefix = "$barePlatform:"
+                val known = if (hasBare) FeedDigest.sanitizeSourceKeyList(allKnownKeys, max = MAX_SENSITIVE_SOURCES) else emptyList()
+                val expanded = ArrayList<String>(clean.size + known.size)
+                for (entry in clean) {
+                    if (entry == norm) continue
+                    if (hasBare && entry == barePlatform) {
+                        for (sibling in known) {
+                            if (sibling.startsWith(prefix) && sibling != norm) expanded.add(sibling)
+                        }
+                    } else {
+                        expanded.add(entry)
+                    }
+                }
+                return normalizeSensitiveSources(expanded)
+            }
+            return (clean + norm).take(MAX_SENSITIVE_SOURCES).takeIf { it.isNotEmpty() }
+        }
+
+        /**
+         * Returns true when [sourceKey] matches any entry in `settings.sensitiveSources` — either exact normalized key
+         * (e.g. `dcard:sex`, `ptt:beauty`) or bare platform (e.g. `dcard` matching `dcard:sex`).
+         */
+        fun isFeedSourceKeySensitive(sourceKey: String?, settings: SpaceFeedSettings?): Boolean {
+            val list = settings?.sensitiveSources
+            if (list.isNullOrEmpty()) return false
+            val norm = FeedDigest.normalizeSourceKey(sourceKey)
+            if (norm.isEmpty()) return false
+            val sep = norm.indexOf(':')
+            val barePlatform = if (sep > 0) norm.substring(0, sep) else ""
+            for (entry in list) {
+                val clean = FeedDigest.normalizeSourceKey(entry)
+                if (clean.isEmpty()) continue
+                if (clean == norm || (barePlatform.isNotEmpty() && clean == barePlatform)) return true
+            }
+            return false
+        }
+
+        /** Returns true only when [sourceKey] is explicitly listed (exact normalized key) in `settings.sensitiveSources`. */
+        fun isFeedSourceKeyExactSensitive(sourceKey: String?, settings: SpaceFeedSettings?): Boolean {
+            val list = settings?.sensitiveSources
+            if (list.isNullOrEmpty()) return false
+            val norm = FeedDigest.normalizeSourceKey(sourceKey)
+            if (norm.isEmpty()) return false
+            return list.any { FeedDigest.normalizeSourceKey(it) == norm }
+        }
+
+        /** Returns true when a feed card belongs to a board/source marked sensitive in [settings]. */
+        fun isFeedCardSensitive(feed: CardFeedSource?, settings: SpaceFeedSettings?): Boolean {
+            if (feed == null || settings?.sensitiveSources.isNullOrEmpty()) return false
+            return isFeedSourceKeySensitive(FeedDigest.feedSourceKey(feed), settings)
         }
     }
 }
@@ -339,6 +419,9 @@ data class Vault(
     }
     val allowsCloudTranslate: Boolean get() = !isEncrypted && cloud_translate != false
     val allowsPhotoOcr: Boolean get() = !isEncrypted && photo_ocr != false
+    /** True when this space is eligible for open Cloud AI features (Feed AI summaries, interactions, avatar proxy). */
+    val allowsOpenCloudAi: Boolean
+        get() = !isEncrypted && !isPrivate && pin == null && !hidden && !needsMemberPins && !isWithheld && allowsCloudTranslate
     fun isDiary(userId: String) = id == "diary-$userId"
     fun isDefault(userId: String) = id == "vault-$userId"
     fun isReports(userId: String) = id == "reports-$userId"

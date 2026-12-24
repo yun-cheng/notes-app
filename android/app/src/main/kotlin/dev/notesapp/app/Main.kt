@@ -510,7 +510,15 @@ private fun Sidebar(
     val filter = (model.page as? Page.Journal)?.filter
     val archived = remember(index) { index.live.count { it.isEntry && it.archived } }
     val rawVaults = model.shownVaults
-    val previews = remember(rawVaults, model.cardsVersion, model.lockedVaults, model.sharedInto) { model.vaultPreviews() }
+    val previews = remember(
+        rawVaults,
+        model.cardsVersion,
+        model.lockedVaults,
+        model.sharedInto,
+        model.readFeedIds,
+        FeedInteractionsStore.topPreviewVersion,
+        Translations.revision,
+    ) { model.vaultPreviews() }
     val sortedVaults = remember(rawVaults, previews) {
         rawVaults.filterNot { it.isArchived }.sortedWith(
             compareByDescending<Vault> { (it.pinned_at ?: 0L) > 0L }

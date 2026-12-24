@@ -207,7 +207,7 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
     var rawHits by remember { mutableStateOf<List<CardSearch.Hit>>(emptyList()) }
     var searchedQuery by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    LaunchedEffect(trimmed, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto) {
+    LaunchedEffect(trimmed, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto, model.vaults) {
         if (trimmed.isEmpty()) {
             rawHits = emptyList()
             searchedQuery = ""
@@ -505,8 +505,22 @@ fun AppModel.stretch(id: String, end: Boolean, days: Int) {
 
 /** Todos the calendar and the timeline show: the filter for them. */
 fun AppModel.datedTodos(filter: StreamFilter): List<Card> {
+    val now = System.currentTimeMillis()
     val match = Stream.matcher(scoped(filter).copy(type = StreamFilter.EntryType.todo), today, sharedInto)
-    return index.todos.filter { it.span != null && match(it, null) }
+    val filterVaultFeed = filter.vaultId?.let { vault(it)?.chat?.feed }
+    return index.todos.filter {
+        if (it.span == null || it.viewOnce) return@filter false
+        val homeVault = vault(it.vaultId)
+        if (it.isExpired(homeVault?.chat, now)) return@filter false
+        if (it.feed != null) {
+            val homeFeed = homeVault?.chat?.feed
+            if (
+                dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, homeFeed) ||
+                (filterVaultFeed != null && filterVaultFeed !== homeFeed && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, filterVaultFeed))
+            ) return@filter false
+        }
+        match(it, null)
+    }
 }
 
 /** The calendar's and timeline's filter row: Status, Tag, Space (when across spaces), Folder, Clear all, and Layout menu in a space. */

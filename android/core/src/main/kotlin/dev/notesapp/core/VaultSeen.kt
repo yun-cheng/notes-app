@@ -87,13 +87,24 @@ object VaultSeen {
             }
         }
         val counts = HashMap<String, Int>()
-        fun count(vaultId: String, createdAt: Long, authorId: String, isFeed: Boolean) {
+        val vaultById = vaults.associateBy { it.id }
+        fun count(vaultId: String, createdAt: Long, authorId: String, card: Card) {
+            val isFeed = card.feed != null
             val tracked = vaultId in sharedIds || vaultId in telegramIds || (isFeed && vaultId in feedEligibleIds)
             if (!tracked) return
+            if (isFeed) {
+                val targetFeedSettings = vaultById[vaultId]?.chat?.feed
+                val homeFeedSettings = vaultById[card.vaultId]?.chat?.feed
+                if (
+                    SpaceFeedSettings.isFeedCardSensitive(card.feed, targetFeedSettings) ||
+                    (homeFeedSettings !== targetFeedSettings && SpaceFeedSettings.isFeedCardSensitive(card.feed, homeFeedSettings))
+                ) {
+                    return
+                }
+            }
             if (!isFeed && ownAliasByVault[vaultId] == authorId) return
             if (createdAt > (seen[vaultId]?.at ?: 0L)) counts[vaultId] = (counts[vaultId] ?: 0) + 1
         }
-        val vaultById = vaults.associateBy { it.id }
         if (sharedIds.isNotEmpty() || telegramIds.isNotEmpty() || feedEligibleIds.isNotEmpty()) {
             for (card in index.live) {
                 if (!card.isEntry || card.archived || card.template) continue
@@ -103,10 +114,10 @@ object VaultSeen {
                     if (author.id == accountId) continue
                 }
                 val authorId = card.author?.id ?: ""
-                count(card.vaultId, card.createdAt, authorId, isFeed)
+                count(card.vaultId, card.createdAt, authorId, card)
                 for (vid in sharedInto[card.id].orEmpty()) {
                     if (vid != card.vaultId) {
-                        count(vid, card.createdAt, authorId, isFeed)
+                        count(vid, card.createdAt, authorId, card)
                     }
                 }
             }
@@ -130,7 +141,14 @@ object VaultSeen {
      * Computes the "N unread messages" divider position for an unfiltered written-order stream, snapshotted before
      * opening the space advances its seen watermark.
      */
-    fun unreadDivider(items: List<StreamItem>, prevSeen: Long, isShared: Boolean, accountId: String, vault: Vault? = null): UnreadDivider? {
+    fun unreadDivider(
+        items: List<StreamItem>,
+        prevSeen: Long,
+        isShared: Boolean,
+        accountId: String,
+        vault: Vault? = null,
+        vaultById: Map<String, Vault>? = null,
+    ): UnreadDivider? {
         if (!isShared && prevSeen <= 0L) return null
         var beforeId: String? = null
         var count = 0
@@ -138,6 +156,14 @@ object VaultSeen {
             val card = item.card
             if (SpaceEvents.isEventLine(card.id) || card.isService) continue
             val isFeed = card.feed != null
+            if (isFeed) {
+                val targetSettings = vault?.chat?.feed
+                val homeSettings = vaultById?.get(card.vaultId)?.chat?.feed
+                if (
+                    SpaceFeedSettings.isFeedCardSensitive(card.feed, targetSettings) ||
+                    (homeSettings !== targetSettings && SpaceFeedSettings.isFeedCardSensitive(card.feed, homeSettings))
+                ) continue
+            }
             if (!isFeed) {
                 val author = card.author ?: continue
                 if (SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue

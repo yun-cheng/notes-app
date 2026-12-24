@@ -401,12 +401,29 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** What the sidebar's counts and previews were worked out from: they're worked out again only when it changes. */
-    private class SidebarKey(val index: CardIndex, val sharedInto: SharedInto, val seen: Map<String, SeenEntry>, val locked: Set<String>, val vaults: List<Vault>, val translationRev: Int) {
-        fun same(o: SidebarKey?) = o != null && o.index === index && o.sharedInto === sharedInto && o.seen === seen && o.locked == locked && o.vaults == vaults && o.translationRev == translationRev
+    private class SidebarKey(
+        val index: CardIndex,
+        val sharedInto: SharedInto,
+        val seen: Map<String, SeenEntry>,
+        val locked: Set<String>,
+        val vaults: List<Vault>,
+        val translationRev: Int,
+        val readFeedIds: Set<String>,
+        val topFeedPreviewRev: Int,
+    ) {
+        fun same(o: SidebarKey?) = o != null &&
+            o.index === index &&
+            o.sharedInto === sharedInto &&
+            o.seen === seen &&
+            o.locked == locked &&
+            o.vaults == vaults &&
+            o.translationRev == translationRev &&
+            o.readFeedIds === readFeedIds &&
+            o.topFeedPreviewRev == topFeedPreviewRev
     }
     private var unreadMemo: Pair<SidebarKey, Map<String, Int>>? = null
     private var previewsMemo: Pair<SidebarKey, Map<String, VaultPreview>>? = null
-    private val sidebarKey get() = SidebarKey(index, sharedInto, vaultSeen, lockedVaults, vaults, Translations.revision)
+    private val sidebarKey get() = SidebarKey(index, sharedInto, vaultSeen, lockedVaults, vaults, Translations.revision, readFeedIds, FeedInteractionsStore.topPreviewVersion)
 
     /**
      * How many entries other members wrote in each shared or visited Telegram chat space this device can read since
@@ -588,10 +605,12 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     private fun computeVaultPreviews(): Map<String, VaultPreview> {
-        // The newest entry in each vault, its own or shared into it, plus non-self author counts in one pass.
+        // The newest entry in each vault, its own or shared into it, plus non-self author counts and Feed Space candidates in one pass.
         val latestByVault = mutableMapOf<String, Card>()
+        val feedCardsByVault = HashMap<String, MutableList<Card>>()
         val authorSets = HashMap<String, HashSet<String>>()
         val vaultById = vaults.associateBy { it.id }
+        val feedSpaceIds = vaults.filter { it.isFeedSpace }.mapTo(HashSet<String>()) { it.id }
         val nowCheck = System.currentTimeMillis()
         for (card in index.live) {
             val aid = card.author?.id
@@ -601,12 +620,22 @@ class AppModel(private val context: Context, val site: String) {
             }
             if (!card.isEntry || card.archived || card.template) continue
             if (card.isExpired(vaultById[card.vaultId]?.chat, nowCheck)) continue
-            if (card.createdAt > (latestByVault[card.vaultId]?.createdAt ?: Long.MIN_VALUE)) latestByVault[card.vaultId] = card
+            val homeFeedSettings = vaultById[card.vaultId]?.chat?.feed
+            val homeSensitive = card.feed != null && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(card.feed, homeFeedSettings)
+            if (!homeSensitive && card.createdAt > (latestByVault[card.vaultId]?.createdAt ?: Long.MIN_VALUE)) latestByVault[card.vaultId] = card
+            if (card.vaultId in feedSpaceIds) {
+                feedCardsByVault.getOrPut(card.vaultId) { ArrayList<Card>() }.add(card)
+            }
             val extra = sharedInto[card.id]
             if (extra != null) {
                 for (vid in extra) {
                     if (card.isExpired(vaultById[vid]?.chat, nowCheck)) continue
-                    if (card.createdAt > (latestByVault[vid]?.createdAt ?: Long.MIN_VALUE)) latestByVault[vid] = card
+                    val targetSensitive = homeSensitive ||
+                        (card.feed != null && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(card.feed, vaultById[vid]?.chat?.feed))
+                    if (!targetSensitive && card.createdAt > (latestByVault[vid]?.createdAt ?: Long.MIN_VALUE)) latestByVault[vid] = card
+                    if (vid in feedSpaceIds && vid != card.vaultId) {
+                        feedCardsByVault.getOrPut(vid) { ArrayList<Card>() }.add(card)
+                    }
                 }
             }
         }
@@ -644,6 +673,31 @@ class AppModel(private val context: Context, val site: String) {
                     val display = v.resolveLockedDisplay(true)
                     val lastAt = index.lockedLastAt[v.id] ?: 0L
                     VaultPreview(lastAt, display.preview, if (lastAt > 0L) formatTime(lastAt) else "")
+                }
+                v.isFeedSpace -> {
+                    val pick = dev.notesapp.core.FeedDigest.pickTopFeedCard(
+                        cards = feedCardsByVault[v.id].orEmpty(),
+                        vault = v,
+                        readFeedIds = readFeedIds,
+                        rememberedTopCardId = FeedInteractionsStore.rememberedTopFeedCard(accountId, v.id),
+                        vaultById = vaultById,
+                        now = nowMs,
+                    )
+                    val lastAt = pick.newestLiveAt
+                    val top = pick.card
+                    when {
+                        top != null -> {
+                            val text = Translations.translatedSnippetForCard(top, this) ?: top.displayTitle
+                            val displayAt = if (lastAt > 0L) lastAt else top.createdAt
+                            VaultPreview(displayAt, text, formatTime(top.createdAt))
+                        }
+                        pick.allSensitiveHidden -> VaultPreview(
+                            lastAt,
+                            "Sensitive posts hidden",
+                            if (lastAt > 0L) formatTime(lastAt) else "",
+                        )
+                        else -> VaultPreview(0L, v.chat?.description ?: "No posts yet", "")
+                    }
                 }
                 else -> {
                     val last = latestByVault[v.id]
@@ -688,7 +742,14 @@ class AppModel(private val context: Context, val site: String) {
     fun textSearchFor(query: String): List<CardSearch.Hit> {
         if (query.isBlank()) return emptyList()
         warmSearch(index)
-        return readySearch?.search(query) ?: emptyList()
+        val now = System.currentTimeMillis()
+        val vaultById = vaults.associateBy { it.id }
+        return (readySearch?.search(query) ?: emptyList()).filter { hit ->
+            val c = hit.card
+            !c.viewOnce &&
+                !c.isExpired(vaultById[c.vaultId]?.chat, now) &&
+                !(c.feed != null && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, vaultById[c.vaultId]?.chat?.feed))
+        }
     }
 
     /** What AI read in photos, to search: made off the main thread, as `readySearch`, when asked for after either changes. */
@@ -733,7 +794,9 @@ class AppModel(private val context: Context, val site: String) {
         val seen = HashSet<String>()
         val out = mutableListOf<PhotoPeopleStore.ScannablePhoto>()
         for (card in index.live) {
-            if (!card.isEntry || card.archived || card.viewOnce || card.isExpired(vault(card.vaultId)?.chat, now) || card.vaultId !in unlocked) continue
+            val v = vault(card.vaultId)
+            if (!card.isEntry || card.archived || card.viewOnce || card.isExpired(v?.chat, now) || card.vaultId !in unlocked) continue
+            if (card.feed != null && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(card.feed, v?.chat?.feed)) continue
             for (page in listOf(card.content) + card.morePages) {
                 for (m in Doc.media(page)) {
                     if (m !is Doc.Media.Photo || m.look == "sticker" || !seen.add(m.id)) continue
@@ -758,9 +821,18 @@ class AppModel(private val context: Context, val site: String) {
         unlocked: Set<String>,
         people: dev.notesapp.core.PeopleData,
         now: Long,
+        includeSensitiveFeed: Boolean = false,
     ): List<CardSearch.Hit> {
         if (query.isBlank()) return emptyList()
-        fun allowed(c: Card) = !c.viewOnce && !c.isExpired(vaultById[c.vaultId]?.chat, now)
+        fun allowed(c: Card): Boolean {
+            if (c.viewOnce || c.isExpired(vaultById[c.vaultId]?.chat, now)) return false
+            if (!includeSensitiveFeed && c.feed != null &&
+                dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, vaultById[c.vaultId]?.chat?.feed)
+            ) {
+                return false
+            }
+            return true
+        }
         val base = (searchEngine?.search(query) ?: emptyList()).filter { allowed(it.card) }
         val photos = photoText?.words?.matching(query) ?: emptySet()
         val personPhotos = dev.notesapp.core.PhotoPeople.photosMatchingPersonQuery(people, unlocked, query)
@@ -815,7 +887,7 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** Executes full-corpus text + photo OCR + People search on `Dispatchers.Default` without blocking Compose. */
-    suspend fun searchAsync(query: String): List<CardSearch.Hit> {
+    suspend fun searchAsync(query: String, includeSensitiveFeed: Boolean = false): List<CardSearch.Hit> {
         if (query.isBlank()) return emptyList()
         val now = System.currentTimeMillis()
         recordSearchTelemetryAndWarm(query, now)
@@ -830,7 +902,18 @@ class AppModel(private val context: Context, val site: String) {
         val unlocked = unlockedVaultIds()
         val people = PhotoPeopleStore.data
         return withContext(Dispatchers.Default) {
-            filterAndCombineSearchHits(query, searchEngine, photoText, vision, currentIndex, vaultById, unlocked, people, now)
+            filterAndCombineSearchHits(
+                query,
+                searchEngine,
+                photoText,
+                vision,
+                currentIndex,
+                vaultById,
+                unlocked,
+                people,
+                now,
+                includeSensitiveFeed = includeSensitiveFeed,
+            )
         }
     }
 
@@ -1480,6 +1563,7 @@ class AppModel(private val context: Context, val site: String) {
         clearStickerCache()
         FeedRemoteImages.clearCache()
         FeedAutoSummarizeCache.clear()
+        FeedInteractionsStore.clear()
         PhotoPeopleStore.detach()
         liveFeedCommentCounts = emptyMap()
         feedQuickFilter = null
@@ -1890,9 +1974,28 @@ class AppModel(private val context: Context, val site: String) {
         val waiting = repo.unsyncedIds()
         if (run != refreshes) return
         today = DateKey.today()
+        val prevVaults = vaults
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
+        val closedCloudAiVaults = HashSet<String>()
+        val prevOpen = prevVaults.filter { it.allowsOpenCloudAi }.mapTo(HashSet()) { it.id }
+        val prevKnown = prevVaults.mapTo(HashSet()) { it.id }
+        val currentVaultIds = vaults.mapTo(HashSet()) { it.id }
+        var reopenedCloudAi = false
         for (v in vaults) {
             if (v.isEncrypted) PhotoPeopleStore.purgeVault(v.id)
+            if (!v.allowsOpenCloudAi && v.id in prevOpen) closedCloudAiVaults.add(v.id)
+            if (v.allowsOpenCloudAi && v.id in prevKnown && v.id !in prevOpen) reopenedCloudAi = true
+        }
+        for (id in prevOpen) {
+            if (id !in currentVaultIds) closedCloudAiVaults.add(id)
+        }
+        if (closedCloudAiVaults.isNotEmpty()) {
+            FeedAutoSummarizeCache.evictVaults(accountId, closedCloudAiVaults)
+            FeedInteractionsStore.evictVaults(accountId, closedCloudAiVaults) { cid ->
+                index.byId[cid]?.vaultId ?: index.lockedCards[cid]
+            }
+        } else if (reopenedCloudAi) {
+            FeedInteractionsStore.invalidateHydration(accountId)
         }
         chatFolders = folders
         notifyDefault = notifyDef
@@ -1995,6 +2098,7 @@ class AppModel(private val context: Context, val site: String) {
             if (card.silent) continue
             if (!card.isEntry || card.archived || card.template) continue
             if (card.isExpired(vault.chat, nowMs)) continue
+            if (card.feed != null && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(card.feed, vault.chat?.feed)) continue
             if (nowMs - card.createdAt > 10 * 60_000L) continue
             val author = card.author ?: continue
             if (dev.notesapp.core.SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
@@ -2076,6 +2180,9 @@ class AppModel(private val context: Context, val site: String) {
         LinkPreviews.clear()
         FeedRemoteImages.clearCache()
         FeedAutoSummarizeCache.evictVaults(accountId, lockedIds)
+        FeedInteractionsStore.evictVaults(accountId, lockedIds) { cid ->
+            index.byId[cid]?.vaultId ?: index.lockedCards[cid]
+        }
         PhotoPeopleStore.evictAvatars()
         if (feedQuickFilter?.vaultId in lockedIds) feedQuickFilter = null
         if (liveFeedCommentCounts.isNotEmpty()) {

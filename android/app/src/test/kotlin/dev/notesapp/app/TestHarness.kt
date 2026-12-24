@@ -157,9 +157,14 @@ class FakeNotesHttpServer : AutoCloseable {
     var feedTasteProfile = dev.notesapp.core.FeedTasteProfile()
     @Volatile var feedAiAvailable = true
     @Volatile var failNextTasteSave = false
+    @Volatile var failNextFeedFeedback = false
     val enrichRequests = CopyOnWriteArrayList<JsonObject>()
     val tasteRequests = CopyOnWriteArrayList<JsonObject>()
+    val feedbackRequests = CopyOnWriteArrayList<JsonObject>()
     var feedCardAiByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.FeedCardAi>()
+    var feedVotesByCard = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    var feedSavedByCard = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    val configuredFeedSources = CopyOnWriteArrayList<dev.notesapp.core.ConfiguredFeedSource>()
     var shortMediaHandler: ((String, String?, List<String>) -> dev.notesapp.core.ShortMediaResolveResponse)? = null
     var features = dev.notesapp.core.FeatureFlags.defaultState()
     var seq = 0L
@@ -651,13 +656,59 @@ class FakeNotesHttpServer : AutoCloseable {
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.ShortMediaResolveResponse.serializer(), resp))
                 }
                 purePath == "/api/feeds/digest" && method == "GET" -> {
+                    val cfg = if (configuredFeedSources.isNotEmpty()) {
+                        configuredFeedSources.toList()
+                    } else {
+                        buildList {
+                            for ((vid, list) in feedsByVault) {
+                                for (f in list) {
+                                    val k = dev.notesapp.core.FeedDigest.spaceFeedSourceKey(f)
+                                    if (k.isNotEmpty()) add(dev.notesapp.core.ConfiguredFeedSource(vid, k))
+                                }
+                            }
+                            for (v in activeVaults) {
+                                for (alias in v.chat?.feed?.dcardBoards.orEmpty()) {
+                                    dev.notesapp.core.DcardParser.normalizeDcardForumAlias(alias)?.let {
+                                        add(dev.notesapp.core.ConfiguredFeedSource(v.id, "dcard:$it"))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     val resp = dev.notesapp.core.FeedDigestStateResponse(
                         enrichments = feedCardAiByCard.values.toList(),
                         profile = feedTasteProfile,
+                        votes = feedVotesByCard.toMap(),
+                        saved = feedSavedByCard.toMap(),
+                        configuredSources = cfg,
                         usage = dev.notesapp.core.FeedAiUsage(used = 2, limit = 100, remaining = 98),
                         aiAvailable = feedAiAvailable,
                     )
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedDigestStateResponse.serializer(), resp))
+                }
+                purePath == "/api/feeds/feedback" && method == "POST" -> {
+                    val o = parseJson(body).obj ?: jobj()
+                    feedbackRequests.add(o)
+                    if (failNextFeedFeedback) {
+                        failNextFeedFeedback = false
+                        Triple(500, "application/json", """{"error":"Temporary feedback failure"}""")
+                    } else {
+                        val cid = o["cardId"].str.orEmpty()
+                        val sig = o["signal"].str.orEmpty()
+                        when (sig) {
+                            "vote_up" -> feedVotesByCard[cid] = 1
+                            "vote_down" -> feedVotesByCard[cid] = -1
+                            "vote_clear" -> feedVotesByCard.remove(cid)
+                            "save" -> feedSavedByCard[cid] = System.currentTimeMillis()
+                            "unsave" -> feedSavedByCard.remove(cid)
+                        }
+                        val resp = dev.notesapp.core.FeedFeedbackResponse(
+                            profile = feedTasteProfile,
+                            vote = feedVotesByCard[cid] ?: 0,
+                            saved = feedSavedByCard.containsKey(cid),
+                        )
+                        Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedFeedbackResponse.serializer(), resp))
+                    }
                 }
                 purePath == "/api/feeds/taste" && method == "PUT" -> {
                     val o = parseJson(body).obj ?: jobj()

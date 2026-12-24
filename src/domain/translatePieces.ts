@@ -108,6 +108,38 @@ export function canonicalLang(code: string): string {
   return parts[0] || '';
 }
 
+/** Sentinel value for per-Space feed `summaryLang` meaning "match each post's own language". */
+export const FEED_SUMMARY_LANG_AUTO = 'auto';
+
+/**
+ * Canonicalizes a feed AI summary language tag to DB/UI canonical casing:
+ * `'zh-TW'` / `'zh-Hant-TW'` -> `'zh-Hant'`, `'zh'` / `'zh-CN'` / `'zh-Hans-CN'` -> `'zh-Hans'`,
+ * `'en-US'` -> `'en'`, `'auto'` -> `'auto'`, invalid -> `''`.
+ */
+export function canonicalFeedLang(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower === FEED_SUMMARY_LANG_AUTO) return FEED_SUMMARY_LANG_AUTO;
+  const parts = trimmed.split('-');
+  const candidate = [parts[0]!.toLowerCase(), ...parts.slice(1)].join('-');
+  if (!isValidLanguageCode(candidate)) return '';
+  const lowerParts = lower.split('-');
+  if (lowerParts[0] === 'zh') {
+    if (
+      lowerParts.includes('hant') ||
+      lowerParts.includes('tw') ||
+      lowerParts.includes('hk') ||
+      lowerParts.includes('mo')
+    ) {
+      return 'zh-Hant';
+    }
+    return 'zh-Hans';
+  }
+  return lowerParts[0]!;
+}
+
 /** True when two BCP 47 codes refer to the same language (keeping zh-Hans vs zh-Hant distinct). */
 export function sameLanguageTag(a: string, b: string): boolean {
   const ca = canonicalLang(a);

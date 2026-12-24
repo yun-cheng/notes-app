@@ -23,7 +23,10 @@ import { isGenericAnonymousAuthor } from './feedDisplay';
 import { isFeedPlatform } from './feedParser';
 import { decodeEmbedding } from './photoVision';
 import { normalizePttSeriesKey, parsePttBoardUrl } from './pttParser';
+import { canonicalFeedLang, FEED_SUMMARY_LANG_AUTO } from './translatePieces';
 import type { CardFeedSource, FeedPlatform, NoteCard, TodoCard } from './types';
+
+export { canonicalFeedLang, FEED_SUMMARY_LANG_AUTO };
 
 export const FEED_CONTENT_KINDS = [
   'news',
@@ -1404,4 +1407,154 @@ export function computeTasteCheckInSuggestions(
 
   out.sort((a, b) => Math.abs(b.learned) - Math.abs(a.learned) || a.bucket.localeCompare(b.bucket) || a.key.localeCompare(b.key));
   return out.slice(0, 4);
+}
+
+// Strictly exclusive high-frequency Traditional vs Simplified distinguishing Hanzi sets.
+const TRADITIONAL_ONLY_HAN = new Set(
+  '這為說時會來國學對點體經發現車門開問關無與從實進還後裡給讓應當網電廣臺灣機過動買賣話讀寫記聽見長萬兩書專區討論報聞標題圖連結評覆網轉關薦遊電樂資價漲業個們麼沒產數據設計華軟樣種場總認變聯際運億錢',
+);
+const SIMPLIFIED_ONLY_HAN = new Set(
+  '这为说时会来国学对点体经发现车门开问关无与从实进还后里给让应当网电广台湾机过动买卖话读写记听见长万两书专区讨论报闻标题图连结评复转荐游乐资价涨业个们么没产数据设计华软样种场总认变联际运亿钱',
+);
+const STRIP_URL_RE = /https?:\/\/\S+/gi;
+
+/**
+ * Lightweight deterministic script/platform detector for auto-matching a feed post's summary language.
+ * Returns a canonical BCP-47 code (`'zh-Hant'`, `'zh-Hans'`, `'ja'`, `'ko'`) for CJK/platform-native posts,
+ * or `null` for Latin/other posts so callers fall back to browser/account language.
+ */
+export function detectFeedPostLang(input: {
+  platform?: string | null;
+  title?: string | null;
+  text?: string | null;
+  url?: string | null;
+  browserLang?: string | null;
+}): string | null {
+  const platform = (input.platform ?? '').toLowerCase();
+  if (platform === 'ptt' || platform === 'dcard') return 'zh-Hant';
+
+  const sample = `${input.title ?? ''} ${(input.text ?? '').slice(0, 600)}`.replace(STRIP_URL_RE, ' ');
+  let kana = 0;
+  let hangul = 0;
+  let han = 0;
+  let trad = 0;
+  let simp = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const code = sample.charCodeAt(i);
+    if ((code >= 0x3040 && code <= 0x309f) || (code >= 0x30a0 && code <= 0x30ff)) {
+      kana++;
+    } else if (code >= 0xac00 && code <= 0xd7af) {
+      hangul++;
+    } else if (code >= 0x4e00 && code <= 0x9fff) {
+      han++;
+      const ch = sample[i]!;
+      const isT = TRADITIONAL_ONLY_HAN.has(ch);
+      const isS = SIMPLIFIED_ONLY_HAN.has(ch);
+      if (isT && !isS) trad++;
+      else if (isS && !isT) simp++;
+    }
+  }
+  if (kana >= 3) return 'ja';
+  if (hangul >= 3) return 'ko';
+  if (han >= 4) {
+    if (simp > trad) return 'zh-Hans';
+    if (trad > simp) return 'zh-Hant';
+    if (input.url) {
+      try {
+        const host = new URL(input.url).hostname.toLowerCase();
+        if (host.endsWith('.cn')) return 'zh-Hans';
+        if (host.endsWith('.tw') || host.endsWith('.hk') || host.endsWith('.mo')) return 'zh-Hant';
+      } catch {
+        // Ignore malformed URLs.
+      }
+    }
+    const browser = canonicalFeedLang(input.browserLang);
+    if (browser === 'zh-Hans') return 'zh-Hans';
+    return 'zh-Hant';
+  }
+  return null;
+}
+
+/**
+ * Resolves the canonical BCP-47 target language for summarizing a single feed post:
+ * 1. Explicit per-Space `summaryLang` (`'zh-Hant'`, `'en'`, `'ja'`, ...) always wins.
+ * 2. Per-Space `summaryLang === 'auto'` matches the post's own language/script (overriding `profileLang`).
+ * 3. Account-level `profileLang` applies when the Space didn't override.
+ * 4. Smart auto fallback: PTT/Dcard -> `'zh-Hant'`, CJK script detection -> `'zh-Hant'`/`'zh-Hans'`/`'ja'`/`'ko'`,
+ *    otherwise `browserLang` or `fallback` (`'en'`).
+ */
+export function resolveFeedCardSummaryLang(opts: {
+  spaceSummaryLang?: string | null;
+  profileLang?: string | null;
+  browserLang?: string | null;
+  platform?: string | null;
+  title?: string | null;
+  text?: string | null;
+  url?: string | null;
+  fallback?: string;
+}): string {
+  const fallback = canonicalFeedLang(opts.fallback) || 'en';
+  const spaceLang = canonicalFeedLang(opts.spaceSummaryLang);
+  if (spaceLang && spaceLang !== FEED_SUMMARY_LANG_AUTO) return spaceLang;
+
+  const browser = canonicalFeedLang(opts.browserLang);
+  const browserExplicit = browser && browser !== FEED_SUMMARY_LANG_AUTO ? browser : '';
+
+  if (spaceLang === FEED_SUMMARY_LANG_AUTO) {
+    return (
+      detectFeedPostLang({
+        platform: opts.platform,
+        title: opts.title,
+        text: opts.text,
+        url: opts.url,
+        browserLang: browserExplicit,
+      }) ||
+      browserExplicit ||
+      fallback
+    );
+  }
+
+  const profileLang = canonicalFeedLang(opts.profileLang);
+  if (profileLang && profileLang !== FEED_SUMMARY_LANG_AUTO) return profileLang;
+
+  return (
+    detectFeedPostLang({
+      platform: opts.platform,
+      title: opts.title,
+      text: opts.text,
+      url: opts.url,
+      browserLang: browserExplicit,
+    }) ||
+    browserExplicit ||
+    fallback
+  );
+}
+
+/**
+ * Resolves a Feed Space's default summary language (used for Space-level briefings, Ask My Feed, cache keying,
+ * and displaying the effective language in Space Settings).
+ */
+export function resolveFeedSpaceDefaultLang(opts: {
+  spaceSummaryLang?: string | null;
+  profileLang?: string | null;
+  browserLang?: string | null;
+  platforms?: readonly (string | null | undefined)[];
+  fallback?: string;
+}): string {
+  const fallback = canonicalFeedLang(opts.fallback) || 'en';
+  const spaceLang = canonicalFeedLang(opts.spaceSummaryLang);
+  if (spaceLang && spaceLang !== FEED_SUMMARY_LANG_AUTO) return spaceLang;
+
+  if (spaceLang !== FEED_SUMMARY_LANG_AUTO) {
+    const profileLang = canonicalFeedLang(opts.profileLang);
+    if (profileLang && profileLang !== FEED_SUMMARY_LANG_AUTO) return profileLang;
+  }
+
+  const platforms = (opts.platforms ?? []).map((p) => (p ?? '').toLowerCase()).filter(Boolean);
+  if (platforms.length > 0 && platforms.every((p) => p === 'ptt' || p === 'dcard')) {
+    return 'zh-Hant';
+  }
+  const browser = canonicalFeedLang(opts.browserLang);
+  if (browser && browser !== FEED_SUMMARY_LANG_AUTO) return browser;
+  return fallback;
 }

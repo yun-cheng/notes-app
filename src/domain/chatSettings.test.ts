@@ -125,4 +125,24 @@ describe('Feed Spaces', () => {
     ]);
     expect(toggleSensitiveSource(['dcard'], 'dcard:tech_job', ['dcard:tech_job'])).toEqual([]);
   });
+
+  it('validates and canonicalizes per-space feed summaryLang cleanly', () => {
+    expect(parseVaultChatSettings({ feed: { enabled: true, summaryLang: 'zh-TW' } })).toEqual({
+      feed: { enabled: true, summaryLang: 'zh-Hant' },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, summaryLang: 'zh-CN' } })).toEqual({
+      feed: { enabled: true, summaryLang: 'zh-Hans' },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, summaryLang: 'en-US' } })).toEqual({
+      feed: { enabled: true, summaryLang: 'en' },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, summaryLang: 'AUTO' } })).toEqual({
+      feed: { enabled: true, summaryLang: 'auto' },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, summaryLang: '   ' } })).toEqual({
+      feed: { enabled: true },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, summaryLang: 'invalid lang!!' } })).toBeUndefined();
+    expect(parseVaultChatSettings({ feed: { enabled: true, summaryLang: 42 } })).toBeUndefined();
+  });
 });

@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   applyTasteDelta,
   applyTasteSignal,
+  canonicalFeedLang,
   clampBriefingHour,
   clampTzOffsetMinutes,
   computeLabelTrends,
   computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
+  detectFeedPostLang,
   effectiveFeedCardSignals,
+  FEED_SUMMARY_LANG_AUTO,
   groupAndRankFeedCards,
   hasVisualFeedMedia,
   isSourceAutoSummarizeEnabled,
@@ -16,6 +19,8 @@ import {
   normalizeClusterKey,
   normalizeFeedLabel,
   parseInterestPromptTerms,
+  resolveFeedCardSummaryLang,
+  resolveFeedSpaceDefaultLang,
   sanitizeSourceKeyList,
   sanitizeTimeZone,
   scoreFeedCard,
@@ -602,5 +607,81 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     expect(expanded.sources).not.toContain('ptt:board_0');
     expect(expanded.sources).toContain('ptt:board_1');
     expect(expanded.sources).toHaveLength(40);
+  });
+
+  it('resolves per-space summaryLang, PTT/Dcard/CJK auto-detection, and explicit overrides cleanly', () => {
+    expect(canonicalFeedLang('zh-TW')).toBe('zh-Hant');
+    expect(canonicalFeedLang('zh-Hant-TW')).toBe('zh-Hant');
+    expect(canonicalFeedLang('zh-Hant-HK')).toBe('zh-Hant');
+    expect(canonicalFeedLang('zh-CN')).toBe('zh-Hans');
+    expect(canonicalFeedLang('zh-Hans-CN')).toBe('zh-Hans');
+    expect(canonicalFeedLang('en-US')).toBe('en');
+    expect(canonicalFeedLang('AUTO')).toBe(FEED_SUMMARY_LANG_AUTO);
+    expect(canonicalFeedLang('not valid!!')).toBe('');
+
+    // PTT & Dcard default to zh-Hant even when browser is en-US and profile.lang is unset.
+    expect(
+      resolveFeedCardSummaryLang({
+        platform: 'ptt',
+        title: '[新聞] 台積電法說會公布最新毛利率',
+        browserLang: 'en',
+      }),
+    ).toBe('zh-Hant');
+    expect(
+      resolveFeedCardSummaryLang({
+        platform: 'dcard',
+        title: '科技業面試心得分享',
+        browserLang: 'en',
+      }),
+    ).toBe('zh-Hant');
+
+    // Explicit per-space summaryLang always overrides platform/script and account default.
+    expect(
+      resolveFeedCardSummaryLang({
+        spaceSummaryLang: 'en',
+        profileLang: 'zh-Hant',
+        platform: 'ptt',
+        title: '[新聞] 台積電法說會',
+      }),
+    ).toBe('en');
+    expect(
+      resolveFeedCardSummaryLang({
+        spaceSummaryLang: 'zh-Hant',
+        profileLang: 'en',
+        platform: 'rss',
+        title: 'Cloudflare Workers AI launches Gemma 4',
+      }),
+    ).toBe('zh-Hant');
+
+    // Per-space `'auto'` matches each post's script even when account `profileLang` is pinned.
+    expect(
+      resolveFeedCardSummaryLang({
+        spaceSummaryLang: 'auto',
+        profileLang: 'en',
+        platform: 'rss',
+        title: '台灣半導體產業最新動態與營收成長分析',
+      }),
+    ).toBe('zh-Hant');
+    expect(
+      resolveFeedCardSummaryLang({
+        spaceSummaryLang: 'auto',
+        profileLang: 'zh-Hant',
+        platform: 'rss',
+        title: 'Deep dive into distributed systems consensus algorithms',
+        browserLang: 'en',
+      }),
+    ).toBe('en');
+
+    // Script detection handles Traditional, Simplified, Japanese, Korean, and English cleanly.
+    expect(detectFeedPostLang({ platform: 'rss', title: '这是简体中文科技新闻报道与讨论' })).toBe('zh-Hans');
+    expect(detectFeedPostLang({ platform: 'rss', title: '這是繁體中文科技新聞報導與討論' })).toBe('zh-Hant');
+    expect(detectFeedPostLang({ platform: 'rss', title: '日本の最新AIニュースまとめ' })).toBe('ja');
+    expect(detectFeedPostLang({ platform: 'rss', title: '한국 인공지능 뉴스 요약' })).toBe('ko');
+    expect(detectFeedPostLang({ platform: 'rss', title: 'Pure English headline with https://example.tw/path' })).toBeNull();
+
+    // Space default language resolves PTT/Dcard spaces to zh-Hant when unset.
+    expect(resolveFeedSpaceDefaultLang({ platforms: ['ptt', 'ptt'], browserLang: 'en' })).toBe('zh-Hant');
+    expect(resolveFeedSpaceDefaultLang({ spaceSummaryLang: 'en', platforms: ['ptt'], browserLang: 'zh-Hant' })).toBe('en');
+    expect(resolveFeedSpaceDefaultLang({ profileLang: 'ja', platforms: ['ptt'], browserLang: 'en' })).toBe('ja');
   });
 });

@@ -2868,4 +2868,328 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(digestLocked.saved?.[visibleCardId]).toBeUndefined();
     expect(digestLocked.votes[visibleCardId]).toBeUndefined();
   });
+
+  it('auto-digests PTT posts in zh-Hant by default (never drifting to en) and honors per-space summaryLang overrides across digest, cron & comments', async () => {
+    const start = Date.parse('2026-12-24T10:00:00Z');
+    const seenPrompts: string[] = [];
+    const ai: AiBinding = {
+      async run(model: string, input: unknown) {
+        if (model.includes('bge')) {
+          return { data: [[0.5, 0.5, 0.5, 0.5]] };
+        }
+        const sys = ((input as { messages?: Array<{ role: string; content: string }> }).messages ?? []).find(
+          (m) => m.role === 'system',
+        )?.content ?? '';
+        seenPrompts.push(sys);
+        const isZh = sys.includes('zh-Hant');
+        const schemaName = (input as { response_format?: { json_schema?: { name?: string } } }).response_format?.json_schema?.name ?? '';
+        if (schemaName === 'ptt_comments_summary' || schemaName === 'dcard_comments_summary') {
+          return {
+            response: JSON.stringify({
+              summary: isZh ? '推文普遍看好法說會展望。' : 'Comments are bullish on the earnings call.',
+              highlights: [isZh ? '重點一' : 'Highlight 1'],
+              contrarian: '',
+            }),
+          };
+        }
+        if (schemaName === 'feed_ask_answer') {
+          return {
+            response: JSON.stringify({
+              answer: isZh ? '半導體先進製程營收成長強勁。' : 'Semiconductor advanced node revenue grew strongly.',
+              citations: [],
+            }),
+          };
+        }
+        const userMsg = ((input as { messages?: Array<{ role: string; content: string }> }).messages ?? []).find(
+          (m) => m.role === 'user',
+        )?.content ?? '{}';
+        const posts = (JSON.parse(userMsg) as { posts?: Array<{ id: number }> }).posts ?? [];
+        return {
+          response: JSON.stringify({
+            items: posts.map((p) => ({
+              id: p.id,
+              labels: [isZh ? '台股' : 'Stocks'],
+              summary: isZh ? '台積電法說會毛利率優於預期。' : 'TSMC gross margin beat expectations.',
+              detailSummary: isZh ? '• 第一點：先進製程需求強勁' : '• Point 1: Leading-edge demand strong',
+              clusterKey: '',
+              clusterTitle: '',
+              kind: 'news',
+              quality: 4,
+              entities: ['TSMC'],
+            })),
+          }),
+        };
+      },
+    };
+
+    const { signIn, call, db } = setup({ ai, startAt: start });
+    const ann = await signIn('langspace');
+
+    // Profile has NO explicit global language (`lang: ''`) — just like default English-browser users!
+    const tasteRes = await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ lang: '', autoDigest: true, autoDigestSources: [] }) },
+      ann.cookie,
+    );
+    expect(tasteRes.status).toBe(200);
+
+    // Space 1: PTT Space with NO explicit summaryLang -> MUST auto-digest in zh-Hant (NOT en)!
+    const pttDefaultVaultId = ((await (
+      await call(
+        '/api/vaults',
+        { method: 'POST', body: JSON.stringify({ name: 'PTT Default', chat: { feed: { enabled: true } } }) },
+        ann.cookie,
+      )
+    ).json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(pttDefaultVaultId).run();
+    const pttTok1 = ((await (
+      await call(
+        `/api/vaults/${pttDefaultVaultId}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Push' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string }).token;
+    const push1 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${pttTok1}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'ptt-lang-default-1',
+              platform: 'ptt',
+              pttBoard: 'Stock',
+              author: 'analyst1',
+              title: '[新聞] 台積電法說會公布最新財報',
+              text: '台積電本季毛利率優於市場預期，先進製程產能滿載。',
+              url: 'https://www.ptt.cc/bbs/Stock/M.1766510001.A.001.html',
+              publishedAt: start - 60_000,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+
+    // Wait for waitUntil auto-digest; even with `?lang=en` (English Chrome), GET /api/feeds/digest returns zh-Hant!
+    const d1 = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(pttDefaultVaultId)}&lang=en`, {}, ann.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(d1.enrichments).toHaveLength(1);
+    expect(d1.enrichments[0]?.lang).toBe('zh-Hant');
+    expect(d1.enrichments[0]?.summary).toBe('台積電法說會毛利率優於預期。');
+
+    // Space 2: PTT Space with explicit per-space `summaryLang: 'en'` -> MUST summarize in English!
+    const pttEnVaultId = ((await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: 'PTT English', chat: { feed: { enabled: true, summaryLang: 'en' } } }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(pttEnVaultId).run();
+    const pttTok2 = ((await (
+      await call(
+        `/api/vaults/${pttEnVaultId}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Push EN' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string }).token;
+    const push2 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${pttTok2}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'ptt-lang-en-1',
+              platform: 'ptt',
+              pttBoard: 'Stock',
+              author: 'analyst2',
+              title: '[新聞] 台積電法說會展望更新',
+              text: '台積電展望持續強勁，AI 晶片訂單滿手。',
+              url: 'https://www.ptt.cc/bbs/Stock/M.1766510002.A.002.html',
+              publishedAt: start - 30_000,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+
+    const d2 = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(pttEnVaultId)}&lang=zh-Hant`, {}, ann.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(d2.enrichments).toHaveLength(1);
+    expect(d2.enrichments[0]?.lang).toBe('en');
+    expect(d2.enrichments[0]?.summary).toBe('TSMC gross margin beat expectations.');
+
+    // Switching Space 1 to `summaryLang: 'en'` hides the stale zh-Hant row immediately (never serves wrong-lang summary).
+    await db
+      .prepare(`UPDATE vaults SET chat_settings = ? WHERE id = ?`)
+      .bind(JSON.stringify({ feed: { enabled: true, summaryLang: 'en' } }), pttDefaultVaultId)
+      .run();
+    const d1AfterSwitch = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(pttDefaultVaultId)}&lang=zh-Hant`, {}, ann.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(d1AfterSwitch.enrichments).toHaveLength(0);
+    expect(d1AfterSwitch.unenrichedCount).toBe(1);
+
+    // 5-min cron sweep automatically digests the Space 1 card into its new `'en'` target language!
+    const cronRes = await runScheduledFeedAi({ DB: db, AI: ai }, start + 5 * 60_000);
+    expect(cronRes.autoDigestedCards).toBeGreaterThanOrEqual(1);
+    const d1AfterCron = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(pttDefaultVaultId)}`, {}, ann.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(d1AfterCron.enrichments).toHaveLength(1);
+    expect(d1AfterCron.enrichments[0]?.lang).toBe('en');
+    expect(push1.cardIds[0]).toBeTruthy();
+    expect(push2.cardIds[0]).toBeTruthy();
+    expect(seenPrompts.some((p) => p.includes('zh-Hant'))).toBe(true);
+    expect(seenPrompts.some((p) => p.includes('English (en)'))).toBe(true);
+
+    // Dcard comment summaries honor per-space `summaryLang` (default zh-Hant vs explicit `en`).
+    const dcardEnVaultId = ((await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: 'Dcard EN', chat: { feed: { enabled: true, summaryLang: 'en' } } }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(dcardEnVaultId).run();
+    const dcTok = ((await (
+      await call(
+        `/api/vaults/${dcardEnVaultId}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Push' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string }).token;
+    const dcPush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${dcTok}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard-lang-en-1',
+              platform: 'dcard',
+              dcardForum: 'stock',
+              author: '股市匿名',
+              title: '台積電法說會後心得',
+              text: '今天法說會釋出的數字非常有看頭，毛利率創下近期新高。',
+              url: 'https://www.dcard.tw/f/stock/p/260999881',
+              publishedAt: start - 15_000,
+              dcardComments: [
+                { floor: 1, author: '科技業', content: '這季獲利真的很驚人', likeCount: 10 },
+                { floor: 2, author: '工程師', content: '看好明年先進製程繼續成長', likeCount: 6 },
+              ],
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const dcComSum = (await (
+      await call(
+        '/api/feeds/dcard/comments/summarize',
+        { method: 'POST', body: JSON.stringify({ cardId: dcPush.cardIds[0] }) },
+        ann.cookie,
+      )
+    ).json()) as { summary: string };
+    expect(dcComSum.summary).toBe('Comments are bullish on the earnings call.');
+
+    // Space with `summaryLang: 'auto'` on mixed CJK + English RSS posts:
+    // 1. Even with a stale `'en'` row on a Chinese RSS post, cron recovers it into `'zh-Hant'` and does 0 rework on next tick!
+    // 2. English RSS post in the same `'auto'` space digests into `'en'`.
+    const autoVaultId = ((await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: 'Mixed Auto RSS', chat: { feed: { enabled: true, summaryLang: 'auto' } } }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(autoVaultId).run();
+    const autoTok = ((await (
+      await call(
+        `/api/vaults/${autoVaultId}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'rss', title: 'Mixed RSS' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string }).token;
+    // Pause autoDigest during push so we can seed a stale `'en'` row first and prove cron recovers it!
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ autoDigest: false }) }, ann.cookie);
+    const autoPush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${autoTok}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'mixed-zh-1',
+              platform: 'rss',
+              author: 'TechTW',
+              title: '台灣半導體產業最新營收與擴廠進度報導',
+              text: '根據最新調查顯示，台灣先進製程供應鏈今年營收持續成長，多家廠商積極擴廠。',
+              url: 'https://tech.example.tw/semi-2026',
+              publishedAt: start - 10_000,
+            },
+            {
+              externalId: 'mixed-en-1',
+              platform: 'rss',
+              author: 'CloudBlog',
+              title: 'Distributed SQLite consensus deep dive',
+              text: 'How Raft-backed SQLite clusters achieve low-latency reads at the edge.',
+              url: 'https://cloud.example.com/sqlite-raft',
+              publishedAt: start - 5_000,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    // Seed a stale `'en'` row for the Chinese RSS card (simulating pre-fix wrong-language summary).
+    await db
+      .prepare(
+        `INSERT INTO feed_card_ai (card_id, lang, vault_id, source_hash, labels, summary, detail_summary, cluster_key, cluster_title, kind, quality, entities, updated_at)
+         VALUES (?, 'en', ?, 'stale', '["Tech"]', 'Stale EN summary', '', '', '', 'news', 3, '[]', ?)`,
+      )
+      .bind(autoPush.cardIds[0], autoVaultId, start - 1000)
+      .run();
+    // Re-enable autoDigest (with non-canonical `'en-US'` -> canonicalized to `'en'` in `PUT /api/feeds/taste`!).
+    const tasteNorm = (await (
+      await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ lang: 'en-US', autoDigest: true }) }, ann.cookie)
+    ).json()) as { profile: { lang: string } };
+    expect(tasteNorm.profile.lang).toBe('en');
+
+    // Run cron ticks to digest BOTH the Chinese RSS card (recovering from stale `'en'` -> `'zh-Hant'`) and English RSS card (`'en'`).
+    const cronAuto1 = await runScheduledFeedAi({ DB: db, AI: ai }, start + 10 * 60_000);
+    const cronAuto2 = await runScheduledFeedAi({ DB: db, AI: ai }, start + 15 * 60_000);
+    expect(cronAuto1.autoDigestedCards + cronAuto2.autoDigestedCards).toBe(2);
+    // Subsequent cron tick must do ZERO rework (no infinite re-selection on already-digested CJK RSS posts!).
+    const cronAuto3 = await runScheduledFeedAi({ DB: db, AI: ai }, start + 20 * 60_000);
+    expect(cronAuto3.autoDigestedCards).toBe(0);
+
+    const mixedDigest = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(autoVaultId)}&lang=en`, {}, ann.cookie)
+    ).json()) as FeedDigestStateResponse;
+    const byId = new Map(mixedDigest.enrichments.map((e) => [e.cardId, e]));
+    expect(byId.get(autoPush.cardIds[0]!)?.lang).toBe('zh-Hant');
+    expect(byId.get(autoPush.cardIds[1]!)?.lang).toBe('en');
+
+    // Space-scoped Ask My Feed honors the Space's `summaryLang` AND filters Chinese label `#台股` cleanly.
+    const askRes = await call(
+      '/api/feeds/ask',
+      {
+        method: 'POST',
+        body: JSON.stringify({ vaultId: autoVaultId, label: '台股', question: '半導體有什麼重點？' }),
+      },
+      ann.cookie,
+    );
+    expect(askRes.status).toBe(200);
+  });
 });

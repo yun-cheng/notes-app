@@ -4,8 +4,11 @@ import type { AppEnv, Database } from './db';
 import type { GoogleFetch } from './drive';
 import {
   boundStateHash,
+  createNativeOAuthLaunchUrl,
   fetchWithTimeout,
+  isBearerRequest,
   parseSafeHttpsUrl,
+  redeemNativeOAuthLaunchTicket,
   setOAuthBindingCookie,
   streamBoundedMedia,
   takeOAuthBindingCookie,
@@ -189,8 +192,36 @@ async function fetchPhotosWithRetry(
   return { ok: true, res };
 }
 
-/** Public Google Photos OAuth callback route (mounted before session auth). */
+function googlePhotosAuthUrl(reqUrl: string, clientId: string, state: string): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUriFor(reqUrl),
+    response_type: 'code',
+    scope: `openid email ${PHOTOS_PICKER_SCOPE}`,
+    access_type: 'offline',
+    prompt: 'consent',
+    state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
+}
+
+/** Public Google Photos OAuth launch & callback routes (mounted before session auth). */
 export function googlePhotosPublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => number) {
+  app.get('/integrations/google-photos/launch', async (c) =>
+    redeemNativeOAuthLaunchTicket(
+      c,
+      PROVIDER,
+      STATE_TTL,
+      now(),
+      (state) => {
+        const clientId = c.env.GOOGLE_CLIENT_ID;
+        const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
+        return clientId && clientSecret ? googlePhotosAuthUrl(c.req.url, clientId, state) : null;
+      },
+      '/settings/data?gphotos=error',
+    ),
+  );
+
   app.get('/integrations/google-photos/callback', async (c) => {
     const code = c.req.query('code');
     const state = c.req.query('state');
@@ -289,6 +320,17 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Google Photos is not configured on this server' }, 501);
     const userId = c.get('user').id;
+    if (isBearerRequest(c)) {
+      const url = await createNativeOAuthLaunchUrl(
+        c.env.DB,
+        c.req.url,
+        userId,
+        PROVIDER,
+        'google-photos/launch',
+        now(),
+      );
+      return c.json({ url });
+    }
     const state = randomToken();
     const nonce = randomToken();
     await c.env.DB.batch([
@@ -301,16 +343,7 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
       ),
     ]);
     setOAuthBindingCookie(c, PROVIDER, nonce, Math.round(STATE_TTL / 1000));
-    const params = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: redirectUriFor(c.req.url),
-      response_type: 'code',
-      scope: `openid email ${PHOTOS_PICKER_SCOPE}`,
-      access_type: 'offline',
-      prompt: 'consent',
-      state,
-    });
-    return c.json({ url: `https://accounts.google.com/o/oauth2/v2/auth?${params}` });
+    return c.json({ url: googlePhotosAuthUrl(c.req.url, clientId, state) });
   });
 
   app.delete('/integrations/google-photos', async (c) => {

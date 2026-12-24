@@ -226,6 +226,9 @@ function formatRedactedPush(
   return { title: 'Private reminder', body: 'Open Notes to view.', url: '/journal', tag: 'erem:private' };
 }
 
+const MAX_SUBS_PER_REMINDER = 40;
+const MAX_ENTRY_PUSHES_PER_RUN = 20;
+
 /** Sends a push notification to either one user (`me`) or every member of `vaultId` (`everyone`). */
 async function pushToTargets(
   db: Database,
@@ -239,6 +242,7 @@ async function pushToTargets(
     body,
     url,
     tag,
+    maxPushes,
   }: {
     vaultId: string;
     cardId?: string;
@@ -248,8 +252,9 @@ async function pushToTargets(
     body: string;
     url: string;
     tag: string;
+    maxPushes?: number;
   },
-): Promise<{ attempted: number; sent: number; failed: number }> {
+): Promise<{ attempted: number; sent: number; failed: number; deferred?: boolean }> {
   if (!send) return { attempted: 0, sent: 0, failed: 0 };
   const { results: subs } =
     scope === 'everyone'
@@ -264,9 +269,10 @@ async function pushToTargets(
              JOIN vaults v ON v.id = a.vault_id
              JOIN vault_members vm ON vm.vault_id = a.vault_id AND vm.user_id = a.user_id
              JOIN push_subscriptions s ON s.user_id = a.user_id
-             WHERE a.vault_id = ?`,
+             WHERE a.vault_id = ?
+             LIMIT ?`,
           )
-          .bind(vaultId)
+          .bind(vaultId, MAX_SUBS_PER_REMINDER)
           .all<PushRecipientRow>()
       : await db
           .prepare(
@@ -283,10 +289,16 @@ async function pushToTargets(
                AND (
                  a.vault_id IS NOT NULL
                  ${cardId ? `OR EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = ? AND ((cs.target_type = 'user' AND cs.target_id = s.user_id) OR (cs.target_type = 'vault' AND cs.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = s.user_id))))` : ''}
-               )`,
+               )
+             LIMIT ?`,
           )
-          .bind(...(cardId ? [vaultId, userId, cardId] : [vaultId, userId]))
+          .bind(...(cardId ? [vaultId, userId, cardId, MAX_SUBS_PER_REMINDER] : [vaultId, userId, MAX_SUBS_PER_REMINDER]))
           .all<PushRecipientRow>();
+
+  // If this cron tick already spent push subrequests and this reminder's full fanout won't fit, defer it cleanly to the next tick instead of partially dropping recipients.
+  if (maxPushes !== undefined && subs.length > maxPushes && maxPushes < MAX_ENTRY_PUSHES_PER_RUN) {
+    return { attempted: 0, sent: 0, failed: 0, deferred: true };
+  }
 
   let attempted = 0;
   let sent = 0;
@@ -514,7 +526,9 @@ export async function sendEntryReminders(
         >();
 
   let sent = 0;
+  let remainingPushBudget = onlyUserId ? undefined : MAX_ENTRY_PUSHES_PER_RUN;
   for (const row of results) {
+    if (remainingPushBudget !== undefined && remainingPushBudget <= 0) break;
     try {
       // Discard reminders for deleted, moved, expired disappearing, or view-once cards.
       let cardExpiredOrViewOnce = row.card_expires_at !== null && row.card_expires_at <= now;
@@ -568,7 +582,20 @@ export async function sendEntryReminders(
           body: scope === 'everyone' ? 'Shared reminder' : 'Reminder',
           url: `/journal/${row.card_id}`,
           tag: `erem:${row.id}`,
+          maxPushes: remainingPushBudget,
         });
+        if (result.deferred) {
+          // Unclaim and restore original updated_at so this reminder stays next in queue on the next cron tick.
+          await db
+            .prepare(`UPDATE entry_reminders SET sent_at = NULL, updated_at = ? WHERE id = ? AND sent_at = ?`)
+            .bind(row.updated_at, row.id, now)
+            .run()
+            .catch(() => undefined);
+          break;
+        }
+        if (remainingPushBudget !== undefined) {
+          remainingPushBudget = Math.max(0, remainingPushBudget - result.attempted);
+        }
         // Transient push failure on cron (e.g. network hiccup or subrequest limit): unclaim and bump updated_at so it
         // rotates behind freshly due reminders instead of starving other users for 6 hours.
         if (!onlyUserId && result.failed > 0 && result.sent === 0) {
@@ -784,21 +811,28 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const wake = () =>
       effectiveScope === 'everyone' ? notifyVaultMembers(c.env.DB, [vaultId]) : wakeUsers(c.env.DB, [userId]);
 
-    // Upsert per (card_id, user_id, scope) — or for `everyone`, one shared reminder per card.
+    // When the card already exists in `vaultId`, drop any stale pending reminders left behind from a prior vault move.
+    if (cardRow) {
+      await c.env.DB.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND vault_id != ? AND sent_at IS NULL`)
+        .bind(cardId, vaultId)
+        .run();
+    }
+
+    // Upsert per (card_id, vault_id, user_id, scope) — or for `everyone`, one shared reminder per (card_id, vault_id).
     const updateExisting = async () => {
       const existing =
         effectiveScope === 'everyone'
-          ? await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND scope = 'everyone' AND sent_at IS NULL LIMIT 1`)
-              .bind(cardId)
+          ? await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND scope = 'everyone' AND sent_at IS NULL LIMIT 1`)
+              .bind(cardId, vaultId)
               .first<EntryReminderRow>()
-          : await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL LIMIT 1`)
-              .bind(cardId, userId)
+          : await c.env.DB.prepare(`SELECT * FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL LIMIT 1`)
+              .bind(cardId, vaultId, userId)
               .first<EntryReminderRow>();
       if (!existing) return null;
       const updated = await c.env.DB.prepare(
-        `UPDATE entry_reminders SET remind_at = ?, title = ?, user_id = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`,
+        `UPDATE entry_reminders SET remind_at = ?, title = ?, user_id = ?, updated_at = ? WHERE id = ? AND vault_id = ? AND sent_at IS NULL RETURNING id`,
       )
-        .bind(remindAt, title, userId, at, existing.id)
+        .bind(remindAt, title, userId, at, existing.id, vaultId)
         .first<{ id: string }>();
       if (!updated) return null;
       return toReminderItem({ ...existing, remind_at: remindAt, title, user_id: userId, updated_at: at });
@@ -826,13 +860,14 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
         .bind(id, cardId, vaultId, userId, effectiveScope, body.remindAt, title, at, at)
         .run();
     } catch (err) {
-      // Concurrent upsert raced against our INSERT: retry the update cleanly.
+      // Concurrent upsert raced against our INSERT, or an unpushed cardId already has a pending reminder in another space.
       if (isConstraintError(err)) {
         const retried = await updateExisting();
         if (retried) {
           await wake();
           return c.json<{ reminder: EntryReminderItem }>({ reminder: retried });
         }
+        return c.json({ error: 'A reminder for this entry already exists in another space' }, 409);
       }
       throw err;
     }
@@ -900,20 +935,22 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
       return c.json({ error: 'Set your own personal reminder instead of changing this shared one' }, 403);
     }
 
-    // If scope changes, remove any colliding pending row in the target scope inside one batch so the unique index stays clean.
+    // If scope changes, remove any colliding pending row in the SAME vault & target scope inside one batch so the unique index stays clean.
     const stmts = [];
     if (nextScope !== row.scope) {
       if (nextScope === 'everyone') {
         stmts.push(
-          c.env.DB.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND scope = 'everyone' AND sent_at IS NULL AND id != ?`).bind(
+          c.env.DB.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND scope = 'everyone' AND sent_at IS NULL AND id != ?`).bind(
             row.card_id,
+            row.vault_id,
             id,
           ),
         );
       } else {
         stmts.push(
-          c.env.DB.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL AND id != ?`).bind(
+          c.env.DB.prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL AND id != ?`).bind(
             row.card_id,
+            row.vault_id,
             userId,
             id,
           ),
@@ -929,7 +966,15 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
         id,
       ),
     );
-    const outcomes = await c.env.DB.batch<{ id: string }>(stmts);
+    let outcomes: { results?: { id: string }[] }[];
+    try {
+      outcomes = await c.env.DB.batch<{ id: string }>(stmts);
+    } catch (err) {
+      if (isConstraintError(err)) {
+        return c.json({ error: 'A reminder for this entry already exists in another space' }, 409);
+      }
+      throw err;
+    }
     const updated = outcomes[outcomes.length - 1]?.results?.[0];
     if (!updated) return c.json({ error: 'Reminder was already delivered' }, 409);
 

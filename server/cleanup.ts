@@ -32,6 +32,7 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM drive_states WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM integration_states WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM integration_sync_leases WHERE expires_at < ?`).bind(now),
+    db.prepare(`DELETE FROM integration_synced_links WHERE deleted = 1 AND updated_at < ?`).bind(now - 90 * 86_400_000),
     db.prepare(`DELETE FROM telegram_upload_leases WHERE expires_at < ?`).bind(now),
     db.prepare(`DELETE FROM device_pairings WHERE expires_at < ?`).bind(now),
     // A reminder sent more than a week ago won't be due again.
@@ -51,6 +52,16 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
       )
       .bind(now - 7 * 86_400_000),
     db.prepare(`DELETE FROM photo_vision WHERE updated_at < ? AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`).bind(now - 7 * 86_400_000),
+    // Prune orphaned photo_places rows (e.g. failed uploads or deleted attachments) after 7 days.
+    db
+      .prepare(
+        PHOTOS_CHANGED(
+          'places',
+          `SELECT vault_id FROM photo_places WHERE updated_at < ? AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_places.photo_id)`,
+        ),
+      )
+      .bind(now - 7 * 86_400_000),
+    db.prepare(`DELETE FROM photo_places WHERE updated_at < ? AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_places.photo_id)`).bind(now - 7 * 86_400_000),
     db.prepare(`DELETE FROM drafts WHERE kind NOT IN ('seen', 'stickers', 'translate') AND updated_at < ?`).bind(now - DRAFT_DAYS * 86_400_000),
     // Drive keeps a resumable upload's session for a week.
     db.prepare(`DELETE FROM attachment_uploads WHERE created_at < ?`).bind(now - 7 * 86_400_000),

@@ -39,19 +39,46 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
       .prepare(`SELECT refresh_token FROM user_integrations WHERE user_id = ? AND provider IN ('google_photos', 'google_calendar')`)
       .bind(userId)
       .all<{ refresh_token: string | null }>(),
-    db.prepare(`SELECT DISTINCT user_id FROM vault_members WHERE vault_id IN ${owned} AND user_id != ?1`).bind(userId).all<{ user_id: string }>(),
+    // Wake all co-members of owned AND joined shared spaces, plus single-card share recipients for cards owned or shared by this user.
+    db
+      .prepare(
+        `SELECT DISTINCT user_id FROM (
+           SELECT m2.user_id FROM vault_members m1
+             JOIN vault_members m2 ON m2.vault_id = m1.vault_id
+             WHERE m1.user_id = ?1
+           UNION
+           SELECT cs.target_id AS user_id FROM card_shares cs
+             LEFT JOIN cards c ON c.id = cs.card_id
+             WHERE cs.target_type = 'user' AND (cs.shared_by = ?1 OR c.vault_id IN ${owned})
+           UNION
+           SELECT vm.user_id FROM card_shares cs
+             JOIN vault_members vm ON vm.vault_id = cs.target_id
+             LEFT JOIN cards c ON c.id = cs.card_id
+             WHERE cs.target_type = 'vault' AND (cs.shared_by = ?1 OR c.vault_id IN ${owned})
+         ) WHERE user_id != ?1`,
+      )
+      .bind(userId)
+      .all<{ user_id: string }>(),
   ]);
+  const userReportShots = `(SELECT s.id FROM report_shots s JOIN reports r ON r.id = s.report_id WHERE r.user_id = ?1)`;
   await db.batch(
     [
       `DELETE FROM reminders WHERE vault_id IN ${owned}`,
+      `DELETE FROM reminders_sent WHERE subscription_id IN (SELECT id FROM push_subscriptions WHERE user_id = ?1) OR card_id IN (SELECT id FROM cards WHERE vault_id IN ${owned})`,
       `DELETE FROM entry_reminders WHERE user_id = ?1 OR vault_id IN ${owned}`,
       `DELETE FROM scheduled_cards WHERE user_id = ?1 OR vault_id IN ${owned}`,
-      `DELETE FROM attachments WHERE owner_id = ?1 OR vault_id IN ${owned}`,
+      // Clean up OCR vision rows for attachments owned by this user (including ones moved into other users' spaces) and report screenshots.
+      PHOTOS_CHANGED('vision', `SELECT vault_id FROM photo_vision WHERE photo_id IN (SELECT id FROM attachments WHERE owner_id = ?1 OR id IN ${userReportShots})`),
+      `DELETE FROM photo_vision WHERE photo_id IN (SELECT id FROM attachments WHERE owner_id = ?1 OR id IN ${userReportShots}) OR vault_id IN ${owned}`,
+      `DELETE FROM attachments WHERE owner_id = ?1 OR vault_id IN ${owned} OR id IN ${userReportShots}`,
       // Where its photos were taken, and the places others kept in its spaces.
       PHOTOS_CHANGED('places', `SELECT vault_id FROM photo_places WHERE user_id = ?1`),
       `DELETE FROM photo_places WHERE user_id = ?1 OR vault_id IN ${owned}`,
       // Cards from elsewhere shared into its vaults stop being shared there.
       `DELETE FROM card_shares WHERE target_type = 'vault' AND target_id IN ${owned}`,
+      // Drop view-once viewing traces left by this user in other users' shared spaces, and invalidate cached peer briefings of deleted owned spaces.
+      `DELETE FROM card_view_once WHERE user_id = ?1`,
+      `DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id IN ${owned})`,
       // Settings history for this account and its own spaces.
       `DELETE FROM settings_changes WHERE (scope != 'space' AND user_id = ?1) OR vault_id IN ${owned}`,
       // With each card go its versions, shares, invites, public links, comments and moves.

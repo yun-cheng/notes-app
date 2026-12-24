@@ -155,11 +155,18 @@ export const SETTINGS_TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: {} },
     run: async (_args, w) => {
       const [folders, allowed] = await Promise.all([getChatFolders(w.db, w.caller.user.id), aiMayChangeSettings(w)]);
-      if (!folders.length) {
+      const closedIds = new Set(closedVaultIds(w.scope));
+      // Omit folders that hold ONLY closed/hidden spaces so list_folders + manage_folder(delete) cannot act as a hidden-space oracle.
+      const visibleFolders = folders.filter((f) => {
+        const hasOpen = f.vaultIds.some((vid) => w.scope.vaults.has(vid));
+        const hasClosed = f.vaultIds.some((vid) => closedIds.has(vid));
+        return hasOpen || !hasClosed;
+      });
+      if (!visibleFolders.length) {
         return `No custom sidebar folders exist yet.${allowed ? ' You can create one with manage_folder.' : ''}`;
       }
       const lines: string[] = [];
-      for (const f of folders) {
+      for (const f of visibleFolders) {
         const openSpaces = f.vaultIds
           .map((vid) => w.scope.vaults.get(vid))
           .filter((v): v is NonNullable<typeof v> => !!v);
@@ -210,6 +217,8 @@ export const SETTINGS_TOOLS: Tool[] = [
       const action = requiredEnumArg(args, 'action', ['create', 'update', 'delete', 'reorder'] as const);
       const current = await getChatFolders(w.db, w.caller.user.id);
       const closedIds = new Set(closedVaultIds(w.scope));
+      const isClosedOnly = (f: ChatFolder) =>
+        !f.vaultIds.some((vid) => w.scope.vaults.has(vid)) && f.vaultIds.some((vid) => closedIds.has(vid));
       let next: ChatFolder[];
       let reply: string;
 
@@ -223,7 +232,7 @@ export const SETTINGS_TOOLS: Tool[] = [
       } else if (action === 'update') {
         const id = str(args, 'id', { max: 64 })!.trim();
         const existing = current.find((f) => f.id === id);
-        if (!existing) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
+        if (!existing || isClosedOnly(existing)) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
         const newName = str(args, 'name', { optional: true, max: 40 })?.trim();
         if (newName === '') throw new ToolError('A folder needs a name.');
         const replaceOpen = resolveOpenVaultIds(w.scope, args, 'vault_ids');
@@ -248,7 +257,7 @@ export const SETTINGS_TOOLS: Tool[] = [
       } else if (action === 'delete') {
         const id = str(args, 'id', { max: 64 })!.trim();
         const existing = current.find((f) => f.id === id);
-        if (!existing) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
+        if (!existing || isClosedOnly(existing)) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
         if (existing.vaultIds.some((vid) => closedIds.has(vid))) {
           throw new ToolError(`"${existing.name}" cannot be deleted by AI. Manage it in the app.`);
         }
@@ -261,12 +270,15 @@ export const SETTINGS_TOOLS: Tool[] = [
         const ordered: ChatFolder[] = [];
         for (const id of order) {
           const found = byId.get(id);
-          if (!found) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
+          if (!found || isClosedOnly(found)) throw new ToolError(`No folder with id "${id}" was found. Use list_folders.`);
           ordered.push(found);
           byId.delete(id);
         }
         next = [...ordered, ...byId.values()];
-        reply = `Reordered folders: ${next.map((f) => f.name).join(', ')}.`;
+        reply = `Reordered folders: ${next
+          .filter((f) => !isClosedOnly(f))
+          .map((f) => f.name)
+          .join(', ')}.`;
       }
 
       const validated = parseChatFolders(next);

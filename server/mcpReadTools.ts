@@ -1,4 +1,5 @@
 import { parseVaultChatSettings } from '../src/domain/chatSettings';
+import { jsonColumn } from './db';
 import { cardPages, linkUrls, photoIds, plainText, walk } from '../src/domain/content';
 import { addDays, toDateKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
@@ -125,7 +126,7 @@ async function findAttachmentSpace(w: Writer, attachmentId: string, attachmentVa
     .all<RawCardRow & { chat_settings: string | null }>();
 
   for (const row of holders) {
-    const parsed = parseVisibleCardRow(row, nowMs, parseVaultChatSettings(row.chat_settings));
+    const parsed = parseVisibleCardRow(row, nowMs, jsonColumn(row.chat_settings, parseVaultChatSettings));
     if (!parsed) continue;
     if (attachesFile(parsed.card, attachmentId)) return scope.vaults.get(parsed.card.vaultId)?.name ?? 'a space shared with AI';
   }
@@ -609,7 +610,7 @@ export const READ_TOOLS: Tool[] = [
         .bind(JSON.stringify(targetVaultIds), nowMs, JSON.stringify(wantedIds))
         .all<RawCardRow & { chat_settings: string | null }>();
       for (const r of candidateRows) {
-        const parsed = parseVisibleCardRow(r, nowMs, parseVaultChatSettings(r.chat_settings));
+        const parsed = parseVisibleCardRow(r, nowMs, jsonColumn(r.chat_settings, parseVaultChatSettings));
         if (!parsed) continue;
         const { card } = parsed;
         for (const doc of [card.content, ...cardPages(card)]) {

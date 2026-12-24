@@ -205,30 +205,40 @@ describe('server Google Calendar & ICS integration', () => {
     const badCb = await t.call(`/api/integrations/google-calendar/callback?code=ok&state=${state}`);
     expect(badCb.headers.get('location')).toBe('/settings/data?gcal=error');
 
-    // Native Bearer OAuth flow must reject anonymous callback & other-user session cookie, and accept same-user session
+    // Native Bearer OAuth flow returns a one-time /launch ticket that binds the external browser via HttpOnly cookie
     const annBearer = ann.cookie.replace(/^session=/, '');
     const nativeStart = await t.call('/api/integrations/google-calendar/connect', {
       method: 'POST',
       headers: { Authorization: `Bearer ${annBearer}` },
     });
     expect(nativeStart.status).toBe(200);
-    const { url: nativeUrl } = (await nativeStart.json()) as { url: string };
-    const nativeState = new URL(nativeUrl).searchParams.get('state')!;
-    // No cookie -> rejected
+    const { url: nativeLaunchUrl } = (await nativeStart.json()) as { url: string };
+    const launchParsed = new URL(nativeLaunchUrl);
+    expect(launchParsed.pathname).toBe('/api/integrations/google-calendar/launch');
+    const launchRes = await t.call(`${launchParsed.pathname}${launchParsed.search}`);
+    expect(launchRes.status).toBe(302);
+    const nativeAuthUrl = launchRes.headers.get('location')!;
+    const nativeState = new URL(nativeAuthUrl).searchParams.get('state')!;
+    const nativeBindCookie = extractCookiePair(launchRes, 'notes_oauth_google_calendar');
+    expect(nativeBindCookie).toContain('notes_oauth_google_calendar=');
+    // Launch ticket is single-use
+    const replayLaunch = await t.call(`${launchParsed.pathname}${launchParsed.search}`);
+    expect(replayLaunch.headers.get('location')).toBe('/settings/data?gcal=error');
+    // Callback without the launch-bound cookie -> rejected
     const nativeNoCookie = await t.call(`/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`);
     expect(nativeNoCookie.headers.get('location')).toBe('/settings/data?gcal=error');
-    // Different user's session cookie (CSRF phishing) -> rejected and state still intact for Ann
+    // Different user's session cookie without launch binding cookie -> rejected
     const nativeWrongUser = await t.call(
       `/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`,
       {},
       ben.cookie,
     );
     expect(nativeWrongUser.headers.get('location')).toBe('/settings/data?gcal=error');
-    // Same user's session cookie -> accepted
+    // Same external browser with launch binding cookie (even with NO Notes web session cookie!) -> accepted
     const nativeSameUser = await t.call(
       `/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`,
       {},
-      ann.cookie,
+      nativeBindCookie,
     );
     expect(nativeSameUser.headers.get('location')).toBe('/settings/data?gcal=connected');
 
@@ -375,13 +385,20 @@ describe('server Google Calendar & ICS integration', () => {
       method: 'POST',
       headers: { Authorization: `Bearer ${annBearer}` },
     });
-    const { url: nativeUrl } = (await nativeStart.json()) as { url: string };
-    const nativeState = new URL(nativeUrl).searchParams.get('state')!;
-    // Stale browser binding cookie present alongside valid session cookie must fall through to native session check.
+    const { url: nativeLaunchUrl } = (await nativeStart.json()) as { url: string };
+    const launchParsed = new URL(nativeLaunchUrl);
+    // Launch overwrites any stale web binding cookie with a fresh one bound to this browser.
+    const launchRes = await t.call(
+      `${launchParsed.pathname}${launchParsed.search}`,
+      {},
+      `${ann.cookie}; notes_oauth_google_calendar=stale-hash`,
+    );
+    const nativeState = new URL(launchRes.headers.get('location')!).searchParams.get('state')!;
+    const freshBindCookie = extractCookiePair(launchRes, 'notes_oauth_google_calendar');
     const cbRes = await t.call(
       `/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`,
       {},
-      `${ann.cookie}; notes_oauth_google_calendar=stale-hash`,
+      `${ann.cookie}; ${freshBindCookie}`,
     );
     expect(cbRes.headers.get('location')).toBe('/settings/data?gcal=connected');
 

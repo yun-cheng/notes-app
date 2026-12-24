@@ -249,7 +249,7 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
       // and a recorded version author introducing the attachment have access to (fail-closed if version history is absent).
       const row = await c.env.DB.prepare(
         `SELECT id, owner_id, drive_file_id, mime, size, place_bytes FROM attachments
-         WHERE id = ? AND sealed = 0 AND (
+         WHERE id = ? AND sealed = 0 AND drive_file_id != '' AND (
            vault_id = ?
            OR (
              vault_id IN (SELECT vault_id FROM card_moves WHERE card_id = ?)

@@ -5,8 +5,11 @@ import type { AppEnv, Database } from './db';
 import type { GoogleFetch } from './drive';
 import {
   boundStateHash,
+  createNativeOAuthLaunchUrl,
   fetchWithTimeout,
+  isBearerRequest,
   parseSafeHttpsUrl,
+  redeemNativeOAuthLaunchTicket,
   setOAuthBindingCookie,
   streamBoundedMedia,
   takeOAuthBindingCookie,
@@ -182,8 +185,34 @@ function notionOAuthRedirect(reqUrl: string): string {
   return `${new URL(reqUrl).origin}/api/integrations/notion/oauth/callback`;
 }
 
-/** Public OAuth callback route for Notion (mounted before session auth). */
+function notionAuthUrl(reqUrl: string, clientId: string, state: string): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    response_type: 'code',
+    owner: 'user',
+    redirect_uri: notionOAuthRedirect(reqUrl),
+    state,
+  });
+  return `${NOTION_API}/oauth/authorize?${params}`;
+}
+
+/** Public OAuth launch & callback routes for Notion (mounted before session auth). */
 export function notionPublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => number) {
+  app.get('/integrations/notion/oauth/launch', async (c) =>
+    redeemNativeOAuthLaunchTicket(
+      c,
+      PROVIDER,
+      STATE_TTL,
+      now(),
+      (state) => {
+        const clientId = c.env.NOTION_CLIENT_ID;
+        const clientSecret = c.env.NOTION_CLIENT_SECRET;
+        return clientId && clientSecret ? notionAuthUrl(c.req.url, clientId, state) : null;
+      },
+      '/settings/data?notion=error',
+    ),
+  );
+
   app.get('/integrations/notion/oauth/callback', async (c) => {
     const code = c.req.query('code');
     const state = c.req.query('state');
@@ -314,6 +343,17 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
     const clientSecret = c.env.NOTION_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Notion OAuth is not configured on this server' }, 501);
     const userId = c.get('user').id;
+    if (isBearerRequest(c)) {
+      const url = await createNativeOAuthLaunchUrl(
+        c.env.DB,
+        c.req.url,
+        userId,
+        PROVIDER,
+        'notion/oauth/launch',
+        now(),
+      );
+      return c.json({ url });
+    }
     const state = randomToken();
     const nonce = randomToken();
     await c.env.DB.batch([
@@ -326,14 +366,7 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
       ),
     ]);
     setOAuthBindingCookie(c, PROVIDER, nonce, Math.round(STATE_TTL / 1000));
-    const params = new URLSearchParams({
-      client_id: clientId,
-      response_type: 'code',
-      owner: 'user',
-      redirect_uri: notionOAuthRedirect(c.req.url),
-      state,
-    });
-    return c.json({ url: `${NOTION_API}/oauth/authorize?${params}` });
+    return c.json({ url: notionAuthUrl(c.req.url, clientId, state) });
   });
 
   app.delete('/integrations/notion', async (c) => {

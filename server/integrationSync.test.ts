@@ -44,13 +44,16 @@ describe('server generalized integration sync coordinator', () => {
     const t = setup();
     const ann = await t.signIn('ann');
     const bob = await t.signIn('bob');
+    const newSpace = (await (
+      await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'New Space' }) }, ann.cookie)
+    ).json()) as { id: string };
 
     const put1 = (await (
       await t.call(
         '/api/integrations/notion/links/11111111-2222-3333-4444-555555555555',
         {
           method: 'PUT',
-          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: 'v-roadmap', lastSyncedAt: 2000 }),
+          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: ann.vault, lastSyncedAt: 2000 }),
         },
         ann.cookie,
       )
@@ -63,7 +66,7 @@ describe('server generalized integration sync coordinator', () => {
         '/api/integrations/notion/links/11111111-2222-3333-4444-555555555555',
         {
           method: 'PUT',
-          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: 'v-roadmap', lastSyncedAt: 1500 }),
+          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: ann.vault, lastSyncedAt: 1500 }),
         },
         ann.cookie,
       )
@@ -86,12 +89,12 @@ describe('server generalized integration sync coordinator', () => {
         '/api/integrations/notion/links/11111111-2222-3333-4444-555555555555',
         {
           method: 'PUT',
-          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: 'v-roadmap', lastSyncedAt: 100 }),
+          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: ann.vault, lastSyncedAt: 100 }),
         },
         ann.cookie,
       )
     ).json()) as { link: SyncedIntegrationLink };
-    expect(relink.link).toMatchObject({ deleted: false, lastSyncedAt: 100, vaultId: 'v-roadmap' });
+    expect(relink.link).toMatchObject({ deleted: false, lastSyncedAt: 100, vaultId: ann.vault });
 
     // Moving an active source to a different space also resets lastSyncedAt so the new space gets a full sync.
     const moved = (await (
@@ -99,11 +102,11 @@ describe('server generalized integration sync coordinator', () => {
         '/api/integrations/notion/links/11111111-2222-3333-4444-555555555555',
         {
           method: 'PUT',
-          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: 'v-new-space', lastSyncedAt: 50 }),
+          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: newSpace.id, lastSyncedAt: 50 }),
         },
         ann.cookie,
       )
     ).json()) as { link: SyncedIntegrationLink };
-    expect(moved.link).toMatchObject({ deleted: false, lastSyncedAt: 50, vaultId: 'v-new-space' });
+    expect(moved.link).toMatchObject({ deleted: false, lastSyncedAt: 50, vaultId: newSpace.id });
   });
 });

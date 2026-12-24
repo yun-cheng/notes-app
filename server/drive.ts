@@ -487,8 +487,17 @@ export async function sendPiece(
   });
 }
 
+const DRIVE_FILE_ID_RE = /^[\w-]+$/;
+
+function assertDriveFileId(fileId: string): void {
+  if (!fileId || !DRIVE_FILE_ID_RE.test(fileId)) {
+    throw new DriveFailed('Invalid Drive file ID');
+  }
+}
+
 /** The file's bytes, or with `range` (a request's Range header) just those, as Drive sends them (206). */
 export async function downloadFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number, range?: string | null): Promise<Response> {
+  assertDriveFileId(fileId);
   return withDriveAuth(db, config, userId, now, async (token) => {
     const headers: Record<string, string> = { authorization: `Bearer ${token}` };
     if (range && /^bytes=\d*-\d*$/.test(range)) headers.range = range;
@@ -512,6 +521,7 @@ export async function downloadFile(db: Database, config: DriveConfig, userId: st
 
 /** Deletes a file from the owner's Drive for good, not to Drive's own trash. One already gone is fine. */
 export async function deleteFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number): Promise<void> {
+  assertDriveFileId(fileId);
   await withDriveAuth(db, config, userId, now, async (token) => {
     const res = await driveFetch(
       config,
@@ -532,6 +542,7 @@ export async function deleteFile(db: Database, config: DriveConfig, userId: stri
  * files it made, which is every one here. Doing it again is fine: Drive keeps one such permission.
  */
 export async function shareFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number): Promise<string> {
+  assertDriveFileId(fileId);
   return withDriveAuth(db, config, userId, now, async (token) => {
     const file = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`;
     const res = await driveFetch(
@@ -563,6 +574,7 @@ export async function shareFile(db: Database, config: DriveConfig, userId: strin
 
 /** Stops anyone opening the file by its Drive link. One not shared, or gone, is fine. */
 export async function unshareFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number): Promise<void> {
+  assertDriveFileId(fileId);
   await withDriveAuth(db, config, userId, now, async (token) => {
     const res = await driveFetch(
       config,

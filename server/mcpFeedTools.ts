@@ -1,5 +1,6 @@
-import { isVaultAdmin, type VaultRole } from '../src/domain/chatSettings';
-import { displayTitle, plainText } from '../src/domain/content';
+import { isVaultAdmin, parseVaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
+import { jsonColumn } from './db';
+import { plainText } from '../src/domain/content';
 import {
   applyTasteDelta,
   clampSerendipity,
@@ -22,17 +23,19 @@ import { detectFeedPlatform, isFeedPlatform } from '../src/domain/feedParser';
 import { parsePttBoardUrl } from '../src/domain/pttParser';
 import type { NoteCard, TodoCard } from '../src/domain/types';
 import { loadTasteProfile, persistTasteProfile } from './feedDigest';
-import { notifyVaultMembers } from './live';
+import { notifyVaultMembers, wakeUsers } from './live';
 import {
   aiMayChangeSettings,
   bool,
   enumArg,
   findVault,
+  hydrateCardLinkScope,
   intArg,
   isConstraintError,
   limit,
   names,
-  rowToCard,
+  parseVisibleCardRow,
+  safeDisplayTitle,
   SETTINGS_REFUSED,
   settingsVault,
   str,
@@ -157,7 +160,7 @@ function formatFeedEntryLines(
     vote === 1 ? 'upvoted' : vote === -1 ? 'downvoted' : '',
     `id: ${card.id}`,
   ].filter(Boolean);
-  const out = [`- ${opts.heading || displayTitle(card)} (${meta.join(', ')})`];
+  const out = [`- ${opts.heading || safeDisplayTitle(scope, card)} (${meta.join(', ')})`];
   const desc = ai?.summary || plainText(card.content, titleOf(scope)).slice(0, 160);
   if (desc) out.push(`  ${desc}`);
   if (opts.extras?.length) out.push(`  ${opts.extras.join(' · ')}`);
@@ -438,32 +441,32 @@ export const FEED_TOOLS: Tool[] = [
       const [{ results: cardRows }, profile] = await Promise.all([
         db
           .prepare(
-            `SELECT id, vault_id, updated_at, deleted, seq, payload
-             FROM cards
-             WHERE deleted = 0
-               AND (expires_at IS NULL OR expires_at > ?)
-               AND vault_id IN ${IN_JSON}
-               AND substr(payload, 1, 1) = '{'
-               AND json_valid(payload)
-               AND json_type(payload, '$.feed') = 'object'
-               AND COALESCE(json_extract(payload, '$.createdAt'), updated_at) >= ?
-             ORDER BY COALESCE(json_extract(payload, '$.createdAt'), updated_at) DESC
+            `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings
+             FROM cards c
+             JOIN vaults v ON v.id = c.vault_id
+             WHERE c.deleted = 0
+               AND (c.expires_at IS NULL OR c.expires_at > ?)
+               AND c.vault_id IN ${IN_JSON}
+               AND substr(c.payload, 1, 1) = '{'
+               AND json_valid(c.payload)
+               AND json_type(c.payload, '$.feed') = 'object'
+               AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0
+               AND COALESCE(json_extract(c.payload, '$.createdAt'), c.updated_at) >= ?
+             ORDER BY COALESCE(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
              LIMIT ?`,
           )
           .bind(at, JSON.stringify(openVaultIds), sinceMs, MAX_DIGEST_SCAN)
-          .all<RawCardRow>(),
+          .all<RawCardRow & { chat_settings: string | null }>(),
         loadTasteProfile(db, userId),
       ]);
 
       const feedCards: (NoteCard | TodoCard)[] = [];
       for (const row of cardRows) {
-        try {
-          const { card } = rowToCard(row);
-          if ((card.type === 'note' || card.type === 'todo') && card.feed && !card.archived && !card.template) {
-            feedCards.push(card);
-          }
-        } catch {
-          // Skip unreadable payloads.
+        const parsed = parseVisibleCardRow(row, at, jsonColumn(row.chat_settings, parseVaultChatSettings));
+        if (!parsed) continue;
+        const { card } = parsed;
+        if ((card.type === 'note' || card.type === 'todo') && card.feed && !card.archived && !card.template) {
+          feedCards.push(card);
         }
       }
 
@@ -545,11 +548,12 @@ export const FEED_TOOLS: Tool[] = [
           })
           .slice(0, max);
         if (!filtered.length) return `No feed items match those filters in the last ${windowKey}.`;
+        const linkScope = await hydrateCardLinkScope(db, scope, filtered, at);
         lines.push(`## Latest items (${filtered.length})`);
         for (const card of filtered) {
           const ai = aiByCard.get(card.id);
           const extras = ai?.labels.length ? [`Topics: ${ai.labels.join(', ')}`] : [];
-          lines.push(...formatFeedEntryLines(scope, card, ai, votes.get(card.id) ?? 0, { extras }));
+          lines.push(...formatFeedEntryLines(linkScope, card, ai, votes.get(card.id) ?? 0, { extras }));
         }
         return lines.join('\n').trim();
       }
@@ -562,6 +566,12 @@ export const FEED_TOOLS: Tool[] = [
 
       if (!clusters.length) return `No feed items match those filters in the last ${windowKey}.`;
 
+      const linkScope = await hydrateCardLinkScope(
+        db,
+        scope,
+        clusters.map((c) => c.primary.card),
+        at,
+      );
       lines.push(`## Top stories (${clusters.length} clusters from ${feedCards.length} posts)`);
       for (const cluster of clusters) {
         const { card, ai, vote, reasons } = cluster.primary;
@@ -571,7 +581,7 @@ export const FEED_TOOLS: Tool[] = [
           extras.push(`+${cluster.related.length} related (${cluster.related.slice(0, 3).map((r) => r.card.id).join(', ')})`);
         }
         if (reasons.length) extras.push(`Why: ${reasons.slice(0, 2).map((r) => r.text).join(', ')}`);
-        lines.push(...formatFeedEntryLines(scope, card, ai, vote, { heading: cluster.headline, exploratory: cluster.exploratory, extras }));
+        lines.push(...formatFeedEntryLines(linkScope, card, ai, vote, { heading: cluster.headline, exploratory: cluster.exploratory, extras }));
       }
       return lines.join('\n').trim();
     },
@@ -599,18 +609,22 @@ export const FEED_TOOLS: Tool[] = [
       const at = w.now();
       const row = await w.db
         .prepare(
-          `SELECT id, vault_id, updated_at, deleted, seq, payload
-           FROM cards
-           WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)`,
+          `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings
+           FROM cards c
+           JOIN vaults v ON v.id = c.vault_id
+           WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)`,
         )
         .bind(cardId, at)
-        .first<RawCardRow>();
-      if (!row || row.deleted || row.payload.startsWith('e1:')) throw new ToolError(`No visible feed card with ID ${cardId}.`);
+        .first<RawCardRow & { chat_settings: string | null }>();
+      if (!row || row.payload.startsWith('e1:')) throw new ToolError(`No visible feed card with ID ${cardId}.`);
       const vault = w.scope.vaults.get(row.vault_id);
       if (!vault) throw new ToolError(`No visible feed card with ID ${cardId}.`);
+      const parsed = parseVisibleCardRow(row, at, jsonColumn(row.chat_settings, parseVaultChatSettings));
+      if (!parsed) throw new ToolError(`No visible feed card with ID ${cardId}.`);
       if (!vault.write) throw new ToolError(`"${vault.name}" is open to AI to read only.`);
-      const { card } = rowToCard(row);
-      if (!card.feed) throw new ToolError(`"${displayTitle(card)}" is not a feed item.`);
+      const { card } = parsed;
+      const linkScope = await hydrateCardLinkScope(w.db, w.scope, [card], at);
+      if (!card.feed) throw new ToolError(`"${safeDisplayTitle(linkScope, card)}" is not a feed item.`);
 
       const userId = w.caller.user.id;
       const [prevRow, aiRow, profile] = await Promise.all([
@@ -645,8 +659,9 @@ export const FEED_TOOLS: Tool[] = [
         });
       }
 
+      await wakeUsers(w.db, [userId]);
       const verb = nextVote === 1 ? 'Upvoted' : nextVote === -1 ? 'Downvoted' : 'Cleared vote on';
-      return `${verb} "${displayTitle(card)}" and updated your feed ranking preferences.`;
+      return `${verb} "${safeDisplayTitle(linkScope, card)}" and updated your feed ranking preferences.`;
     },
   },
   {
@@ -816,6 +831,7 @@ export const FEED_TOOLS: Tool[] = [
       ) {
         await w.db.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId).run();
       }
+      await wakeUsers(w.db, [userId]);
       return `Updated AI Newsroom taste profile (${changes.join(', ')}).`;
     },
   },

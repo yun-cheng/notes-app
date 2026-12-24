@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import { parseVaultChatSettings } from '../src/domain/chatSettings';
+import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { plainText } from '../src/domain/content';
 import {
   canonicalDcardExternalId,
@@ -39,6 +39,7 @@ import {
   type ParsedFeedItem,
 } from '../src/domain/feedParser';
 import { fromMarkdown } from '../src/domain/markdownIn';
+import { parsePayload } from '../src/domain/payload';
 import {
   buildPttBoardUrl,
   extractPttAuthorId,
@@ -78,7 +79,7 @@ import {
 } from '../src/sync/protocol';
 import { CAN_WRITE_ACCESS } from './access';
 import { hashToken, randomToken } from './auth';
-import type { AppEnv, Bindings, Database } from './db';
+import { jsonColumn, type AppEnv, type Bindings, type Database } from './db';
 import { canonicalPublicFeedUrl, feedIngestSourceHash, trustedRssOriginHost, upsertPublicFeedMetadata } from './feedEmbeddings';
 import {
   autoDigestVaultCards,
@@ -2838,21 +2839,24 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     if (!cardId || cardId.length > 128) {
       return { ok: false, status: 400, error: 'Missing or invalid cardId' };
     }
+    const at = now();
     const row = await db
       .prepare(
-        `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate, v.lock, v.hidden,
+        `SELECT c.id, c.vault_id, c.payload, c.expires_at, v.chat_settings, v.encryption, v.cloud_translate, v.lock, v.hidden,
                 vm.pin_hash, coalesce(vm.hidden, 0) AS member_hidden, ${CAN_WRITE_ACCESS('m')} AS can_write
          FROM cards c
          JOIN vaults v ON v.id = c.vault_id
          JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
          LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
-         WHERE c.id = ? AND c.deleted = 0`,
+         WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)`,
       )
-      .bind(userId, userId, cardId)
+      .bind(userId, userId, cardId, at)
       .first<{
         id: string;
         vault_id: string;
         payload: string;
+        expires_at: number | null;
+        chat_settings: string | null;
         encryption: string | null;
         cloud_translate: number;
         lock: string;
@@ -2862,6 +2866,16 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         can_write: number;
       }>();
     if (!row) return { ok: false, status: 404, error: 'Card not found' };
+    if (!row.payload.startsWith('e1:')) {
+      try {
+        const parsed = parsePayload(row.payload);
+        if (parsed.viewOnce) return { ok: false, status: 404, error: 'Card not found' };
+        const exp = effectiveExpiresAt(parsed, jsonColumn(row.chat_settings, parseVaultChatSettings));
+        if (exp !== null && exp <= at) return { ok: false, status: 404, error: 'Card not found' };
+      } catch {
+        // Handled by downstream JSON parse.
+      }
+    }
     if (row.encryption) return { ok: false, status: 409, error: 'PTT comments are not available for encrypted spaces' };
     if (requireCloudAi && row.cloud_translate !== 1) {
       return { ok: false, status: 403, error: 'Enable cloud AI for this space to summarize PTT comments' };
@@ -3165,20 +3179,23 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       return c.json({ error: 'Missing or invalid cardId' }, 400);
     }
 
+    const at = now();
     const row = await c.env.DB.prepare(
-      `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate, v.lock, v.hidden,
+      `SELECT c.id, c.vault_id, c.payload, c.expires_at, v.chat_settings, v.encryption, v.cloud_translate, v.lock, v.hidden,
               vm.pin_hash, coalesce(vm.hidden, 0) AS member_hidden
        FROM cards c
        JOIN vaults v ON v.id = c.vault_id
        JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
        LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
-       WHERE c.id = ? AND c.deleted = 0`,
+       WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)`,
     )
-      .bind(userId, userId, cardId)
+      .bind(userId, userId, cardId, at)
       .first<{
         id: string;
         vault_id: string;
         payload: string;
+        expires_at: number | null;
+        chat_settings: string | null;
         encryption: string | null;
         cloud_translate: number;
         lock: string;
@@ -3187,6 +3204,16 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         member_hidden: number;
       }>();
     if (!row) return c.json({ error: 'Card not found' }, 404);
+    if (!row.payload.startsWith('e1:')) {
+      try {
+        const parsed = parsePayload(row.payload);
+        if (parsed.viewOnce) return c.json({ error: 'Card not found' }, 404);
+        const exp = effectiveExpiresAt(parsed, jsonColumn(row.chat_settings, parseVaultChatSettings));
+        if (exp !== null && exp <= at) return c.json({ error: 'Card not found' }, 404);
+      } catch {
+        // Handled by downstream JSON parse.
+      }
+    }
     if (row.encryption) return c.json({ error: 'Dcard comments are not available for encrypted spaces' }, 409);
     if (row.cloud_translate !== 1) {
       return c.json({ error: 'Enable cloud AI for this space to summarize Dcard comments' }, 403);
@@ -3204,7 +3231,6 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       return c.json({ error: 'This entry is not a Dcard post' }, 400);
     }
     const comments = sanitizeDcardComments(feed.dcardComments);
-    const at = now();
     if (comments.length === 0) {
       const currentUsage = await getFeedAiUsageForAt(c.env.DB, userId, at);
       return c.json<PttCommentsSummaryResponse>({

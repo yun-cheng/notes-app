@@ -1,4 +1,4 @@
-import { effectiveExpiresAt, type VaultChatSettings } from '../src/domain/chatSettings';
+import { effectiveExpiresAt, parseVaultChatSettings, type VaultChatSettings } from '../src/domain/chatSettings';
 import { isGroupName, isTagGroup, settleTags, withTag } from '../src/domain/tagGroups';
 import { tagNamedIn } from '../src/domain/tagScope';
 import type { CardIndex } from '../src/domain/cardIndex';
@@ -11,7 +11,7 @@ import { parseRepeat, repeatWord } from '../src/domain/repeat';
 import { buildSearch } from '../src/domain/search';
 import { CARD_COLORS, EMPTY_DOC, isCardColor, type Card, type CardColor, type CardPayload, type CardRecord, type JSONNode, type Repeat, type TagCard, type TodoCard, type Vault } from '../src/domain/types';
 import { PUSH_LIMIT } from '../src/sync/protocol';
-import type { Database } from './db';
+import { jsonColumn, type Database } from './db';
 import type { DriveConfig } from './drive';
 import { ToolError, type Json } from './mcpRpc';
 import type { AiCaller } from './oauth';
@@ -25,6 +25,8 @@ export interface ScopeVault {
   name: string;
   write: boolean;
   shared: boolean;
+  /** True for dedicated read-only Feed Spaces (`chat.feed.enabled`): user-authored entries cannot be created/moved/scheduled here. */
+  feedSpace?: boolean;
   /** Epoch ms when an active temporary AI session expires, when it is currently granting or elevating access. */
   tempUntil?: number | null;
 }
@@ -144,6 +146,50 @@ export function lockedPlaceholder(id: string, vaultId: string): Card {
 // Formatting & rendering
 
 export const when = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+
+/**
+ * For `cards: false` tools (whose `scope.index.byId` is empty on cold start), fetches ONLY the `cardLink` / `replyTo`
+ * targets referenced by `cards` from D1, scoping strictly to open `scope.vaults` (and marking targets in closed vaults
+ * as locked), so `safeDisplayTitle` resolves live open links accurately without a full-account scan while still masking
+ * closed, deleted, or ephemeral links.
+ */
+export async function hydrateCardLinkScope(db: Database, scope: Scope, cards: readonly Card[], nowMs: number): Promise<Scope> {
+  if (scope.index.byId.size > 0 || !cards.length) return scope;
+  const refIds = new Set<string>();
+  for (const card of cards) {
+    if (card.type === 'note' && card.replyTo?.id) refIds.add(card.replyTo.id);
+    for (const page of [card.content, ...cardPages(card)]) {
+      walk(page, (node) => {
+        if (node.type === 'cardLink' && typeof node.attrs?.id === 'string' && node.attrs.id) {
+          refIds.add(node.attrs.id);
+        }
+      });
+    }
+  }
+  if (!refIds.size) return scope;
+  const closedSet = new Set(scope.all.map((v) => v.id).filter((id) => !scope.vaults.has(id)));
+  const ids = [...refIds].slice(0, 50);
+  const { results } = await db
+    .prepare(
+      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings
+       FROM cards c JOIN vaults v ON v.id = c.vault_id
+       WHERE c.id IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(JSON.stringify(ids))
+    .all<RawCardRow & { chat_settings: string | null }>();
+  const byId = new Map<string, Card>();
+  const lockedCards = new Map<string, string>(scope.index.lockedCards);
+  for (const r of results) {
+    if (closedSet.has(r.vault_id)) {
+      lockedCards.set(r.id, r.vault_id);
+      continue;
+    }
+    if (!scope.vaults.has(r.vault_id) || r.deleted) continue;
+    const parsed = parseVisibleCardRow(r, nowMs, jsonColumn(r.chat_settings, parseVaultChatSettings));
+    if (parsed) byId.set(parsed.card.id, parsed.card);
+  }
+  return { ...scope, index: { ...scope.index, byId, lockedCards } };
+}
 
 /** Safe display title that resolves cardLink labels through `scope` (masking locked/closed targets) and redacts invisible pinned targets. */
 export function safeDisplayTitle(scope: Scope, card: Card, seen?: Set<string>): string {
@@ -363,8 +409,14 @@ export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] 
   }
   const links = scope.index.backlinks.get(card.id) ?? [];
   if (links.length) {
+    const MAX_RENDERED_BACKLINKS = 100;
     lines.push('', card.type === 'tag' ? '## Tagged and linked cards' : '## Linked from');
-    for (const link of links) lines.push(`${summary(scope, link.from)}${link.kind === 'tag' ? ' [tagged]' : ''}`);
+    for (const link of links.slice(0, MAX_RENDERED_BACKLINKS)) {
+      lines.push(`${summary(scope, link.from)}${link.kind === 'tag' ? ' [tagged]' : ''}`);
+    }
+    if (links.length > MAX_RENDERED_BACKLINKS) {
+      lines.push(`(+${links.length - MAX_RENDERED_BACKLINKS} more)`);
+    }
   }
   return lines.join('\n');
 }
@@ -589,9 +641,10 @@ export function writableVault(scope: Scope, name?: string): ScopeVault {
     if (!name.trim()) throw new ToolError('Space name or ID cannot be empty. Use list_vaults.');
     const vault = findVault(scope, name);
     if (!vault.write) throw new ToolError(`The space "${vault.name}" is read only for AI.`);
+    if (vault.feedSpace) throw new ToolError(`"${vault.name}" is a Feed Space and does not accept new authored entries.`);
     return vault;
   }
-  const writable = [...scope.vaults.values()].filter((v) => v.write);
+  const writable = [...scope.vaults.values()].filter((v) => v.write && !v.feedSpace);
   const preferred = writable.find((v) => v.id.startsWith('vault-')) ?? writable[0];
   if (!preferred) throw new ToolError('No space allows AI to write. The user can allow it in the app, under Settings → Privacy and security → AI apps.');
   return preferred;
@@ -633,7 +686,7 @@ export async function save(w: Writer, cards: Card[]): Promise<void> {
     const { id, vaultId, updatedAt: _u, deleted, seq: _s, ...payload } = card;
     return { id, vault_id: vaultId, updated_at: at, deleted, seq: w.scope.records.get(id)?.seq ?? 0, payload: JSON.stringify(payload) };
   });
-  const results = await pushRecords(w.db, w.caller.user.id, records, at, w.caller.app);
+  const results = await pushRecords(w.db, w.caller.user.id, records, at, w.caller.app, null, undefined, true);
   const failed = results.find((r) => r.status !== 'ok');
   if (failed) {
     if (failed.status === 'too_large') throw new ToolError('That card would be too large.');

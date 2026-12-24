@@ -1,11 +1,10 @@
 import { parseVaultChatSettings } from '../src/domain/chatSettings';
 import { plainText } from '../src/domain/content';
-import { cardPayloadTitle } from '../src/domain/entryReminders';
 import { fromMarkdown } from '../src/domain/markdownIn';
 import { parsePayload } from '../src/domain/payload';
 import { EMPTY_DOC, type Card, type CardPayload, type NoteCard, type TodoCard } from '../src/domain/types';
 import { MAX_PAYLOAD_BYTES } from '../src/sync/protocol';
-import type { Database } from './db';
+import { jsonColumn, type Database } from './db';
 import { notifyVaultMembers, wakeUsers } from './live';
 import {
   bool,
@@ -17,6 +16,7 @@ import {
   enumArg,
   findVault,
   futureTimeMs,
+  hydrateCardLinkScope,
   isCardEphemeralHidden,
   isConstraintError,
   limit,
@@ -68,12 +68,21 @@ function cleanReminderTitle(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_CHARS);
 }
 
-function titleFromPayload(payload: string): string {
+async function titleFromPayload(
+  db: Database,
+  scope: Scope,
+  payload: string,
+  nowMs: number,
+  id = '',
+  vaultId = '',
+): Promise<string> {
   if (!payload || payload.startsWith('e1:')) return '';
   try {
     const parsed = parsePayload(payload);
     if (parsed.viewOnce) return '';
-    return cleanReminderTitle(cardPayloadTitle(parsed) || '');
+    const pseudo = { ...parsed, id, vaultId, updatedAt: 0, deleted: false, seq: 0 } as Card;
+    const hydrated = await hydrateCardLinkScope(db, scope, [pseudo], nowMs);
+    return cleanReminderTitle(safeDisplayTitle(hydrated, pseudo) || '');
   } catch {
     return '';
   }
@@ -127,7 +136,7 @@ export async function loadOpenReminders(
       if (row.card_payload.startsWith('e1:')) continue;
       try {
         const parsed = parsePayload(row.card_payload);
-        if (isCardEphemeralHidden(parsed, row.card_expires_at, nowMs, parseVaultChatSettings(row.chat_settings))) continue;
+        if (isCardEphemeralHidden(parsed, row.card_expires_at, nowMs, jsonColumn(row.chat_settings, parseVaultChatSettings))) continue;
       } catch {
         continue;
       }
@@ -291,33 +300,41 @@ export const REMINDER_TOOLS: Tool[] = [
       } catch {
         throw new ToolError(`No visible entry with ID ${cardId}.`);
       }
-      if (isCardEphemeralHidden(parsedCard, cardRow.expires_at, at, parseVaultChatSettings(cardRow.chat_settings))) {
+      if (isCardEphemeralHidden(parsedCard, cardRow.expires_at, at, jsonColumn(cardRow.chat_settings, parseVaultChatSettings))) {
         throw new ToolError(`No visible entry with ID ${cardId}.`);
       }
       if (!vault.write) throw new ToolError(`"${vault.name}" is open to AI to read only.`);
       if (parsedCard.type === 'tag') throw new ToolError('Cannot set a reminder on a tag.');
 
-      const effectiveScope = await resolveEffectiveScope(w.db, vault.id, requestedScope);
-      const title = cleanReminderTitle(customTitle ?? '') || titleFromPayload(cardRow.payload);
+      const effectiveScope = vault.feedSpace ? 'me' : await resolveEffectiveScope(w.db, vault.id, requestedScope);
+      const title =
+        cleanReminderTitle(customTitle ?? '') ||
+        (await titleFromPayload(w.db, w.scope, cardRow.payload, at, cardRow.id, cardRow.vault_id));
       const userId = w.caller.user.id;
 
       const wake = () => (effectiveScope === 'everyone' ? notifyVaultMembers(w.db, [vault.id]) : wakeUsers(w.db, [userId]));
+
+      // Drop stale pending reminders left behind from a prior vault move so they cannot collide or get mutated cross-vault.
+      await w.db
+        .prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND vault_id != ? AND sent_at IS NULL`)
+        .bind(cardId, vault.id)
+        .run();
 
       const updateExisting = async (): Promise<string | null> => {
         const existing =
           effectiveScope === 'everyone'
             ? await w.db
-                .prepare(`SELECT id FROM entry_reminders WHERE card_id = ? AND scope = 'everyone' AND sent_at IS NULL LIMIT 1`)
-                .bind(cardId)
+                .prepare(`SELECT id FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND scope = 'everyone' AND sent_at IS NULL LIMIT 1`)
+                .bind(cardId, vault.id)
                 .first<{ id: string }>()
             : await w.db
-                .prepare(`SELECT id FROM entry_reminders WHERE card_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL LIMIT 1`)
-                .bind(cardId, userId)
+                .prepare(`SELECT id FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND user_id = ? AND scope = 'me' AND sent_at IS NULL LIMIT 1`)
+                .bind(cardId, vault.id, userId)
                 .first<{ id: string }>();
         if (!existing) return null;
         const updated = await w.db
-          .prepare(`UPDATE entry_reminders SET remind_at = ?, title = ?, user_id = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`)
-          .bind(remindAt, title, userId, at, existing.id)
+          .prepare(`UPDATE entry_reminders SET remind_at = ?, title = ?, user_id = ?, updated_at = ? WHERE id = ? AND vault_id = ? AND sent_at IS NULL RETURNING id`)
+          .bind(remindAt, title, userId, at, existing.id, vault.id)
           .first<{ id: string }>();
         return updated?.id ?? null;
       };
@@ -352,6 +369,7 @@ export const REMINDER_TOOLS: Tool[] = [
             await wake();
             return `Updated reminder for "${title || cardId}" to ${when(remindAt)} (scope: ${effectiveScope}, id: ${retriedId}).`;
           }
+          throw new ToolError('A reminder for this entry already exists in another space.');
         }
         throw err;
       }
@@ -383,12 +401,49 @@ export const REMINDER_TOOLS: Tool[] = [
       if (!reminderId && !cardId) throw new ToolError('Pass either "id" (reminder ID) or "card_id".');
 
       const userId = w.caller.user.id;
+      const at = w.now();
+      const cardRowVisible = (r: {
+        vault_id: string;
+        card_deleted: number | null;
+        card_vault_id: string | null;
+        card_payload: string | null;
+        card_expires_at: number | null;
+        chat_settings: string | null;
+      }): boolean => {
+        if (r.card_vault_id === null) return true;
+        if (r.card_deleted || r.card_vault_id !== r.vault_id || !r.card_payload || r.card_payload.startsWith('e1:')) return false;
+        try {
+          const parsed = parsePayload(r.card_payload);
+          return !isCardEphemeralHidden(parsed, r.card_expires_at, at, jsonColumn(r.chat_settings, parseVaultChatSettings));
+        } catch {
+          return false;
+        }
+      };
+
       if (reminderId) {
         const row = await w.db
-          .prepare(`SELECT id, vault_id, user_id, scope, title FROM entry_reminders WHERE id = ? AND sent_at IS NULL`)
+          .prepare(
+            `SELECT r.id, r.vault_id, r.user_id, r.scope, r.title,
+                    c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload, c.expires_at AS card_expires_at, v.chat_settings
+             FROM entry_reminders r
+             LEFT JOIN cards c ON c.id = r.card_id
+             LEFT JOIN vaults v ON v.id = r.vault_id
+             WHERE r.id = ? AND r.sent_at IS NULL`,
+          )
           .bind(reminderId)
-          .first<{ id: string; vault_id: string; user_id: string; scope: 'me' | 'everyone'; title: string }>();
-        if (!row) throw new ToolError(`No active reminder with ID ${reminderId}.`);
+          .first<{
+            id: string;
+            vault_id: string;
+            user_id: string;
+            scope: 'me' | 'everyone';
+            title: string;
+            card_deleted: number | null;
+            card_vault_id: string | null;
+            card_payload: string | null;
+            card_expires_at: number | null;
+            chat_settings: string | null;
+          }>();
+        if (!row || !cardRowVisible(row)) throw new ToolError(`No active reminder with ID ${reminderId}.`);
         const vault = w.scope.vaults.get(row.vault_id);
         if (!vault) throw new ToolError(`No active reminder with ID ${reminderId}.`);
         if (row.scope === 'me' && row.user_id !== userId) throw new ToolError(`No active reminder with ID ${reminderId}.`);
@@ -404,17 +459,34 @@ export const REMINDER_TOOLS: Tool[] = [
         return `Canceled reminder "${row.title || row.id}".`;
       }
 
-      const clauses = ['card_id = ?', 'sent_at IS NULL', `(user_id = ? OR scope = 'everyone')`];
+      const clauses = ['r.card_id = ?', 'r.sent_at IS NULL', `(r.user_id = ? OR r.scope = 'everyone')`];
       const binds: unknown[] = [cardId!, userId];
       if (scopeFilter) {
-        clauses.push('scope = ?');
+        clauses.push('r.scope = ?');
         binds.push(scopeFilter);
       }
       const { results: rows } = await w.db
-        .prepare(`SELECT id, vault_id, scope, title FROM entry_reminders WHERE ${clauses.join(' AND ')}`)
+        .prepare(
+          `SELECT r.id, r.vault_id, r.scope, r.title,
+                  c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload, c.expires_at AS card_expires_at, v.chat_settings
+           FROM entry_reminders r
+           LEFT JOIN cards c ON c.id = r.card_id
+           LEFT JOIN vaults v ON v.id = r.vault_id
+           WHERE ${clauses.join(' AND ')}`,
+        )
         .bind(...binds)
-        .all<{ id: string; vault_id: string; scope: 'me' | 'everyone'; title: string }>();
-      const visible = rows.filter((r) => w.scope.vaults.has(r.vault_id));
+        .all<{
+          id: string;
+          vault_id: string;
+          scope: 'me' | 'everyone';
+          title: string;
+          card_deleted: number | null;
+          card_vault_id: string | null;
+          card_payload: string | null;
+          card_expires_at: number | null;
+          chat_settings: string | null;
+        }>();
+      const visible = rows.filter((r) => w.scope.vaults.has(r.vault_id) && cardRowVisible(r));
       if (!visible.length) throw new ToolError(`No active reminder found on entry ${cardId}.`);
       for (const r of visible) {
         const vault = w.scope.vaults.get(r.vault_id)!;
@@ -715,7 +787,7 @@ export const REMINDER_TOOLS: Tool[] = [
         .first<{ id: string }>();
       if (!deleted) throw new ToolError(`No pending scheduled entry with ID ${id}.`);
       await wakeUsers(w.db, [userId]);
-      const title = titleFromPayload(row.payload) || id;
+      const title = (await titleFromPayload(w.db, w.scope, row.payload, w.now(), row.id, row.vault_id)) || id;
       return `Canceled scheduled entry "${title}".`;
     },
   },

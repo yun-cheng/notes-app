@@ -7,6 +7,7 @@ import type { AppEnv } from './db';
 import type { GoogleFetch } from './drive';
 import { driveConfig } from './photos';
 import { isOwner } from './reports';
+import { isCrossSiteBrowserRequest } from './pairing';
 import type { WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 import {
@@ -225,6 +226,7 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
   });
 
   app.post('/oauth/authorize', async (c) => {
+    if (isCrossSiteBrowserRequest(c)) return c.json({ error: 'forbidden' }, 403);
     const p = await readParams(c);
     try {
       await checkClient(c.env.DB, p.client_id ?? '', p.redirect_uri ?? '');
@@ -255,6 +257,7 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
 
   /** The account's AI defaults: access for open spaces, and whether AI apps may change settings (off unless turned on). */
   app.patch('/ai/settings', async (c) => {
+    if (isCrossSiteBrowserRequest(c)) return c.json({ error: 'forbidden' }, 403);
     const body = await c.req.json<{ default_access?: unknown; settings?: unknown }>().catch(() => null);
     if (!body || (body.settings === undefined && body.default_access === undefined)) return c.json({ error: 'Choose off, read or write' }, 400);
     if (body.settings !== undefined && typeof body.settings !== 'boolean') return c.json({ error: 'Invalid settings flag' }, 400);
@@ -274,9 +277,10 @@ export function aiSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     });
   });
 
-  app.delete('/ai/apps/:id', async (c) =>
-    (await revokeGrant(c.env.DB, c.get('user').id, c.req.param('id'))) ? c.json({ ok: true }) : c.json({ error: 'Not found' }, 404),
-  );
+  app.delete('/ai/apps/:id', async (c) => {
+    if (isCrossSiteBrowserRequest(c)) return c.json({ error: 'forbidden' }, 403);
+    return (await revokeGrant(c.env.DB, c.get('user').id, c.req.param('id'))) ? c.json({ ok: true }) : c.json({ error: 'Not found' }, 404);
+  });
 
   /** Recent card edits and settings changes made by AI apps on this account's behalf, plus 7-day per-app totals. Pass limit=0 for 7-day counts only. */
   app.get('/ai/activity', async (c) => {

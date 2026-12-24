@@ -184,6 +184,7 @@ async function pruneOneBatch(db: Database, now: number, includeTrashed: boolean)
     db.prepare(`DELETE FROM reminders WHERE card_id IN (${inIds})`).bind(idsJson),
     db.prepare(`DELETE FROM sealed_reminders WHERE card_id IN (${inIds})`).bind(idsJson),
     db.prepare(`DELETE FROM feed_card_ai WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM feed_feedback WHERE card_id IN (${inIds})`).bind(idsJson),
     db.prepare(`DELETE FROM comments WHERE card_id IN (${inIds})`).bind(idsJson),
     // Tombstone synced comment drafts targeting expired cards so drafts don't linger for 30 days.
     db.prepare(`UPDATE drafts SET body = NULL, updated_at = ? WHERE kind = 'comment' AND body IS NOT NULL AND key IN (${inIds})`).bind(now, idsJson),

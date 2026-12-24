@@ -577,9 +577,29 @@
       const pick = c.normalizedUrl || c.url || c.src || c.thumbnail || '';
       if (typeof pick === 'string') url = pick.trim();
     }
-    if (!url || !url.startsWith('https://') || url.length > 1024) return undefined;
-    if (/\.svg(?:[?#]|$)/i.test(url) || /default[_-]?avatar|anonymous|emoji/i.test(url)) return undefined;
-    return url;
+    if (!url || url.length > 1024) return undefined;
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return undefined;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return undefined;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    if (
+      !host ||
+      !host.includes('.') ||
+      host.includes(':') ||
+      host === 'localhost' ||
+      /\.(?:localhost|local|localdomain|internal|intranet|corp|lan|home|private|arpa)$/.test(host) ||
+      /^(?:0\.|10\.|127\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host)
+    ) {
+      return undefined;
+    }
+    if (/\.svgz?$/i.test(parsed.pathname) || /default[_-]?avatar|anonymous|emoji/i.test(parsed.pathname)) {
+      return undefined;
+    }
+    return parsed.href.length <= 1024 ? parsed.href : undefined;
   }
 
   function extractDcardApiAvatar(raw, personaAvatarByKey = null) {
@@ -696,6 +716,9 @@
         if (!belongsToOwner(img)) continue;
         // Never pick post thumbnails (`a[href*="/p/"]`) or board/forum icons (`a[href*="/f/"]`).
         if (!isComment && (img.closest('a[href*="/p/"]') || img.closest('a[href*="/f/"]'))) continue;
+        if (!isStrictHeader && !isSiblingMeta && img.closest('[data-key="post-content"], [data-key="post-excerpt"], p, blockquote, footer')) {
+          continue;
+        }
         const src = extractAvatarUrlCandidate(resolveImageSrc(img));
         if (!src) continue;
         const alt = (img.getAttribute('alt') || '').toLowerCase();
@@ -716,7 +739,17 @@
           if (!belongsToOwner(el)) continue;
           if (!isComment && (el.closest('a[href*="/p/"]') || el.closest('a[href*="/f/"]'))) continue;
           const bgUrl = extractBackgroundAvatarUrl(el);
-          if (bgUrl) return bgUrl;
+          if (!bgUrl) continue;
+          if (isSiblingMeta) {
+            const label = `${el.getAttribute?.('aria-label') || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
+            const hasExplicitHint =
+              !!el.closest('a[href*="/@"]') || label.includes('avatar') || label.includes('頭貼') || label.includes('profile');
+            const rw = Number(el.clientWidth || 0);
+            const rh = Number(el.clientHeight || 0);
+            const isSmallSquare = rw > 0 && rw <= 96 && rh > 0 && rh <= 96;
+            if (!isSmallSquare && !hasExplicitHint) continue;
+          }
+          return bgUrl;
         }
       }
       return undefined;
@@ -915,7 +948,7 @@
     }
   }
 
-  const DCARD_FORUM_LABELS = {
+  const DCARD_FORUM_LABELS = Object.assign(Object.create(null), {
     trending: '熱門',
     tech_job: '科技業',
     softwareengineer: '軟體工程師',
@@ -943,7 +976,7 @@
     game: '遊戲',
     pet: '寵物',
     meme: '梗圖',
-  };
+  });
   const DCARD_FORUM_LABEL_SET = new Set(Object.values(DCARD_FORUM_LABELS));
 
   const DCARD_IMPRESSION_BADGE_RE =
@@ -2368,18 +2401,18 @@
         // Keep full hydrated prose while preserving any non-image external links only found in DOM, reserving tail budget.
         text = appendExternalLinksPreservingBudget(hydratedText, allExternalLinks, MAX_TEXT);
       }
-      const domImages = collectImages(
-        article,
-        'img',
-        (img) =>
-          !isInsideDcardComment(img, article) &&
-          !isInsideShortMediaLinkAnchor(img, baseUrl) &&
-          !isShortMediaHostedUrl(resolveImageSrc(img)),
-      );
-      const images = domImages.length ? domImages : hydrated?.images || [];
       const domGender = detectDcardGenderFromEl(article, article);
       const authorGender = domGender || hydrated?.dcardAuthorGender;
       const authorAvatar = extractDcardDomAvatar(article, article) || hydrated?.dcardAuthorAvatar;
+      const authorAvatarKey = authorAvatar ? dcardImageDedupeKey(authorAvatar) || authorAvatar : '';
+      const domImages = collectImages(article, 'img', (img) => {
+        if (isInsideDcardComment(img, article)) return false;
+        if (img.closest('header, [data-key="post-header"]')) return false;
+        const src = resolveImageSrc(img);
+        if (authorAvatarKey && src && (dcardImageDedupeKey(src) || src) === authorAvatarKey) return false;
+        return !isInsideShortMediaLinkAnchor(img, baseUrl) && !isShortMediaHostedUrl(src);
+      });
+      const images = domImages.length ? domImages : hydrated?.images || [];
       const domImpressions = extractDcardImpressionsFromContainer(article, article);
       const dcardImpressions = domImpressions.dcardImpressions ?? hydrated?.dcardImpressions;
       const dcardImpressionLabel = domImpressions.dcardImpressionLabel || hydrated?.dcardImpressionLabel;
@@ -2510,9 +2543,11 @@
       const text = domText || hydrated?.text || '';
       const authorGender = detectDcardGenderFromEl(card, card) || hydrated?.dcardAuthorGender;
       const authorAvatar = extractDcardDomAvatar(card, card) || hydrated?.dcardAuthorAvatar;
+      const authorAvatarKey = authorAvatar ? dcardImageDedupeKey(authorAvatar) || authorAvatar : '';
       const domImages = collectImages(card, 'img', (img) => {
+        if (img.closest('header, [data-key="post-header"]')) return false;
         const src = resolveImageSrc(img);
-        if (authorAvatar && src === authorAvatar) return false;
+        if (authorAvatarKey && src && (dcardImageDedupeKey(src) || src) === authorAvatarKey) return false;
         return !isInsideShortMediaLinkAnchor(img, baseUrl) && !isShortMediaHostedUrl(src);
       });
       const images = domImages.length ? domImages : hydrated?.images || [];
@@ -2575,6 +2610,7 @@
         ? [...new Set(it.dcardTopics.map((t) => cleanText(String(t || '')).replace(/^[#＃]+/, '').trim().slice(0, 32)).filter(Boolean))].slice(0, 8)
         : [];
       const dcardQuotedPosts = Array.isArray(it.dcardQuotedPosts) ? it.dcardQuotedPosts.slice(0, 3) : [];
+      const authorAvatar = extractAvatarUrlCandidate(it.dcardAuthorAvatar);
       out.push({
         externalId: String(it.externalId).slice(0, 240),
         platform: it.platform,
@@ -2602,11 +2638,7 @@
           ? { dcardImpressionLabel: it.dcardImpressionLabel.replace(/\s+/g, '').trim().slice(0, 24) }
           : {}),
         ...(authorGender ? { dcardAuthorGender: authorGender } : {}),
-        ...(typeof it.dcardAuthorAvatar === 'string' &&
-        it.dcardAuthorAvatar.startsWith('https://') &&
-        !/\.svg(?:[?#]|$)/i.test(it.dcardAuthorAvatar)
-          ? { dcardAuthorAvatar: it.dcardAuthorAvatar.slice(0, 1024) }
-          : {}),
+        ...(authorAvatar ? { dcardAuthorAvatar: authorAvatar } : {}),
         ...(dcardTopics.length ? { dcardTopics } : {}),
         ...(dcardQuotedPosts.length ? { dcardQuotedPosts } : {}),
         ...(Array.isArray(it.dcardComments) && it.dcardComments.length ? { dcardComments: it.dcardComments.slice(0, 50) } : {}),

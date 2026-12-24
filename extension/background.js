@@ -8,6 +8,7 @@ const ALLOWED_PLATFORMS = new Set(['instagram', 'threads', 'x', 'facebook', 'dca
 const DEFAULT_DCARD_BOARDS = ['trending', 'tech_job', 'stock'];
 const DCARD_ALARM_NAME = 'notes-dcard-auto-sync';
 const DCARD_PREFETCH_ALARM_NAME = 'notes-dcard-prefetch-continue';
+const DCARD_PHASE2_CLEANUP_ALARM_NAME = 'notes-dcard-phase2-tab-cleanup';
 const CUSTOM_BRIDGE_SCRIPT_ID = 'notes-custom-bridge';
 const SESSION_TEMP_TABS_KEY = 'managedTempTabIds';
 const SESSION_PREFETCH_QUEUE_KEY = 'dcardPrefetchQueue';
@@ -40,12 +41,42 @@ const inFlightTopicFetches = new Map();
 // and preserves passivePosts (`pinnedCommentId`) + `pendingSpaModal` without opening a second cold Dcard tab.
 let pendingPhase2TempTab = null; // { tabId, postId, timer }
 
+function armPendingPhase2TempTab(tabId, postId) {
+  if (typeof tabId !== 'number') return;
+  const state = {
+    tabId,
+    postId,
+    timer: setTimeout(() => {
+      if (pendingPhase2TempTab === state) {
+        pendingPhase2TempTab = null;
+        try {
+          void chrome.alarms?.clear(DCARD_PHASE2_CLEANUP_ALARM_NAME);
+        } catch {
+          // ignore
+        }
+        void closeWarmDcardTab(tabId);
+      }
+    }, 15_000),
+  };
+  pendingPhase2TempTab = state;
+  try {
+    void chrome.alarms?.create(DCARD_PHASE2_CLEANUP_ALARM_NAME, { delayInMinutes: 1 });
+  } catch {
+    // ignore
+  }
+}
+
 async function discardPendingPhase2TempTab(exceptPostId = null) {
   if (!pendingPhase2TempTab) return;
   if (exceptPostId && pendingPhase2TempTab.postId === exceptPostId) return;
   const prev = pendingPhase2TempTab;
   pendingPhase2TempTab = null;
   if (prev.timer) clearTimeout(prev.timer);
+  try {
+    await chrome.alarms?.clear(DCARD_PHASE2_CLEANUP_ALARM_NAME);
+  } catch {
+    // ignore
+  }
   await closeWarmDcardTab(prev.tabId);
 }
 
@@ -54,6 +85,11 @@ function claimPendingPhase2TempTab(postId) {
   const prev = pendingPhase2TempTab;
   pendingPhase2TempTab = null;
   if (prev.timer) clearTimeout(prev.timer);
+  try {
+    void chrome.alarms?.clear(DCARD_PHASE2_CLEANUP_ALARM_NAME);
+  } catch {
+    // ignore
+  }
   return prev.tabId;
 }
 const inFlightSubcommentFetches = new Map();
@@ -1254,6 +1290,7 @@ async function syncDcardBoardsBackground(opts = {}) {
     const myEpoch = ++interactiveTaskEpoch;
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
+      await discardPendingPhase2TempTab();
       const { tokens, dcardConfig, stats } = await getConfig();
       if (!(tokens.dcard || '').trim()) {
         return {
@@ -1611,16 +1648,17 @@ async function syncDcardPostBackground(opts = {}) {
     return { ok: false, error: 'Invalid Dcard post URL or ID.' };
   }
   const includeComments = opts.includeComments !== false;
+  const isManual = opts.manual === true;
   const reqVaultId = typeof opts.vaultId === 'string' ? opts.vaultId.trim() : '';
-  const dedupeKey = `${reqVaultId}|${target.postId}|${includeComments ? 'full' : 'post'}`;
+  const dedupeKey = `${reqVaultId}|${target.postId}|${includeComments ? 'full' : 'post'}|${isManual ? 'manual' : 'auto'}`;
   const existing = inFlightPostSyncs.get(dedupeKey);
   if (existing) return existing;
 
-  const isManual = opts.manual === true;
   const task = (async () => {
     interactiveTaskEpoch++;
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
+      await discardPendingPhase2TempTab();
       const { tokens, dcardConfig, stats } = await getConfig();
       if (!(tokens.dcard || '').trim()) {
         return {
@@ -1651,7 +1689,6 @@ async function syncDcardPostBackground(opts = {}) {
         };
       }
 
-      await discardPendingPhase2TempTab();
       let fetched = null;
       let reusableApiNotFound = false;
       // 1. Fast path: reuse an already open Dcard tab (preferring an unfocused tab so passive cache / SPA-click
@@ -1701,6 +1738,7 @@ async function syncDcardPostBackground(opts = {}) {
 
       // 2. Fallback path (only when no reusable Dcard tab was open, or non-403/429 failure): open ONE quiet tab at `/f`,
       //    try SPA-click / paced fallback, and NEVER cold-navigate on 403/429.
+      let deferredPhase2TabId = null;
       if (!fetched && !reusableApiNotFound) {
         let tempTabId = null;
         let handoffTempTab = false;
@@ -1783,22 +1821,10 @@ async function syncDcardPostBackground(opts = {}) {
             return { ok: false, error: res?.error || 'Could not fetch Dcard post.' };
           }
           fetched = res;
-          // If Phase 2 comments will follow immediately, hand off this warm tab for up to 15s so Phase 2 preserves
-          // `passivePosts` (`pinnedCommentId`) and `pendingSpaModal` instead of opening a second cold Dcard tab.
+          // Hold temp tab open only until pairing verification + push succeed, then arm the 15s Phase 2 handoff.
           if (!includeComments && res.commentsIncluded === false && res.expectedComments !== 0) {
             handoffTempTab = true;
-            const handedTabId = tempTabId;
-            const state = {
-              tabId: handedTabId,
-              postId: target.postId,
-              timer: setTimeout(() => {
-                if (pendingPhase2TempTab === state) {
-                  pendingPhase2TempTab = null;
-                  void closeWarmDcardTab(handedTabId);
-                }
-              }, 15_000),
-            };
-            pendingPhase2TempTab = state;
+            deferredPhase2TabId = tempTabId;
           }
         } finally {
           if (!handoffTempTab) {
@@ -1807,84 +1833,94 @@ async function syncDcardPostBackground(opts = {}) {
         }
       }
 
-      const latestCfg = await getConfig();
-      if (
-        (reqVaultId && latestCfg.dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== reqVaultId) ||
-        latestCfg.tokens.dcard !== tokens.dcard
-      ) {
-        return { ok: false, error: 'Dcard extension pairing changed while syncing this post; please retry.' };
-      }
-      const postRateLimited = !!fetched?.rateLimited;
-      const postThrottled = !!(fetched?.throttled || postRateLimited);
-      let postRlUntil = null;
-      if (postRateLimited) {
-        postRlUntil = await recordDcardCooldown(
-          'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.',
-          { needsVerification: false, rateLimited: true },
-        );
-      } else if (postThrottled) {
-        await recordDcardCooldown(
-          'Dcard blocked comment sync — background auto-sync paused for 45 minutes.',
-          { needsVerification: true, rateLimited: false },
-        );
-      }
-      const pushRes = await pushPlatformItems('dcard', [fetched.item], { preserveVerification: postThrottled });
-      if (pushRes.error) {
+      try {
+        const latestCfg = await getConfig();
+        if (
+          (reqVaultId && latestCfg.dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== reqVaultId) ||
+          latestCfg.tokens.dcard !== tokens.dcard
+        ) {
+          return { ok: false, error: 'Dcard extension pairing changed while syncing this post; please retry.' };
+        }
+        const postRateLimited = !!fetched?.rateLimited;
+        const postThrottled = !!(fetched?.throttled || postRateLimited);
+        let postRlUntil = null;
+        if (postRateLimited) {
+          postRlUntil = await recordDcardCooldown(
+            'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.',
+            { needsVerification: false, rateLimited: true },
+          );
+        } else if (postThrottled) {
+          await recordDcardCooldown(
+            'Dcard blocked comment sync — background auto-sync paused for 45 minutes.',
+            { needsVerification: true, rateLimited: false },
+          );
+        }
+        const pushRes = await pushPlatformItems('dcard', [fetched.item], { preserveVerification: postThrottled });
+        if (pushRes.error) {
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'post',
+            target: fetched.item.title || `${target.forum ? `${target.forum} ` : ''}#${target.postId}`,
+            source: fetched.source || 'api',
+            status: 'error',
+            message: pushRes.error,
+          });
+          return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
+        }
+        if (deferredPhase2TabId !== null) {
+          armPendingPhase2TempTab(deferredPhase2TabId, target.postId);
+          deferredPhase2TabId = null;
+        }
+        const commentsIncluded =
+          fetched.commentsIncluded !== undefined
+            ? Boolean(fetched.commentsIncluded)
+            : includeComments ||
+              (Array.isArray(fetched.item.dcardComments) && fetched.item.dcardComments.length > 0) ||
+              fetched.item.dcardCommentCount === 0;
+        if (commentsIncluded) {
+          await markDcardPrefetchedIds([target.postId]);
+        }
+        const commCount = Array.isArray(fetched.item.dcardComments) ? fetched.item.dcardComments.length : 0;
+        const expectedComments =
+          typeof fetched.expectedComments === 'number'
+            ? fetched.expectedComments
+            : typeof fetched.item.dcardCommentCount === 'number'
+              ? fetched.item.dcardCommentCount
+              : null;
         void appendDcardFetchLog({
           vaultId: reqVaultId || dcardConfig.vaultId,
           kind: 'post',
           target: fetched.item.title || `${target.forum ? `${target.forum} ` : ''}#${target.postId}`,
           source: fetched.source || 'api',
-          status: 'error',
-          message: pushRes.error,
+          status: postRateLimited ? 'rate_limited' : postThrottled ? 'verify' : 'ok',
+          ...(commCount > 0 ? { count: commCount } : {}),
+          imported: pushRes.imported || 0,
+          updated: pushRes.updated || 0,
+          ...(commCount > 0 ? { message: `${commCount} comments` } : {}),
         });
-        return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
+        return {
+          ok: true,
+          source: fetched.source || 'api',
+          ...(postRateLimited
+            ? { throttled: true, rateLimited: true, ...(postRlUntil ? { rateLimitedUntil: postRlUntil } : {}) }
+            : postThrottled
+              ? { throttled: true, needsVerification: true }
+              : {}),
+          imported: pushRes.imported || 0,
+          updated: pushRes.updated || 0,
+          skipped: pushRes.skipped || 0,
+          author: fetched.item.author,
+          commentCount: commCount,
+          commentsIncluded,
+          expectedComments,
+          likeCount: fetched.item.dcardLikeCount,
+          collectionCount: fetched.item.dcardCollectionCount,
+        };
+      } finally {
+        if (deferredPhase2TabId !== null) {
+          await closeWarmDcardTab(deferredPhase2TabId);
+        }
       }
-      const commentsIncluded =
-        fetched.commentsIncluded !== undefined
-          ? Boolean(fetched.commentsIncluded)
-          : includeComments ||
-            (Array.isArray(fetched.item.dcardComments) && fetched.item.dcardComments.length > 0) ||
-            fetched.item.dcardCommentCount === 0;
-      if (commentsIncluded) {
-        await markDcardPrefetchedIds([target.postId]);
-      }
-      const commCount = Array.isArray(fetched.item.dcardComments) ? fetched.item.dcardComments.length : 0;
-      const expectedComments =
-        typeof fetched.expectedComments === 'number'
-          ? fetched.expectedComments
-          : typeof fetched.item.dcardCommentCount === 'number'
-            ? fetched.item.dcardCommentCount
-            : null;
-      void appendDcardFetchLog({
-        vaultId: reqVaultId || dcardConfig.vaultId,
-        kind: 'post',
-        target: fetched.item.title || `${target.forum ? `${target.forum} ` : ''}#${target.postId}`,
-        source: fetched.source || 'api',
-        status: postRateLimited ? 'rate_limited' : postThrottled ? 'verify' : 'ok',
-        ...(commCount > 0 ? { count: commCount } : {}),
-        imported: pushRes.imported || 0,
-        updated: pushRes.updated || 0,
-        ...(commCount > 0 ? { message: `${commCount} comments` } : {}),
-      });
-      return {
-        ok: true,
-        source: fetched.source || 'api',
-        ...(postRateLimited
-          ? { throttled: true, rateLimited: true, ...(postRlUntil ? { rateLimitedUntil: postRlUntil } : {}) }
-          : postThrottled
-            ? { throttled: true, needsVerification: true }
-            : {}),
-        imported: pushRes.imported || 0,
-        updated: pushRes.updated || 0,
-        skipped: pushRes.skipped || 0,
-        author: fetched.item.author,
-        commentCount: commCount,
-        commentsIncluded,
-        expectedComments,
-        likeCount: fetched.item.dcardLikeCount,
-        collectionCount: fetched.item.dcardCollectionCount,
-      };
     });
   })().finally(() => {
     inFlightPostSyncs.delete(dedupeKey);
@@ -1903,12 +1939,12 @@ async function syncDcardPostCommentsBackground(opts = {}) {
   if (!target) {
     return { ok: false, error: 'Invalid Dcard post URL or ID.' };
   }
+  const isManual = opts.manual === true;
   const reqVaultId = typeof opts.vaultId === 'string' ? opts.vaultId.trim() : '';
-  const dedupeKey = `${reqVaultId}|${target.postId}`;
+  const dedupeKey = `${reqVaultId}|${target.postId}|${isManual ? 'manual' : 'auto'}`;
   const existing = inFlightCommentSyncs.get(dedupeKey);
   if (existing) return existing;
 
-  const isManual = opts.manual === true;
   const fallbackTitle = typeof opts.title === 'string' ? opts.title.trim().slice(0, 240) : '';
   const task = (async () => {
     interactiveTaskEpoch++;
@@ -1916,6 +1952,7 @@ async function syncDcardPostCommentsBackground(opts = {}) {
     return enqueueDcardTask(async () => {
       const { tokens, dcardConfig, stats } = await getConfig();
       if (!(tokens.dcard || '').trim()) {
+        await discardPendingPhase2TempTab();
         return {
           ok: false,
           missingToken: true,
@@ -1923,10 +1960,12 @@ async function syncDcardPostCommentsBackground(opts = {}) {
         };
       }
       if (reqVaultId && dcardConfig.vaultId && dcardConfig.vaultId !== reqVaultId) {
+        await discardPendingPhase2TempTab();
         return { ok: false, error: 'Extension is paired to a different Dcard space.' };
       }
       const activeRateLimit = getDcardRateLimitedUntil(stats);
       if (activeRateLimit) {
+        await discardPendingPhase2TempTab();
         return {
           ok: false,
           inCooldown: true,
@@ -1936,6 +1975,7 @@ async function syncDcardPostCommentsBackground(opts = {}) {
         };
       }
       if (!isManual && getDcardCooldownUntil(stats)) {
+        await discardPendingPhase2TempTab();
         return {
           ok: false,
           inCooldown: true,
@@ -2203,6 +2243,7 @@ async function syncDcardPostsBatchBackground(opts = {}) {
     interactiveTaskEpoch++;
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
+      await discardPendingPhase2TempTab();
       const { tokens, dcardConfig, stats } = await getConfig();
       const startToken = (tokens.dcard || '').trim();
       if (!startToken) {
@@ -2434,6 +2475,7 @@ async function fetchDcardTopicBackground(opts = {}) {
     interactiveTaskEpoch++;
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
+      await discardPendingPhase2TempTab();
       const { stats } = await getConfig();
       const topicRlUntil = getDcardRateLimitedUntil(stats);
       if (topicRlUntil) {
@@ -2583,7 +2625,8 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
     interactiveTaskEpoch++;
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
-      const { stats } = await getConfig();
+      await discardPendingPhase2TempTab();
+      const { stats, dcardConfig } = await getConfig();
       const subRlUntil = getDcardRateLimitedUntil(stats);
       if (subRlUntil) {
         return {
@@ -2896,11 +2939,32 @@ async function openShortMediaWithDateInNewTab(payload) {
             // ignore
           }
           const ageModal = document.querySelector('#Modal_over18years, [id*="over18" i], [class*="over18" i]');
+          let clickedAgeGate = false;
           if (ageModal && isVisibleEl(ageModal)) {
-            const confirmBtn = [...ageModal.querySelectorAll('button, a, input[type="button"], input[type="submit"]')].find(
-              (el) => /(?:滿\s*18|年滿|已滿|over\s*18|yes|confirm|進入|確認|同意)/i.test((el.textContent || el.value || '').trim()),
-            );
-            if (confirmBtn) confirmBtn.click();
+            const negativeRe =
+              /(?:未滿|不滿|未年滿|不同意|拒絕|離開|取消|否|\bunder\s*18\b|\bno\b|\bcancel\b|\bleave\b|\bexit\b)/i;
+            const positiveRe = /(?:滿\s*18|年滿|已滿|over\s*18|\byes\b|confirm|進入|確認|同意)/i;
+            const confirmBtn = [...ageModal.querySelectorAll('button, a, input[type="button"], input[type="submit"]')].find((el) => {
+              if (!isVisibleEl(el)) return false;
+              const label = (el.textContent || el.value || '').trim();
+              if (!label || negativeRe.test(label) || !positiveRe.test(label)) return false;
+              if (el.tagName === 'A') {
+                const href = (el.getAttribute('href') || '').trim();
+                if (href && !href.startsWith('#')) {
+                  try {
+                    const resolved = new URL(href, location.href);
+                    if (resolved.protocol !== 'https:' || resolved.origin !== location.origin) return false;
+                  } catch {
+                    return false;
+                  }
+                }
+              }
+              return true;
+            });
+            if (confirmBtn) {
+              confirmBtn.click();
+              clickedAgeGate = true;
+            }
           }
 
           const isAccountAuthForm = (fm) => {
@@ -2932,11 +2996,15 @@ async function openShortMediaWithDateInNewTab(payload) {
             if (fm && (!isVisibleEl(fm) || isAccountAuthForm(fm))) return false;
             return isVisibleEl(el);
           });
+          if (!pwdInput) {
+            return clickedAgeGate
+              ? { done: false, reason: 'age_gate_clicked' }
+              : { done: true, reason: 'no_password_input' };
+          }
           // Skip if media/video is already visible and no visible password input remains.
           if (
-            !pwdInput ||
-            (document.querySelector('video source[src], video[src], link[rel="preload"][as="image"], link[rel="preload"][as="video"]') &&
-              !isVisibleEl(pwdInput))
+            document.querySelector('video source[src], video[src], link[rel="preload"][as="image"], link[rel="preload"][as="video"]') &&
+            !isVisibleEl(pwdInput)
           ) {
             return { done: true, reason: 'no_password_input' };
           }
@@ -3033,7 +3101,7 @@ async function openShortMediaWithDateInNewTab(payload) {
     if (id === tabId) cleanup();
   };
   const onUpdated = (id, changeInfo) => {
-    if (id !== tabId || changeInfo.status !== 'complete' || injecting) return;
+    if (cleaned || id !== tabId || changeInfo.status !== 'complete' || injecting) return;
     attempts++;
     if (attempts > 3) {
       cleanup();
@@ -3051,6 +3119,14 @@ async function openShortMediaWithDateInNewTab(payload) {
   const stopTimer = setTimeout(cleanup, 25_000);
   chrome.tabs.onUpdated.addListener(onUpdated);
   chrome.tabs.onRemoved.addListener(onRemoved);
+  // Handle tabs that already finished loading before the listener attached.
+  if (typeof chrome.tabs?.get === 'function') {
+    chrome.tabs.get(tabId, (live) => {
+      if (!cleaned && attempts === 0 && !chrome.runtime?.lastError && live?.status === 'complete') {
+        onUpdated(tabId, { status: 'complete' });
+      }
+    });
+  }
   return { ok: true, opened: true, autoFilled: true };
 }
 
@@ -3309,6 +3385,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
   void ensureStartupSweep().catch(() => undefined);
 
   chrome.tabs?.onRemoved?.addListener((tabId) => {
+    if (pendingPhase2TempTab && pendingPhase2TempTab.tabId === tabId) {
+      const prev = pendingPhase2TempTab;
+      pendingPhase2TempTab = null;
+      if (prev.timer) clearTimeout(prev.timer);
+      try {
+        void chrome.alarms?.clear(DCARD_PHASE2_CLEANUP_ALARM_NAME);
+      } catch {
+        // ignore
+      }
+    }
     if (managedTempTabIds.has(tabId)) {
       void unregisterManagedTempTab(tabId).catch(() => undefined);
     }
@@ -3362,6 +3448,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       void sweepOrphanedTempTabs()
         .then(() => resumeHotPostsPrefetchFromSession())
         .catch(() => undefined);
+    } else if (alarm?.name === DCARD_PHASE2_CLEANUP_ALARM_NAME) {
+      void discardPendingPhase2TempTab()
+        .then(() => sweepOrphanedTempTabs())
+        .catch(() => undefined);
     }
   });
 
@@ -3389,9 +3479,40 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
     return false;
   });
 
+  function detectPlatformFromTabUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl) return null;
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== 'https:') return null;
+      const h = u.hostname.toLowerCase();
+      if (h === 'dcard.tw' || h === 'www.dcard.tw' || h === 'm.dcard.tw') return 'dcard';
+      if (h === 'instagram.com' || h === 'www.instagram.com') return 'instagram';
+      if (h === 'threads.net' || h === 'www.threads.net' || h === 'threads.com' || h === 'www.threads.com') return 'threads';
+      if (h === 'x.com' || h === 'mobile.x.com' || h === 'twitter.com' || h === 'mobile.twitter.com') return 'x';
+      if (h === 'www.facebook.com' || h === 'm.facebook.com' || h === 'web.facebook.com') return 'facebook';
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isExtensionPageSender(sender) {
+    const extPrefix = chrome.runtime?.getURL?.('');
+    return !sender?.tab && typeof extPrefix === 'string' && typeof sender?.url === 'string' && sender.url.startsWith(extPrefix);
+  }
+
   chrome.runtime.onMessage?.addListener((msg, sender, sendResponse) => {
-    if (sender?.id && sender.id !== chrome.runtime.id) return false;
+    if (sender?.id !== chrome.runtime.id) return false;
     if (msg?.type === 'NOTES_PUSH_ITEMS' && typeof msg.platform === 'string' && Array.isArray(msg.items)) {
+      if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+        sendResponse({ error: 'Only top-level frames may push feed items.' });
+        return false;
+      }
+      const senderPlatform = detectPlatformFromTabUrl(sender?.tab?.url || sender?.url || '');
+      if (!senderPlatform || senderPlatform !== msg.platform) {
+        sendResponse({ error: 'Sender tab origin does not match push platform.' });
+        return false;
+      }
       void pushPlatformItems(msg.platform, msg.items)
         .then((res) => {
           if (msg.platform === 'dcard' && msg.items.length > 0) {
@@ -3426,6 +3547,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       return true;
     }
     if (msg?.type === 'NOTES_DCARD_SYNC_BOARDS') {
+      if (!isExtensionPageSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender.' });
+        return false;
+      }
       void syncDcardBoardsBackground(msg)
         .then(sendResponse)
         .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Dcard sync error' }));
@@ -3453,6 +3578,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             }),
           )
           .then(() => cancelHotPostsPrefetch())
+          .then(() => discardPendingPhase2TempTab())
           .catch(() => undefined)
           .finally(() => sendResponse({ ok: true }));
         return true;
@@ -3474,12 +3600,20 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       return false;
     }
     if (msg?.type === 'NOTES_DCARD_UPDATE_ALARM') {
+      if (!isExtensionPageSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender.' });
+        return false;
+      }
       void syncDcardAlarm(msg.autoSyncMinutes)
         .then(() => sendResponse({ ok: true }))
         .catch(() => sendResponse({ ok: false }));
       return true;
     }
     if (msg?.type === 'NOTES_SYNC_CUSTOM_BRIDGE_ORIGIN') {
+      if (!isExtensionPageSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender.' });
+        return false;
+      }
       void syncCustomBridgeContentScript()
         .then(() => sendResponse({ ok: true }))
         .catch(() => sendResponse({ ok: false }));

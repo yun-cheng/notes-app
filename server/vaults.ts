@@ -362,15 +362,27 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
   if (newlyRestricted) {
     stmts.push(db.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId));
   }
+  let adminUpdatedVault = false;
   if (isAdmin && (newName !== undefined || newChat !== undefined)) {
     const chat = newChat === undefined ? (current.chat ?? null) : keepTelegram(newChat, current.chat);
+    const prevSensitive = JSON.stringify(current.chat?.feed?.sensitiveSources ?? []);
+    const nextSensitive = JSON.stringify(chat?.feed?.sensitiveSources ?? []);
+    if (prevSensitive !== nextSensitive) {
+      stmts.push(
+        db
+          .prepare(`DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`)
+          .bind(current.id, current.id),
+      );
+    }
     stmts.push(
       db
         .prepare(`UPDATE vaults SET name = ?, chat_settings = ?, only_admins_post = ? WHERE id = ?`)
         .bind(newName ?? current.name, chat ? JSON.stringify(chat) : null, chat?.onlyAdminsPost ? 1 : 0, current.id),
     );
+    adminUpdatedVault = true;
   }
   await db.batch(stmts);
+  if (adminUpdatedVault) await notifyVaultMembers(db, [current.id]);
   return { vault: (await getVault(db, userId, current.id))! };
 }
 
@@ -525,6 +537,7 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       db.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND NOT (payload GLOB 'e1:*')`).bind(id),
       db.prepare(`UPDATE space_feeds SET paused = 1, last_error = 'Paused: space is now encrypted', updated_at = ? WHERE vault_id = ?`).bind(at, id),
       db.prepare(`DELETE FROM ptt_comments_snapshots WHERE vault_id = ?`).bind(id),
+      db.prepare(`DELETE FROM feed_feedback WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
     );
   }
   // Drop what AI read in its photos when encryption turns on or photo_ocr turns off.

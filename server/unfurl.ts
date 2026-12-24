@@ -103,7 +103,8 @@ export function isPublicWebUrl(raw: string): boolean {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   if (url.username || url.password || raw.length > MAX_URL) return false;
-  if (url.port && url.port !== '80' && url.port !== '443') return false;
+  // WHATWG URL normalizes default ports (:80 on http, :443 on https) to '', so any non-empty port is non-standard or cross-scheme.
+  if (url.port) return false;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host.includes('.') && !host.includes(':')) return false;
   if (host === 'localhost' || host === 'metadata.goog' || /\.(localhost|local|localdomain|internal|intranet|corp|lan|home|private|arpa)$/.test(host)) return false;

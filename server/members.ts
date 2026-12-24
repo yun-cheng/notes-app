@@ -426,6 +426,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
       c.env.DB.prepare(`DELETE FROM entry_reminders WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
       c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
       c.env.DB.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(target),
+      c.env.DB.prepare(`DELETE FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(target, vaultId),
       c.env.DB
         .prepare(
           `UPDATE call_participants SET state = 'left', last_seen = ?

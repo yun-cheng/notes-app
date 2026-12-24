@@ -303,56 +303,72 @@ async function sharedSourceHashFromIngest(ingestHash: string): Promise<string> {
  * against a feed card's JSON payload. Acts as a fast SQL pre-filter before exact JS `matchesAutoSourceFilter`
  * verification so high-volume unselected boards never starve selected boards or cron slots.
  */
+function sqlSourceKeyMatchExists(cardAlias: string, arrExpr: string): string {
+  const k = `lower(trim(sfk.value))`;
+  return `EXISTS (
+      SELECT 1 FROM json_each(${arrExpr}) sfk
+      WHERE
+        ${k} = lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), 'web'))
+        OR (
+          lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), '')) = 'ptt'
+          AND ${k} LIKE 'ptt:%'
+          AND (
+            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.pttBoard'), ''))) = substr(${k}, 5)
+            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%/bbs/' || substr(${k}, 5) || '/%'
+          )
+        )
+        OR (
+          lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), '')) = 'dcard'
+          AND ${k} LIKE 'dcard:%'
+          AND (
+            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.dcardForum'), ''))) = substr(${k}, 7)
+            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%/f/' || substr(${k}, 7) || '/%'
+          )
+        )
+        OR (
+          lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), '')) = 'reddit'
+          AND ${k} LIKE 'reddit:%'
+          AND (
+            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.source'), ''))) = 'r/' || substr(${k}, 8)
+            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%/r/' || substr(${k}, 8) || '%'
+          )
+        )
+        OR (
+          instr(${k}, ':') > 0
+          AND substr(${k}, 1, instr(${k}, ':') - 1) = lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), 'web'))
+          AND (
+            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.source'), ''))) = substr(${k}, instr(${k}, ':') + 1)
+            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%://' || substr(${k}, instr(${k}, ':') + 1) || '%'
+            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%://www.' || substr(${k}, instr(${k}, ':') + 1) || '%'
+          )
+        )
+    )`;
+}
+
 function sqlMatchesAutoSourceFilter(
   cardAlias: string,
   filterJsonExpr: string,
   opts?: { knownNonEmptyArray?: boolean },
 ): string {
-  const existsClause = (arrExpr: string) => `EXISTS (
-      SELECT 1 FROM json_each(${arrExpr}) sfk
-      WHERE
-        sfk.value = lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), 'web'))
-        OR (
-          lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), '')) = 'ptt'
-          AND sfk.value LIKE 'ptt:%'
-          AND (
-            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.pttBoard'), ''))) = substr(sfk.value, 5)
-            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%/bbs/' || substr(sfk.value, 5) || '/%'
-          )
-        )
-        OR (
-          lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), '')) = 'dcard'
-          AND sfk.value LIKE 'dcard:%'
-          AND (
-            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.dcardForum'), ''))) = substr(sfk.value, 7)
-            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%/f/' || substr(sfk.value, 7) || '/%'
-          )
-        )
-        OR (
-          lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), '')) = 'reddit'
-          AND sfk.value LIKE 'reddit:%'
-          AND (
-            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.source'), ''))) = 'r/' || substr(sfk.value, 8)
-            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%/r/' || substr(sfk.value, 8) || '%'
-          )
-        )
-        OR (
-          instr(sfk.value, ':') > 0
-          AND substr(sfk.value, 1, instr(sfk.value, ':') - 1) = lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.platform'), 'web'))
-          AND (
-            lower(trim(coalesce(json_extract(${cardAlias}.payload, '$.feed.source'), ''))) = substr(sfk.value, instr(sfk.value, ':') + 1)
-            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%://' || substr(sfk.value, instr(sfk.value, ':') + 1) || '%'
-            OR lower(coalesce(json_extract(${cardAlias}.payload, '$.feed.url'), '')) LIKE '%://www.' || substr(sfk.value, instr(sfk.value, ':') + 1) || '%'
-          )
-        )
-    )`;
   if (opts?.knownNonEmptyArray) {
-    return existsClause(filterJsonExpr);
+    return sqlSourceKeyMatchExists(cardAlias, filterJsonExpr);
   }
   const safeArr = `CASE WHEN json_valid(${filterJsonExpr}) AND json_type(${filterJsonExpr}) = 'array' THEN ${filterJsonExpr} ELSE '[]' END`;
   return `(
     coalesce(json_array_length(${safeArr}), 0) = 0
-    OR ${existsClause(safeArr)}
+    OR ${sqlSourceKeyMatchExists(cardAlias, safeArr)}
+  )`;
+}
+
+/** SQLite predicate returning true iff `cardAlias` matches any entry in `vault.chat_settings.feed.sensitiveSources`. */
+function sqlMatchesSensitiveSources(cardAlias: string, chatSettingsExpr: string): string {
+  const arrExpr = `json_extract(${chatSettingsExpr}, '$.feed.sensitiveSources')`;
+  return `(
+    ${chatSettingsExpr} IS NOT NULL
+    AND json_valid(${chatSettingsExpr})
+    AND json_type(${chatSettingsExpr}, '$.feed.sensitiveSources') = 'array'
+    AND coalesce(json_array_length(${chatSettingsExpr}, '$.feed.sensitiveSources'), 0) > 0
+    AND ${sqlSourceKeyMatchExists(cardAlias, arrExpr)}
   )`;
 }
 
@@ -824,10 +840,11 @@ async function loadSavedFeedBookmarks(
   opts: { vaultId?: string; at: number; limit?: number },
 ): Promise<Map<string, number>> {
   const limit = opts.limit ?? 500;
+  type SavedBookmarkRow = ReadableFeedCardRow & { card_id: string; saved_at: number };
   const { results } = opts.vaultId
     ? await db
         .prepare(
-          `SELECT ff.card_id, ff.saved_at
+          `SELECT ff.card_id, ff.saved_at, c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
            FROM feed_feedback ff
            JOIN cards c ON c.id = ff.card_id
            JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
@@ -836,6 +853,11 @@ async function loadSavedFeedBookmarks(
            WHERE ff.user_id = ? AND ff.saved = 1
              AND c.vault_id = ? AND c.deleted = 0
              AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND substr(c.payload, 1, 1) = '{'
+             AND json_valid(c.payload)
+             AND json_type(c.payload, '$.feed') = 'object'
+             AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
+             AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
              AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
@@ -843,10 +865,10 @@ async function loadSavedFeedBookmarks(
            LIMIT ?`,
         )
         .bind(userId, userId, userId, opts.vaultId, opts.at, limit)
-        .all<{ card_id: string; saved_at: number }>()
+        .all<SavedBookmarkRow>()
     : await db
         .prepare(
-          `SELECT ff.card_id, ff.saved_at
+          `SELECT ff.card_id, ff.saved_at, c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
            FROM feed_feedback ff
            JOIN cards c ON c.id = ff.card_id
            JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
@@ -855,6 +877,11 @@ async function loadSavedFeedBookmarks(
            WHERE ff.user_id = ? AND ff.saved = 1
              AND c.deleted = 0
              AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND substr(c.payload, 1, 1) = '{'
+             AND json_valid(c.payload)
+             AND json_type(c.payload, '$.feed') = 'object'
+             AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
+             AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
              AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
@@ -862,9 +889,10 @@ async function loadSavedFeedBookmarks(
            LIMIT ?`,
         )
         .bind(userId, userId, userId, opts.at, limit)
-        .all<{ card_id: string; saved_at: number }>();
+        .all<SavedBookmarkRow>();
   const out = new Map<string, number>();
   for (const r of results) {
+    if (!decodeFeedCard(r, opts.at)) continue;
     out.set(r.card_id, r.saved_at > 0 ? r.saved_at : 1);
   }
   return out;
@@ -880,10 +908,11 @@ async function loadRecentFeedVotes(
   opts: { vaultId?: string; at: number; limit?: number },
 ): Promise<Map<string, -1 | 0 | 1>> {
   const limit = opts.limit ?? 500;
+  type RecentVoteRow = ReadableFeedCardRow & { card_id: string; vote: number };
   const { results } = opts.vaultId
     ? await db
         .prepare(
-          `SELECT ff.card_id, ff.vote
+          `SELECT ff.card_id, ff.vote, c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
            FROM feed_feedback ff
            JOIN cards c ON c.id = ff.card_id
            JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
@@ -892,6 +921,11 @@ async function loadRecentFeedVotes(
            WHERE ff.user_id = ? AND ff.vote != 0
              AND c.vault_id = ? AND c.deleted = 0
              AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND substr(c.payload, 1, 1) = '{'
+             AND json_valid(c.payload)
+             AND json_type(c.payload, '$.feed') = 'object'
+             AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
+             AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
              AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
@@ -899,10 +933,10 @@ async function loadRecentFeedVotes(
            LIMIT ?`,
         )
         .bind(userId, userId, userId, opts.vaultId, opts.at, limit)
-        .all<{ card_id: string; vote: number }>()
+        .all<RecentVoteRow>()
     : await db
         .prepare(
-          `SELECT ff.card_id, ff.vote
+          `SELECT ff.card_id, ff.vote, c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
            FROM feed_feedback ff
            JOIN cards c ON c.id = ff.card_id
            JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
@@ -911,6 +945,11 @@ async function loadRecentFeedVotes(
            WHERE ff.user_id = ? AND ff.vote != 0
              AND c.deleted = 0
              AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND substr(c.payload, 1, 1) = '{'
+             AND json_valid(c.payload)
+             AND json_type(c.payload, '$.feed') = 'object'
+             AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
+             AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
              AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
@@ -918,9 +957,10 @@ async function loadRecentFeedVotes(
            LIMIT ?`,
         )
         .bind(userId, userId, userId, opts.at, limit)
-        .all<{ card_id: string; vote: number }>();
+        .all<RecentVoteRow>();
   const out = new Map<string, -1 | 0 | 1>();
   for (const r of results) {
+    if (!decodeFeedCard(r, opts.at)) continue;
     if (r.vote === 1 || r.vote === -1) out.set(r.card_id, r.vote);
   }
   return out;
@@ -1566,6 +1606,8 @@ async function enrichFeedCardsForUser(
     includeAlreadyFresh?: boolean;
     /** Force regeneration via Gemma 4 (bypassing `alreadyFresh` and `feed_url_ai` cache; only honored for explicit small cardIds). */
     force?: boolean;
+    /** Opt-in to include cards from `sensitiveSources` (ONLY for interactive explicit-card clicks, never background auto-digest). */
+    includeSensitive?: boolean;
     sourceFilter?: readonly string[];
     at: number;
   },
@@ -1587,7 +1629,7 @@ async function enrichFeedCardsForUser(
     sinceMs: opts.sinceMs,
     onlyUnenrichedForLang: opts.cardIds ? undefined : lang,
     sourceFilter: opts.sourceFilter,
-    includeSensitive: !!opts.cardIds?.length,
+    includeSensitive: opts.includeSensitive === true,
     limit: opts.cardIds ? opts.cardIds.length : 250,
     at: opts.at,
   });
@@ -2195,11 +2237,12 @@ async function generateOrGetBriefingForUser(
     return { ok: false, status: 502, error: 'Could not generate trend briefing; try again.' };
   }
 
-  // Re-verify all contributing vaults are still readable, unencrypted, cloud-AI-allowed, and (for global briefings) unlocked/unhidden to defeat TOCTOU races.
+  // Re-verify all contributing vaults are still readable, unencrypted, cloud-AI-allowed, (for global briefings) unlocked/unhidden,
+  // and that none of the cited cards were marked sensitive while the LLM call was in flight (defeats TOCTOU races).
   const usedVaultIds = [...new Set(scoped.map((s) => s.card.vaultId))];
   const { results: liveVaultRows } = await db
     .prepare(
-      `SELECT v.id
+      `SELECT v.id, v.chat_settings
        FROM vaults v
        JOIN vault_access va ON va.vault_id = v.id AND va.user_id = ?
        LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
@@ -2208,8 +2251,14 @@ async function generateOrGetBriefingForUser(
          ${vaultId ? '' : "AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0"}`,
     )
     .bind(userId, userId, JSON.stringify(usedVaultIds))
-    .all<{ id: string }>();
-  if (liveVaultRows.length !== usedVaultIds.length) {
+    .all<{ id: string; chat_settings: string | null }>();
+  const liveFeedSettingsByVault = new Map(
+    liveVaultRows.map((row) => [row.id, jsonColumn(row.chat_settings, parseVaultChatSettings)?.feed]),
+  );
+  if (
+    liveVaultRows.length !== usedVaultIds.length ||
+    scoped.some((s) => isFeedCardSensitive(s.card.feed, liveFeedSettingsByVault.get(s.card.vaultId)))
+  ) {
     return { ok: false, status: 404, error: 'Space visibility or privacy settings changed while generating briefing.' };
   }
 
@@ -2455,6 +2504,7 @@ export async function runScheduledFeedAi(
            AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
            AND fa.card_id IS NULL
            AND ${sqlMatchesAutoSourceFilter('cd', 'tp.auto_digest_sources')}
+           AND NOT ${sqlMatchesSensitiveSources('cd', 'v.chat_settings')}
        )
      ORDER BY COALESCE(cnt.used, 0) ASC, tp.updated_at ASC
      LIMIT ?`,
@@ -2658,7 +2708,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       cards.some((card) => card.feed?.platform === 'ptt') ||
       configuredSources.some((cs) => cs.vaultId === vaultId && (cs.key === 'ptt' || cs.key.startsWith('ptt:')));
 
-    const [aiMap, feedbackMeta, embMap, latestMorningRow, subFeedRows, publicPttItems] = await Promise.all([
+    const [aiMap, feedbackMeta, embMap, latestMorningRow, subFeedRows, publicPttItems, vaultOpenRow] = await Promise.all([
       loadEnrichmentsForCards(c.env.DB, cardIds, preferredLang),
       loadFeedbackForCards(c.env.DB, userId, cardIds),
       loadEmbeddingsForCards(c.env.DB, cards),
@@ -2693,10 +2743,22 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
             .bind(userId, userId)
             .all<{ vault_id: string; url: string | null; title: string }>(),
       mayNeedPttDiscovery ? loadRecentPublicPttItems(c.env.DB, at, 80) : Promise.resolve([]),
+      vaultId
+        ? c.env.DB.prepare(
+            `SELECT 1 AS open
+             FROM vaults v
+             JOIN vault_access va ON va.vault_id = v.id AND va.user_id = ?
+             LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
+             WHERE v.id = ? AND v.encryption IS NULL AND v.cloud_translate = 1
+               AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+          )
+            .bind(userId, userId, vaultId)
+            .first<{ open: number }>()
+        : Promise.resolve({ open: 1 }),
     ]);
 
     // Validate that every card referenced by the cached morning briefing is still readable in an open, unlocked,
-    // visible space (targeted query avoids falsely dropping valid briefings on high-volume feeds > `limit`).
+    // visible space and not newly marked sensitive (targeted query avoids falsely dropping valid briefings on high-volume feeds > `limit`).
     let latestMorningBriefing: FeedBriefing | null = null;
     if (latestMorningRow) {
       const candidate = toFeedBriefing(latestMorningRow, '24h', true);
@@ -2719,14 +2781,22 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         )
           .bind(userId, userId, JSON.stringify(missingFromPage), at)
           .all<ReadableFeedCardRow>();
-        allCitedReadable = citedRows.filter((r) => decodeFeedCard(r, at) !== null).length === missingFromPage.length;
+        allCitedReadable =
+          citedRows.filter((r) => {
+            const card = decodeFeedCard(r, at);
+            if (!card) return false;
+            const feedSettings = jsonColumn(r.chat_settings, parseVaultChatSettings)?.feed;
+            return !isFeedCardSensitive(card.feed, feedSettings);
+          }).length === missingFromPage.length;
       }
       if (allCitedReadable) latestMorningBriefing = candidate;
     }
 
     const enrichments = [...aiMap.values()];
-    for (const [k, v] of feedbackMeta.votes) votes[k] = v;
-    for (const [k, v] of feedbackMeta.saved) saved[k] = v;
+    if (vaultOpenRow?.open) {
+      for (const [k, v] of feedbackMeta.votes) votes[k] = v;
+      for (const [k, v] of feedbackMeta.saved) saved[k] = v;
+    }
     const embeddings: Record<string, string> = {};
     for (const [k, v] of embMap) embeddings[k] = v;
 
@@ -2803,6 +2873,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       lang: typeof body.lang === 'string' ? body.lang : undefined,
       maxItems,
       includeAlreadyFresh: hasExplicitIds,
+      includeSensitive: hasExplicitIds,
       force,
       at,
     });
@@ -3138,29 +3209,32 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     nextProfile = applySingleTo(profile);
 
     // Column-scoped upsert on `feed_feedback`: vote, bookmark, and signal writes never clobber each other concurrently.
+    let writtenRow: { vote: number; saved: number } | null = null;
     if (isSaveSignal) {
-      await c.env.DB.prepare(
+      writtenRow = await c.env.DB.prepare(
         `INSERT INTO feed_feedback (user_id, card_id, vote, saved, saved_at, signals, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, card_id) DO UPDATE SET
            saved = excluded.saved,
            saved_at = excluded.saved_at,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at
+         RETURNING vote, saved`,
       )
         .bind(userId, cardId, prevVote, nextSaved, nextSavedAt, JSON.stringify([...appliedSignals]), at)
-        .run();
+        .first<{ vote: number; saved: number }>();
     } else if (isVoteSignal) {
-      await c.env.DB.prepare(
+      writtenRow = await c.env.DB.prepare(
         `INSERT INTO feed_feedback (user_id, card_id, vote, saved, saved_at, signals, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, card_id) DO UPDATE SET
            vote = excluded.vote,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at
+         RETURNING vote, saved`,
       )
         .bind(userId, cardId, nextVote, prevSaved, prevSavedAt, JSON.stringify([...appliedSignals]), at)
-        .run();
+        .first<{ vote: number; saved: number }>();
     } else {
-      await c.env.DB.prepare(
+      writtenRow = await c.env.DB.prepare(
         `INSERT INTO feed_feedback (user_id, card_id, vote, saved, saved_at, signals, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, card_id) DO UPDATE SET
@@ -3172,10 +3246,11 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
              )),
              excluded.signals
            ),
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at
+         RETURNING vote, saved`,
       )
         .bind(userId, cardId, nextVote, prevSaved, prevSavedAt, JSON.stringify([...appliedSignals]), at)
-        .run();
+        .first<{ vote: number; saved: number }>();
     }
 
     if (nextProfile !== profile) {
@@ -3195,7 +3270,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       }
     }
 
-    return c.json<FeedFeedbackResponse>({ profile: nextProfile, vote: nextVote, saved: nextSaved === 1 });
+    const liveVote: -1 | 0 | 1 =
+      writtenRow?.vote === 1 || writtenRow?.vote === -1 || writtenRow?.vote === 0 ? writtenRow.vote : nextVote;
+    const liveSaved = writtenRow ? writtenRow.saved === 1 : nextSaved === 1;
+    return c.json<FeedFeedbackResponse>({ profile: nextProfile, vote: liveVote, saved: liveSaved });
   });
 
   app.post('/feeds/feedback/batch', async (c) => {

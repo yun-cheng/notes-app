@@ -48,6 +48,8 @@ describe('which addresses can be previewed', () => {
       'http://intranet/',
       'https://user:pw@example.com/',
       'https://example.com:8443/',
+      'https://example.com:80/',
+      'http://example.com:443/',
       'ftp://example.com/',
       'javascript:alert(1)',
     ]) {

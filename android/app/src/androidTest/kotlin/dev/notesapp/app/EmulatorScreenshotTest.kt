@@ -13,6 +13,9 @@ import android.util.Log
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -27,7 +30,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -104,7 +107,7 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class EmulatorScreenshotTest {
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var context: Context
     private var server: ScreenshotLoopbackServer? = null
@@ -203,6 +206,8 @@ class EmulatorScreenshotTest {
         }
 
         Log.i("EmuShots", "Mounting Root (liveDemo=$liveDemo, cards=${m.cards.size}, vaults=${m.vaults.size})")
+        // Mirror MainActivity's edge-to-edge setup so emulator screenshots render behind system bars & tablet taskbar.
+        composeRule.runOnUiThread { composeRule.activity.enableEdgeToEdge() }
         // Start directly on Personal so WideFrame never races an initial `mixesSpaces` redirect during first steps.
         m.page = Page.Journal(StreamFilter(vaultId = mainVault))
         composeRule.mainClock.autoAdvance = false
@@ -311,7 +316,16 @@ class EmulatorScreenshotTest {
         var saved = 0
         for (theme in listOf("light", "dark")) {
             Log.i("EmuShots", "Switching theme=$theme")
-            composeRule.runOnUiThread { Settings.themeAs(theme) }
+            val isDark = theme == "dark"
+            composeRule.runOnUiThread {
+                val barStyle = if (isDark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                composeRule.activity.enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                Settings.themeAs(theme)
+            }
             dismissKeyboard()
             pumpFrames(400L)
             val variantDir = File(outRoot, "$variantPrefix-$theme").apply { mkdirs() }

@@ -7994,9 +7994,6 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   flex: 1 1 auto;
   overflow-wrap: anywhere;
 }
-.newsroom-card__tldr-wrap.is-open .newsroom-card__tldr-text {
-  font-weight: 600;
-}
 .newsroom-card__tldr-caret {
   flex: none;
   margin-top: 3px;
@@ -8008,6 +8005,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   flex-direction: column;
   gap: 6px;
   border-top: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  cursor: default;
 }
 .newsroom-card__tldr-detail-body {
   margin: 7px 0 0;
@@ -8016,6 +8014,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   color: var(--text);
   white-space: pre-line;
   overflow-wrap: anywhere;
+  cursor: text;
 }
 .newsroom-card__tldr-detail-empty {
   margin-top: 7px;
@@ -8118,6 +8117,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   background: var(--sunken);
   border: 1px solid var(--line);
   font-size: 12px;
+  cursor: default;
 }
 .newsroom-why__reasons {
   display: flex;

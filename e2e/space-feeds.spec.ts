@@ -5417,6 +5417,15 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     const detailText = `• 第一點：系統設計聚焦高併發排程與分片策略\n• 第二點：整體薪資結構包含底薪與股票分紅 ${marker}`;
     let digestHitsA = 0;
     let delayDigestMs = 0;
+    const expandSignalsSent: Array<{ cardId: string; signal: string }> = [];
+
+    await page.route(/\/api\/feeds\/feedback\/batch(?:\?.*)?$/, async (route) => {
+      const payload = route.request().postDataJSON() as { events?: Array<{ cardId: string; signal: string }> } | null;
+      for (const ev of payload?.events ?? []) {
+        if (ev.signal === 'expand_summary') expandSignalsSent.push(ev);
+      }
+      await route.continue();
+    });
 
     await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
       await route.fulfill({
@@ -5484,22 +5493,67 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     await expect(main.getByText('第一點：系統設計聚焦高併發排程與分片策略')).toHaveCount(0);
 
     // 2. Progressive AI summary UX:
-    //    Step 1: full 1-line summary is shown unclamped before expanding (no ellipsis cut-off).
-    const tldrTextStyles = await tldrBtn.locator('.newsroom-card__tldr-text').evaluate((el) => {
+    //    Step 1: full 1-line summary is shown unclamped before expanding (no ellipsis cut-off) and keeps steady weight.
+    const tldrTextBefore = await tldrBtn.locator('.newsroom-card__tldr-text').evaluate((el) => {
       const s = window.getComputedStyle(el);
-      return { textOverflow: s.textOverflow, webkitLineClamp: s.webkitLineClamp };
+      return { textOverflow: s.textOverflow, webkitLineClamp: s.webkitLineClamp, fontWeight: s.fontWeight };
     });
-    expect(tldrTextStyles.textOverflow).not.toBe('ellipsis');
-    expect(tldrTextStyles.webkitLineClamp === 'none' || tldrTextStyles.webkitLineClamp === '' || tldrTextStyles.webkitLineClamp === '0').toBe(true);
+    expect(tldrTextBefore.textOverflow).not.toBe('ellipsis');
+    expect(tldrTextBefore.webkitLineClamp === 'none' || tldrTextBefore.webkitLineClamp === '' || tldrTextBefore.webkitLineClamp === '0').toBe(true);
 
-    //    Step 2: click 1-line summary -> expands inline fuller summary WITHOUT opening the post and WITHOUT a redundant `Read full post →` button!
+    //    Step 2: click 1-line summary -> expands inline fuller summary WITHOUT opening the post, WITHOUT turning bold,
+    //            WITHOUT showing a hand pointer on the non-clickable detail body, WITHOUT `Read full post →`,
+    //            and queues a deduplicated `expand_summary` ranking signal!
     await tldrBtn.click();
     await expect(tldrBtn).toHaveAttribute('aria-expanded', 'true');
     const postPage = page.locator('.feed-post-page');
     await expect(postPage).toHaveCount(0);
-    await expect(main.getByText('第一點：系統設計聚焦高併發排程與分片策略')).toBeVisible();
-    await expect(main.getByText(`第二點：整體薪資結構包含底薪與股票分紅 ${marker}`)).toBeVisible();
+    const expandedCard = main.locator('.newsroom-card', { hasText: summaryText }).first();
+    const detailBody = expandedCard.locator('.newsroom-card__tldr-detail-body');
+    await expect(detailBody).toContainText('第一點：系統設計聚焦高併發排程與分片策略');
+    await expect(detailBody).toContainText(`第二點：整體薪資結構包含底薪與股票分紅 ${marker}`);
     await expect(main.getByRole('button', { name: 'Read full post →' })).toHaveCount(0);
+
+    const expandedStyles = await expandedCard.evaluate((cardEl) => {
+      const tldrText = cardEl.querySelector('.newsroom-card__tldr-text')!;
+      const detail = cardEl.querySelector('.newsroom-card__tldr-detail')!;
+      const body = cardEl.querySelector('.newsroom-card__tldr-detail-body')!;
+      return {
+        tldrWeight: window.getComputedStyle(tldrText).fontWeight,
+        detailCursor: window.getComputedStyle(detail).cursor,
+        bodyCursor: window.getComputedStyle(body).cursor,
+      };
+    });
+    expect(expandedStyles.tldrWeight).toBe(tldrTextBefore.fontWeight);
+    expect(expandedStyles.detailCursor).toBe('default');
+    expect(expandedStyles.bodyCursor).toBe('text');
+    // Clicking expanded summary text does NOT open the post or mark it read, and collapsing + re-expanding does NOT double-emit `expand_summary`.
+    await detailBody.click();
+    await expect(postPage).toHaveCount(0);
+    await expect(expandedCard.locator('.feed-read-mark')).toHaveCount(0);
+    await tldrBtn.click();
+    await expect(tldrBtn).toHaveAttribute('aria-expanded', 'false');
+    await tldrBtn.click();
+    await expect(tldrBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect
+      .poll(() => expandSignalsSent.filter((ev) => ev.cardId === setup.cardA0).length, { timeout: 10_000 })
+      .toBe(1);
+
+    // Ranking explanation panel (`.newsroom-why`) also avoids inherited pointer cursor & never opens the post on click.
+    const scorePill = expandedCard.locator('.newsroom-score-pill');
+    await scorePill.click();
+    const whyPanel = expandedCard.locator('.newsroom-why');
+    await expect(whyPanel).toBeVisible();
+    const whyCursors = await whyPanel.evaluate((el) => ({
+      panel: window.getComputedStyle(el).cursor,
+      btn: window.getComputedStyle(el.querySelector('.newsroom-why__quick button')!).cursor,
+    }));
+    expect(whyCursors.panel).toBe('default');
+    expect(whyCursors.btn).toBe('pointer');
+    await whyPanel.locator('.newsroom-why__reasons').click();
+    await expect(postPage).toHaveCount(0);
+    await scorePill.click();
+    await expect(whyPanel).toHaveCount(0);
 
     // Verify windowed rendering: only 36 cards mount initially out of 45 posts, with `Show more posts` button!
     await expect(main.locator('.newsroom-card')).toHaveCount(36);

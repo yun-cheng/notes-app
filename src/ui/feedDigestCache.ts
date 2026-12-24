@@ -319,26 +319,50 @@ export function putFeedDigestCacheEntry(
   setLruEntry(map, scopeKey, entry);
 
   if (opts.persistable) {
-    const persisted = readPersisted(accountId) ?? { scopes: {} };
-    persisted.profile = profile;
-    const compactEnrichments = res.enrichments.slice(0, MAX_PERSISTED_ENRICHMENTS_PER_SCOPE);
-    const compactVotes: Record<string, -1 | 0 | 1> = {};
-    let vCount = 0;
-    for (const [k, v] of voteMap) {
-      if (vCount++ >= 250) break;
-      compactVotes[k] = v;
-    }
-    persisted.scopes[scopeKey] = {
-      lang: opts.lang,
-      ...(spaceSummaryLang ? { spaceSummaryLang } : {}),
-      fetchedAt: now,
-      aiAvailable: res.aiAvailable,
-      enrichments: compactEnrichments,
-      votes: compactVotes,
-    };
-    writePersisted(accountId, persisted);
+    persistScopeEntry(accountId, entry);
   }
   return entry;
+}
+
+function persistScopeEntry(accountId: string, entry: FeedDigestCacheEntry): void {
+  const persisted = readPersisted(accountId) ?? { scopes: {} };
+  persisted.profile = entry.profile;
+  const compactEnrichments = [...entry.enrichments.values()].slice(0, MAX_PERSISTED_ENRICHMENTS_PER_SCOPE);
+  const compactVotes: Record<string, -1 | 0 | 1> = {};
+  let vCount = 0;
+  for (const [k, v] of entry.votes) {
+    if (vCount++ >= 250) break;
+    compactVotes[k] = v;
+  }
+  persisted.scopes[entry.scopeKey] = {
+    lang: entry.lang,
+    ...(entry.spaceSummaryLang ? { spaceSummaryLang: entry.spaceSummaryLang } : {}),
+    fetchedAt: entry.fetchedAt,
+    aiAvailable: entry.aiAvailable,
+    enrichments: compactEnrichments,
+    votes: compactVotes,
+  };
+  writePersisted(accountId, persisted);
+}
+
+/**
+ * Promotes an existing in-memory digest entry into `localStorage` once its vault loads and is confirmed
+ * open & Cloud-AI-eligible (covers the race where `GET /api/feeds/digest` resolves before Dexie syncs a newly created Space).
+ */
+export function persistFeedDigestScopeIfEligible(
+  accountId: string | undefined | null,
+  vaultId: string | undefined | null,
+  expectedSpaceSummaryLang?: string,
+): void {
+  if (!accountId || accountId === 'local' || !vaultId) return;
+  const scopeKey = feedDigestScopeKey(vaultId);
+  const entry = ramByAccount.get(accountId)?.get(scopeKey);
+  if (!entry || entry.enrichments.size === 0) return;
+  if (expectedSpaceSummaryLang !== undefined && (entry.spaceSummaryLang ?? '') !== expectedSpaceSummaryLang) return;
+  const persisted = readPersisted(accountId);
+  const existing = persisted?.scopes[scopeKey];
+  if (existing && existing.fetchedAt >= entry.fetchedAt && existing.enrichments.length >= entry.enrichments.size) return;
+  persistScopeEntry(accountId, entry);
 }
 
 /**

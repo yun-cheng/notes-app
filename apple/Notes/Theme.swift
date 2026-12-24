@@ -387,10 +387,10 @@ extension EnvironmentValues {
 /// cards with subtle hairline borders over warm cream `Theme.bg` instead of AppKit's recessed darker beige group boxes.
 private struct ThemedMacGroupedFormStyle: FormStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Body(configuration: configuration)
+        FormBody(configuration: configuration)
     }
 
-    private struct Body: View {
+    private struct FormBody: View {
         @Environment(\.colorScheme) private var colorScheme
         let configuration: Configuration
 

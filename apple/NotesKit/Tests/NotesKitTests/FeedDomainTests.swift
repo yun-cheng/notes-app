@@ -1085,7 +1085,8 @@ struct FeedDomainTests {
         #expect(!decodedAccount.scopes.contains { $0.scopeKey.hasPrefix("v-empty-") })
 
         // 5. pruneIneligible & patchProfile language invalidation
-        #expect(engine.pruneIneligible(accountId: "u1", eligibleVaultIds: []))
+        let pruned = engine.pruneIneligible(accountId: "u1", eligibleVaultIds: [])
+        #expect(pruned)
         #expect(engine.entry(accountId: "u1", vaultId: "v-feed") == nil)
         #expect(engine.entry(accountId: "u1", vaultId: nil)?.enrichments.isEmpty == true)
 

@@ -36,7 +36,12 @@ enum MapLook: String, CaseIterable {
             look.pointOfInterestFilter = places ? .includingAll : .excludingAll
             map.preferredConfiguration = look
         default:
+            #if os(macOS)
+            // `.realistic` avoids macOS flat-map white Equator/Tropic stroke artifacts at low world zoom levels.
+            let look = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: self == .minimal ? .muted : .default)
+            #else
             let look = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: self == .minimal ? .muted : .default)
+            #endif
             look.pointOfInterestFilter = places ? .includingAll : .excludingAll
             map.preferredConfiguration = look
         }
@@ -387,6 +392,9 @@ final class PinAnnotation: NSObject, MKAnnotation {
 /// would lag behind it.
 final class PinView: MKAnnotationView {
     private var showing: String?
+    #if os(macOS)
+    private let badgeView = NSImageView()
+    #endif
 
     func show(_ c: MapCluster, model: AppModel) {
         let first = c.points[0]
@@ -416,7 +424,16 @@ final class PinView: MKAnnotationView {
         let renderer = ImageRenderer(content: PinFace(cluster: c, photo: photo).environment(\.colorScheme, dark ? .dark : .light))
         #if os(macOS)
         renderer.scale = window?.backingScaleFactor ?? 2
-        image = renderer.nsImage
+        if let rendered = renderer.nsImage {
+            // Mount an NSImageView subview with explicit frame sizing so macOS renders cluster pins reliably in both
+            // live MapKit and AppKit `cacheDisplay` snapshots (matching `SpotView`).
+            image = nil
+            badgeView.image = rendered
+            badgeView.imageScaling = .scaleNone
+            badgeView.frame = CGRect(origin: .zero, size: rendered.size)
+            frame.size = rendered.size
+            if badgeView.superview == nil { addSubview(badgeView) }
+        }
         #else
         renderer.scale = max(2, traitCollection.displayScale)
         image = renderer.uiImage

@@ -148,7 +148,7 @@ struct NotesImportSheet: View {
                                 window.page = .journal(StreamFilter(vaultId: res.vaultId))
                                 dismiss()
                             }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                             Button("Import more") {
                                 scanned = nil
                                 summary = nil
@@ -181,7 +181,7 @@ struct NotesImportSheet: View {
                     Section {
                         HStack(spacing: 10) {
                             Button("Import") { startImport() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                                 .disabled(destVaultId == nil)
                             Button("Choose other files") {
                                 scanned = nil
@@ -194,7 +194,7 @@ struct NotesImportSheet: View {
                 } else {
                     Section {
                         Button("Choose .zip, .json, or .md files") { picking = true }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                     }
                 }
             }

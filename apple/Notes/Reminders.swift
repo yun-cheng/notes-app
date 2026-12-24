@@ -267,7 +267,7 @@ struct RemindersSettings: View {
                             }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                 }
             }
             Picker("Todos with a time", selection: Binding(get: { lead }, set: { lead = $0; Reminders.reschedule(model.index, vaults: model.vaults, locked: model.lockedVaults, accountId: model.accountId) })) {

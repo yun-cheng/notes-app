@@ -20,7 +20,11 @@ struct PlacePicker: View {
     /// `doing` is what happened there: "written", "taken" or "shot".
     init(_ doing: String = "written", initial: PhotoPlace?, save: @escaping (PhotoPlace?) -> Void) {
         title = "Pick a place"
+        #if os(macOS)
+        prompt = "Click the map where it was \(doing), or find a town."
+        #else
         prompt = "Press the map where it was \(doing), or find a town."
+        #endif
         self.initial = initial
         self.save = save
         _at = State(initialValue: initial)
@@ -186,7 +190,7 @@ private struct PickerMap {
         c.map = map
         map.onSized = { [weak c, weak map] in
             guard let c, let map else { return }
-            map.setVisibleMapRect(WebZoom.rect(c.parent.at ?? PhotoPlace(lat: 30, lng: 10), zoom: c.parent.at == nil ? 1 : 13, in: map.bounds.size), animated: false)
+            map.setVisibleMapRect(WebZoom.rect(c.parent.at ?? PhotoPlace(lat: 30, lng: 10), zoom: c.parent.at == nil ? 2.2 : 13, in: map.bounds.size), animated: false)
             c.update()
         }
         return map

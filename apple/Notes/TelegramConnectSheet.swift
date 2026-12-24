@@ -102,7 +102,7 @@ struct TelegramConnectSheet: View {
                         .foregroundStyle(Theme.alert)
                     HStack(spacing: 10) {
                         Button("Try again") { tg.retryReconnectNow() }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                         Button("Sign in again") { forceSignIn = true }
                             .buttonStyle(.bordered)
                         Button("Sign out", role: .destructive) { confirmSignOut = true }
@@ -172,7 +172,7 @@ struct TelegramConnectSheet: View {
                             .keyboardType(.phonePad)
                             #endif
                         Button("Send code") { sendCode() }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                             .disabled(phone.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                     } else {
                         LabeledContent("Phone", value: phone)
@@ -182,7 +182,7 @@ struct TelegramConnectSheet: View {
                             #endif
                         HStack {
                             Button("Verify") { verifyCode() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                                 .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                             Button("Back") { phoneStep = .phone; code = ""; authError = nil }
                         }
@@ -219,7 +219,7 @@ struct TelegramConnectSheet: View {
                 SecureField("Telegram password", text: $password)
                 HStack {
                     Button("Continue") { verifyPassword() }
-                        .buttonStyle(.borderedProminent)
+                        .prominentOnAccent()
                         .disabled(password.isEmpty || busy)
                     Button("Start over") {
                         phoneStep = .phone
@@ -320,7 +320,7 @@ struct TelegramConnectSheet: View {
                     } label: {
                         Text("Link \(selectedDialogIds.count) \(selectedDialogIds.count == 1 ? "chat" : "chats")")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                     .disabled(busy)
                 }
             }

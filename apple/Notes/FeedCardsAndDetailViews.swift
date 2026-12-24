@@ -1060,7 +1060,7 @@ struct ShortMediaLinkCardView: View {
                         Button(lockedCount > 1 ? "Unlock all (\(lockedCount))" : "Unlock") {
                             submitManualPassword()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .prominentOnAccent()
                         .controlSize(.small)
                         .disabled(loading || passwordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -1089,7 +1089,7 @@ struct ShortMediaLinkCardView: View {
                                         } label: {
                                             Label("Play video", systemImage: "play.fill")
                                         }
-                                        .buttonStyle(.borderedProminent)
+                                        .prominentOnAccent()
                                         .controlSize(.small)
                                         Link("Open video ↗", destination: vidUrl)
                                             .font(.caption)

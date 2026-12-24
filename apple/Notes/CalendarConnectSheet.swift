@@ -390,7 +390,7 @@ struct CalendarConnectSheet: View {
                                 .foregroundStyle(Theme.muted)
                             HStack(spacing: 10) {
                                 Button("Connect Google Calendar") { startConnect() }
-                                    .buttonStyle(.borderedProminent)
+                                    .prominentOnAccent()
                                     .disabled(busyId != nil)
                                 Button("I finished signing in") { Task { await reload() } }
                                     .buttonStyle(.bordered)
@@ -447,7 +447,7 @@ struct CalendarConnectSheet: View {
                         TextField("Calendar name (optional)", text: $icsName)
                         HStack(spacing: 10) {
                             Button("Subscribe & sync") { subscribeIcs() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                                 .disabled(loading || icsUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || destVaultId == nil || busyId != nil)
                             Button("Import .ics file") { pickingIcs = true }
                                 .buttonStyle(.bordered)

@@ -86,7 +86,14 @@ final class ScreenshotCaptureTests: XCTestCase {
             }
             .id(model.accountId)
             .overlay { if let id = window.openEntry { EntryOverlay(id: id) } }
-            .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil }.id(request.id) } }
+            .overlay {
+                if let request = window.viewer {
+                    MediaViewer(request: request) { window.viewer = nil }
+                        .id(request.id)
+                        .ignoresSafeArea()
+                        .preferredColorScheme(.dark)
+                }
+            }
             .overlay(alignment: .bottom) { ToastView() }
             .tint(Theme.accent)
             #else
@@ -159,16 +166,16 @@ final class ScreenshotCaptureTests: XCTestCase {
                 case .main:
                     mainContent
                 case .macSearchOverlay:
-                    modalCardOverlay(scrim: 0.32, cornerRadius: 14) {
+                    modalCardOverlay(scrim: 0.24, cornerRadius: 14) {
                         CommandPalette()
-                            .frame(width: 580, height: 520)
+                            .frame(width: 560, height: 420)
                     }
                 case .searchResultsOverlay(let query):
                     #if os(macOS)
-                    modalCardOverlay(scrim: 0.32, cornerRadius: 14) {
+                    modalCardOverlay(scrim: 0.24, cornerRadius: 14) {
                         CommandPalette(initialQuery: query)
                             .id(query)
-                            .frame(width: 580, height: 540)
+                            .frame(width: 560, height: 460)
                     }
                     #else
                     CommandPalette(initialQuery: query)
@@ -177,7 +184,12 @@ final class ScreenshotCaptureTests: XCTestCase {
                         .background(Theme.bg)
                     #endif
                 case .contextMenuOverlay(let cardId):
-                    modalCardOverlay(cornerRadius: 14) {
+                    #if os(macOS)
+                    let menuScrim: Double = 0
+                    #else
+                    let menuScrim: Double = 0.26
+                    #endif
+                    modalCardOverlay(scrim: menuScrim, cornerRadius: 14) {
                         if let card = model.card(cardId) {
                             List {
                                 EntryMenu(card: card, picked: false, onPick: {})
@@ -189,22 +201,27 @@ final class ScreenshotCaptureTests: XCTestCase {
                             .buttonStyle(.plain)
                             #if os(iOS)
                             // Grouped list avoids UIKit's sticky lighter-gray plain section header band behind "Color" in Dark mode,
-                            // while tight row insets and zero scroll content margins keep Move to Trash fully visible on iPhone.
+                            // while tight row insets and compact height keep Move to Trash visible without dead trailing void.
                             .listStyle(.grouped)
                             .listSectionSpacing(6)
                             .contentMargins(.vertical, 0, for: .scrollContent)
                             .environment(\.defaultMinListRowHeight, 34)
-                            .frame(maxWidth: 300, maxHeight: 740)
+                            .frame(maxWidth: 300, maxHeight: 500)
                             #else
                             .listStyle(.plain)
                             .environment(\.defaultMinListRowHeight, 26)
-                            .frame(width: 260, height: 440)
+                            .frame(width: 260, height: 400)
                             #endif
                             .scrollContentBackground(.hidden)
                         }
                     }
                 case .contextMenuMoreOverlay:
-                    modalCardOverlay(cornerRadius: 14) {
+                    #if os(macOS)
+                    let moreScrim: Double = 0
+                    #else
+                    let moreScrim: Double = 0.26
+                    #endif
+                    modalCardOverlay(scrim: moreScrim, cornerRadius: 14) {
                         VStack(spacing: 0) {
                             #if os(macOS)
                             // Stands in for the real submenu's back row, which macOS draws in its native menu.
@@ -221,14 +238,19 @@ final class ScreenshotCaptureTests: XCTestCase {
                             PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: Self.contextMenuMoreItems, close: {})
                         }
                         #if os(iOS)
-                        .frame(width: 280, height: 470)
+                        .frame(width: 280, height: 420)
                         #else
-                        .frame(width: 260, height: 380)
+                        .frame(width: 260, height: 340)
                         #endif
                     }
                 case .spaceMenuOverlay(let vaultId, let includeCalls):
+                    #if os(macOS)
+                    let spaceMenuScrim: Double = 0
+                    #else
+                    let spaceMenuScrim: Double = 0.24
+                    #endif
                     modalCardOverlay(
-                        scrim: 0.24,
+                        scrim: spaceMenuScrim,
                         cornerRadius: 14,
                         alignment: .topTrailing,
                         cardPadding: EdgeInsets(top: 56, leading: 16, bottom: 16, trailing: 16)
@@ -241,7 +263,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 includeCalls: includeCalls
                             )
                             PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: items, close: {})
-                                .frame(width: 260, height: includeCalls ? 540 : 380)
+                                .frame(width: 240, height: includeCalls ? 380 : 300)
                         }
                     }
                 case .multiSelectOverlay(let ids):
@@ -273,20 +295,29 @@ final class ScreenshotCaptureTests: XCTestCase {
                         if case .share = panel { return true }
                         return false
                     }()
+                    let isDue: Bool = {
+                        if case .due = panel { return true }
+                        return false
+                    }()
                     modalCardOverlay {
-                        // PlacePicker specifies minWidth 560 / idealWidth 640 on macOS.
+                        // PlacePicker specifies minWidth 560 / idealWidth 640 on macOS; keep compact panels content-hugging.
                         #if os(macOS)
                         EntryPanelView(panel: panel)
-                            .frame(maxWidth: isPlace ? 640 : 460, maxHeight: isPlace ? 620 : 580)
+                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 600 : (isDue ? 380 : (isShare ? 480 : 460)))
                         #else
                         EntryPanelView(panel: panel)
-                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 680 : (isShare ? 760 : 660))
+                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 640 : (isDue ? 460 : (isShare ? 580 : 540)))
                         #endif
                     }
                 case .datePickerOverlay(let vaultId):
                     modalCardOverlay {
+                        #if os(macOS)
                         DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
-                            .frame(maxWidth: 480, maxHeight: 620)
+                            .frame(maxWidth: 460, maxHeight: 430)
+                        #else
+                        DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
+                            .frame(maxWidth: 440, maxHeight: 480)
+                        #endif
                     }
                 case .photoEditorOverlay(let photoId, let cardId):
                     #if os(macOS)
@@ -307,8 +338,13 @@ final class ScreenshotCaptureTests: XCTestCase {
                     #endif
                 case .stickerMakerOverlay:
                     modalCardOverlay {
+                        #if os(macOS)
                         StickerMakerSheet(targetVaultId: nil)
-                            .frame(maxWidth: 460, maxHeight: 620)
+                            .frame(maxWidth: 440, maxHeight: 410)
+                        #else
+                        StickerMakerSheet(targetVaultId: nil)
+                            .frame(maxWidth: 440, maxHeight: 430)
+                        #endif
                     }
                 case .settingsHistory:
                     #if os(macOS)
@@ -335,22 +371,32 @@ final class ScreenshotCaptureTests: XCTestCase {
                     #if os(macOS)
                     // JournalBox is centered (maxWidth: 720) inside the 1191pt detail column, so its emoji button sits ~295pt from the right window edge.
                     let trayTrailing: CGFloat = 270
+                    let trayPopover = true
                     #else
                     let trayTrailing: CGFloat = 12
+                    let trayPopover = false
                     #endif
                     mainContent
                         .overlay(alignment: .bottomTrailing) {
                             ZStack(alignment: .bottomTrailing) {
+                                #if !os(macOS)
                                 Color.black.opacity(0.16)
                                     .ignoresSafeArea()
+                                #endif
                                 EmojiStickersTray(
                                     vaultId: vaultId,
                                     onPickEmoji: { _ in },
                                     onPickSavedSticker: { _ in },
                                     onPickTelegramSticker: { _ in },
                                     onOrganize: { _ in },
-                                    onClose: {}
+                                    onClose: {},
+                                    embeddedInPopover: trayPopover
                                 )
+                                #if os(macOS)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line))
+                                .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
+                                #endif
                                 .padding(.leading, 12)
                                 .padding(.trailing, trayTrailing)
                                 .padding(.bottom, 64)
@@ -360,17 +406,19 @@ final class ScreenshotCaptureTests: XCTestCase {
                     #if os(macOS)
                     // JournalBox is centered (maxWidth: 720) in the 1191pt detail column: (1191 - 720)/2 + 16 + 6 ≈ 258pt past the sidebar.
                     let addPadding = EdgeInsets(top: 16, leading: Self.macSidebarSpan + 258, bottom: 66, trailing: 16)
+                    let addScrim: Double = 0
                     #else
                     let addPadding = EdgeInsets(top: 16, leading: 16, bottom: 66, trailing: 16)
+                    let addScrim: Double = 0.18
                     #endif
                     modalCardOverlay(
-                        scrim: 0.18,
+                        scrim: addScrim,
                         cornerRadius: 14,
                         alignment: .bottomLeading,
                         cardPadding: addPadding
                     ) {
                         PickMenuContent(title: "Add to entry", searchNoun: nil, emptyText: nil, items: Self.composerAddItems, close: {})
-                            .frame(width: 240, height: 430)
+                            .frame(width: 240, height: 310)
                     }
                 }
             }

@@ -107,7 +107,7 @@ struct EntryHistory: View {
                     if !shown.title.isEmpty { Text(shown.title).font(.title3.weight(.semibold)) }
                     ForEach(Array(Doc.previewLines(shown.content, titleOf: model.index.titleOf, full: true).enumerated()), id: \.offset) { Text($0.element) }
                     if let card = model.card(id), model.canEdit(card) {
-                        Button("Restore this version") { restore(shown) }.buttonStyle(.borderedProminent).padding(.top, 8)
+                        Button("Restore this version") { restore(shown) }.prominentOnAccent().padding(.top, 8)
                     }
                 }
                 .padding()

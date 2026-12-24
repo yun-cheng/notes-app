@@ -335,38 +335,91 @@ struct StickerMakerSheet: View {
     @State private var rendering = false
     @State private var saving = false
 
+    private var canCommit: Bool {
+        renderedPng != nil && !saving && !(targetVaultId == nil && !saveToFavorites && selectedCollectionId.isEmpty)
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    previewCard
-                    if sourceData != nil {
-                        controlsSection
+        Group {
+            #if os(macOS)
+            // Explicit in-sheet header & bottom-right action bar per macOS HIG so Cancel/Save never hoist into the main titlebar.
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Make a sticker").font(.headline).foregroundStyle(Theme.text)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Close")
                 }
-                .padding(16)
-            }
-            .background(Theme.bg)
-            .navigationTitle("Make a sticker")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Theme.surface)
+                Divider()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        previewCard
+                        if sourceData != nil {
+                            controlsSection
+                        }
+                    }
+                    .padding(16)
+                }
+                .background(Theme.bg)
+                Divider()
+                HStack(spacing: 10) {
+                    Spacer()
                     Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
+                        .buttonStyle(.bordered)
+                        .keyboardShortcut(.cancelAction)
                     Button(targetVaultId != nil ? "Send" : "Save") {
                         Task { await commitSticker() }
                     }
-                    .disabled(renderedPng == nil || saving || (targetVaultId == nil && !saveToFavorites && selectedCollectionId.isEmpty))
-                    .fontWeight(.semibold)
+                    .prominentOnAccent()
+                    .disabled(!canCommit)
+                    .keyboardShortcut(.defaultAction)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Theme.surface)
+            }
+            .background(Theme.bg)
+            .frame(minWidth: 420, idealWidth: 440, minHeight: sourceData == nil ? 380 : 520)
+            #else
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        previewCard
+                        if sourceData != nil {
+                            controlsSection
+                        }
+                    }
+                    .padding(16)
+                }
+                .background(Theme.bg)
+                .navigationTitle("Make a sticker")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(targetVaultId != nil ? "Send" : "Save") {
+                            Task { await commitSticker() }
+                        }
+                        .disabled(!canCommit)
+                        .fontWeight(.semibold)
+                    }
                 }
             }
+            .presentationDetents(sourceData == nil ? [.medium, .large] : [.large])
+            #endif
         }
-        #if os(macOS)
-        .frame(minWidth: 440, minHeight: 540)
-        #endif
         .onChange(of: pickedItem) { _, item in
             guard let item else { return }
             pickedItem = nil
@@ -430,7 +483,7 @@ struct StickerMakerSheet: View {
                 PhotosPicker(selection: $pickedItem, matching: .images) {
                     Label(sourceData == nil ? "Choose photo" : "Change photo", systemImage: "photo")
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 Button {
                     importingFile = true
                 } label: {
@@ -449,6 +502,7 @@ struct StickerMakerSheet: View {
                 }
             }
             .pickerStyle(.segmented)
+            .segmentedAccentTint()
 
             Toggle("White die-cut outline", isOn: $outline)
 

@@ -45,7 +45,13 @@ struct MainView: View {
                 }
             }
         }
-        .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
+        .overlay {
+            if let request = window.viewer {
+                MediaViewer(request: request) { window.viewer = nil }
+                    .ignoresSafeArea()
+                    .preferredColorScheme(.dark)
+            }
+        }
         #else
         .fullScreenCover(item: $window.viewer, onDismiss: { window.flushPendingOpenEntry() }) { request in MediaViewer(request: request) { window.viewer = nil }.presentationBackground(.black) }
         .sheet(id: $window.openEntry) { id in
@@ -872,10 +878,9 @@ struct Sidebar: View {
                 window.newNote(in: model)
                 onPick()
             } label: {
-                Text("New note").frame(maxWidth: .infinity).padding(.vertical, 6)
+                Text("New note").frame(maxWidth: .infinity).padding(.vertical, 2)
             }
-            .buttonStyle(.borderedProminent)
-            .foregroundStyle(Theme.onAccent)
+            .prominentOnAccent()
             Button {
                 window.showPalette = true
                 onPick()

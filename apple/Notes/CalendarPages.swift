@@ -458,7 +458,7 @@ struct TimelinePage: View {
         #endif
     }
 
-    private var names: CGFloat { narrow ? 144 : 220 }
+    private var names: CGFloat { narrow ? 160 : 220 }
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
     /// "Nov 3 – Nov 9, 2026". `compact`, for a phone's width, follows Web's `formatRange(…, { compact })`: no years
@@ -530,8 +530,9 @@ struct TimelinePage: View {
                                     HStack(spacing: narrow ? 5 : 7) {
                                         TimelineStatusIcon(done: row.span.card.isDone, waiting: row.span.card.waiting)
                                         Text(row.span.card.displayTitle)
-                                            .font(.system(size: narrow ? 13 : 14))
-                                            .lineLimit(1)
+                                            .font(.system(size: narrow ? 12 : 14))
+                                            .lineLimit(narrow ? 2 : 1)
+                                            .multilineTextAlignment(.leading)
                                             .strikethrough(row.span.card.isDone)
                                             .foregroundStyle(row.span.card.isDone ? Theme.muted : Theme.text)
                                     }
@@ -570,6 +571,7 @@ struct TimelinePage: View {
                                     .frame(height: CGFloat(rows.count) * 34 + 8)
                                 }
                                 .frame(width: CGFloat(Self.length) * Self.day)
+                                .padding(.trailing, 8)
                             }
                             .clipped()
                             // Default window (`from == nil`) opens near today; paged windows start at `days[0]`. `jumpToToday` re-scrolls when `from` is already nil.
@@ -729,23 +731,25 @@ private struct TimelineStatusIcon: View {
 }
 
 private struct SpanBarFill<S: Shape>: View {
+    @Environment(\.colorScheme) private var colorScheme
     let span: Span
     let shape: S
 
     var body: some View {
         if span.card.waiting && !span.card.isDone {
+            let isDark = colorScheme == .dark
             ZStack {
-                shape.fill(Theme.sunken.opacity(0.45))
+                shape.fill(isDark ? Color.white.opacity(0.08) : Theme.sunken.opacity(0.45))
                 Canvas { ctx, size in
                     var path = Path()
                     for x in stride(from: -size.height, to: size.width + size.height, by: 10) {
                         path.move(to: CGPoint(x: x, y: size.height))
                         path.addLine(to: CGPoint(x: x + size.height, y: 0))
                     }
-                    ctx.stroke(path, with: .color(Theme.line.opacity(0.8)), lineWidth: 3)
+                    ctx.stroke(path, with: .color(isDark ? Color.white.opacity(0.18) : Theme.line.opacity(0.8)), lineWidth: 3)
                 }
                 .clipShape(shape)
-                shape.stroke(Theme.line, lineWidth: 1)
+                shape.stroke(isDark ? Color.white.opacity(0.24) : Theme.line, lineWidth: 1)
             }
         } else {
             shape.fill(span.fill)

@@ -80,8 +80,11 @@ struct JournalBox: View {
     /// What the box starts with: a checkbox where the journal shows todos, as the web's.
     private var start: String { filter.effectiveType == .todo ? TodoLines.box : "" }
 
-    /// Quiet prompt shown only while the composer is empty.
+    /// Quiet prompt shown while the composer is empty (including when a todo view pre-fills `☐ `).
     private var placeholderText: String {
+        if filter.status == .today { return "Add a todo due today…" }
+        if filter.status == .upcoming { return "Add an upcoming todo…" }
+        if filter.effectiveType == .todo { return "Add a todo…" }
         if let vaultId = filter.vaultId, let vault = model.vault(vaultId),
            vault.isChatSpace && !vault.isSavedMessages {
             return "Message \(vault.name)…"
@@ -464,6 +467,16 @@ struct JournalBox: View {
                         return .handled
                     }
                     .padding(.vertical, 6)
+                    .overlay(alignment: .leading) {
+                        if text == TodoLines.box {
+                            Text(placeholderText)
+                                .foregroundStyle(Theme.muted.opacity(0.65))
+                                .padding(.leading, 22)
+                                .lineLimit(1)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 #else
                 IOSBoxTextView(
                     text: $text,
@@ -484,10 +497,11 @@ struct JournalBox: View {
                     }
                 )
                 .background(alignment: .leading) {
-                    if text.isEmpty {
+                    if text.isEmpty || text == TodoLines.box {
                         Text(placeholderText)
                             .font(.body)
                             .foregroundStyle(Theme.muted.opacity(0.65))
+                            .padding(.leading, text == TodoLines.box ? 24 : 0)
                             .lineLimit(1)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -1529,11 +1543,98 @@ struct BatchBar: View {
         let archiving = movable.contains { !$0.archived }
         let targets = model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld && $0.role != .viewer }
         let none = cards.isEmpty
+        let forwardable = Forwarding.forwardableCards(cards)
+        let forwardSpaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)
         VStack(spacing: 0) {
             if panel == .tags, !none { tagsPanel(editable) }
             if panel == .due, !todos.isEmpty { duePanel(todos) }
+            #if os(iOS)
+            // Compact iOS bottom bar: omit duplicate "N selected" (shown in navigation bar) and keep 5 evenly-spaced
+            // >=44pt buttons with secondary bulk actions cleanly tucked in a native More menu so no icon ever clips.
+            HStack(spacing: 0) {
+                tool("tag", "Tags", "Add or remove tags", active: panel == .tags) { panel = panel == .tags ? nil : .tags }
+                    .disabled(none)
+                    .frame(maxWidth: .infinity)
+
+                if targets.count > 1, !movable.isEmpty {
+                    Menu {
+                        ForEach(targets) { v in
+                            Button(v.name) {
+                                moveCards(movable, to: v)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Theme.text)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Move to…")
+                    .frame(maxWidth: .infinity)
+                }
+
+                tool("archivebox", archiving ? "Archive" : "Unarchive", archiving ? "Archive: out of the journal, still in search" : "Unarchive: back to the journal") {
+                    model.archive(movable.map(\.id), archiving)
+                    picked = []
+                }
+                .disabled(movable.isEmpty)
+                .frame(maxWidth: .infinity)
+
+                tool("trash", "Move to Trash", "Move to Trash (Delete)") {
+                    model.trash(manageable.map(\.id))
+                    picked = []
+                }
+                .disabled(manageable.isEmpty)
+                .frame(maxWidth: .infinity)
+
+                Menu {
+                    if !todos.isEmpty {
+                        Button { setStatus(todos, done: true) } label: { Label("Mark done", systemImage: "checkmark.circle") }
+                        Button { setStatus(todos, done: false) } label: { Label("Mark not done", systemImage: "circle") }
+                        if !open.isEmpty {
+                            Button {
+                                let on = !waiting
+                                model.performEach(open.map(\.id), say: on ? "Marked \(open.count) waiting" : "\(open.count) no longer waiting") { repo, id, group in
+                                    try await repo.update(id, group: group) { $0.waiting = on }
+                                }
+                            } label: { Label(waiting ? "No longer waiting" : "Mark waiting", systemImage: "hourglass") }
+                        }
+                        Button { panel = panel == .due ? nil : .due } label: { Label("Set due date…", systemImage: "calendar") }
+                    }
+                    if editable.contains(where: { $0.type == .note }) {
+                        Button { retype(editable.filter { $0.type == .note }, to: .todo) } label: { Label("Make them todos", systemImage: "checkmark.circle") }
+                    }
+                    if !todos.isEmpty {
+                        Button { retype(todos, to: .note) } label: { Label("Make them notes", systemImage: "doc.text") }
+                    }
+                    if editable.count > 1 {
+                        Button { stack(editable) } label: { Label("Stack", systemImage: "square.stack") }
+                    }
+                    if !pinnable.isEmpty {
+                        Button { model.pin(pinnable, !allPinned) } label: { Label(allPinned ? "Unpin" : "Pin", systemImage: allPinned ? "pin.slash" : "pin") }
+                    }
+                    if !model.viewOnly && !forwardable.isEmpty && !forwardSpaces.isEmpty {
+                        Button { window.panel = .forward(forwardable.map(\.id)) } label: { Label("Forward to…", systemImage: "arrowshape.turn.up.right") }
+                    }
+                    if !copyable.isEmpty {
+                        Button { Clipboard.copyEntries(copyable, model: model) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(none)
+                .accessibilityLabel("More actions")
+                .frame(maxWidth: .infinity)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            #else
             HStack(spacing: 4) {
-                Text(none ? "Pick entries" : "\(cards.count) selected").fontWeight(.semibold).padding(.trailing, 4).fixedSize()
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         tool("tag", "Tags", "Add or remove tags", active: panel == .tags) { panel = panel == .tags ? nil : .tags }.disabled(none)
@@ -1560,17 +1661,7 @@ struct BatchBar: View {
                             Menu("Move to…") {
                                 ForEach(targets) { v in
                                     Button(v.name) {
-                                        let ids = movable.map(\.id)
-                                        let needsReseal = movable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
-                                        model.perform { repo in
-                                            let group = "batch-\(UUID().uuidString)"
-                                            for id in ids { try await repo.move(id, toVault: v.id, group: group) }
-                                            await model.say("Moved \(ids.count) to \(v.name)")
-                                            if needsReseal {
-                                                await model.refresh()
-                                                _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted)
-                                            }
-                                        }
+                                        moveCards(movable, to: v)
                                     }
                                 }
                             }
@@ -1584,8 +1675,6 @@ struct BatchBar: View {
                                 model.pin(pinnable, !allPinned)
                             }
                         }
-                        let forwardable = Forwarding.forwardableCards(cards)
-                        let forwardSpaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)
                         if !model.viewOnly && !forwardable.isEmpty && !forwardSpaces.isEmpty {
                             tool("arrowshape.turn.up.right", "Forward to…", "Forward to another space") {
                                 window.panel = .forward(forwardable.map(\.id))
@@ -1612,6 +1701,7 @@ struct BatchBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            #endif
         }
         .buttonStyle(.borderless)
         .background(Theme.surface)
@@ -1619,10 +1709,30 @@ struct BatchBar: View {
         .onChange(of: picked.isEmpty) { _, empty in if empty { panel = nil } }
     }
 
+    private func moveCards(_ movable: [Card], to v: Vault) {
+        let ids = movable.map(\.id)
+        let needsReseal = movable.contains { (model.vault($0.vaultId)?.isEncrypted == true) != v.isEncrypted }
+        model.perform { repo in
+            let group = "batch-\(UUID().uuidString)"
+            for id in ids { try await repo.move(id, toVault: v.id, group: group) }
+            await model.say("Moved \(ids.count) to \(v.name)")
+            if needsReseal {
+                await model.refresh()
+                _ = try? await VaultEncryption(model: model).reseal(v.id, seal: v.isEncrypted)
+            }
+        }
+    }
+
     private func tool(_ icon: String, _ label: String, _ help: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            #if os(iOS)
+            Image(systemName: icon).font(.system(size: 18)).frame(width: 44, height: 44)
+                .background(RoundedRectangle(cornerRadius: 10).fill(active ? Theme.accentSoft : .clear))
+                .contentShape(Rectangle())
+            #else
             Image(systemName: icon).font(.system(size: 16)).frame(width: 34, height: 32)
                 .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : .clear))
+            #endif
         }
         .foregroundStyle(active ? Theme.accent : Theme.text)
         .help(help)

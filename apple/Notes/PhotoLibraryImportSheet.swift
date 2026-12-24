@@ -154,7 +154,7 @@ struct PhotoLibraryImportSheet: View {
                     } label: {
                         Label("Choose folder, ZIP, or files…", systemImage: "folder.badge.plus")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                 }
                 if let scanError {
                     Text(scanError).font(.callout).foregroundStyle(Theme.alert)
@@ -216,7 +216,7 @@ struct PhotoLibraryImportSheet: View {
                     }
                     Spacer()
                     Button("Start import") { startImport() }
-                        .buttonStyle(.borderedProminent)
+                        .prominentOnAccent()
                         .disabled(
                             plan.items.isEmpty ||
                             (createNewSpace ? newSpaceName.trimmingCharacters(in: .whitespaces).isEmpty : resolvedExistingVaultId == nil)
@@ -293,7 +293,7 @@ struct PhotoLibraryImportSheet: View {
                             window.page = .photos(StreamFilter(vaultId: vid))
                             dismiss()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .prominentOnAccent()
                     }
                 }
             }

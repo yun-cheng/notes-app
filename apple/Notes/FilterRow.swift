@@ -84,7 +84,7 @@ struct FilterRow<Lead: View, End: View>: View {
 
     /// How wide the fade at the chips' trailing edge is, hinting there are more to scroll to. (Computed: a generic
     /// type can't hold a stored static.)
-    private static var edgeFade: CGFloat { 18 }
+    private static var edgeFade: CGFloat { 24 }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -133,14 +133,19 @@ struct FilterRow<Lead: View, End: View>: View {
                 }
                 .padding(.leading, 16)
                 // Just past the fade below, so the last chip scrolled to the end shows whole, not faded.
-                .padding(.trailing, Self.edgeFade + 2)
+                .padding(.trailing, Self.edgeFade + 4)
                 .padding(.vertical, 8)
             }
             .overlay(alignment: .trailing) {
-                LinearGradient(colors: [.clear, Theme.bg], startPoint: .leading, endPoint: .trailing)
+                LinearGradient(colors: [.clear, Theme.bg.opacity(0.75), Theme.bg], startPoint: .leading, endPoint: .trailing)
                     .frame(width: Self.edgeFade)
                     .allowsHitTesting(false)
             }
+            #if os(iOS)
+            if End.self != EmptyView.self {
+                Theme.line.opacity(0.6).frame(width: 1, height: 18)
+            }
+            #endif
             end()
         }
         .background(Theme.bg)
@@ -875,7 +880,7 @@ struct DatesDialog: View {
                     if let chosenWhen { filter.when = chosenWhen }
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .disabled(chosenWhen == nil)
             }
             .padding(.horizontal, 18)
@@ -885,7 +890,8 @@ struct DatesDialog: View {
         #if os(macOS)
         .frame(minWidth: 448)
         #endif
-        .presentationDetents([.large])
+        .presentationDetents([.fraction(0.68), .large])
+        .presentationDragIndicator(.visible)
         .onAppear {
             if let startDay {
                 from = startDay
@@ -949,7 +955,13 @@ struct DatesDialog: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, 16)
+            .padding(.trailing, 28)
+        }
+        .overlay(alignment: .trailing) {
+            LinearGradient(colors: [.clear, Theme.surface.opacity(0.8), Theme.surface], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 24)
+                .allowsHitTesting(false)
         }
     }
 
@@ -1241,7 +1253,7 @@ struct SortOrColumnsMenu: View {
         let groups = model.index.tagGroups.groups
         if let board = filter.board {
             let named = board == Board.state ? "By todo state" : groups.first { $0.id == board }.map { "By \($0.title.lowercased())" } ?? "Columns"
-            FilterRowEndButton(title: "Columns", label: named, icon: "rectangle.split.3x1") {
+            FilterRowEndButton(title: "Columns", label: named, icon: "rectangle.3.group") {
                 [FilterPickItem(id: Board.state, label: "By todo state", icon: "checkmark.circle", checked: board == Board.state) {
                     filter.board = Board.state
                 }] + groups.filter { !$0.members.isEmpty }.map { g in
@@ -1338,24 +1350,38 @@ struct SpaceMenuButton: View {
     var onNotify: (() -> Void)? = nil
     var onRoomInfo: (() -> Void)? = nil
 
-    @State private var open = false
     #if !os(macOS)
+    @State private var open = false
     // iOS drops a second .sheet presented while the menu sheet is still dismissing; defer sheet-opening actions until onDismiss.
     @State private var pendingAfterDismiss: (() -> Void)?
     #endif
 
     var body: some View {
         if let vault = model.vault(vaultId), !vault.isWithheld, !model.lockedVaults.contains(vault.id) {
+            #if os(macOS)
+            let items = buildItems(for: vault)
+            Menu {
+                ForEach(items) { item in
+                    Button {
+                        item.onPick()
+                    } label: {
+                        if let icon = item.icon {
+                            Label(item.checked ? "\(item.label) ✓" : item.label, systemImage: icon)
+                        } else {
+                            Text(item.checked ? "\(item.label) ✓" : item.label)
+                        }
+                    }
+                }
+            } label: {
+                Label("More in \(vault.name)", systemImage: "ellipsis.circle")
+            }
+            .menuIndicator(.hidden)
+            .help("Archive, Trash, History and settings")
+            #else
             Button { open = true } label: {
                 Label("More in \(vault.name)", systemImage: "ellipsis.circle")
             }
             .help("Archive, Trash, History and settings")
-            #if os(macOS)
-            .popover(isPresented: $open, arrowEdge: .bottom) {
-                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: buildItems(for: vault), close: { open = false })
-                    .frame(minWidth: 200, idealWidth: 220, maxWidth: 250)
-            }
-            #else
             .sheet(isPresented: $open, onDismiss: {
                 let action = pendingAfterDismiss
                 pendingAfterDismiss = nil

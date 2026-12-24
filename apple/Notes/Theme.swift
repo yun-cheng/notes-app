@@ -323,6 +323,24 @@ extension View {
             .tint(Theme.accent)
     }
 
+    /// Gives rows/sections inside a macOS grouped `Form` crisp `Theme.surface` card fills instead of AppKit's darkened translucent group fill.
+    func macGroupedCardSurface() -> some View {
+        #if os(macOS)
+        listRowBackground(Theme.surface)
+        #else
+        self
+        #endif
+    }
+
+    /// Ensures macOS Dark segmented pickers use a deeper forest-teal fill so white selected labels remain WCAG AA readable.
+    func segmentedAccentTint() -> some View {
+        #if os(macOS)
+        tint(Theme.color(0x1F5C57, 0x24665E))
+        #else
+        self
+        #endif
+    }
+
     /// Sets `.navigationTitle` with inline display mode on iOS so top filter bars never collide with a large title.
     func inlineNavigationTitle(_ title: String) -> some View {
         self
@@ -334,36 +352,47 @@ extension View {
 
     /// Sets `.navigationTitle` (and `.navigationSubtitle` on iOS) and, on macOS when a single tab is open, renders the
     /// title in warm serif with an optional back button, quiet subtitle, and count pill; omits the custom title item
-    /// when multiple tabs own the titlebar while keeping any space back button intact.
+    /// when multiple tabs own the titlebar while keeping any space/settings back button intact.
     func macSerifTitle(
         _ title: String,
         subtitle: String? = nil,
         count: String? = nil,
         inlineOnIOS: Bool = false,
-        backVaultId: String? = nil
+        backVaultId: String? = nil,
+        showSettingsBack: Bool = false
     ) -> some View {
-        modifier(MacSerifTitle(title: title, subtitle: subtitle, count: count, inlineOnIOS: inlineOnIOS, backVaultId: backVaultId))
+        modifier(MacSerifTitle(title: title, subtitle: subtitle, count: count, inlineOnIOS: inlineOnIOS, backVaultId: backVaultId, showSettingsBack: showSettingsBack))
     }
 
-    /// `.borderedProminent` with `Theme.onAccent` text, muted while disabled (the outer `.disabled` reaches `isEnabled`).
-    func prominentOnAccent() -> some View { modifier(ProminentOnAccent()) }
+    /// Accent-filled primary button with guaranteed WCAG-compliant `Theme.onAccent` text on both macOS and iOS.
+    func prominentOnAccent(destructive: Bool = false) -> some View {
+        modifier(ProminentOnAccent(destructive: destructive))
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var settingsBack: (() -> Void)? = nil
 }
 
 private struct MacSerifTitle: ViewModifier {
     #if os(macOS)
     @Environment(WindowState.self) private var window: WindowState?
+    @Environment(\.settingsBack) private var settingsBack
     #endif
     let title: String
     let subtitle: String?
     let count: String?
     let inlineOnIOS: Bool
     let backVaultId: String?
+    let showSettingsBack: Bool
 
     func body(content: Content) -> some View {
         #if os(macOS)
         let showSerif = (window?.tabs.count ?? 1) <= 1
+        let settingsBackAction = (showSettingsBack && backVaultId == nil) ? settingsBack : nil
         content
             .navigationTitle(title)
+            .navigationBarBackButtonHidden(settingsBackAction != nil)
             .toolbar(removing: showSerif ? .title : nil)
             .toolbar {
                 if showSerif {
@@ -372,6 +401,19 @@ private struct MacSerifTitle: ViewModifier {
                             if let backVaultId {
                                 SpaceBackButton(vaultId: backVaultId, iconOnly: true)
                                     .buttonStyle(.borderless)
+                            } else if let settingsBackAction {
+                                Button {
+                                    settingsBackAction()
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Theme.muted)
+                                        .frame(width: 24, height: 24)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Back to Settings")
+                                .accessibilityLabel("Back to Settings")
                             }
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(title)
@@ -399,9 +441,19 @@ private struct MacSerifTitle: ViewModifier {
                         }
                     }
                     .sharedBackgroundVisibility(.hidden)
+                    ToolbarSpacer(.flexible, placement: .navigation)
                 } else if let backVaultId {
                     ToolbarItem(placement: .navigation) {
                         SpaceBackButton(vaultId: backVaultId)
+                    }
+                } else if let settingsBackAction {
+                    ToolbarItem(placement: .navigation) {
+                        Button {
+                            settingsBackAction()
+                        } label: {
+                            Label("Settings", systemImage: "chevron.left")
+                        }
+                        .accessibilityLabel("Back to Settings")
                     }
                 }
             }
@@ -420,10 +472,62 @@ private struct MacSerifTitle: ViewModifier {
     }
 }
 
-private struct ProminentOnAccent: ViewModifier {
+/// Custom accent-filled button style that binds foreground ink directly inside the label so macOS AppKit bezels
+/// never override dark-mode text back to low-contrast white on pale sage-mint.
+struct ProminentAccentButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.colorScheme) private var colorScheme
+    var destructive: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isDark = colorScheme == .dark
+        let fill: Color = {
+            if !isEnabled {
+                return isDark
+                    ? Color(red: 0x24 / 255, green: 0x2A / 255, blue: 0x28 / 255)
+                    : Color(red: 0xE8 / 255, green: 0xE3 / 255, blue: 0xD8 / 255)
+            }
+            if destructive || configuration.role == .destructive {
+                return isDark
+                    ? Color(red: 0xEF / 255, green: 0x8B / 255, blue: 0x7A / 255)
+                    : Color(red: 0xB2 / 255, green: 0x3A / 255, blue: 0x2E / 255)
+            }
+            return isDark
+                ? Color(red: 0x5D / 255, green: 0xB5 / 255, blue: 0xA6 / 255)
+                : Color(red: 0x1F / 255, green: 0x5C / 255, blue: 0x57 / 255)
+        }()
+        let ink: Color = {
+            if !isEnabled {
+                return isDark
+                    ? Color(red: 0xA1 / 255, green: 0xAB / 255, blue: 0xA7 / 255)
+                    : Color(red: 0x5F / 255, green: 0x65 / 255, blue: 0x63 / 255)
+            }
+            return isDark
+                ? Color(red: 0x0A / 255, green: 0x17 / 255, blue: 0x15 / 255)
+                : Color(red: 0xFB / 255, green: 0xFA / 255, blue: 0xF6 / 255)
+        }()
+        let (hPad, vPad, radius): (CGFloat, CGFloat, CGFloat) = switch controlSize {
+        case .mini: (8, 3, 6)
+        case .small: (10, 5, 7)
+        case .large, .extraLarge: (16, 10, 10)
+        default: (12, 7, 8)
+        }
+        return configuration.label
+            .fontWeight(.medium)
+            .foregroundStyle(ink)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(fill))
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+private struct ProminentOnAccent: ViewModifier {
+    var destructive: Bool = false
     func body(content: Content) -> some View {
-        content.buttonStyle(.borderedProminent).foregroundStyle(isEnabled ? Theme.onAccent : Theme.muted)
+        content.buttonStyle(ProminentAccentButtonStyle(destructive: destructive))
     }
 }
 

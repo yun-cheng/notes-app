@@ -139,7 +139,7 @@ struct TrashPage: View {
         return HStack(spacing: 12) {
             Text("\(picked.count) selected").fontWeight(.semibold)
             Button { restore(Array(picked)); picked = [] } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .disabled(!restorable)
             Button { copyPicked() } label: { Image(systemName: "square.on.square") }
                 .buttonStyle(.borderless).help("Copy").accessibilityLabel("Copy")
@@ -193,6 +193,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
     @State private var searching = false
     @State private var rail = RailPlace()
     @State private var position = ScrollPosition()
+    @State private var scrolledAway = false
     @State private var datesFrom: String? = nil
 
     var body: some View {
@@ -210,7 +211,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                     Text(!q.isEmpty ? "Try other words." : (filtered ? emptyFiltered : empty))
                 } actions: {
                     if let onAdd, q.isEmpty && !filtered {
-                        Button(addLabel, action: onAdd).buttonStyle(.borderedProminent)
+                        Button(addLabel, action: onAdd).prominentOnAccent()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -252,15 +253,19 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                         }
                     }
                     .padding(16)
+                    .padding(.bottom, 56)
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .coordinateSpace(.named(RailPlace.space))
+                }
+                .onScrollGeometryChange(for: Bool.self, of: { $0.contentOffset.y > 260 }) { _, away in
+                    scrolledAway = away
                 }
                 // Each one by the day its entry was written, as the web's.
                 .pageRail(keys: shown.flatMap { d in d.items.map { _ in d.day } }, ids: all.map(\.item.id),
                     name: { DateKey.relativeDay($0, today: model.today) }, place: rail, position: $position, proxy: proxy, keep: "\(model.accountId) \(title)")
                 .overlay(alignment: .bottomTrailing) {
-                    if all.count > 15 {
+                    if all.count > 15 && scrolledAway {
                         ScrollTopBottomButtons(
                             onTop: { withAnimation { position.scrollTo(edge: .top) } },
                             onBottom: { withAnimation { position.scrollTo(edge: .bottom) } }
@@ -785,9 +790,13 @@ struct CommandPalette: View {
             },
         ]
         if model.isFeatureEnabled(FeatureFlags.templates) {
+            let todayLabel = DateKey.formatDay(model.today)
             for t in model.index.live where t.template {
+                let previewTitle = t.displayTitle
+                    .replacingOccurrences(of: "{date}", with: todayLabel, options: .caseInsensitive)
+                    .replacingOccurrences(of: "{today}", with: todayLabel, options: .caseInsensitive)
                 list.append(Command(
-                    id: "template-\(t.id)", group: "Write", label: "New from template: \(t.displayTitle)",
+                    id: "template-\(t.id)", group: "Write", label: "New from template: \(previewTitle)",
                     icon: "doc.on.doc", keywords: "template copy start reuse", featured: false
                 ) {
                     model.startFrom(t, window: window)
@@ -1074,11 +1083,16 @@ struct CommandPalette: View {
             v.resolveLockedDisplay(locked: model.lockedVaults.contains(v.id)).name.localizedCaseInsensitiveContains(q)
         }.prefix(5)
         let groupedCommands = (parsed.words.isEmpty && onlyCommands) ? Self.groupCommands(matching) : []
+        #if os(iOS)
+        let searchPlaceholder = "Search or type / for commands"
+        #else
+        let searchPlaceholder = "Search, write a note, or type / for commands"
+        #endif
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: onlyCommands ? "command" : "magnifyingglass")
                     .foregroundStyle(Theme.muted)
-                TextField("Search, write a note, or type / for commands", text: $query)
+                TextField(searchPlaceholder, text: $query)
                     .textFieldStyle(.plain)
                     .font(.body)
                     .focused($focused)

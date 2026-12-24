@@ -221,7 +221,7 @@ struct ExportSheet: View {
 
                     HStack(spacing: 10) {
                         Button(busy == "md-zip" ? "Bundling…" : "Markdown + Media (.zip)") { exportMarkdownMedia() }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                             .disabled(busy != nil || scopedCards.isEmpty)
                         Button(busy == "html" ? "Exporting…" : "HTML / Print") { exportHtml() }
                             .buttonStyle(.bordered)
@@ -256,7 +256,7 @@ struct ExportSheet: View {
                                 copyString(feedUrl)
                                 model.say("Calendar feed URL copied")
                             }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                             Button("Save scope") { enableFeed(rotate: false) }
                                 .buttonStyle(.bordered)
                                 .disabled(busy != nil)

@@ -178,6 +178,9 @@ struct EmojiStickersTray: View {
                     .background(Theme.raised)
             } else {
                 content
+                    #if os(macOS)
+                    .frame(width: 348)
+                    #endif
                     .background(
                         RoundedRectangle(cornerRadius: 16)
                             .fill(Theme.raised)
@@ -1289,7 +1292,7 @@ struct OrganizeStickerSheet: View {
                                 .focused($labelFieldFocused)
                                 .onSubmit { saveLabel() }
                             Button("Save") { saveLabel() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                                 .controlSize(.small)
                             Button("Cancel") {
                                 editingLabel = false
@@ -1351,7 +1354,7 @@ struct OrganizeStickerSheet: View {
                                 .focused($collectionFieldFocused)
                                 .onSubmit { createNewCollection() }
                             Button("Add") { createNewCollection() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                                 .controlSize(.small)
                                 .disabled(newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             Button("Cancel") {
@@ -1539,8 +1542,8 @@ struct SettingsStickersPage: View {
                 }
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Stickers")
+        .themedForm()
+        .macSerifTitle("Stickers", showSettingsBack: true)
         .task(id: "\(model.telegram.isConnected)|\(model.stickers.favorites.count)") {
             guard model.telegram.isConnected else { return }
             await model.stickers.loadTelegramPacksIfNeeded(telegram: model.telegram)

@@ -1933,34 +1933,33 @@ struct PickRow<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        content()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                if !picking { pick(false) }
-            }
-            .onTapGesture {
-                let flags = NSEvent.modifierFlags
-                if picking || flags.contains(.shift) || flags.contains(.command) {
-                    pick(flags.contains(.shift))
-                }
-            }
-            .overlay(alignment: .trailing) {
-                if picking {
-                    Button { pick(NSEvent.modifierFlags.contains(.shift)) } label: {
-                        ZStack {
-                            Circle().fill(picked ? Theme.accent : Theme.bg)
-                            Circle().strokeBorder(picked ? Theme.accent : Theme.muted, lineWidth: 2)
-                            if picked { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onAccent) }
-                        }
-                        .frame(width: 20, height: 20)
+        HStack(alignment: .center, spacing: 10) {
+            if picking {
+                Button { pick(NSEvent.modifierFlags.contains(.shift)) } label: {
+                    ZStack {
+                        Circle().fill(picked ? Theme.accent : Theme.bg)
+                        Circle().strokeBorder(picked ? Theme.accent : Theme.muted, lineWidth: 2)
+                        if picked { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onAccent) }
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 4)
-                    .help("Select (Shift-click for a range)")
-                    .accessibilityLabel(picked ? "Unselect" : "Select")
+                    .frame(width: 20, height: 20)
                 }
+                .buttonStyle(.plain)
+                .help("Select (Shift-click for a range)")
+                .accessibilityLabel(picked ? "Unselect" : "Select")
             }
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if !picking { pick(false) }
+        }
+        .onTapGesture {
+            let flags = NSEvent.modifierFlags
+            if picking || flags.contains(.shift) || flags.contains(.command) {
+                pick(flags.contains(.shift))
+            }
+        }
         #else
         content()
         #endif

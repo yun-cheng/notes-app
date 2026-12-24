@@ -1089,7 +1089,7 @@ struct JoinFolderSheet: View {
                         Text(joining ? "Joining…" : "Join folder")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                     .disabled(joining)
                 } else {
                     HStack(spacing: 10) {

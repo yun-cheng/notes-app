@@ -36,39 +36,102 @@ struct UnlockView: View {
         return VaultPin.foundWithin(value)
     }
 
+    private var lockDisplayName: String {
+        vault.resolveLockedDisplay(locked: true).name
+    }
+
+    private var promptSubtitle: String {
+        switch step {
+        case .pin:
+            return vault.isEncrypted
+                ? "Enter your PIN to decrypt and open this space."
+                : "Enter your PIN to open this space."
+        case .key:
+            return "Enter your recovery key to reset the PIN."
+        case .newPin:
+            return isMember
+                ? "Choose a new PIN to ask this space’s owner for access again."
+                : "Choose a new PIN for this space."
+        }
+    }
+
+    private var submitTitle: String {
+        switch step {
+        case .pin: "Unlock"
+        case .key: "Next"
+        case .newPin: isMember ? "Set PIN and ask" : "Unlock and set PIN"
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(said) { item in
-                            bubble(item.text, alert: item.alert)
-                                .id(item.id)
-                        }
-                        if let weak = weakWarning {
-                            bubble("Anyone with a copy of the server’s data could find a PIN like this in \(weak), by trying them all. A longer one, or a few words, keeps the space safe for years.")
-                                .id("weak-warning")
+        ScrollView {
+            VStack(spacing: 18) {
+                Spacer(minLength: 48)
+
+                ZStack {
+                    Circle()
+                        .fill(Theme.accentSoft)
+                        .frame(width: 60, height: 60)
+                    Image(systemName: step == .key ? "key.fill" : (vault.isEncrypted ? "lock.shield.fill" : "lock.fill"))
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                .accessibilityHidden(true)
+
+                VStack(spacing: 6) {
+                    Text("\(lockDisplayName) is locked")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .multilineTextAlignment(.center)
+                    Text(promptSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
+                }
+
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: step == .key ? "key" : "lock")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 20)
+                        if step == .key {
+                            TextField("Recovery key", text: $value)
+                                .textFieldStyle(.plain)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.characters)
+                                .submitLabel(.next)
+                                #endif
+                                .focused($focused)
+                                .onSubmit(submit)
+                        } else {
+                            PinField(step == .pin ? "PIN" : "New PIN", text: $value, onSubmit: submit)
+                                .textFieldStyle(.plain)
+                                .focused($focused)
+                                .id(step)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: 740, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                }
-                .onChange(of: said.count) { _, _ in
-                    if let last = said.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
-                }
-                .onChange(of: weakWarning) { _, w in
-                    if w != nil { withAnimation { proxy.scrollTo("weak-warning", anchor: .bottom) } }
-                }
-            }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line))
 
-            Divider().overlay(Theme.line)
+                    Button(action: submit) {
+                        HStack(spacing: 8) {
+                            if working { ProgressView().controlSize(.small) }
+                            Text(submitTitle)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .prominentOnAccent()
+                    .controlSize(.large)
+                    .disabled(working || value.isEmpty)
+                    .accessibilityLabel(submitTitle)
+                }
 
-            // Composer dock (lock menu on left, PIN/key input in middle, send button on right, no mic)
-            HStack(spacing: 8) {
                 if hasMenuOptions {
-                    Menu {
+                    HStack(spacing: 16) {
                         if step == .pin {
                             if deviceOn {
                                 Button {
@@ -76,86 +139,50 @@ struct UnlockView: View {
                                 } label: {
                                     Label("Use \(DeviceUnlock.name)", systemImage: DeviceUnlock.name == "Face ID" ? "faceid" : "touchid")
                                 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
                             if vault.isEncrypted {
-                                Button {
-                                    startForgot()
-                                } label: {
-                                    Label("Forgot PIN?", systemImage: "arrow.uturn.backward")
-                                }
+                                Button("Forgot PIN?") { startForgot() }
+                                    .buttonStyle(.borderless)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.accent)
                             }
                         } else {
-                            Button {
+                            Button("Use my PIN") {
                                 recoveryKey = ""
-                                ask(.pin, "Type its PIN below to open it.")
-                            } label: {
-                                Label("Use my PIN", systemImage: "lock")
+                                ask(.pin, "Type its PIN above to open it.")
                             }
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .accessibilityLabel("More options")
-                } else {
-                    Button { focused = true } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("More options")
-                }
-
-                if step == .key {
-                    TextField("Recovery key", text: $value)
-                        .textFieldStyle(.plain)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.characters)
-                        .submitLabel(.next)
-                        #endif
-                        .focused($focused)
-                        .onSubmit(submit)
-                } else {
-                    PinField(step == .pin ? "PIN" : "New PIN", text: $value, onSubmit: submit)
-                        .textFieldStyle(.plain)
-                        .focused($focused)
-                        .id(step)
-                }
-
-                if !value.isEmpty || working {
-                    Button(action: submit) {
-                        if working {
-                            ProgressView().controlSize(.small).frame(width: 30, height: 30)
-                        } else {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 26))
-                                .foregroundStyle(Theme.accent)
+                            .buttonStyle(.borderless)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.accent)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(working || value.isEmpty)
-                    .accessibilityLabel(step == .key ? "Next" : step == .pin ? "Unlock" : isMember ? "Set PIN and ask" : "Unlock and set PIN")
+                    .padding(.top, 2)
                 }
+
+                if !said.isEmpty || weakWarning != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(said) { item in
+                            bubble(item.text, alert: item.alert)
+                        }
+                        if let weak = weakWarning {
+                            bubble("Anyone with a copy of the server’s data could find a PIN like this in \(weak), by trying them all. A longer one, or a few words, keeps the space safe for years.")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                }
+
+                Spacer(minLength: 40)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 22).fill(Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(Theme.line))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: 740)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: 380)
             .frame(maxWidth: .infinity)
-            .background(Theme.bg)
+            .containerRelativeFrame(.vertical, alignment: .center)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Theme.bg.ignoresSafeArea())
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: vault.id) {
             step = .pin
@@ -198,10 +225,10 @@ struct UnlockView: View {
             ask(
                 .newPin,
                 "Your PIN held your copy of its key. With a new one, you ask its owner again, and see nothing in it until they let you in once more.",
-                "Type a new PIN below."
+                "Type a new PIN above."
             )
         } else {
-            ask(.key, "Type your recovery key below: the one shown when this space was encrypted.")
+            ask(.key, "Type your recovery key above: the one shown when this space was encrypted.")
         }
     }
 
@@ -229,7 +256,7 @@ struct UnlockView: View {
         guard !typed.isEmpty, !working else { return }
         if step == .key {
             recoveryKey = typed
-            ask(.newPin, "Now type a new PIN for it below.")
+            ask(.newPin, "Now type a new PIN for it above.")
             return
         }
         if step == .newPin && typed.count < VaultPin.minLength {
@@ -256,7 +283,7 @@ struct UnlockView: View {
                 } else {
                     let ok = try await VaultEncryption(model: model).recover(vault, recoveryKey: keySnapshot, newPin: typed)
                     if !ok {
-                        ask(.key, "That recovery key isn't right. Type it again below.", alert: true)
+                        ask(.key, "That recovery key isn't right. Type it again above.", alert: true)
                     }
                 }
             } catch {

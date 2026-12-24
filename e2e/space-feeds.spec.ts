@@ -5730,13 +5730,17 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
 
     // 6. Now that `seen[vaultId].at > 0` is genuinely persisted, leave the space and push a NEW sensitive post (`sensTitle2`)
-    //    strictly newer than `seen.at`: unread badge MUST stay absent (0), proving sensitive posts are excluded from unread counts!
+    //    strictly newer than BOTH `seen.at` AND the upcoming `pubTitle` (using a single monotonic timestamp pair so CI reload
+    //    latency can never invert `sensTitle2 > pubTitle > seen.at`).
     await page.goto('/journal?vault=notes-u-demo');
     await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
 
+    const monotonicBase = Date.now();
+    const pubPublishedAt = monotonicBase + 20_000;
+    const sens2PublishedAt = monotonicBase + 35_000;
+
     const pushSens2Ok = await page.evaluate(
-      async ({ token, m, title }) => {
-        const futureTs = Date.now() + 20_000;
+      async ({ token, m, title, publishedAt }) => {
         const res = await fetch('/api/feeds/push', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -5754,14 +5758,14 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
                 dcardAuthorGender: 'F',
                 dcardLikeCount: 990,
                 dcardCommentCount: 210,
-                publishedAt: futureTs,
+                publishedAt,
               },
             ],
           }),
         });
         return res.ok;
       },
-      { token: created.token, m: marker, title: sensTitle2 },
+      { token: created.token, m: marker, title: sensTitle2, publishedAt: sens2PublishedAt },
     );
     expect(pushSens2Ok).toBe(true);
 
@@ -5772,12 +5776,11 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     await expect(sidebarAfterSens2).not.toContainText(sensTitle2);
     await expect(sidebarAfterSens2.locator('.nav-item__badge')).toHaveCount(0);
 
-    // Push ONE non-sensitive post (`pubTitle`, older than `sensTitle2` but still strictly newer than `seen.at`) ->
+    // Push ONE non-sensitive post (`pubTitle`, guaranteed older than `sensTitle2` and strictly newer than `seen.at`) ->
     // unread badge MUST be exact `1` (never `2`, since both `sensTitle2` and `pubTitle` are newer than `seen.at`!),
     // and sidebar preview MUST show `pubTitle` (never the strictly newer `sensTitle2`).
     const pushPubOk = await page.evaluate(
-      async ({ token, m, title, body }) => {
-        const pubTs = Date.now() + 10_000;
+      async ({ token, m, title, body, publishedAt }) => {
         const res = await fetch('/api/feeds/push', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -5795,14 +5798,14 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
                 dcardAuthorGender: 'M',
                 dcardLikeCount: 120,
                 dcardCommentCount: 18,
-                publishedAt: pubTs,
+                publishedAt,
               },
             ],
           }),
         });
         return res.ok;
       },
-      { token: created.token, m: marker, title: pubTitle, body: pubBody },
+      { token: created.token, m: marker, title: pubTitle, body: pubBody, publishedAt: pubPublishedAt },
     );
     expect(pushPubOk).toBe(true);
 
@@ -6041,9 +6044,10 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
 
     // 3. Sam (different account) opens the SAME shared Feed Space -> await `/api/feeds/digest` hydration before asserting
     //    strict cross-account isolation: Demo's Like & Save on Alpha MUST NOT leak to Sam, and Sam's on Beta MUST NOT leak to Demo!
+    const encodedVaultId = encodeURIComponent(vaultId);
     await Promise.all([
-      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.ok()),
-      samPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}`),
+      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
+      samPage.goto(`/journal?vault=${encodedVaultId}`),
     ]);
     const samMain = samPage.locator('main.main');
     const samChips = samPage.locator('.filter-bar__chips');
@@ -6065,9 +6069,9 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
       samPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
       samBeta.getByRole('button', { name: /^Save\b/ }).click(),
     ]);
-    await samPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&saved=1`);
+    await samPage.goto(`/journal?vault=${encodedVaultId}&saved=1`);
     await Promise.all([
-      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.ok()),
+      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
       samPage.reload(),
     ]);
     await expect(samMain.locator('.newsroom-card', { hasText: betaTitle }).first()).toBeVisible({ timeout: 15_000 });
@@ -6075,9 +6079,9 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
 
     // 4. Demo reloads All posts -> await digest hydration, verify positive control (Alpha still liked & saved for Demo),
     //    verify Beta is STILL unliked & unsaved for Demo, then unlike & unsave Alpha from EntrySheet and verify persistence.
-    await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&read=all`);
+    await demoPage.goto(`/journal?vault=${encodedVaultId}&read=all`);
     await Promise.all([
-      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.ok()),
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
       demoPage.reload(),
     ]);
     const demoAlphaAfter = demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
@@ -6102,9 +6106,23 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
     ]);
     await expect(postPage.getByRole('button', { name: 'Save', exact: true })).toHaveAttribute('aria-pressed', 'false');
 
-    await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&saved=1`);
-    await demoPage.reload();
+    await demoPage.goto(`/journal?vault=${encodedVaultId}&saved=1`);
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
+      demoPage.reload(),
+    ]);
+    await expect(demoMain.locator('.newsroom-empty')).toBeVisible({ timeout: 15_000 });
     await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle })).toHaveCount(0);
+
+    await demoPage.goto(`/journal?vault=${encodedVaultId}&read=all`);
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
+      demoPage.reload(),
+    ]);
+    const demoAlphaUnliked = demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
+    await expect(demoAlphaUnliked).toBeVisible({ timeout: 15_000 });
+    await expect(demoAlphaUnliked.getByRole('button', { name: /^Like\b/ })).toHaveAttribute('aria-pressed', 'false');
+    await expect(demoAlphaUnliked.getByRole('button', { name: /^Save\b/ })).toHaveAttribute('aria-pressed', 'false');
 
     demoGuard.assertClean();
     samGuard.assertClean();
@@ -6204,7 +6222,7 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
       });
       if (!rssFeedRes.ok) throw new Error(`Create RSS feed failed: ${rssFeedRes.status}`);
       const rssFeed = (await rssFeedRes.json()) as { token: string };
-      await fetch('/api/feeds/push', {
+      const rssPushRes = await fetch('/api/feeds/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rssFeed.token}` },
         body: JSON.stringify({
@@ -6220,6 +6238,7 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
           ],
         }),
       });
+      if (!rssPushRes.ok) throw new Error(`Push RSS item failed: ${rssPushRes.status}`);
 
       const noAiVaultId = await mkVault(
         `NoCloudAI ${m}`,
@@ -6228,7 +6247,7 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
       );
 
       // Reset per-board AI summary toggles cleanly before assertions.
-      await fetch('/api/feeds/taste', {
+      const tasteResetRes = await fetch('/api/feeds/taste', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -6240,6 +6259,7 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
           autoSummarizeSources: [],
         }),
       });
+      if (!tasteResetRes.ok) throw new Error(`Reset taste failed: ${tasteResetRes.status}`);
 
       return { dcardVaultId, rssVaultId, noAiVaultId };
     }, marker);

@@ -536,19 +536,21 @@ async function captureFeedScreens(page, vp, variantDir) {
 
       // Seed active Like & Save bookmark on the Dcard story so `feed-space` showcases the Saved filter chip and filled Like/Save states.
       if (dcardCardId) {
-        await fetch('/api/feeds/feedback', {
+        const voteRes = await fetch('/api/feeds/feedback', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ cardId: dcardCardId, signal: 'vote_up' }),
         });
-        await fetch('/api/feeds/feedback', {
+        if (!voteRes.ok) throw new Error(`Seed Like feedback failed: ${voteRes.status}`);
+        const saveRes = await fetch('/api/feeds/feedback', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ cardId: dcardCardId, signal: 'save' }),
         });
+        if (!saveRes.ok) throw new Error(`Seed Save feedback failed: ${saveRes.status}`);
       }
 
-      await fetch('/api/feeds/taste', {
+      const tasteRes = await fetch('/api/feeds/taste', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -567,6 +569,7 @@ async function captureFeedScreens(page, vp, variantDir) {
           morningBriefingPush: false,
         }),
       });
+      if (!tasteRes.ok) throw new Error(`Seed feed taste failed: ${tasteRes.status}`);
 
       return { pttCardId, dcardCardId };
     }, { vaultId: feedVaultId, comments: pttComments });
@@ -593,7 +596,7 @@ async function captureFeedScreens(page, vp, variantDir) {
     if (want('feed-algorithm')) {
       await capturePage(page, vp, variantDir, 'feed-algorithm', '/settings/feeds', {
         extraMs: 600,
-        waitForSelector: '.newsroom-board-ai',
+        waitForSelector: '.newsroom-board-ai button[aria-pressed="true"]:not([disabled])',
         waitTimeout: 25_000,
         fullPage: true,
       });

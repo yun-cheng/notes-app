@@ -5606,6 +5606,7 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
   const marker = `wb-sens-${Date.now().toString(36)}`;
   const spaceName = `PrivFeed ${marker}`;
   const sensTitle = `Sensitive Secret Story ${marker}`;
+  const sensTitle2 = `Sensitive Second Story ${marker}`;
   const sensBody = `sensbodytoken${marker}`;
   const pubTitle = `Public Tech Story ${marker}`;
   const pubBody = `pubbodytoken${marker}`;
@@ -5614,7 +5615,7 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
   await signInDemo(page, 'demo');
 
   try {
-    // 1. Create a Feed Space with `dcard:sex` marked sensitive (calmMode off so unread badges are active after first visit).
+    // 1. Create a Feed Space with `dcard:sex` marked sensitive (calmMode off so unread badges activate once seen.at > 0).
     const created = await page.evaluate(
       async ({ name }) => {
         const vRes = await fetch('/api/vaults', {
@@ -5647,16 +5648,14 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     );
     vaultId = created.vaultId;
 
-    // Visit the Feed Space once so `seen[vaultId].at > 0` (prerequisite for per-space unread badge counting), then leave it.
-    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
-    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 45_000 });
+    // Wait for initial cold-boot sync to complete on Quick notes before pushing cards.
     await page.goto('/journal?vault=notes-u-demo');
-    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 45_000 });
 
-    // 2. Push ONLY a sensitive post (`dcard:sex`) with a timestamp strictly after `seen.at`.
+    // 2. Push ONLY a sensitive post (`dcard:sex`) -> sidebar preview must show "Sensitive posts hidden" (never leaking title).
     const pushSensOk = await page.evaluate(
       async ({ token, m, title, body }) => {
-        const now = Date.now() + 5_000;
+        const now = Date.now();
         const res = await fetch('/api/feeds/push', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -5685,14 +5684,13 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     );
     expect(pushSensOk).toBe(true);
 
-    // Pull the new sensitive card into the client and verify sidebar preview + zero unread badge.
+    // Pull the sensitive card into the client and verify sidebar preview masks it cleanly.
     await page.reload();
     await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
     const sidebarRow = page.locator('.sidebar .nav-chat', { hasText: spaceName }).first();
     await expect(sidebarRow).toBeVisible({ timeout: 15_000 });
     await expect(sidebarRow).toContainText('Sensitive posts hidden', { timeout: 15_000 });
     await expect(sidebarRow).not.toContainText(sensTitle);
-    await expect(sidebarRow.locator('.nav-item__badge')).toHaveCount(0);
 
     // 3. Global Search (`/search`) MUST exclude sensitive posts by title and body.
     await page.goto(`/search?q=${encodeURIComponent(sensTitle)}`);
@@ -5712,32 +5710,74 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     await page.keyboard.press('Escape');
     await expect(palette).toHaveCount(0);
 
-    // 5. Opening the Feed Space in For You and Latest hides the sensitive post and offers "Show sensitive";
-    //    `?sensitive=1` deep-link survives reload, and selecting the sensitive board directly auto-shows it.
+    // 5. Opening the Feed Space (with a card present) also persists `seen[vaultId].at > 0` for unread badge tracking.
+    //    For You and Latest hide the sensitive post and offer "Show sensitive"; `?sensitive=1` survives reload.
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     const main = page.locator('main.main');
-    await expect(main.getByText(sensTitle)).toHaveCount(0);
     await expect(main.locator('.newsroom-empty')).toContainText(/sensitive/i, { timeout: 15_000 });
     await expect(main.getByRole('button', { name: 'Show sensitive' })).toBeVisible();
+    await expect(main.getByText(sensTitle)).toHaveCount(0);
 
     await pickMenu(page, /^Feed view/, 'Latest');
-    await expect(main.getByText(sensTitle)).toHaveCount(0);
     await expect(main.getByRole('button', { name: 'Show sensitive' })).toBeVisible({ timeout: 10_000 });
+    await expect(main.getByText(sensTitle)).toHaveCount(0);
 
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}&sensitive=1`);
     await expect(main.getByText(sensTitle)).toBeVisible({ timeout: 15_000 });
     await expect(main.locator('.feed-sensitive-badge').first()).toHaveText('Sensitive');
     await page.reload();
     await expect(main.getByText(sensTitle)).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
 
-    // 6. Leave space and push ONE non-sensitive post -> unread badge MUST be `1` (never `2`),
-    //    sidebar preview shows ONLY the non-sensitive post, and Search / Command Palette find ONLY the non-sensitive post!
+    // 6. Now that `seen[vaultId].at > 0` is genuinely persisted, leave the space and push a NEW sensitive post (`sensTitle2`)
+    //    strictly newer than `seen.at`: unread badge MUST stay absent (0), proving sensitive posts are excluded from unread counts!
     await page.goto('/journal?vault=notes-u-demo');
     await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
 
+    const pushSens2Ok = await page.evaluate(
+      async ({ token, m, title }) => {
+        const futureTs = Date.now() + 20_000;
+        const res = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:290003-${m}`,
+                platform: 'dcard',
+                dcardForum: 'sex',
+                dcardForumName: '西斯',
+                title,
+                text: 'Second unread sensitive post strictly newer than seen.at.',
+                url: 'https://www.dcard.tw/f/sex/p/290003',
+                author: '匿名',
+                dcardAuthorGender: 'F',
+                dcardLikeCount: 990,
+                dcardCommentCount: 210,
+                publishedAt: futureTs,
+              },
+            ],
+          }),
+        });
+        return res.ok;
+      },
+      { token: created.token, m: marker, title: sensTitle2 },
+    );
+    expect(pushSens2Ok).toBe(true);
+
+    await page.reload();
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
+    const sidebarAfterSens2 = page.locator('.sidebar .nav-chat', { hasText: spaceName }).first();
+    await expect(sidebarAfterSens2).toContainText('Sensitive posts hidden', { timeout: 15_000 });
+    await expect(sidebarAfterSens2).not.toContainText(sensTitle2);
+    await expect(sidebarAfterSens2.locator('.nav-item__badge')).toHaveCount(0);
+
+    // Push ONE non-sensitive post (`pubTitle`, older than `sensTitle2` but still strictly newer than `seen.at`) ->
+    // unread badge MUST be exact `1` (never `2`, since both `sensTitle2` and `pubTitle` are newer than `seen.at`!),
+    // and sidebar preview MUST show `pubTitle` (never the strictly newer `sensTitle2`).
     const pushPubOk = await page.evaluate(
       async ({ token, m, title, body }) => {
-        const now = Date.now() + 10_000;
+        const pubTs = Date.now() + 10_000;
         const res = await fetch('/api/feeds/push', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -5755,7 +5795,7 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
                 dcardAuthorGender: 'M',
                 dcardLikeCount: 120,
                 dcardCommentCount: 18,
-                publishedAt: now,
+                publishedAt: pubTs,
               },
             ],
           }),
@@ -5771,6 +5811,7 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     const sidebarRowAfter = page.locator('.sidebar .nav-chat', { hasText: spaceName }).first();
     await expect(sidebarRowAfter).toContainText(pubTitle, { timeout: 15_000 });
     await expect(sidebarRowAfter).not.toContainText(sensTitle);
+    await expect(sidebarRowAfter).not.toContainText(sensTitle2);
     await expect(sidebarRowAfter.locator('.nav-item__badge')).toHaveText('1', { timeout: 10_000 });
 
     // Direct sensitive-board filter (now that >=2 boards have posts) auto-shows sensitive post and hides the `Sensitive` toggle chip.
@@ -5998,9 +6039,12 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
     await demoPage.emulateMedia({ colorScheme: 'light' });
     await demoPage.setViewportSize({ width: 1280, height: 800 });
 
-    // 3. Sam (different account) opens the SAME shared Feed Space -> strict cross-account isolation:
-    //    Demo's Like & Save on Alpha MUST NOT leak to Sam, and Sam's Like & Save on Beta MUST NOT leak to Demo!
-    await samPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    // 3. Sam (different account) opens the SAME shared Feed Space -> await `/api/feeds/digest` hydration before asserting
+    //    strict cross-account isolation: Demo's Like & Save on Alpha MUST NOT leak to Sam, and Sam's on Beta MUST NOT leak to Demo!
+    await Promise.all([
+      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.ok()),
+      samPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}`),
+    ]);
     const samMain = samPage.locator('main.main');
     const samChips = samPage.locator('.filter-bar__chips');
     const samAlpha = samMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
@@ -6022,15 +6066,25 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
       samBeta.getByRole('button', { name: /^Save\b/ }).click(),
     ]);
     await samPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&saved=1`);
-    await samPage.reload();
+    await Promise.all([
+      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.ok()),
+      samPage.reload(),
+    ]);
     await expect(samMain.locator('.newsroom-card', { hasText: betaTitle }).first()).toBeVisible({ timeout: 15_000 });
     await expect(samMain.locator('.newsroom-card', { hasText: alphaTitle })).toHaveCount(0);
 
-    // 4. Demo reloads All posts -> Beta is STILL unliked & unsaved for Demo; Demo unlikes & unsaves Alpha from EntrySheet
-    //    and verifies Alpha disappears from `?saved=1` and stays unliked/unsaved across reload.
+    // 4. Demo reloads All posts -> await digest hydration, verify positive control (Alpha still liked & saved for Demo),
+    //    verify Beta is STILL unliked & unsaved for Demo, then unlike & unsave Alpha from EntrySheet and verify persistence.
     await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&read=all`);
-    await demoPage.reload();
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.ok()),
+      demoPage.reload(),
+    ]);
+    const demoAlphaAfter = demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
     const demoBeta = demoMain.locator('.newsroom-card', { hasText: betaTitle }).first();
+    await expect(demoAlphaAfter).toBeVisible({ timeout: 15_000 });
+    await expect(demoAlphaAfter.getByRole('button', { name: /^Unlike\b/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(demoAlphaAfter.getByRole('button', { name: /^Remove saved\b/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(demoBeta).toBeVisible({ timeout: 15_000 });
     await expect(demoBeta.getByRole('button', { name: /^Like\b/ })).toHaveAttribute('aria-pressed', 'false');
     await expect(demoBeta.getByRole('button', { name: /^Save\b/ })).toHaveAttribute('aria-pressed', 'false');
@@ -6210,15 +6264,22 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
       await page.setViewportSize({ width: 1280, height: 800 });
     };
 
-    // 2. Dcard Space Settings -> Sources & sync (`/vault/:id/feeds`): toggle per-board Auto-digest & Comments on open.
+    // 2. Dcard Space Settings -> Sources & sync (`/vault/:id/feeds`): toggle per-board Auto-digest & Comments on open
+    //    (awaiting each server `PUT /api/feeds/taste` so optimistic UI flips persist before navigation).
     await page.goto(`/vault/${encodeURIComponent(setup.dcardVaultId)}/feeds`);
     const dcardAiBlock = page.locator('.feed-cfg__dcard-ai');
     await expect(dcardAiBlock).toBeVisible({ timeout: 15_000 });
     const techGroup = dcardAiBlock.getByRole('group', { name: /Board settings for Dcard 科技業/ });
     await expect(techGroup).toBeVisible();
-    await techGroup.getByRole('button', { name: /Background auto-digest for Dcard 科技業/ }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      techGroup.getByRole('button', { name: /Background auto-digest for Dcard 科技業/ }).click(),
+    ]);
     await expect(techGroup.getByRole('button', { name: /Background auto-digest for Dcard 科技業/ })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
-    await techGroup.getByRole('button', { name: /Auto-summarize comments on open for Dcard 科技業/ }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      techGroup.getByRole('button', { name: /Auto-summarize comments on open for Dcard 科技業/ }).click(),
+    ]);
     await expect(techGroup.getByRole('button', { name: /Auto-summarize comments on open for Dcard 科技業/ })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
     await checkResponsiveInvariants('Dcard Sources & sync');
 
@@ -6237,9 +6298,15 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
 
     const spaceBatch = algoRegion.getByRole('group', { name: 'Toggle AI summaries for all boards shown' });
     await expect(algoRegion).toContainText('All in this space (2)');
-    await spaceBatch.getByRole('button', { name: 'Auto-summarize post on open for all boards in this space' }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      spaceBatch.getByRole('button', { name: 'Auto-summarize post on open for all boards in this space' }).click(),
+    ]);
     await expect(spaceBatch.getByRole('button', { name: 'Auto-summarize post on open for all boards in this space' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
-    await spaceBatch.getByRole('button', { name: 'Auto-summarize comments on open for all boards in this space' }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      spaceBatch.getByRole('button', { name: 'Auto-summarize comments on open for all boards in this space' }).click(),
+    ]);
     await expect(spaceBatch.getByRole('button', { name: 'Auto-summarize comments on open for all boards in this space' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
 
     await page.reload();
@@ -6259,6 +6326,9 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
     const globalRegion = page.getByRole('region', { name: 'Per-board AI summaries' });
     await expect(globalRegion).toBeVisible({ timeout: 15_000 });
     await expect(globalRegion).toContainText(/All boards \(\d+\)/);
+    const globalDcardRow = globalRegion.locator('.newsroom-board-ai__row', { hasText: 'Dcard 科技業' }).first();
+    await expect(globalDcardRow).toBeVisible({ timeout: 15_000 });
+    await expect(globalDcardRow.getByRole('button', { name: /Auto-summarize comments on open/ })).toBeVisible();
     const rssRow = globalRegion.locator('.newsroom-board-ai__row', { hasText: `rss-${marker}.example.test` }).first();
     await expect(rssRow).toBeVisible({ timeout: 15_000 });
     await expect(rssRow.getByRole('button', { name: /Background auto-digest/ })).toBeVisible();

@@ -67,7 +67,8 @@
       { "name": "bare platform does NOT prefix-match a different platform name", "sourceKey": "dcard2:sex", "sensitiveSources": ["dcard"], "expected": false },
       { "name": "bare ptt does NOT prefix-match ptt_other:board", "sourceKey": "ptt_other:gossiping", "sensitiveSources": ["ptt"], "expected": false },
       { "name": "blank entries inside sensitiveSources are ignored", "sourceKey": "ptt:stock", "sensitiveSources": ["", "   "], "expected": false },
-      { "name": "null or blank sourceKey returns false", "sourceKey": "   ", "sensitiveSources": ["dcard"], "expected": false },
+      { "name": "null sourceKey returns false", "sourceKey": null, "sensitiveSources": ["dcard"], "expected": false },
+      { "name": "blank sourceKey returns false", "sourceKey": "   ", "sensitiveSources": ["dcard"], "expected": false },
       { "name": "empty sensitiveSources returns false", "sourceKey": "dcard:sex", "sensitiveSources": [], "expected": false }
     ],
     "isCardSensitive": [

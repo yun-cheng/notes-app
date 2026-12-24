@@ -8,8 +8,9 @@ import {
   normalizeSensitiveSources,
   toggleSensitiveSource,
 } from '../src/domain/chatSettings';
-import { computeRawEngagement } from '../src/domain/feedAdaptive';
+import { computeRawEngagement, type FeedSourceStat } from '../src/domain/feedAdaptive';
 import {
+  DEFAULT_FEED_TASTE_PROFILE,
   effectiveFeedCardSignals,
   inferDeterministicFeedKind,
   inferDeterministicFeedLabels,
@@ -114,8 +115,19 @@ interface WaveBVectors {
             dcardTopics: string[];
           };
         };
-        profile: Omit<FeedTasteProfile, 'serendipity' | 'sourceStats'> & {
-          sourceStats: Record<string, { a: number; b: number; updatedAt: number }>;
+        profile: Pick<
+          FeedTasteProfile,
+          | 'interestPrompt'
+          | 'labelWeights'
+          | 'authorWeights'
+          | 'kindWeights'
+          | 'sourceWeights'
+          | 'learnedLabels'
+          | 'learnedAuthors'
+          | 'learnedKinds'
+          | 'learnedKeywords'
+        > & {
+          sourceStats: Record<string, FeedSourceStat>;
         };
         vote: -1 | 0 | 1;
         expectedScore: number;
@@ -178,6 +190,7 @@ function makeNoteCard(opts: {
     tags: [],
     createdAt: opts.createdAt ?? 1_700_000_000_000,
     updatedAt: opts.createdAt ?? 1_700_000_000_000,
+    deleted: false,
     seq: 1,
     ...(opts.pinned ? { pinned: true } : {}),
     ...(opts.feed ? { feed: opts.feed } : {}),
@@ -286,11 +299,11 @@ describe('spec/vectors/feeds-wave-b.json cross-platform golden vectors', () => {
           body: c.body,
           feed: { platform: 'dcard', dcardTopics: c.dcardTopics },
         });
-        const ai: Pick<FeedCardAi, 'labels' | 'kind'> | null = c.ai
-          ? {
+        const ai = c.ai
+          ? ({
               labels: c.ai.labels,
               ...(c.ai.kind !== null ? { kind: c.ai.kind } : {}),
-            }
+            } as Pick<FeedCardAi, 'labels' | 'kind'>)
           : null;
         const actual = effectiveFeedCardSignals(card, ai);
         expect(actual.kind ?? null).toBe(c.expectedKind);
@@ -322,6 +335,7 @@ describe('spec/vectors/feeds-wave-b.json cross-platform golden vectors', () => {
           },
         });
         const profile: FeedTasteProfile = {
+          ...DEFAULT_FEED_TASTE_PROFILE,
           ...c.profile,
           serendipity: 0,
         };

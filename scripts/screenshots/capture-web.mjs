@@ -571,11 +571,12 @@ async function captureFeedScreens(page, vp, variantDir) {
       return { pttCardId, dcardCardId };
     }, { vaultId: feedVaultId, comments: pttComments });
 
-    // Capture `feed-space` before opening any post detail so both sample posts remain unread in For You.
+    // Capture `feed-space` before opening any post detail so both sample posts remain unread in For You,
+    // waiting for hydrated Like/Save active state when seeded so the Saved chip & filled heart/bookmark always render.
     if (want('feed-space')) {
       await capturePage(page, vp, variantDir, 'feed-space', `/journal?vault=${encodeURIComponent(feedVaultId)}`, {
         extraMs: 600,
-        waitForSelector: '.newsroom-card',
+        waitForSelector: seeded.dcardCardId ? '.newsroom-card button[aria-pressed="true"]' : '.newsroom-card',
         waitTimeout: 25_000,
       });
     }

@@ -2433,4 +2433,137 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     const body = (await res.json()) as FeedDigestStateResponse;
     expect(body.configuredSources).toEqual([{ vaultId: openVaultId, key: 'ptt:stock' }]);
   });
+
+  it('immediately runs background auto-digest when RSS/PTT feed sync imports new posts for an opted-in board', async () => {
+    let aiEnrichCalls = 0;
+    const fakeAi: AiBinding = {
+      async run(model: string) {
+        if (model === '@cf/baai/bge-m3') return { data: [[0.1, 0.2, 0.3, 0.4]] };
+        aiEnrichCalls++;
+        return {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: [
+                    {
+                      id: 0,
+                      labels: ['Tech'],
+                      summary: 'Immediate RSS auto-digest summary ready on first open.',
+                      detailSummary: '• Point 1: SWR cache renders in 0ms\n• Point 2: Windowed 36-card rendering prevents DOM jank',
+                      clusterKey: 'rss-immediate-1',
+                      clusterTitle: 'Immediate Digest',
+                      kind: 'news',
+                      quality: 4,
+                      entities: [],
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        };
+      },
+    };
+    const rssFetch = async (url: string) => {
+      if (url === 'https://news.example.com/feed.json') {
+        return new Response(
+          JSON.stringify({
+            version: 'https://jsonfeed.org/version/1.1',
+            title: 'Example News',
+            items: [
+              {
+                id: 'rss-item-1',
+                url: 'https://news.example.com/posts/1',
+                title: 'Fast Feed Switching Breakthrough',
+                content_text:
+                  'A detailed engineering article explaining stale-while-revalidate feed caching and windowed rendering.',
+                date_published: '2026-12-24T10:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const { signIn, call, db } = setup({ ai: fakeAi, webFetch: rssFetch, startAt: 1_766_570_400_000 });
+    const ann = await signIn('ann-rss-auto');
+    const vaultRes = await call(
+      '/api/vaults',
+      { method: 'POST', body: JSON.stringify({ name: 'Tech RSS', chat: { feed: { enabled: true } } }) },
+      ann.cookie,
+    );
+    expect(vaultRes.status).toBe(201);
+    const vaultId = ((await vaultRes.json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(vaultId).run();
+
+    // Opt into Auto-digest for this RSS host before syncing.
+    const tasteRes = await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ lang: 'en', autoDigest: true, autoDigestSources: ['rss:news.example.com'] }) },
+      ann.cookie,
+    );
+    expect(tasteRes.status).toBe(200);
+
+    // Create feed without syncNow, then trigger explicit POST /sync -> must auto-digest immediately!
+    const createRes = await call(
+      `/api/vaults/${vaultId}/feeds`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'rss',
+          platform: 'rss',
+          url: 'https://news.example.com/feed.json',
+          title: 'Example News',
+          syncNow: false,
+        }),
+      },
+      ann.cookie,
+    );
+    expect(createRes.status).toBe(201);
+    const feedId = ((await createRes.json()) as { feed: { id: string } }).feed.id;
+
+    const syncRes = await call(`/api/vaults/${vaultId}/feeds/${feedId}/sync`, { method: 'POST' }, ann.cookie);
+    expect(syncRes.status).toBe(200);
+    const syncBody = (await syncRes.json()) as { imported: number };
+    expect(syncBody.imported).toBe(1);
+    expect(aiEnrichCalls).toBe(1);
+
+    // First GET /api/feeds/digest immediately returns the already-generated summary without waiting for cron!
+    const digestRes = await call(`/api/feeds/digest?vaultId=${encodeURIComponent(vaultId)}`, {}, ann.cookie);
+    expect(digestRes.status).toBe(200);
+    const digestBody = (await digestRes.json()) as FeedDigestStateResponse;
+    expect(digestBody.enrichments).toHaveLength(1);
+    expect(digestBody.enrichments[0]?.summary).toBe('Immediate RSS auto-digest summary ready on first open.');
+    expect(digestBody.enrichments[0]?.detailSummary).toContain('Point 1: SWR cache renders in 0ms');
+    expect(digestBody.enrichments[0]?.detailSummary).toContain('Point 2: Windowed 36-card rendering prevents DOM jank');
+
+    // Syncing an RSS feed inside a space with `cloud_translate = 0` must NEVER trigger AI calls!
+    const noAiVaultRes = await call(
+      '/api/vaults',
+      { method: 'POST', body: JSON.stringify({ name: 'No-AI RSS', chat: { feed: { enabled: true } } }) },
+      ann.cookie,
+    );
+    expect(noAiVaultRes.status).toBe(201);
+    const noAiVaultId = ((await noAiVaultRes.json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 0 WHERE id = ?`).bind(noAiVaultId).run();
+    const noAiCreate = await call(
+      `/api/vaults/${noAiVaultId}/feeds`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'rss',
+          platform: 'rss',
+          url: 'https://news.example.com/feed.json',
+          title: 'Example News',
+          syncNow: true,
+        }),
+      },
+      ann.cookie,
+    );
+    expect(noAiCreate.status).toBe(201);
+    expect(aiEnrichCalls).toBe(1);
+  });
 });

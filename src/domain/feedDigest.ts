@@ -56,7 +56,10 @@ export interface FeedCardAi {
   vaultId: string;
   lang: string;
   labels: string[];
+  /** Crisp 1-line TL;DR shown collapsed in the feed list. */
   summary: string;
+  /** Richer multi-point / multi-sentence summary revealed when expanding the 1-line summary or inside the post. */
+  detailSummary?: string;
   clusterKey: string;
   clusterTitle: string;
   kind: FeedContentKind;

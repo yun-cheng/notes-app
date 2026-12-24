@@ -2822,16 +2822,45 @@ const ALLOWED_SHORT_MEDIA_HOSTS = new Map([
   ['www.duk.tw', 'duk.tw'],
   ['risu.io', 'risu.io'],
   ['www.risu.io', 'risu.io'],
+  ['drrop.cc', 'drrop.cc'],
+  ['www.drrop.cc', 'drrop.cc'],
+  ['oktw.cc', 'oktw.cc'],
+  ['www.oktw.cc', 'oktw.cc'],
 ]);
 const SHORT_MEDIA_CODE_RE = /^[A-Za-z0-9_-]{3,40}$/;
 
 const MEEE_SUBPATH_PREFIXES = new Set(['a', 'v', 'album', 's', 'p']);
+// Intentionally excludes `'d'` (`drrop.cc/d/<token>` is the uploader's delete link).
+const DRROP_SUBPATH_PREFIXES = new Set(['v', 'l', 'f', 'i', 'p', 's', 'a']);
 const SHORT_MEDIA_RESERVED_PATHS = new Set([
-  'about', 'api', 'contact', 'dmca', 'faq', 'help', 'img', 'index', 'index.php',
-  'login', 'logout', 'member', 'policy', 'privacy', 'register', 'report',
-  'robots.txt', 'service', 'signin', 'signup', 'terms', 'tos', 'upload', 'video',
+  'about', 'abuse', 'account', 'admin', 'api', 'contact', 'dashboard', 'del', 'delete', 'destroy',
+  'dmca', 'edit', 'faq', 'help', 'img', 'index', 'index.php',
+  'login', 'logout', 'manage', 'member', 'policy', 'privacy', 'profile', 'register', 'remove',
+  'report', 'revoke', 'robots.txt', 'service', 'settings', 'signin', 'signup', 'terms', 'tos', 'upload', 'video',
 ]);
 const SHORT_MEDIA_RASTER_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
+const SHORT_MEDIA_DESTRUCTIVE_PATH_RE =
+  /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout)(?:\/|$)/i;
+const SHORT_MEDIA_DESTRUCTIVE_QUERY_RE =
+  /(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=/i;
+
+function isDestructiveShortMediaUrl(raw) {
+  if (typeof raw !== 'string') return false;
+  let u;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (SHORT_MEDIA_DESTRUCTIVE_PATH_RE.test(u.pathname)) return true;
+  try {
+    const decoded = decodeURIComponent(u.pathname);
+    if (decoded !== u.pathname && SHORT_MEDIA_DESTRUCTIVE_PATH_RE.test(decoded)) return true;
+  } catch {
+    // ignore malformed percent-encoding
+  }
+  return SHORT_MEDIA_DESTRUCTIVE_QUERY_RE.test(u.search);
+}
 
 function parseAllowedShortMediaUrl(raw) {
   if (typeof raw !== 'string') return null;
@@ -2842,7 +2871,8 @@ function parseAllowedShortMediaUrl(raw) {
     return null;
   }
   if (u.protocol !== 'https:' || u.username || u.password) return null;
-  if (u.port && u.port !== '443') return null;
+  if (u.port) return null;
+  if (isDestructiveShortMediaUrl(raw)) return null;
   const host = ALLOWED_SHORT_MEDIA_HOSTS.get(u.hostname.toLowerCase());
   if (!host) return null;
   const segs = u.pathname.split('/').filter(Boolean);
@@ -2853,6 +2883,20 @@ function parseAllowedShortMediaUrl(raw) {
       segs.length !== 2 ||
       !MEEE_SUBPATH_PREFIXES.has(prefix) ||
       SHORT_MEDIA_RASTER_EXT_RE.test(code) ||
+      SHORT_MEDIA_RESERVED_PATHS.has(code.toLowerCase()) ||
+      !SHORT_MEDIA_CODE_RE.test(code)
+    ) {
+      return null;
+    }
+    return { host, code, canonicalUrl: `https://${host}/${prefix}/${code}` };
+  }
+  if (host === 'drrop.cc' && segs.length === 2) {
+    const prefix = (segs[0] || '').toLowerCase();
+    const code = segs[1] || '';
+    if (
+      !DRROP_SUBPATH_PREFIXES.has(prefix) ||
+      SHORT_MEDIA_RASTER_EXT_RE.test(code) ||
+      SHORT_MEDIA_RESERVED_PATHS.has(code.toLowerCase()) ||
       !SHORT_MEDIA_CODE_RE.test(code)
     ) {
       return null;
@@ -2907,8 +2951,9 @@ async function openShortMediaWithDateInNewTab(payload) {
   const runInjectOnTab = async () => {
     try {
       const liveTab = await chrome.tabs.get(tabId);
+      if (isDestructiveShortMediaUrl(liveTab?.url)) return { done: true };
       const currentParsed = parseAllowedShortMediaUrl(liveTab?.url);
-      if (!currentParsed || currentParsed.host !== parsed.host || currentParsed.code !== parsed.code) return { done: true };
+      if (!currentParsed || currentParsed.canonicalUrl !== parsed.canonicalUrl) return { done: true };
       const results = await chrome.scripting.executeScript({
         target: { tabId },
         args: [parsed.code, initialCandidates],
@@ -2954,6 +2999,12 @@ async function openShortMediaWithDateInNewTab(payload) {
                   try {
                     const resolved = new URL(href, location.href);
                     if (resolved.protocol !== 'https:' || resolved.origin !== location.origin) return false;
+                    if (
+                      /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout)(?:\/|$)/i.test(resolved.pathname) ||
+                      /(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=/i.test(resolved.search)
+                    ) {
+                      return false;
+                    }
                   } catch {
                     return false;
                   }
@@ -2970,12 +3021,22 @@ async function openShortMediaWithDateInNewTab(payload) {
           const isAccountAuthForm = (fm) => {
             if (!fm) return false;
             const act = (fm.getAttribute('action') || '').trim();
-            if (/\/(?:login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i.test(act)) return true;
+            if (
+              /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout|login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i.test(act) ||
+              /(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=/i.test(act)
+            ) {
+              return true;
+            }
+            for (const btn of fm.querySelectorAll('button, input[type="submit"]')) {
+              const label = `${btn.textContent || ''} ${btn.value || ''}`;
+              if (/(?:delete|remove|destroy|revoke|刪除|移除)/i.test(label)) return true;
+            }
             for (const inp of fm.querySelectorAll('input')) {
               const t = (inp.getAttribute('type') || 'text').toLowerCase();
               if (t === 'email') return true;
-              if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'password'].includes(t)) continue;
               const hay = `${inp.name || ''} ${inp.id || ''} ${inp.placeholder || ''}`;
+              if (/(?:delete|remove|destroy|revoke|刪除|移除)/i.test(hay)) return true;
+              if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'password'].includes(t)) continue;
               if (/(?:email|e-mail|username|user_name|userid|account|帳號|信箱)/i.test(hay)) return true;
             }
             return false;

@@ -26,7 +26,7 @@ import { FileChip } from './files';
 import { ContextMenu, PhotoItems, Shield, VideoItems, type Point } from './EntryMenu';
 import { Icon } from './Icon';
 import { useLinkPreview } from './useLinkPreview';
-import { parseShortMediaLink } from '../domain/shortMediaLink';
+import { isShortMediaDestructiveUrl, isShortMediaHostedUrl, parseShortMediaLink } from '../domain/shortMediaLink';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useBackdropClose } from './useBackdrop';
 import { useCopyPhoto } from './copyPhoto';
@@ -254,7 +254,10 @@ function Thumb({ id, ratio }: { id: string; ratio?: number }) {
  */
 export function LinkCard({ url, preview: allowed, compact = false, address = false }: { url: string; preview: boolean; compact?: boolean; address?: boolean }) {
   const shortMedia = parseShortMediaLink(url);
-  const preview = useLinkPreview(url, allowed && !shortMedia);
+  const preview = useLinkPreview(
+    url,
+    allowed && !shortMedia && !isShortMediaHostedUrl(url) && !isShortMediaDestructiveUrl(url),
+  );
   const [imageFailed, setImageFailed] = useState(false);
   if (shortMedia) {
     return <ShortMediaLinkCard link={shortMedia} compact allowServerPreview={allowed} autoLoad={false} />;

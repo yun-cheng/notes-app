@@ -258,4 +258,46 @@ describe('fetching a pasted picture', () => {
     expect(readCalled).toBe(false);
     expect(cancelled).toBe(true);
   });
+
+  it('never fetches short-media share pages or destructive/management URLs via /unfurl, /clip-url, or /fetch-image', async () => {
+    const fetched: string[] = [];
+    const webFetch = async (url: string) => {
+      fetched.push(url);
+      if (url === 'https://redir.example/img.jpg') {
+        return new Response(null, { status: 302, headers: { location: 'https://drrop.cc/d/VictimToken' } });
+      }
+      throw new Error(`must never fetch ${url}`);
+    };
+    const { call, signIn } = setup({ webFetch });
+    const { cookie } = await signIn('ann');
+
+    // /unfurl short-circuits without any outbound network call for delete links and short-media share pages.
+    for (const blocked of [
+      'https://drrop.cc/d/SecretDelete123',
+      'https://drrop.cc./d/SecretDelete123',
+      'https://drrop.cc/v/AbCd123',
+      'https://oktw.cc/manage/Secret1',
+      'https://oktw.cc/OkDemo1',
+    ]) {
+      const r = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: blocked }) }, cookie);
+      expect(r.status).toBe(200);
+      expect(await r.json()).toEqual({ url: blocked });
+    }
+    expect(fetched).toEqual([]);
+
+    // /clip-url and /fetch-image reject destructive short-media URLs with 400 before fetching.
+    const clipDel = await call(
+      '/api/clip-url',
+      { method: 'POST', body: JSON.stringify({ url: 'https://drrop.cc/d/SecretDelete123' }) },
+      cookie,
+    );
+    expect(clipDel.status).toBe(400);
+    expect((await fetchImage(call, cookie, 'https://drrop.cc/d/SecretDelete123')).status).toBe(400);
+    expect((await fetchImage(call, cookie, 'https://oktw.cc/manage/Secret1')).status).toBe(400);
+    expect(fetched).toEqual([]);
+
+    // Even a 302 redirect into drrop.cc/d/<token> is aborted inside fetchPublic before hitting drrop.cc.
+    expect((await fetchImage(call, cookie, 'https://redir.example/img.jpg')).status).toBe(422);
+    expect(fetched).toEqual(['https://redir.example/img.jpg']);
+  });
 });

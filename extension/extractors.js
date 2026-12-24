@@ -1082,7 +1082,7 @@
     if (typeof rawUrl !== 'string') return false;
     try {
       const u = new URL(rawUrl.trim());
-      const host = u.hostname.toLowerCase();
+      const host = u.hostname.toLowerCase().replace(/\.+$/, '');
       if (
         host === 'lurl.cc' ||
         host.endsWith('.lurl.cc') ||
@@ -1101,6 +1101,13 @@
         return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(u.pathname);
       }
       if (host === 'duk.tw' || host === 'www.duk.tw') {
+        const path = u.pathname.toLowerCase();
+        if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i.test(path)) {
+          return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+        }
+        return true;
+      }
+      if (host === 'drrop.cc' || host === 'www.drrop.cc' || host === 'oktw.cc' || host === 'www.oktw.cc') {
         const path = u.pathname.toLowerCase();
         if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i.test(path)) {
           return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
@@ -1127,7 +1134,7 @@
     try {
       const u = new URL(rawUrl.trim());
       if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)(?:$|[?#])/i.test(u.pathname)) return false;
-      const host = u.hostname.toLowerCase();
+      const host = u.hostname.toLowerCase().replace(/\.+$/, '');
       if (
         host === 'lurl.cc' ||
         host === 'www.lurl.cc' ||
@@ -1141,6 +1148,10 @@
         host === 'www.duk.tw' ||
         host === 'risu.io' ||
         host === 'www.risu.io' ||
+        host === 'drrop.cc' ||
+        host === 'www.drrop.cc' ||
+        host === 'oktw.cc' ||
+        host === 'www.oktw.cc' ||
         host === 'youtu.be' ||
         host === 'youtube.com' ||
         host === 'www.youtube.com' ||

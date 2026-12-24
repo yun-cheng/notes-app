@@ -7,6 +7,7 @@ import type { MemberRole, VaultRole } from '../domain/chatSettings';
 import type { FeedBoardDiscovery } from '../domain/feedAdaptive';
 import type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile } from '../domain/feedDigest';
 import type { PttComment } from '../domain/pttParser';
+import type { ShortMediaHost } from '../domain/shortMediaLink';
 import type { AiAccess, CardRecord, FeedPlatform, Vault } from '../domain/types';
 
 export const PUSH_LIMIT = 40;
@@ -864,11 +865,11 @@ export interface JoinFolderResult {
   skippedVaultIds: string[];
 }
 
-/** Response from `POST /api/feeds/resolve-short-media` for `lurl.cc` / `myppt.cc` previews across all entries. */
+/** Response from `POST /api/feeds/resolve-short-media` for allowlisted Taiwan short-media previews across all entries. */
 export interface ShortMediaResolveResponse {
   status: 'ok' | 'password_required' | 'external_only';
   url: string;
-  host: 'lurl.cc' | 'myppt.cc';
+  host: ShortMediaHost;
   images?: string[];
   /** Direct playable HTTPS video URLs (`.mp4` / `.webm` / `.m3u8` / `.mov`) extracted from unlocked pages. */
   videos?: string[];

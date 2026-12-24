@@ -543,7 +543,7 @@ export function ShortMediaLinkCard({
           rel="noopener noreferrer"
           title={link.canonicalUrl}
         >
-          {result?.title ? result.title : `${link.label}/${link.code}`}
+          {result?.title ? result.title : link.canonicalUrl.replace(/^https?:\/\//, '')}
         </a>
         {isExpired && (
           <span className="short-media-card__expired-badge" role="status">
@@ -628,7 +628,7 @@ export function ShortMediaLinkCard({
               autoComplete="off"
               spellCheck={false}
               maxLength={32}
-              aria-label={`Password for ${link.label}/${link.code}`}
+              aria-label={`Password for ${link.canonicalUrl.replace(/^https?:\/\//, '')}`}
               disabled={loading}
             />
             <button

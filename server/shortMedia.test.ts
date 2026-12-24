@@ -797,6 +797,181 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
     });
   });
 
+  it('unlocks drrop.cc and oktw.cc with date passwords, rejects drrop.cc/d/ delete URLs, and handles Turnstile & view-limit expiry', async () => {
+    expect(allowlistedShortMediaReferer('https://cdn.drrop.cc/uploads/photo1.jpg')).toBe('https://drrop.cc/');
+    expect(allowlistedShortMediaReferer('https://i.oktw.cc/uploads/photo2.jpg')).toBe('https://oktw.cc/');
+    expect(allowlistedShortMediaReferer('https://drrop.cc:8443/uploads/photo1.jpg')).toBeNull();
+
+    // CRITICAL: drrop.cc delete token URL must fail closed before any network request.
+    const neverFetch: WebFetch = async () => {
+      throw new Error('delete URL must never be fetched');
+    };
+    expect(await resolveShortMediaLink('https://drrop.cc/d/SecretDelete123', neverFetch)).toBeNull();
+
+    // drrop.cc /v/<code> password unlock returning image + video while stripping site chrome/brand logo.
+    const drropFetcher: WebFetch = async (_url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        return htmlRes(`
+          <html>
+            <head><title>drrop.cc</title></head>
+            <body>
+              <form method="POST" action="/v/DrDemo1">
+                <input type="password" name="password" placeholder="輸入密碼" />
+                <button type="submit">解鎖</button>
+              </form>
+            </body>
+          </html>
+        `);
+      }
+      if (String(init?.body ?? '').includes('password=1224')) {
+        return htmlRes(`
+          <html>
+            <head><title>夜景合集 - drrop.cc</title></head>
+            <body>
+              <main>
+                <img src="https://drrop.cc/brand-header.png" alt="drrop logo" />
+                <img src="https://cdn.drrop.cc/uploads/night-shot.jpg" alt="photo" />
+                <video controls><source src="https://cdn.drrop.cc/uploads/clip.mp4" type="video/mp4" /></video>
+              </main>
+            </body>
+          </html>
+        `);
+      }
+      return htmlRes('<html><body>密碼錯誤<form method="POST" action="/v/DrDemo1"><input type="password" name="password" /></form></body></html>');
+    };
+    const drropRes = await resolveShortMediaLink('https://drrop.cc/v/DrDemo1', drropFetcher, {
+      candidatePasswords: ['1224'],
+      now: Date.UTC(2026, 11, 24, 6, 0, 0),
+    });
+    expect(drropRes).toMatchObject({
+      status: 'ok',
+      host: 'drrop.cc',
+      url: 'https://drrop.cc/v/DrDemo1',
+      title: '夜景合集',
+      passwordProtected: true,
+      unlockedWith: '1224',
+      mediaKind: 'mixed',
+      images: ['https://cdn.drrop.cc/uploads/night-shot.jpg'],
+      videos: ['https://cdn.drrop.cc/uploads/clip.mp4'],
+    });
+
+    // drrop.cc Cloudflare Turnstile aborts cleanly with `external_only` / `challenge`.
+    const turnstileFetch: WebFetch = async () =>
+      htmlRes(
+        '<html><head><title>drrop.cc</title></head><body><div class="cf-turnstile" data-sitekey="abc"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></body></html>',
+      );
+    expect(await resolveShortMediaLink('https://drrop.cc/v/DrChal1', turnstileFetch)).toMatchObject({
+      status: 'external_only',
+      host: 'drrop.cc',
+      reason: 'challenge',
+    });
+
+    // oktw.cc password unlock + boilerplate title stripping.
+    const oktwFetcher: WebFetch = async (_url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET') {
+        return htmlRes(`
+          <html>
+            <head><title>OKTW 縮網址</title></head>
+            <body>
+              <form method="POST" action="/OkDemo1">
+                <input type="password" name="pwd" placeholder="請輸入密碼" />
+                <button type="submit">送出</button>
+              </form>
+            </body>
+          </html>
+        `);
+      }
+      if (String(init?.body ?? '').includes('pwd=1224')) {
+        return htmlRes(`
+          <html>
+            <head><title>海邊隨拍 - OKTW</title></head>
+            <body>
+              <main>
+                <img src="https://oktw.cc/static/oktw-banner.png" alt="oktw" />
+                <img src="https://i.oktw.cc/uploads/beach.webp" alt="beach" />
+              </main>
+            </body>
+          </html>
+        `);
+      }
+      return htmlRes('<html><body>密碼錯誤<form method="POST" action="/OkDemo1"><input type="password" name="pwd" /></form></body></html>');
+    };
+    const oktwRes = await resolveShortMediaLink('https://oktw.cc/OkDemo1', oktwFetcher, {
+      candidatePasswords: ['1224'],
+      now: Date.UTC(2026, 11, 24, 6, 0, 0),
+    });
+    expect(oktwRes).toMatchObject({
+      status: 'ok',
+      host: 'oktw.cc',
+      url: 'https://oktw.cc/OkDemo1',
+      title: '海邊隨拍',
+      passwordProtected: true,
+      unlockedWith: '1224',
+      mediaKind: 'image',
+      images: ['https://i.oktw.cc/uploads/beach.webp'],
+    });
+
+    // oktw.cc view-limit / burn-after-reading expiry surfaces `reason: 'expired'`.
+    const expiredOktwFetch: WebFetch = async () =>
+      htmlRes('<html><head><title>OKTW</title></head><body><p>此連結已達觀看上限，檔案已移除。</p></body></html>');
+    expect(await resolveShortMediaLink('https://oktw.cc/OkGone1', expiredOktwFetch)).toMatchObject({
+      status: 'external_only',
+      host: 'oktw.cc',
+      reason: 'expired',
+    });
+
+    // Standalone `檔案已移除` also resolves cleanly as expired.
+    const removedOnlyFetch: WebFetch = async () =>
+      htmlRes('<html><head><title>OKTW</title></head><body><p>檔案已移除</p></body></html>');
+    expect(await resolveShortMediaLink('https://oktw.cc/OkGone2', removedOnlyFetch)).toMatchObject({
+      status: 'external_only',
+      host: 'oktw.cc',
+      reason: 'expired',
+    });
+
+    // Referer allowlist refuses destructive short-media URLs.
+    expect(allowlistedShortMediaReferer('https://drrop.cc/d/SecretDelete123')).toBeNull();
+    expect(allowlistedShortMediaReferer('https://oktw.cc/manage/Secret1')).toBeNull();
+
+    // Redirect from drrop.cc/l/Trap1 into drrop.cc/d/<token> MUST abort before fetching `/d/`.
+    const visitedUrls: string[] = [];
+    const trapRedirectFetch: WebFetch = async (url) => {
+      visitedUrls.push(url);
+      if (url === 'https://drrop.cc/l/Trap1') {
+        return new Response(null, { status: 302, headers: { location: 'https://drrop.cc/d/VictimDeleteToken' } });
+      }
+      throw new Error(`must never follow redirect to ${url}`);
+    };
+    const trapRedirectRes = await resolveShortMediaLink('https://drrop.cc/l/Trap1', trapRedirectFetch);
+    expect(trapRedirectRes).toMatchObject({ status: 'external_only', reason: 'unreachable' });
+    expect(visitedUrls).toEqual(['https://drrop.cc/l/Trap1']);
+
+    // Delete/manage password forms (`action="/d/..."` or "刪除" submit button) MUST NEVER be auto-submitted.
+    expect(
+      parsePasswordForm(
+        '<html><body><form method="POST" action="/d/AbCd123"><input type="password" name="pwd" /><button type="submit">送出</button></form></body></html>',
+        'https://drrop.cc/v/AbCd123',
+        'drrop.cc',
+      ),
+    ).toBeNull();
+    expect(
+      parsePasswordForm(
+        '<html><body><form method="POST" action="/OkDemo1"><input type="password" name="pwd" /><button type="submit">刪除檔案</button></form></body></html>',
+        'https://oktw.cc/OkDemo1',
+        'oktw.cc',
+      ),
+    ).toBeNull();
+    expect(
+      parsePasswordForm(
+        '<html><body><form method="POST" action="/OkDemo1?action=delete"><input type="password" name="pwd" /><button type="submit">確認</button></form></body></html>',
+        'https://oktw.cc/OkDemo1',
+        'oktw.cc',
+      ),
+    ).toBeNull();
+  });
+
   it('hardens against redirect bounce-back, cookie injection/bloat, prototype hosts, form caps, query-string image traps, cross-scheme ports, lone surrogates, and ReDoS', async () => {
     // 1. Prototype host bypasses fail closed.
     const neverFetch: WebFetch = async () => {

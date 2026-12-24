@@ -1,6 +1,6 @@
 /**
  * Pure domain helpers for Taiwan short-link media hosts (`lurl.cc`, `myppt.cc`, `ppt.cc`,
- * `meee.com.tw`, `duk.tw`, and `risu.io`) frequently shared on Dcard and PTT posts/comments.
+ * `meee.com.tw`, `duk.tw`, `risu.io`, `drrop.cc`, and `oktw.cc`) frequently shared on Dcard and PTT posts/comments.
  *
  * These URLs point to standalone HTML share pages (often protected by an `MMDD` date password
  * such as `1221` for Dec 21) rather than direct raster images, so they must NEVER be treated
@@ -10,7 +10,15 @@
 import { splitLinks } from './content';
 import type { JSONNode } from './types';
 
-export type ShortMediaHost = 'lurl.cc' | 'myppt.cc' | 'ppt.cc' | 'meee.com.tw' | 'duk.tw' | 'risu.io';
+export type ShortMediaHost =
+  | 'lurl.cc'
+  | 'myppt.cc'
+  | 'ppt.cc'
+  | 'meee.com.tw'
+  | 'duk.tw'
+  | 'risu.io'
+  | 'drrop.cc'
+  | 'oktw.cc';
 
 export interface ParsedShortMediaLink {
   host: ShortMediaHost;
@@ -19,26 +27,49 @@ export interface ParsedShortMediaLink {
   canonicalUrl: string;
 }
 
-const HOST_MAP: Readonly<Record<string, { host: ShortMediaHost; label: string }>> = {
-  'lurl.cc': { host: 'lurl.cc', label: 'lurl.cc' },
-  'www.lurl.cc': { host: 'lurl.cc', label: 'lurl.cc' },
-  'myppt.cc': { host: 'myppt.cc', label: 'myppt.cc' },
-  'www.myppt.cc': { host: 'myppt.cc', label: 'myppt.cc' },
-  'ppt.cc': { host: 'ppt.cc', label: 'ppt.cc' },
-  'www.ppt.cc': { host: 'ppt.cc', label: 'ppt.cc' },
-  'meee.com.tw': { host: 'meee.com.tw', label: 'meee.com.tw' },
-  'www.meee.com.tw': { host: 'meee.com.tw', label: 'meee.com.tw' },
-  'duk.tw': { host: 'duk.tw', label: 'duk.tw' },
-  'www.duk.tw': { host: 'duk.tw', label: 'duk.tw' },
-  'risu.io': { host: 'risu.io', label: 'risu.io' },
-  'www.risu.io': { host: 'risu.io', label: 'risu.io' },
-};
+const HOST_MAP: ReadonlyMap<string, { host: ShortMediaHost; label: string }> = new Map([
+  ['lurl.cc', { host: 'lurl.cc', label: 'lurl.cc' }],
+  ['www.lurl.cc', { host: 'lurl.cc', label: 'lurl.cc' }],
+  ['myppt.cc', { host: 'myppt.cc', label: 'myppt.cc' }],
+  ['www.myppt.cc', { host: 'myppt.cc', label: 'myppt.cc' }],
+  ['ppt.cc', { host: 'ppt.cc', label: 'ppt.cc' }],
+  ['www.ppt.cc', { host: 'ppt.cc', label: 'ppt.cc' }],
+  ['meee.com.tw', { host: 'meee.com.tw', label: 'meee.com.tw' }],
+  ['www.meee.com.tw', { host: 'meee.com.tw', label: 'meee.com.tw' }],
+  ['duk.tw', { host: 'duk.tw', label: 'duk.tw' }],
+  ['www.duk.tw', { host: 'duk.tw', label: 'duk.tw' }],
+  ['risu.io', { host: 'risu.io', label: 'risu.io' }],
+  ['www.risu.io', { host: 'risu.io', label: 'risu.io' }],
+  ['drrop.cc', { host: 'drrop.cc', label: 'drrop.cc' }],
+  ['www.drrop.cc', { host: 'drrop.cc', label: 'drrop.cc' }],
+  ['oktw.cc', { host: 'oktw.cc', label: 'oktw.cc' }],
+  ['www.oktw.cc', { host: 'oktw.cc', label: 'oktw.cc' }],
+]);
+
+const SHORT_MEDIA_ROOT_HOSTS: readonly ShortMediaHost[] = [
+  'lurl.cc',
+  'myppt.cc',
+  'ppt.cc',
+  'meee.com.tw',
+  'duk.tw',
+  'risu.io',
+  'drrop.cc',
+  'oktw.cc',
+];
 
 const RESERVED_PATHS = new Set([
   'about',
+  'abuse',
+  'account',
+  'admin',
   'api',
   'contact',
+  'dashboard',
+  'del',
+  'delete',
+  'destroy',
   'dmca',
+  'edit',
   'faq',
   'help',
   'img',
@@ -46,13 +77,18 @@ const RESERVED_PATHS = new Set([
   'index.php',
   'login',
   'logout',
+  'manage',
   'member',
   'policy',
   'privacy',
+  'profile',
   'register',
+  'remove',
   'report',
+  'revoke',
   'robots.txt',
   'service',
+  'settings',
   'signin',
   'signup',
   'terms',
@@ -61,17 +97,25 @@ const RESERVED_PATHS = new Set([
   'video',
 ]);
 
+export const DESTRUCTIVE_SHORT_MEDIA_PATH_RE =
+  /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout)(?:\/|$)/i;
+
+export const DESTRUCTIVE_SHORT_MEDIA_QUERY_RE =
+  /(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=/i;
+
 const SHORT_CODE_RE = /^[A-Za-z0-9_-]{3,40}$/;
 const RASTER_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
 const TRAILING_PUNCT_RE = /[.,;:!?)\]）】」』》。，、；：！？]+$/;
 
 const MEEE_SUBPATH_PREFIXES = new Set(['a', 'v', 'album', 's', 'p']);
+// Note: intentionally excludes `'d'` (`drrop.cc/d/<token>` is the uploader's self-serve delete link).
+const DRROP_SUBPATH_PREFIXES = new Set(['v', 'l', 'f', 'i', 'p', 's', 'a']);
 
 /**
  * Parses and strictly validates an allowlisted short-link media share page URL
- * (`lurl.cc`, `myppt.cc`, `ppt.cc`, `duk.tw`, `risu.io`, and `meee.com.tw` album/video/share routes).
+ * (`lurl.cc`, `myppt.cc`, `ppt.cc`, `duk.tw`, `risu.io`, `drrop.cc`, `oktw.cc`, and `meee.com.tw` album/video/share routes).
  * Rejects direct raster image paths (e.g. `https://lurl.cc/foo.jpg`), root homepages,
- * non-public ports, embedded credentials, and reserved site routes.
+ * non-public ports, embedded credentials, delete/management URLs (such as `drrop.cc/d/<token>`), and reserved site routes.
  * Note: single-segment `https://meee.com.tw/<id>` URLs remain direct inline image links (`i.meee.com.tw/<id>.jpg`).
  */
 export function parseShortMediaLink(raw: string | null | undefined): ParsedShortMediaLink | null {
@@ -86,9 +130,10 @@ export function parseShortMediaLink(raw: string | null | undefined): ParsedShort
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
   if (u.username || u.password) return null;
-  if (u.port && u.port !== '80' && u.port !== '443') return null;
+  if (u.port) return null;
+  if (isShortMediaDestructiveUrl(trimmed)) return null;
 
-  const mapped = HOST_MAP[u.hostname.toLowerCase()];
+  const mapped = HOST_MAP.get(u.hostname.toLowerCase());
   if (!mapped) return null;
 
   const segments = u.pathname.split('/').filter(Boolean);
@@ -96,7 +141,32 @@ export function parseShortMediaLink(raw: string | null | undefined): ParsedShort
     if (segments.length !== 2) return null;
     const prefix = segments[0].toLowerCase();
     const code = segments[1];
-    if (!MEEE_SUBPATH_PREFIXES.has(prefix) || !code || RASTER_EXT_RE.test(code) || !SHORT_CODE_RE.test(code)) {
+    if (
+      !MEEE_SUBPATH_PREFIXES.has(prefix) ||
+      !code ||
+      RASTER_EXT_RE.test(code) ||
+      RESERVED_PATHS.has(code.toLowerCase()) ||
+      !SHORT_CODE_RE.test(code)
+    ) {
+      return null;
+    }
+    return {
+      host: mapped.host,
+      label: mapped.label,
+      code,
+      canonicalUrl: `https://${mapped.host}/${prefix}/${code}`,
+    };
+  }
+  if (mapped.host === 'drrop.cc' && segments.length === 2) {
+    const prefix = segments[0].toLowerCase();
+    const code = segments[1];
+    if (
+      !DRROP_SUBPATH_PREFIXES.has(prefix) ||
+      !code ||
+      RASTER_EXT_RE.test(code) ||
+      RESERVED_PATHS.has(code.toLowerCase()) ||
+      !SHORT_CODE_RE.test(code)
+    ) {
       return null;
     }
     return {
@@ -124,11 +194,43 @@ export function isShortMediaLinkUrl(raw: string | null | undefined): boolean {
   return parseShortMediaLink(raw) !== null;
 }
 
+function isShortMediaHostFamily(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.+$/, '');
+  return SHORT_MEDIA_ROOT_HOSTS.some((root) => h === root || h.endsWith(`.${root}`));
+}
+
+/**
+ * True when `raw` targets a destructive/management endpoint on an allowlisted short-media host
+ * (such as `drrop.cc/d/<token>` self-serve delete links, `/delete/...`, `/manage/...`, or `?action=delete`).
+ * Callers (`unfurl`, `clip-url`, `fetch-image`, `shortMedia`, `LinkCard`) must NEVER fetch or submit to these URLs.
+ */
+export function isShortMediaDestructiveUrl(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    if (!isShortMediaHostFamily(u.hostname)) return false;
+    if (DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(u.pathname)) return true;
+    try {
+      const decoded = decodeURIComponent(u.pathname);
+      if (decoded !== u.pathname && DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(decoded)) return true;
+    } catch {
+      // Malformed percent-encoding: inspect raw pathname only.
+    }
+    return DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(u.search);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * True when `raw` is a generic link-card / site-hosted preview graphic on an allowlisted short-media host
  * (such as `https://myppt.cc/images/link-card.png` or `https://lurl.cc/...`).
- * Note: direct raster image URLs on image-hosting CDN subdomains (e.g. `https://i.meee.com.tw/abc.jpg` or
- * `https://duk.tw/abc.jpg`) are NOT suppressed so direct uploaded images still render inline!
+ * Note: direct raster image URLs on image-hosting CDN subdomains (e.g. `https://i.meee.com.tw/abc.jpg`,
+ * `https://duk.tw/abc.jpg`, `https://cdn.drrop.cc/images/a.jpg`, `https://i.oktw.cc/a.webp`) are NOT
+ * suppressed so direct uploaded images still render inline!
  */
 export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
   if (typeof raw !== 'string') return false;
@@ -137,7 +239,7 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const h = u.hostname.toLowerCase();
+    const h = u.hostname.toLowerCase().replace(/\.+$/, '');
     if (
       h === 'lurl.cc' ||
       h.endsWith('.lurl.cc') ||
@@ -163,6 +265,13 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
       return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(u.pathname);
     }
     if (h === 'duk.tw' || h === 'www.duk.tw') {
+      const path = u.pathname.toLowerCase();
+      if (RASTER_EXT_RE.test(path)) {
+        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+      }
+      return true;
+    }
+    if (h === 'drrop.cc' || h === 'www.drrop.cc' || h === 'oktw.cc' || h === 'www.oktw.cc') {
       const path = u.pathname.toLowerCase();
       if (RASTER_EXT_RE.test(path)) {
         return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);

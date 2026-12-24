@@ -1034,6 +1034,38 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       expect(okOpen.ok).toBe(true);
       expect(okOpen.opened).toBe(true);
       expect(createdTabs).toEqual([{ url: 'https://myppt.cc/Vid001', active: true }]);
+
+      // drrop.cc/v/... and oktw.cc/... are allowed, while delete/manage/query-delete URLs are strictly refused.
+      for (const badUrl of [
+        'https://drrop.cc/d/SecretDelete123',
+        'https://drrop.cc//d/SecretDelete123',
+        'https://drrop.cc/d%2fSecretDelete123',
+        'https://drrop.cc/v/AbCd123?delete=1',
+        'https://oktw.cc/manage/Secret1',
+        'https://oktw.cc/OkDemo1?action=delete',
+      ]) {
+        const res = await bg.handleWebBridgeMessage(
+          { action: 'OPEN_SHORT_MEDIA_WITH_DATE', payload: { url: badUrl, passwords: ['1224'] } },
+          prodSender,
+        );
+        expect(res.ok).toBe(false);
+      }
+
+      const drropOpen = await bg.handleWebBridgeMessage(
+        { action: 'OPEN_SHORT_MEDIA_WITH_DATE', payload: { url: 'https://www.drrop.cc/v/DrDemo1', passwords: ['1224'] } },
+        prodSender,
+      );
+      expect(drropOpen.ok).toBe(true);
+      const oktwOpen = await bg.handleWebBridgeMessage(
+        { action: 'OPEN_SHORT_MEDIA_WITH_DATE', payload: { url: 'https://www.oktw.cc/OkDemo1', passwords: ['1224'] } },
+        prodSender,
+      );
+      expect(oktwOpen.ok).toBe(true);
+      expect(createdTabs).toEqual([
+        { url: 'https://myppt.cc/Vid001', active: true },
+        { url: 'https://drrop.cc/v/DrDemo1', active: true },
+        { url: 'https://oktw.cc/OkDemo1', active: true },
+      ]);
     } finally {
       if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;

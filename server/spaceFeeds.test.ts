@@ -1725,6 +1725,23 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     );
     expect(badHostRes.status).toBe(400);
 
+    const deleteLinkRes = await call(
+      '/api/feeds/resolve-short-media',
+      { method: 'POST', body: JSON.stringify({ url: 'https://drrop.cc/d/SecretDelete123' }) },
+      ann.cookie,
+    );
+    expect(deleteLinkRes.status).toBe(400);
+    expect((await deleteLinkRes.json()).error).toContain('drrop.cc');
+    expect(
+      (
+        await call(
+          '/api/feeds/resolve-short-media',
+          { method: 'POST', body: JSON.stringify({ url: 'https://oktw.cc/manage/Secret1' }) },
+          ann.cookie,
+        )
+      ).status,
+    ).toBe(400);
+
     const blankPwdRes = await call(
       '/api/feeds/resolve-short-media',
       { method: 'POST', body: JSON.stringify({ url: 'https://lurl.cc/Demo01', password: '   ' }) },

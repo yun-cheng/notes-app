@@ -8818,6 +8818,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   font-size: 13px;
   line-height: 1.45;
   color: var(--text);
+  white-space: pre-line;
 }
 @media (max-width: 720px) {
   .newsroom-modes {

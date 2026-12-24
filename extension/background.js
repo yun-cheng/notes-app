@@ -2928,64 +2928,378 @@ function sanitizeShortMediaCandidates(rawList) {
   return out;
 }
 
-/**
- * Opens an allowlisted `myppt.cc` or `lurl.cc` share page in a new foreground tab and
- * gently tries date passwords (page `.login_span` upload date -> supplied `MMDD` candidates, max 3)
- * without ever touching honeypots (`#myppt_fuck`) or Cloudflare/CAPTCHA pages.
- */
-async function openShortMediaWithDateInNewTab(payload) {
-  const parsed = parseAllowedShortMediaUrl(payload?.url);
-  if (!parsed) return { ok: false, error: 'Unsupported short-media URL.' };
-  const initialCandidates = sanitizeShortMediaCandidates(payload?.passwords);
-  let tab;
-  try {
-    tab = await chrome.tabs.create({ url: parsed.canonicalUrl, active: true });
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Could not open new tab.' };
-  }
-  const tabId = tab?.id;
-  if (typeof tabId !== 'number' || !chrome.scripting?.executeScript) {
-    return { ok: true, opened: true, autoFilled: false };
-  }
+const SHORT_MEDIA_POPUP_GUARD_SCRIPT_ID = 'notes-short-media-popup-guard';
+const SHORT_MEDIA_CLICK_BRIDGE_SCRIPT_ID = 'notes-short-media-click-bridge';
+const SHORT_MEDIA_HOST_PATTERNS = [
+  'https://myppt.cc/*',
+  'https://www.myppt.cc/*',
+  'https://lurl.cc/*',
+  'https://www.lurl.cc/*',
+  'https://ppt.cc/*',
+  'https://www.ppt.cc/*',
+  'https://meee.com.tw/*',
+  'https://www.meee.com.tw/*',
+  'https://duk.tw/*',
+  'https://www.duk.tw/*',
+  'https://risu.io/*',
+  'https://www.risu.io/*',
+  'https://drrop.cc/*',
+  'https://www.drrop.cc/*',
+  'https://oktw.cc/*',
+  'https://www.oktw.cc/*',
+];
+const SHORT_MEDIA_ROOT_HOSTS = [
+  'myppt.cc',
+  'lurl.cc',
+  'ppt.cc',
+  'meee.com.tw',
+  'duk.tw',
+  'risu.io',
+  'drrop.cc',
+  'oktw.cc',
+];
+const SHORT_MEDIA_TRUSTED_CHILD_ROOTS = [
+  'dcard.tw',
+  'ptt.cc',
+  'youtube.com',
+  'youtu.be',
+  'notes-app.yuncheng-dev.workers.dev',
+];
+const SHORT_MEDIA_DIRECT_MEDIA_PATH_RE =
+  /\.(?:mp4|webm|m3u8|mov|m4v|mp3|m4a|ogg|wav|jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
+const SHORT_MEDIA_DEFERRED_URL_RE = /^(?:about:(?:blank|srcdoc)(?:[?#]|$)|blob:)/i;
+const SHORT_MEDIA_SPAWN_TTL_MS = 12_000;
+const SHORT_MEDIA_TRUSTED_CLICK_TTL_MS = 5_000;
+const SHORT_MEDIA_MAX_TRACKED_TABS = 64;
 
-  const runInjectOnTab = async () => {
+const activeBridgeShortMediaTabs = new Set();
+const pendingBridgeShortMediaUrls = new Map();
+const shortMediaWatcherInFlight = new Set();
+const shortMediaOpenTabs = new Map();
+const shortMediaSpawnedTabs = new Map();
+const pendingShortMediaCreated = new Map();
+const shortMediaFollowUpTimers = new Map();
+const trustedShortMediaChildClicks = new Map();
+let shortMediaGuardSyncQueue = Promise.resolve();
+
+/** Builds default Taiwan (Asia/Taipei, UTC+8) 4-digit `MMDD` date password candidates: `[today, yesterday]`. */
+export function buildTaipeiDateCandidates(nowMs = Date.now()) {
+  const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const fmt = (ms) => {
+    const taipei = new Date(ms + 8 * 60 * 60 * 1000);
+    if (!Number.isFinite(taipei.getTime())) return null;
+    return `${String(taipei.getUTCMonth() + 1).padStart(2, '0')}${String(taipei.getUTCDate()).padStart(2, '0')}`;
+  };
+  const out = [];
+  for (const cand of [fmt(safeNow), fmt(safeNow - 24 * 60 * 60 * 1000)]) {
+    if (cand && !out.includes(cand)) out.push(cand);
+  }
+  return out;
+}
+
+function isShortMediaHostTabUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  let u;
+  try {
+    u = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  const h = u.hostname.toLowerCase().replace(/\.+$/, '');
+  for (const root of SHORT_MEDIA_ROOT_HOSTS) {
+    if (h === root || h.endsWith(`.${root}`)) return root;
+  }
+  return null;
+}
+
+/**
+ * Returns true when a newly opened child tab spawned from an allowlisted short-media page is legitimate
+ * (same/allowlisted short-media family, direct HTTPS media file, browser internal/newtab page, or trusted site),
+ * and false when it looks like an off-origin ad/popunder tab (or destructive short-media link / HTTP downgrade).
+ */
+export function isAllowedShortMediaChildUrl(rawUrl, openerHost = '', extraTrustedOrigin = '') {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  if (SHORT_MEDIA_DEFERRED_URL_RE.test(trimmed)) return false;
+  if (/^(?:chrome|chrome-extension|edge|brave|vivaldi|opera|about):/i.test(trimmed)) {
+    return true;
+  }
+  let u;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const h = u.hostname.toLowerCase().replace(/\.+$/, '');
+  const isLocal = h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal)) return false;
+  if (isShortMediaHostTabUrl(trimmed) && isDestructiveShortMediaUrl(trimmed)) return false;
+  if (isLocal) return true;
+  if (extraTrustedOrigin && u.origin === extraTrustedOrigin) return true;
+  if (openerHost && (h === openerHost || h.endsWith(`.${openerHost}`))) return true;
+  if (SHORT_MEDIA_ROOT_HOSTS.some((root) => h === root || h.endsWith(`.${root}`))) return true;
+  if (SHORT_MEDIA_TRUSTED_CHILD_ROOTS.some((root) => h === root || h.endsWith(`.${root}`))) return true;
+  if (u.protocol === 'https:' && SHORT_MEDIA_DIRECT_MEDIA_PATH_RE.test(u.pathname)) return true;
+  return false;
+}
+
+/** Records a short-lived one-time allowance for a real user-trusted click on a visible `<a target="_blank">` link. */
+export function recordTrustedShortMediaChildClick(openerTabId, rawUrl) {
+  if (typeof openerTabId !== 'number' || typeof rawUrl !== 'string') return false;
+  let u;
+  try {
+    u = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:') return false;
+  if (isShortMediaHostTabUrl(u.href) && isDestructiveShortMediaUrl(u.href)) return false;
+  const now = Date.now();
+  for (const [k, exp] of trustedShortMediaChildClicks) {
+    if (exp <= now) trustedShortMediaChildClicks.delete(k);
+  }
+  const key = `${openerTabId}|${u.href}`;
+  if (trustedShortMediaChildClicks.size >= SHORT_MEDIA_MAX_TRACKED_TABS) {
+    const oldest = trustedShortMediaChildClicks.keys().next().value;
+    if (oldest !== undefined) trustedShortMediaChildClicks.delete(oldest);
+  }
+  trustedShortMediaChildClicks.set(key, now + SHORT_MEDIA_TRUSTED_CLICK_TTL_MS);
+  return true;
+}
+
+function consumeTrustedShortMediaChildClick(openerTabId, rawUrl) {
+  if (typeof openerTabId !== 'number' || typeof rawUrl !== 'string') return false;
+  let u;
+  try {
+    u = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  const now = Date.now();
+  const exactKey = `${openerTabId}|${u.href}`;
+  const exactExp = trustedShortMediaChildClicks.get(exactKey);
+  if (exactExp && exactExp > now) {
+    trustedShortMediaChildClicks.delete(exactKey);
+    return true;
+  }
+  // Also allow same-origin redirect of the clicked URL (e.g. tracking strip or trailing slash).
+  const prefix = `${openerTabId}|${u.origin}`;
+  for (const [k, exp] of trustedShortMediaChildClicks) {
+    if (exp <= now) {
+      trustedShortMediaChildClicks.delete(k);
+      continue;
+    }
+    if (k.startsWith(prefix)) {
+      trustedShortMediaChildClicks.delete(k);
+      return true;
+    }
+  }
+  return false;
+}
+
+function clearShortMediaFollowUpTimer(tabId) {
+  const timer = shortMediaFollowUpTimers.get(tabId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    shortMediaFollowUpTimers.delete(tabId);
+  }
+}
+
+async function getShortMediaPrefs() {
+  try {
+    const data = await chrome.storage.local.get(['shortMediaAutoUnlock', 'shortMediaBlockAdPopups', 'pushUrl', 'dcardConfig']);
+    const allowedPush = parseAllowedPushUrl(data.dcardConfig?.pushUrl || data.pushUrl);
+    return {
+      autoUnlock: data.shortMediaAutoUnlock !== false,
+      blockAdPopups: data.shortMediaBlockAdPopups !== false,
+      extraTrustedOrigin: allowedPush ? allowedPush.origin : '',
+    };
+  } catch {
+    return { autoUnlock: true, blockAdPopups: true, extraTrustedOrigin: '' };
+  }
+}
+
+function recordBlockedShortMediaPopup() {
+  statsQueue = statsQueue
+    .then(async () => {
+      const data = await chrome.storage.local.get(['stats']);
+      const stats = { ...(data.stats || {}) };
+      stats.shortMediaPopupsBlocked = (Number(stats.shortMediaPopupsBlocked) || 0) + 1;
+      await chrome.storage.local.set({ stats });
+    })
+    .catch(() => undefined);
+  return statsQueue;
+}
+
+/** Serialized registration/unregistration of MAIN-world popup guard + ISOLATED-world trusted-click bridge. */
+export function syncShortMediaPopupGuardScript() {
+  const task = shortMediaGuardSyncQueue.then(async () => {
+    if (!chrome.scripting?.registerContentScripts) return false;
+    const prefs = await getShortMediaPrefs();
     try {
-      const liveTab = await chrome.tabs.get(tabId);
-      if (isDestructiveShortMediaUrl(liveTab?.url)) return { done: true };
-      const currentParsed = parseAllowedShortMediaUrl(liveTab?.url);
-      if (!currentParsed || currentParsed.canonicalUrl !== parsed.canonicalUrl) return { done: true };
-      const results = await chrome.scripting.executeScript({
-        target: { tabId },
-        args: [parsed.code, initialCandidates],
-        func: (code, fallbackCands) => {
-          const isVisibleEl = (el) => {
-            if (!el || el.hidden) return false;
-            const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
-            if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
-            return el.offsetParent !== null || (cs && cs.position === 'fixed');
-          };
-          const title = (document.title || '').trim();
-          if (
-            document.querySelector(
-              '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, #challenge-form, .cf-turnstile, .g-recaptcha, .h-captcha',
-            ) ||
-            /^(?:Just a moment|Attention Required|One more step|請稍候|请稍候|確認您是人類)/i.test(title)
-          ) {
-            return { done: true, reason: 'challenge' };
-          }
-          // Dismiss any visible 18+ age-confirmation modal BEFORE checking for the password input
-          // so standalone age-gate interstitials reveal the password form or media first.
+      await chrome.scripting.unregisterContentScripts({
+        ids: [SHORT_MEDIA_POPUP_GUARD_SCRIPT_ID, SHORT_MEDIA_CLICK_BRIDGE_SCRIPT_ID],
+      });
+    } catch {
+      // Not registered yet.
+    }
+    if (!prefs.blockAdPopups) return false;
+    try {
+      await chrome.scripting.registerContentScripts([
+        {
+          id: SHORT_MEDIA_POPUP_GUARD_SCRIPT_ID,
+          matches: SHORT_MEDIA_HOST_PATTERNS,
+          js: ['short-media-popup-guard.js'],
+          runAt: 'document_start',
+          world: 'MAIN',
+        },
+        {
+          id: SHORT_MEDIA_CLICK_BRIDGE_SCRIPT_ID,
+          matches: SHORT_MEDIA_HOST_PATTERNS,
+          js: ['short-media-click-bridge.js'],
+          runAt: 'document_start',
+          world: 'ISOLATED',
+        },
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  shortMediaGuardSyncQueue = task.catch(() => undefined);
+  return task;
+}
+
+async function injectShortMediaPopupGuardNow(tabId) {
+  if (typeof tabId !== 'number' || !chrome.scripting?.executeScript) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['short-media-popup-guard.js'],
+      world: 'MAIN',
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['short-media-click-bridge.js'],
+      world: 'ISOLATED',
+    });
+  } catch {
+    // Ignore restricted/closed tabs.
+  }
+}
+
+function rememberShortMediaOpenTab(tabId, host, canonicalUrl) {
+  if (shortMediaOpenTabs.has(tabId)) shortMediaOpenTabs.delete(tabId);
+  else if (shortMediaOpenTabs.size >= SHORT_MEDIA_MAX_TRACKED_TABS) {
+    const oldest = shortMediaOpenTabs.keys().next().value;
+    if (oldest !== undefined) shortMediaOpenTabs.delete(oldest);
+  }
+  shortMediaOpenTabs.set(tabId, { host, canonicalUrl, updatedAt: Date.now() });
+}
+
+function rememberShortMediaSpawnedTab(tabId, openerTabId, openerHost) {
+  if (shortMediaSpawnedTabs.has(tabId)) shortMediaSpawnedTabs.delete(tabId);
+  else if (shortMediaSpawnedTabs.size >= SHORT_MEDIA_MAX_TRACKED_TABS) {
+    const oldest = shortMediaSpawnedTabs.keys().next().value;
+    if (oldest !== undefined) shortMediaSpawnedTabs.delete(oldest);
+  }
+  shortMediaSpawnedTabs.set(tabId, { openerTabId, openerHost, createdAt: Date.now() });
+}
+
+async function evaluateSpawnedShortMediaTab(tabId, candidateUrl, extraTrustedOrigin = '') {
+  const entry = shortMediaSpawnedTabs.get(tabId);
+  if (!entry) return false;
+  if (Date.now() - entry.createdAt > SHORT_MEDIA_SPAWN_TTL_MS) {
+    shortMediaSpawnedTabs.delete(tabId);
+    return false;
+  }
+  const urlStr = typeof candidateUrl === 'string' ? candidateUrl.trim() : '';
+  // Keep tracking across blank/srcdoc/blob: trampolines until the real destination URL appears.
+  if (!urlStr || SHORT_MEDIA_DEFERRED_URL_RE.test(urlStr)) {
+    return false;
+  }
+  shortMediaSpawnedTabs.delete(tabId);
+  if (isAllowedShortMediaChildUrl(urlStr, entry.openerHost, extraTrustedOrigin)) {
+    return false;
+  }
+  if (consumeTrustedShortMediaChildClick(entry.openerTabId, urlStr)) {
+    return false;
+  }
+  try {
+    await chrome.tabs.remove(tabId);
+    if (typeof entry.openerTabId === 'number') {
+      await chrome.tabs.update(entry.openerTabId, { active: true }).catch(() => undefined);
+    }
+    await recordBlockedShortMediaPopup();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function runShortMediaAutoUnlockOnTab(tabId, parsed, fallbackCandidates, opts = {}) {
+  if (typeof tabId !== 'number' || !parsed || !chrome.scripting?.executeScript) {
+    return { done: true };
+  }
+  try {
+    const liveTab = await chrome.tabs.get(tabId);
+    if (isDestructiveShortMediaUrl(liveTab?.url)) return { done: true };
+    const currentParsed = parseAllowedShortMediaUrl(liveTab?.url);
+    if (!currentParsed || currentParsed.canonicalUrl !== parsed.canonicalUrl) return { done: true };
+    if (opts.injectAdGuard !== false) {
+      await injectShortMediaPopupGuardNow(tabId);
+    }
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [parsed.code, parsed.canonicalUrl, fallbackCandidates],
+      func: (code, canonicalUrl, fallbackCands) => {
+        const isVisibleEl = (el) => {
+          if (!el || el.hidden) return false;
+          const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
+          return el.offsetParent !== null || (cs && cs.position === 'fixed');
+        };
+        const title = (document.title || '').trim();
+        if (
+          document.querySelector(
+            '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, #challenge-form, .cf-turnstile, .g-recaptcha, .h-captcha',
+          ) ||
+          /^(?:Just a moment|Attention Required|One more step|請稍候|请稍候|確認您是人類)/i.test(title)
+        ) {
+          return { done: true, reason: 'challenge' };
+        }
+        const visibleBodyText = (document.body?.innerText || '').slice(0, 6000);
+        if (
+          /(?:嘗試次數過多|請勿頻繁|請求過於頻繁|too\s+many\s+(?:attempts|requests)|rate\s*limit)/i.test(
+            visibleBodyText,
+          )
+        ) {
+          return { done: true, reason: 'rate_limited' };
+        }
+
+        // Dismiss any visible 18+ age-confirmation modal BEFORE checking for the password input
+        // (capped at 2 clicks per canonical URL in sessionStorage to prevent reload loops).
+        try {
+          document.cookie = 'over18_years=true; path=/; SameSite=Lax';
+          document.cookie = 'age_sync=true; path=/; SameSite=Lax';
+          document.cookie = 'over18=1; path=/; SameSite=Lax';
+          document.cookie = 'is_over18=1; path=/; SameSite=Lax';
+        } catch {
+          // ignore
+        }
+        const ageModal = document.querySelector('#Modal_over18years, [id*="over18" i], [class*="over18" i]');
+        let clickedAgeGate = false;
+        if (ageModal && isVisibleEl(ageModal)) {
+          const ageKey = `__notes_sm_age_${canonicalUrl}`;
+          let ageClicks = 0;
           try {
-            document.cookie = 'over18_years=true; path=/; SameSite=Lax';
-            document.cookie = 'age_sync=true; path=/; SameSite=Lax';
-            document.cookie = 'over18=1; path=/; SameSite=Lax';
-            document.cookie = 'is_over18=1; path=/; SameSite=Lax';
+            ageClicks = Number(sessionStorage.getItem(ageKey) || '0') || 0;
           } catch {
             // ignore
           }
-          const ageModal = document.querySelector('#Modal_over18years, [id*="over18" i], [class*="over18" i]');
-          let clickedAgeGate = false;
-          if (ageModal && isVisibleEl(ageModal)) {
+          if (ageClicks < 2) {
             const negativeRe =
               /(?:未滿|不滿|未年滿|不同意|拒絕|離開|取消|否|\bunder\s*18\b|\bno\b|\bcancel\b|\bleave\b|\bexit\b)/i;
             const positiveRe = /(?:滿\s*18|年滿|已滿|over\s*18|\byes\b|confirm|進入|確認|同意)/i;
@@ -3013,147 +3327,401 @@ async function openShortMediaWithDateInNewTab(payload) {
               return true;
             });
             if (confirmBtn) {
+              try {
+                sessionStorage.setItem(ageKey, String(ageClicks + 1));
+              } catch {
+                // ignore
+              }
               confirmBtn.click();
               clickedAgeGate = true;
             }
           }
+        }
 
-          const isAccountAuthForm = (fm) => {
-            if (!fm) return false;
-            const act = (fm.getAttribute('action') || '').trim();
-            if (
-              /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout|login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i.test(act) ||
-              /(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=/i.test(act)
-            ) {
-              return true;
-            }
-            for (const btn of fm.querySelectorAll('button, input[type="submit"]')) {
-              const label = `${btn.textContent || ''} ${btn.value || ''}`;
-              if (/(?:delete|remove|destroy|revoke|刪除|移除)/i.test(label)) return true;
-            }
-            for (const inp of fm.querySelectorAll('input')) {
-              const t = (inp.getAttribute('type') || 'text').toLowerCase();
-              if (t === 'email') return true;
-              const hay = `${inp.name || ''} ${inp.id || ''} ${inp.placeholder || ''}`;
-              if (/(?:delete|remove|destroy|revoke|刪除|移除)/i.test(hay)) return true;
-              if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'password'].includes(t)) continue;
-              if (/(?:email|e-mail|username|user_name|userid|account|帳號|信箱)/i.test(hay)) return true;
-            }
-            return false;
-          };
-
-          const pwdCandidates = [
-            document.querySelector('#pasahaicsword'),
-            ...document.querySelectorAll('form input[type="password"]:not([disabled]):not([readonly])'),
-            ...document.querySelectorAll(
-              'form input[name*="pass" i]:not([type="hidden"]):not([disabled]):not([readonly]), form input[name*="pwd" i]:not([type="hidden"]):not([disabled]):not([readonly])',
-            ),
-            document.querySelector('input#password:not([disabled]):not([readonly])'),
-          ].filter(Boolean);
-          const pwdInput = pwdCandidates.find((el) => {
-            const idName = `${el.id || ''} ${el.name || ''}`;
-            if (/myppt_fuck|honeypot|hp_field|bot_trap/i.test(idName)) return false;
-            const fm = el.closest('form');
-            if (fm && (!isVisibleEl(fm) || isAccountAuthForm(fm))) return false;
-            return isVisibleEl(el);
-          });
-          if (!pwdInput) {
-            return clickedAgeGate
-              ? { done: false, reason: 'age_gate_clicked' }
-              : { done: true, reason: 'no_password_input' };
-          }
-          // Skip if media/video is already visible and no visible password input remains.
+        const isAccountOrDestructiveContainer = (container) => {
+          if (!container) return false;
+          const act = typeof container.getAttribute === 'function' ? (container.getAttribute('action') || '').trim() : '';
           if (
-            document.querySelector('video source[src], video[src], link[rel="preload"][as="image"], link[rel="preload"][as="video"]') &&
-            !isVisibleEl(pwdInput)
+            /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout|login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i.test(act) ||
+            /(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=/i.test(act)
           ) {
-            return { done: true, reason: 'no_password_input' };
+            return true;
           }
-
-          // Build ordered candidates: visible `.login_span` upload date first, then supplied MMDD hints.
-          const cands = [];
-          const pushCand = (v) => {
-            if (!v || cands.includes(v) || cands.length >= 4) return;
-            cands.push(v);
-          };
-          for (const sp of document.querySelectorAll('.login_span')) {
-            const txt = (sp.textContent || '').trim();
-            const m = txt.match(/(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/);
-            if (m) {
-              const mo = Number(m[1]);
-              const da = Number(m[2]);
-              if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
-                pushCand(`${String(mo).padStart(2, '0')}${String(da).padStart(2, '0')}`);
-              }
-            }
+          for (const btn of container.querySelectorAll('button, input[type="submit"]')) {
+            const label = `${btn.textContent || ''} ${btn.value || ''}`;
+            if (/(?:delete|remove|destroy|revoke|刪除|移除)/i.test(label)) return true;
           }
-          for (const c of fallbackCands) pushCand(c);
-          if (!cands.length) return { done: true, reason: 'no_candidates' };
-
-          const key = `__notes_sm_tried_${code}`;
-          let tried = [];
-          try {
-            const raw = sessionStorage.getItem(key);
-            if (raw) {
-              const arr = JSON.parse(raw);
-              if (Array.isArray(arr)) tried = arr.filter((x) => typeof x === 'string');
-            }
-          } catch {
-            // ignore
+          for (const inp of container.querySelectorAll('input')) {
+            const t = (inp.getAttribute('type') || 'text').toLowerCase();
+            if (t === 'email') return true;
+            const hay = `${inp.name || ''} ${inp.id || ''} ${inp.placeholder || ''}`;
+            if (/(?:delete|remove|destroy|revoke|刪除|移除)/i.test(hay)) return true;
+            if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'password'].includes(t)) continue;
+            if (/(?:email|e-mail|username|user_name|userid|account|帳號|信箱)/i.test(hay)) return true;
           }
-          if (tried.length >= 3) return { done: true, reason: 'max_attempts' };
-          const nextPwd = cands.find((c) => !tried.includes(c));
-          if (!nextPwd) return { done: true, reason: 'exhausted' };
+          return false;
+        };
 
-          tried.push(nextPwd);
-          try {
-            sessionStorage.setItem(key, JSON.stringify(tried));
-          } catch {
-            // ignore
+        const pwdCandidates = [
+          document.querySelector('#pasahaicsword'),
+          ...document.querySelectorAll('form input[type="password"]:not([disabled]):not([readonly])'),
+          ...document.querySelectorAll(
+            'form input[name*="pass" i]:not([type="hidden"]):not([disabled]):not([readonly]), form input[name*="pwd" i]:not([type="hidden"]):not([disabled]):not([readonly])',
+          ),
+          document.querySelector('input#password:not([disabled]):not([readonly])'),
+          ...document.querySelectorAll('input[type="password"]:not([disabled]):not([readonly])'),
+        ].filter(Boolean);
+        const pwdInput = pwdCandidates.find((el) => {
+          const idName = `${el.id || ''} ${el.name || ''} ${el.placeholder || ''}`;
+          if (/myppt_fuck|honeypot|hp_field|bot_trap|delete|remove|destroy|revoke|刪除|移除/i.test(idName)) return false;
+          const fm = typeof el.closest === 'function' ? el.closest('form') : null;
+          if (fm) {
+            if (!isVisibleEl(fm) || isAccountOrDestructiveContainer(fm)) return false;
+          } else {
+            const localBox =
+              (typeof el.closest === 'function' && el.closest('[role="dialog"], .modal, section, main, article')) ||
+              el.parentElement?.parentElement ||
+              el.parentElement;
+            if (localBox && isAccountOrDestructiveContainer(localBox)) return false;
           }
-
-          try {
-            document.cookie = `psc_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
-            document.cookie = `lurl_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
-          } catch {
-            // ignore
+          return isVisibleEl(el);
+        });
+        if (!pwdInput) {
+          if (clickedAgeGate) return { done: false, reason: 'age_gate_clicked' };
+          if (
+            /(?:連結已失效|連結已過期|連結已被?移除|檔案已過期|檔案不存在|檔案已被?移除|(?:檔案|連結|影片|圖片|內容)已被?刪除|找不到(?:檔案|頁面|連結)|連結不存在|超過觀看次數|已達(?:觀看|瀏覽|下載)上限|(?:觀看|瀏覽|下載)次數已達上限|view\s+limit\s+reached|link\s+(?:has\s+)?expired|file\s+(?:not\s+found|expired|deleted))/i.test(
+              visibleBodyText,
+            )
+          ) {
+            return { done: true, reason: 'expired' };
           }
+          return { done: true, reason: 'no_password_input' };
+        }
 
-          pwdInput.focus();
-          pwdInput.value = nextPwd;
+        const key = `__notes_sm_tried_${canonicalUrl}`;
+        let tried = [];
+        try {
+          const raw = sessionStorage.getItem(key);
+          if (raw) {
+            const arr = JSON.parse(raw);
+            if (Array.isArray(arr)) tried = arr.filter((x) => typeof x === 'string');
+          }
+        } catch {
+          // ignore
+        }
+        // Never overwrite a password the user has already started typing.
+        const currentVal = String(pwdInput.value || '').trim();
+        if (currentVal && !tried.includes(currentVal)) {
+          return { done: true, reason: 'user_typing' };
+        }
+        if (tried.length >= 3) return { done: true, reason: 'max_attempts' };
+
+        // Build ordered candidates: `.login_span` upload date -> explicitly labeled upload date -> supplied MMDD hints -> non-expiry bare YYYY-MM-DD.
+        const cands = [];
+        const pushCand = (v) => {
+          if (!v || cands.includes(v) || cands.length >= 4) return;
+          cands.push(v);
+        };
+        const pushDateParts = (mRaw, dRaw) => {
+          const mo = Number(mRaw);
+          const da = Number(dRaw);
+          if (Number.isInteger(mo) && Number.isInteger(da) && mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+            pushCand(`${String(mo).padStart(2, '0')}${String(da).padStart(2, '0')}`);
+          }
+        };
+        for (const sp of document.querySelectorAll('.login_span')) {
+          const txt = (sp.textContent || '').trim();
+          const m = txt.match(/(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/) || txt.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+          if (m) pushDateParts(m[1], m[2]);
+        }
+        const labeledDate =
+          visibleBodyText.match(
+            /(?:上傳(?:時間|日期)?|發布(?:時間|日期)?|建立(?:時間|日期)?|upload(?:ed)?(?:\s+(?:date|time|at))?)[^0-9]{0,20}(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/i,
+          ) ||
+          visibleBodyText.match(
+            /(?:上傳(?:時間|日期)?|發布(?:時間|日期)?|建立(?:時間|日期)?)[^0-9]{0,20}(?:20\d{2}\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/i,
+          );
+        if (labeledDate) pushDateParts(labeledDate[1], labeledDate[2]);
+        for (const c of fallbackCands) pushCand(c);
+        const bareDateMatch = visibleBodyText.match(/\b20\d{2}[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2})?/);
+        if (bareDateMatch && typeof bareDateMatch.index === 'number') {
+          const before = visibleBodyText.slice(Math.max(0, bareDateMatch.index - 20), bareDateMatch.index);
+          if (!/(?:到期|過期|失效|保留至|有效期限|expir)/i.test(before)) {
+            pushDateParts(bareDateMatch[1], bareDateMatch[2]);
+          }
+        }
+        if (!cands.length) return { done: true, reason: 'no_candidates' };
+
+        const nextPwd = cands.find((c) => !tried.includes(c));
+        if (!nextPwd) return { done: true, reason: 'exhausted' };
+
+        tried.push(nextPwd);
+        try {
+          sessionStorage.setItem(key, JSON.stringify(tried));
+        } catch {
+          // ignore
+        }
+
+        try {
+          document.cookie = `psc_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
+          document.cookie = `lurl_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
+        } catch {
+          // ignore
+        }
+
+        pwdInput.focus?.();
+        const nativeSetter =
+          typeof HTMLInputElement === 'function'
+            ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+            : null;
+        if (nativeSetter) nativeSetter.call(pwdInput, nextPwd);
+        else pwdInput.value = nextPwd;
+        if (typeof Event === 'function' && typeof pwdInput.dispatchEvent === 'function') {
           pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
           pwdInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
 
-          const form = pwdInput.closest('form') || document.querySelector('#form_paskznblsword');
-          if (form) {
-            const submitBtn = form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
-            if (submitBtn && typeof submitBtn.click === 'function') {
-              submitBtn.click();
-            } else if (typeof form.requestSubmit === 'function') {
-              form.requestSubmit();
-            } else {
-              form.submit();
-            }
-          } else {
-            const btn = document.querySelector('button[type="submit"], #submit, .btn-primary');
-            if (btn && typeof btn.click === 'function') btn.click();
-            else location.reload();
+        const BLOCKED_BTN_RE =
+          /(?:delete|remove|destroy|revoke|login|signin|logout|register|report|abuse|upload|cancel|close|show|hide|刪除|移除|登入|註冊|檢舉|上傳|取消|離開|關閉|顯示|隱藏)/i;
+        const POSITIVE_BTN_RE = /(?:submit|unlock|confirm|enter|open|ok|go|verify|送出|確認|解鎖|提交|進入|開啟|驗證)/i;
+        const form = (typeof pwdInput.closest === 'function' && pwdInput.closest('form')) || document.querySelector('#form_paskznblsword');
+        if (form && !isAccountOrDestructiveContainer(form)) {
+          const explicitSubmit = [...form.querySelectorAll('button[type="submit"], input[type="submit"]')].find(
+            (b) => isVisibleEl(b) && !BLOCKED_BTN_RE.test(`${b.textContent || ''} ${b.value || ''}`),
+          );
+          const implicitSubmit =
+            explicitSubmit ||
+            [...form.querySelectorAll('button:not([type])')].find(
+              (b) => isVisibleEl(b) && !BLOCKED_BTN_RE.test(`${b.textContent || ''} ${b.value || ''}`),
+            );
+          if (implicitSubmit && typeof implicitSubmit.click === 'function') {
+            implicitSubmit.click();
+          } else if (typeof form.requestSubmit === 'function') {
+            form.requestSubmit();
+          } else if (typeof form.submit === 'function') {
+            form.submit();
           }
-          return { done: false, tried: nextPwd };
-        },
-      });
-      return results?.[0]?.result || { done: true };
-    } catch {
-      return { done: true };
+        } else {
+          const localBox =
+            (typeof pwdInput.closest === 'function' && pwdInput.closest('[role="dialog"], .modal, section, main, article')) ||
+            pwdInput.parentElement?.parentElement ||
+            pwdInput.parentElement;
+          const scopedBtns = localBox
+            ? [...localBox.querySelectorAll('button[type="submit"], input[type="submit"], button')]
+            : [];
+          const btn =
+            scopedBtns.find(
+              (b) =>
+                isVisibleEl(b) &&
+                !BLOCKED_BTN_RE.test(`${b.textContent || ''} ${b.value || ''}`) &&
+                ((b.getAttribute?.('type') || '').toLowerCase() === 'submit' ||
+                  POSITIVE_BTN_RE.test(`${b.textContent || ''} ${b.value || ''}`)),
+            ) || null;
+          if (btn && typeof btn.click === 'function') btn.click();
+          else if (typeof location?.reload === 'function') location.reload();
+        }
+        return { done: false, tried: nextPwd };
+      },
+    });
+    return results?.[0]?.result || { done: true };
+  } catch {
+    return { done: true };
+  }
+}
+
+/**
+ * Handles `chrome.tabs.onCreated` for tabs spawned from an allowlisted short-media site,
+ * closing off-origin ad/popunder tabs and refocusing the user's media tab.
+ */
+export function handleShortMediaTabCreated(tab) {
+  const tabId = tab?.id;
+  // Synchronously claim bridge-opened tabs before any await so the universal watcher never races with OPEN_SHORT_MEDIA_WITH_DATE.
+  if (typeof tabId === 'number') {
+    const initialParsed = parseAllowedShortMediaUrl(tab?.pendingUrl || tab?.url || '');
+    if (initialParsed && (pendingBridgeShortMediaUrls.get(initialParsed.canonicalUrl) || 0) > 0) {
+      activeBridgeShortMediaTabs.add(tabId);
     }
-  };
+  }
+  const openerTabId = tab?.openerTabId;
+  if (typeof tabId !== 'number' || typeof openerTabId !== 'number') return Promise.resolve(false);
+
+  const work = (async () => {
+    const prefs = await getShortMediaPrefs();
+    if (!prefs.blockAdPopups) return false;
+
+    let openerHost = shortMediaOpenTabs.get(openerTabId)?.host || null;
+    if (!openerHost && typeof chrome.tabs?.get === 'function') {
+      try {
+        const opener = await chrome.tabs.get(openerTabId);
+        openerHost = isShortMediaHostTabUrl(opener?.url);
+        if (openerHost) rememberShortMediaOpenTab(openerTabId, openerHost, opener?.url || '');
+      } catch {
+        openerHost = null;
+      }
+    }
+    if (!openerHost) return false;
+
+    rememberShortMediaSpawnedTab(tabId, openerTabId, openerHost);
+    let candidateUrl = tab.pendingUrl || tab.url || '';
+    // Re-read live child tab in case it already navigated while we awaited prefs / opener lookup.
+    if (typeof chrome.tabs?.get === 'function') {
+      try {
+        const liveChild = await chrome.tabs.get(tabId);
+        const liveUrl = liveChild?.pendingUrl || liveChild?.url || '';
+        if (liveUrl) candidateUrl = liveUrl;
+      } catch {
+        // Tab may already be closed.
+        shortMediaSpawnedTabs.delete(tabId);
+        return false;
+      }
+    }
+    if (candidateUrl) {
+      return evaluateSpawnedShortMediaTab(tabId, candidateUrl, prefs.extraTrustedOrigin);
+    }
+    return false;
+  })();
+
+  pendingShortMediaCreated.set(tabId, work);
+  work.finally(() => {
+    if (pendingShortMediaCreated.get(tabId) === work) pendingShortMediaCreated.delete(tabId);
+  });
+  return work;
+}
+
+/**
+ * Handles `chrome.tabs.onUpdated` across ALL browser tabs:
+ * 1) Awaits any in-flight `onCreated` classification and closes ad/popunder child tabs spawned from allowlisted short-media tabs.
+ * 2) Tracks open short-media tabs and injects the MAIN-world popup guard + ISOLATED-world click bridge.
+ * 3) Automatically tries Taiwan MMDD date passwords on allowlisted short-media pages
+ *    regardless of whether the user opened the link from Notes or any other app.
+ */
+export async function handleShortMediaTabUpdated(tabId, changeInfo, tab) {
+  if (typeof tabId !== 'number') return { action: 'noop' };
+  const pendingCreate = pendingShortMediaCreated.get(tabId);
+  if (pendingCreate) {
+    const alreadyClosed = await pendingCreate.catch(() => false);
+    if (alreadyClosed) return { action: 'closed_ad_popup' };
+  }
+
+  const effectiveUrl = changeInfo?.url || tab?.url || tab?.pendingUrl || '';
+
+  if (shortMediaSpawnedTabs.has(tabId) && effectiveUrl) {
+    const prefs = await getShortMediaPrefs();
+    if (prefs.blockAdPopups) {
+      const closed = await evaluateSpawnedShortMediaTab(tabId, effectiveUrl, prefs.extraTrustedOrigin);
+      if (closed) return { action: 'closed_ad_popup' };
+    } else {
+      shortMediaSpawnedTabs.delete(tabId);
+    }
+  }
+
+  if (changeInfo?.url) {
+    clearShortMediaFollowUpTimer(tabId);
+  }
+
+  const hostOnTab = isShortMediaHostTabUrl(effectiveUrl);
+  if (hostOnTab) {
+    rememberShortMediaOpenTab(tabId, hostOnTab, effectiveUrl);
+  } else if (changeInfo?.url || (changeInfo?.status === 'complete' && tab?.url)) {
+    shortMediaOpenTabs.delete(tabId);
+  }
+
+  if (!hostOnTab) return { action: 'noop' };
+
+  const prefs = await getShortMediaPrefs();
+  if (changeInfo?.status === 'loading' && prefs.blockAdPopups) {
+    await injectShortMediaPopupGuardNow(tabId);
+    return { action: 'guarded' };
+  }
+
+  if (changeInfo?.status !== 'complete') return { action: 'noop' };
+  if (prefs.blockAdPopups) {
+    await injectShortMediaPopupGuardNow(tabId);
+  }
+  if (!prefs.autoUnlock) return { action: 'unlock_disabled' };
+  if (activeBridgeShortMediaTabs.has(tabId) || shortMediaWatcherInFlight.has(tabId)) {
+    return { action: 'skipped_managed' };
+  }
+
+  const parsed = parseAllowedShortMediaUrl(effectiveUrl);
+  if (!parsed) return { action: 'not_share_url' };
+
+  clearShortMediaFollowUpTimer(tabId);
+  shortMediaWatcherInFlight.add(tabId);
+  try {
+    const res = await runShortMediaAutoUnlockOnTab(tabId, parsed, buildTaipeiDateCandidates(), {
+      injectAdGuard: prefs.blockAdPopups,
+    });
+    if (res?.reason === 'age_gate_clicked') {
+      const timer = setTimeout(() => {
+        shortMediaFollowUpTimers.delete(tabId);
+        void (async () => {
+          const latestPrefs = await getShortMediaPrefs();
+          if (!latestPrefs.autoUnlock) return;
+          if (activeBridgeShortMediaTabs.has(tabId) || shortMediaWatcherInFlight.has(tabId)) return;
+          shortMediaWatcherInFlight.add(tabId);
+          try {
+            await runShortMediaAutoUnlockOnTab(tabId, parsed, buildTaipeiDateCandidates(), {
+              injectAdGuard: latestPrefs.blockAdPopups,
+            });
+          } finally {
+            shortMediaWatcherInFlight.delete(tabId);
+          }
+        })();
+      }, 700);
+      shortMediaFollowUpTimers.set(tabId, timer);
+    }
+    return { action: 'auto_unlock', result: res };
+  } finally {
+    shortMediaWatcherInFlight.delete(tabId);
+  }
+}
+
+/**
+ * Opens an allowlisted short-media share page in a new foreground tab and gently tries
+ * date passwords (page upload date -> supplied `MMDD` candidates -> Taipei today/yesterday, max 3)
+ * without ever touching honeypots, delete/manage forms, or Cloudflare/CAPTCHA pages.
+ */
+async function openShortMediaWithDateInNewTab(payload) {
+  const parsed = parseAllowedShortMediaUrl(payload?.url);
+  if (!parsed) return { ok: false, error: 'Unsupported short-media URL.' };
+  const supplied = sanitizeShortMediaCandidates(payload?.passwords);
+  const initialCandidates = sanitizeShortMediaCandidates([...supplied, ...buildTaipeiDateCandidates()]);
+  const prefs = await getShortMediaPrefs();
+  pendingBridgeShortMediaUrls.set(
+    parsed.canonicalUrl,
+    (pendingBridgeShortMediaUrls.get(parsed.canonicalUrl) || 0) + 1,
+  );
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url: parsed.canonicalUrl, active: true });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not open new tab.' };
+  } finally {
+    const remaining = (pendingBridgeShortMediaUrls.get(parsed.canonicalUrl) || 1) - 1;
+    if (remaining <= 0) pendingBridgeShortMediaUrls.delete(parsed.canonicalUrl);
+    else pendingBridgeShortMediaUrls.set(parsed.canonicalUrl, remaining);
+  }
+  const tabId = tab?.id;
+  if (typeof tabId !== 'number' || !chrome.scripting?.executeScript) {
+    if (typeof tabId === 'number') activeBridgeShortMediaTabs.delete(tabId);
+    return { ok: true, opened: true, autoFilled: false };
+  }
+
+  activeBridgeShortMediaTabs.add(tabId);
+  rememberShortMediaOpenTab(tabId, parsed.host, parsed.canonicalUrl);
 
   let attempts = 0;
-  let injecting = false;
   let cleaned = false;
+  let followTimer = null;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    activeBridgeShortMediaTabs.delete(tabId);
+    if (followTimer !== null) {
+      clearTimeout(followTimer);
+      followTimer = null;
+    }
     clearTimeout(stopTimer);
     chrome.tabs.onUpdated.removeListener(onUpdated);
     chrome.tabs.onRemoved.removeListener(onRemoved);
@@ -3161,21 +3729,35 @@ async function openShortMediaWithDateInNewTab(payload) {
   const onRemoved = (id) => {
     if (id === tabId) cleanup();
   };
+  const runOnce = () => {
+    if (cleaned || shortMediaWatcherInFlight.has(tabId)) return;
+    shortMediaWatcherInFlight.add(tabId);
+    void runShortMediaAutoUnlockOnTab(tabId, parsed, initialCandidates, {
+      injectAdGuard: prefs.blockAdPopups,
+    })
+      .then((res) => {
+        if (res?.done) cleanup();
+        else if (res?.reason === 'age_gate_clicked' && !cleaned) {
+          if (followTimer !== null) clearTimeout(followTimer);
+          followTimer = setTimeout(() => {
+            followTimer = null;
+            runOnce();
+          }, 700);
+        }
+      })
+      .finally(() => {
+        shortMediaWatcherInFlight.delete(tabId);
+      });
+  };
   const onUpdated = (id, changeInfo) => {
+    const injecting = shortMediaWatcherInFlight.has(tabId);
     if (cleaned || id !== tabId || changeInfo.status !== 'complete' || injecting) return;
     attempts++;
-    if (attempts > 3) {
+    if (attempts > 4) {
       cleanup();
       return;
     }
-    injecting = true;
-    void runInjectOnTab()
-      .then((res) => {
-        if (res?.done) cleanup();
-      })
-      .finally(() => {
-        injecting = false;
-      });
+    runOnce();
   };
   const stopTimer = setTimeout(cleanup, 25_000);
   chrome.tabs.onUpdated.addListener(onUpdated);
@@ -3459,6 +4041,24 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
     if (managedTempTabIds.has(tabId)) {
       void unregisterManagedTempTab(tabId).catch(() => undefined);
     }
+    activeBridgeShortMediaTabs.delete(tabId);
+    shortMediaWatcherInFlight.delete(tabId);
+    shortMediaOpenTabs.delete(tabId);
+    shortMediaSpawnedTabs.delete(tabId);
+    pendingShortMediaCreated.delete(tabId);
+    clearShortMediaFollowUpTimer(tabId);
+    const clickPrefix = `${tabId}|`;
+    for (const k of trustedShortMediaChildClicks.keys()) {
+      if (k.startsWith(clickPrefix)) trustedShortMediaChildClicks.delete(k);
+    }
+  });
+
+  chrome.tabs.onCreated?.addListener((tab) => {
+    void handleShortMediaTabCreated(tab).catch(() => undefined);
+  });
+
+  chrome.tabs.onUpdated?.addListener((tabId, changeInfo, tab) => {
+    void handleShortMediaTabUpdated(tabId, changeInfo, tab).catch(() => undefined);
   });
 
   chrome.runtime.onInstalled?.addListener(() => {
@@ -3488,6 +4088,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       const { dcardConfig } = await getConfig();
       await syncDcardAlarm(dcardConfig.autoSyncMinutes);
       await syncCustomBridgeContentScript();
+      await syncShortMediaPopupGuardScript();
     })().catch(() => undefined);
   });
 
@@ -3497,6 +4098,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       const { dcardConfig } = await getConfig();
       await syncDcardAlarm(dcardConfig.autoSyncMinutes);
       await syncCustomBridgeContentScript();
+      await syncShortMediaPopupGuardScript();
     })().catch(() => undefined);
   });
 
@@ -3679,6 +4281,31 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         .then(() => sendResponse({ ok: true }))
         .catch(() => sendResponse({ ok: false }));
       return true;
+    }
+    if (msg?.type === 'NOTES_SYNC_SHORT_MEDIA_PREFS') {
+      if (!isExtensionPageSender(sender)) {
+        sendResponse({ ok: false, error: 'Unauthorized sender.' });
+        return false;
+      }
+      void syncShortMediaPopupGuardScript()
+        .then((registered) => sendResponse({ ok: true, registered }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+    if (msg?.type === 'NOTES_SHORT_MEDIA_ALLOW_CHILD') {
+      if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const openerTabId = sender?.tab?.id;
+      const openerUrl = sender?.tab?.url || sender?.url || '';
+      if (typeof openerTabId === 'number' && isShortMediaHostTabUrl(openerUrl)) {
+        const ok = recordTrustedShortMediaChildClick(openerTabId, msg.url);
+        sendResponse({ ok });
+        return false;
+      }
+      sendResponse({ ok: false });
+      return false;
     }
     return false;
   });

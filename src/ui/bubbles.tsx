@@ -29,7 +29,7 @@ import { feedMuteReason, isFeedCardSensitive } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
-import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, parseFeedTitle, resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
+import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { useLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
@@ -42,9 +42,8 @@ import {
   setFeedCardVote,
   useFeedInteractions,
 } from './feedInteractions';
-import { formatPttPushLabel, normalizePttImageUrl } from '../domain/pttParser';
+import { formatPttPushLabel } from '../domain/pttParser';
 import { isShortMediaHostedUrl } from '../domain/shortMediaLink';
-import { reflowPttDoc } from '../domain/pttReflow';
 import { isPttArticleCard, pttPushTone } from './PttComments';
 import { canProxyFeedImageForVault, useFeedImageSrc } from './useFeedImageSrc';
 import { getRequestAccount } from '../sync/http';
@@ -2014,13 +2013,6 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const toast = useToast();
   const pager = usePager(card);
   const doc = pager.at ? pager.pages[pager.at - 1] : card.content;
-  const displayDoc = useMemo(() => {
-    if (card.feed?.platform !== 'ptt' || titleFromText) return doc;
-    const imgSet = card.feed.images?.length
-      ? new Set(card.feed.images.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean))
-      : undefined;
-    return reflowPttDoc(doc, { isImageUrl: (raw) => !!resolveInlineImageUrl(raw, imgSet) });
-  }, [doc, card.feed?.platform, card.feed?.images, titleFromText]);
   const titleOf = (id: string, label: string) => linkTitle(latest().index, id, label);
   // The document's previews are worked out again only when it changes or a card it links to is renamed, not on
   // every redraw: what its links show is the one thing the index changes, and the bubble is drawn again for it.
@@ -2030,7 +2022,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const masked = useMemo(() => previewParts(doc, titleOf, { hidden: 'mask' }), [doc, linkTitles]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const marked = useMemo(() => previewParts(displayDoc, titleOf, { markCode: true, hidden: 'mark' }), [displayDoc, linkTitles]);
+  const marked = useMemo(() => previewParts(doc, titleOf, { markCode: true, hidden: 'mark' }), [doc, linkTitles]);
   // What a translation covers: hidden words go as •••, and code isn't sent.
   // Only the first page's text gives the name.
   const named = (parts: PreviewPart[]) => (titleFromText && !pager.at ? withoutLeadLine(parts) : parts);

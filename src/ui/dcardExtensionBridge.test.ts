@@ -1233,4 +1233,416 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
     expect(getDcardVerificationAlert('v1')?.kind).toBe('rate_limit');
     resetDcardExtensionBridgeState();
   });
+
+  it('watches allowlisted short-media tabs from any app for date-password unlock and blocks/closes ad popups', async () => {
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const store: Record<string, unknown> = {
+      stats: {},
+    };
+    const executed: Array<{ tabId: number; files?: string[]; args?: unknown[] }> = [];
+    const removedTabs: number[] = [];
+    const updatedTabs: Array<{ tabId: number; props: Record<string, unknown> }> = [];
+    const registeredScripts: Array<Record<string, unknown>> = [];
+    const unregisteredIds: string[] = [];
+    const tabsById = new Map<number, { id: number; url: string; status: string }>([
+      [101, { id: 101, url: 'https://drrop.cc/v/DrWatch1', status: 'complete' }],
+      [102, { id: 102, url: 'https://drrop.cc/d/SecretDelete1', status: 'complete' }],
+      [103, { id: 103, url: 'https://oktw.cc/OkWatch1', status: 'complete' }],
+    ]);
+
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { id: 'ext-test-id', getManifest: () => ({ version: '0.15.0' }) },
+      storage: {
+        local: {
+          get: async (keys: string[]) => {
+            const out: Record<string, unknown> = {};
+            for (const k of keys) if (k in store) out[k] = store[k];
+            return out;
+          },
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+      },
+      tabs: {
+        get: async (id: number) => {
+          const t = tabsById.get(id);
+          if (!t) throw new Error('no tab');
+          return t;
+        },
+        remove: async (id: number) => {
+          removedTabs.push(id);
+        },
+        update: async (tabId: number, props: Record<string, unknown>) => {
+          updatedTabs.push({ tabId, props });
+          return { id: tabId };
+        },
+      },
+      scripting: {
+        executeScript: async (spec: { target: { tabId: number }; files?: string[]; args?: unknown[] }) => {
+          executed.push({ tabId: spec.target.tabId, files: spec.files, args: spec.args });
+          return [{ result: { done: false, tried: '1224' } }];
+        },
+        registerContentScripts: async (scripts: Array<Record<string, unknown>>) => {
+          registeredScripts.push(...scripts);
+        },
+        unregisterContentScripts: async (opts: { ids: string[] }) => {
+          unregisteredIds.push(...opts.ids);
+        },
+      },
+    };
+
+    try {
+      // @ts-expect-error extension/background.js is plain ESM JS without .d.ts
+      const bg = await import('../../extension/background.js');
+
+      // 1. Taipei UTC+8 date candidates handle UTC midnight cleanly (2026-12-23T18:00Z -> Dec 24 Taipei -> ['1224', '1223']).
+      expect(bg.buildTaipeiDateCandidates(Date.UTC(2026, 11, 23, 18, 0, 0))).toEqual(['1224', '1223']);
+
+      // 2. Directly opening drrop.cc/v/... from ANY app triggers popup guard + date-password auto-unlock.
+      const watchRes = await bg.handleShortMediaTabUpdated(
+        101,
+        { status: 'complete' },
+        { id: 101, url: 'https://drrop.cc/v/DrWatch1', status: 'complete' },
+      );
+      expect(watchRes.action).toBe('auto_unlock');
+      expect(executed.some((e) => e.tabId === 101 && e.files?.includes('short-media-popup-guard.js'))).toBe(true);
+      expect(executed.some((e) => e.tabId === 101 && Array.isArray(e.args) && e.args[0] === 'DrWatch1')).toBe(true);
+
+      // 3. Destructive delete URL (drrop.cc/d/...) is NEVER auto-unlocked.
+      executed.length = 0;
+      const delRes = await bg.handleShortMediaTabUpdated(
+        102,
+        { status: 'complete' },
+        { id: 102, url: 'https://drrop.cc/d/SecretDelete1', status: 'complete' },
+      );
+      expect(delRes.action).toBe('not_share_url');
+      expect(executed.filter((e) => Array.isArray(e.args))).toHaveLength(0);
+
+      // 4. Respects shortMediaAutoUnlock: false toggle.
+      store.shortMediaAutoUnlock = false;
+      const pausedRes = await bg.handleShortMediaTabUpdated(
+        103,
+        { status: 'complete' },
+        { id: 103, url: 'https://oktw.cc/OkWatch1', status: 'complete' },
+      );
+      expect(pausedRes.action).toBe('unlock_disabled');
+      store.shortMediaAutoUnlock = true;
+
+      // 5. Ad popup spawned from short-media opener tab (immediate URL) is closed & opener refocused.
+      tabsById.set(201, { id: 201, url: 'https://popads-promo.example/click?aff=1', status: 'loading' });
+      const closedImmediate = await bg.handleShortMediaTabCreated({
+        id: 201,
+        openerTabId: 101,
+        pendingUrl: 'https://popads-promo.example/click?aff=1',
+      });
+      expect(closedImmediate).toBe(true);
+      expect(removedTabs).toEqual([201]);
+      expect(updatedTabs).toEqual([{ tabId: 101, props: { active: true } }]);
+      expect((store.stats as { shortMediaPopupsBlocked?: number }).shortMediaPopupsBlocked).toBe(1);
+
+      // 6. Deferred popunder (opens about:blank first, then navigates to ad URL in onUpdated) is also closed.
+      tabsById.set(202, { id: 202, url: 'about:blank', status: 'loading' });
+      const createdBlank = await bg.handleShortMediaTabCreated({
+        id: 202,
+        openerTabId: 101,
+        pendingUrl: 'about:blank',
+      });
+      expect(createdBlank).toBe(false);
+      expect(removedTabs).toEqual([201]);
+      const updatedToAd = await bg.handleShortMediaTabUpdated(
+        202,
+        { url: 'https://gambling-ad.example/landing' },
+        { id: 202, url: 'https://gambling-ad.example/landing' },
+      );
+      expect(updatedToAd.action).toBe('closed_ad_popup');
+      expect(removedTabs).toEqual([201, 202]);
+      expect((store.stats as { shortMediaPopupsBlocked?: number }).shortMediaPopupsBlocked).toBe(2);
+
+      // 7. Legitimate child tabs (same-family CDN, direct HTTPS media, Dcard, chrome://newtab, no opener) are NOT closed,
+      //    while http downgrades, destructive short-media URLs, blob:/about:blank#1, and spoofed suffixes are rejected.
+      expect(bg.isAllowedShortMediaChildUrl('https://cdn.drrop.cc/uploads/pic.jpg', 'drrop.cc')).toBe(true);
+      expect(bg.isAllowedShortMediaChildUrl('https://media.r2.dev/clip.mp4', 'myppt.cc')).toBe(true);
+      expect(bg.isAllowedShortMediaChildUrl('https://www.dcard.tw/f/talk/p/123456', 'lurl.cc')).toBe(true);
+      expect(bg.isAllowedShortMediaChildUrl('chrome://newtab/', 'lurl.cc')).toBe(true);
+      expect(bg.isAllowedShortMediaChildUrl('https://evil-ad.example/pop', 'lurl.cc')).toBe(false);
+      expect(bg.isAllowedShortMediaChildUrl('https://evildcard.tw/pop', 'lurl.cc')).toBe(false);
+      expect(bg.isAllowedShortMediaChildUrl('http://lurl.cc/Abc123', 'lurl.cc')).toBe(false);
+      expect(bg.isAllowedShortMediaChildUrl('https://drrop.cc/d/SecretDelete', 'drrop.cc')).toBe(false);
+      expect(bg.isAllowedShortMediaChildUrl('about:blank#1', 'lurl.cc')).toBe(false);
+      expect(bg.isAllowedShortMediaChildUrl('blob:https://lurl.cc/1234', 'lurl.cc')).toBe(false);
+
+      // 7b. blob: and about:blank#1 trampolines remain tracked and are closed once they navigate to an ad URL.
+      tabsById.set(205, { id: 205, url: 'blob:https://drrop.cc/uuid-1', status: 'loading' });
+      expect(
+        await bg.handleShortMediaTabCreated({ id: 205, openerTabId: 101, pendingUrl: 'blob:https://drrop.cc/uuid-1' }),
+      ).toBe(false);
+      expect(
+        (
+          await bg.handleShortMediaTabUpdated(
+            205,
+            { url: 'https://trampoline-ad.example/offer' },
+            { id: 205, url: 'https://trampoline-ad.example/offer' },
+          )
+        ).action,
+      ).toBe('closed_ad_popup');
+      expect(removedTabs).toContain(205);
+
+      tabsById.set(206, { id: 206, url: 'about:blank#tricky', status: 'loading' });
+      expect(await bg.handleShortMediaTabCreated({ id: 206, openerTabId: 101, pendingUrl: 'about:blank#tricky' })).toBe(
+        false,
+      );
+      expect(
+        (
+          await bg.handleShortMediaTabUpdated(
+            206,
+            { url: 'https://hash-blank-ad.example/go' },
+            { id: 206, url: 'https://hash-blank-ad.example/go' },
+          )
+        ).action,
+      ).toBe('closed_ad_popup');
+      expect(removedTabs).toContain(206);
+
+      // 7c. MV3 cold-start race: onUpdated fires while onCreated is awaiting chrome.tabs.get(openerTabId).
+      tabsById.set(207, { id: 207, url: 'https://race-ad.example/hit', status: 'loading' });
+      const createPromise = bg.handleShortMediaTabCreated({ id: 207, openerTabId: 101, pendingUrl: 'about:blank' });
+      const raceUpdateRes = await bg.handleShortMediaTabUpdated(
+        207,
+        { url: 'https://race-ad.example/hit' },
+        { id: 207, url: 'https://race-ad.example/hit' },
+      );
+      await createPromise;
+      expect(raceUpdateRes.action).toBe('closed_ad_popup');
+      expect(removedTabs).toContain(207);
+
+      // 7d. Trusted user-clicked visible <a target="_blank"> link is allowed once, while destructive links are refused.
+      expect(bg.recordTrustedShortMediaChildClick(101, 'https://drrop.cc/d/SecretDelete')).toBe(false);
+      expect(bg.recordTrustedShortMediaChildClick(101, 'https://drive.google.com/file/d/abc/view')).toBe(true);
+      tabsById.set(208, { id: 208, url: 'https://drive.google.com/file/d/abc/view', status: 'loading' });
+      expect(
+        await bg.handleShortMediaTabCreated({
+          id: 208,
+          openerTabId: 101,
+          pendingUrl: 'https://drive.google.com/file/d/abc/view',
+        }),
+      ).toBe(false);
+      expect(removedTabs).not.toContain(208);
+
+      const allowedMedia = await bg.handleShortMediaTabCreated({
+        id: 203,
+        openerTabId: 101,
+        pendingUrl: 'https://media.r2.dev/clip.mp4',
+      });
+      expect(allowedMedia).toBe(false);
+      expect(removedTabs).not.toContain(203);
+
+      const noOpener = await bg.handleShortMediaTabCreated({
+        id: 204,
+        pendingUrl: 'https://random-site.example/',
+      });
+      expect(noOpener).toBe(false);
+      expect(removedTabs).not.toContain(204);
+
+      // 8. Dynamic content script registration registers both MAIN popup guard and ISOLATED click bridge.
+      expect(await bg.syncShortMediaPopupGuardScript()).toBe(true);
+      expect(registeredScripts).toHaveLength(2);
+      expect(registeredScripts[0]).toMatchObject({
+        id: 'notes-short-media-popup-guard',
+        runAt: 'document_start',
+        world: 'MAIN',
+      });
+      expect(registeredScripts[1]).toMatchObject({
+        id: 'notes-short-media-click-bridge',
+        runAt: 'document_start',
+        world: 'ISOLATED',
+      });
+      store.shortMediaBlockAdPopups = false;
+      expect(await bg.syncShortMediaPopupGuardScript()).toBe(false);
+      expect(unregisteredIds).toContain('notes-short-media-popup-guard');
+      expect(unregisteredIds).toContain('notes-short-media-click-bridge');
+
+      // 9. MAIN-world short-media-popup-guard.js blocks window.open, Window.prototype.open, blob:, http:, destructive URLs,
+      //    invisible/synthetic <a target="_blank"> click hijacks, and <form target="_blank"> ad submits.
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      const vm = await import('node:vm');
+      const guardSrc = fs.readFileSync(path.resolve('extension/short-media-popup-guard.js'), 'utf8');
+      const openedUrls: string[] = [];
+      const docListeners: Record<string, Array<(ev: unknown) => void>> = {};
+      function MockWindow() {}
+      MockWindow.prototype.open = function (url: string) {
+        openedUrls.push(String(url));
+        return { closed: false };
+      };
+      const submittedForms: unknown[] = [];
+      function MockHTMLFormElement() {}
+      MockHTMLFormElement.prototype.submit = function () {
+        submittedForms.push(this);
+      };
+      const mockWindow: Record<string, unknown> = Object.assign(Object.create(MockWindow.prototype), {
+        location: { href: 'https://myppt.cc/Vid001', hostname: 'myppt.cc' },
+        innerWidth: 1280,
+        innerHeight: 800,
+        open: MockWindow.prototype.open,
+      });
+      vm.runInNewContext(guardSrc, {
+        window: mockWindow,
+        Window: MockWindow,
+        HTMLFormElement: MockHTMLFormElement,
+        location: mockWindow.location,
+        getComputedStyle: (el: { _style?: Record<string, string> }) => el._style || { opacity: '1', visibility: 'visible', display: 'block', position: 'static' },
+        document: {
+          querySelector: () => null,
+          addEventListener: (evt: string, fn: (ev: unknown) => void) => {
+            (docListeners[evt] ||= []).push(fn);
+          },
+        },
+        URL,
+      });
+      const guardedOpen = mockWindow.open as (url?: string, target?: string) => unknown;
+      expect(guardedOpen('https://ad-network.example/pop', '_blank')).toBeNull();
+      expect(guardedOpen('https://ad-network.example/pop', '_self')).toBeNull();
+      expect(guardedOpen('about:blank', '_blank')).toBeNull();
+      expect(guardedOpen('about:blank#1', '_blank')).toBeNull();
+      expect(guardedOpen('blob:https://myppt.cc/abc', '_blank')).toBeNull();
+      expect(guardedOpen('http://myppt.cc/Vid001', '_blank')).toBeNull();
+      expect(guardedOpen('https://drrop.cc/d/SecretDelete', '_blank')).toBeNull();
+      expect(MockWindow.prototype.open.call(mockWindow, 'https://ad-proto.example/pop')).toBeNull();
+      expect(guardedOpen('https://cdn.myppt.cc/uploads/photo.jpg', '_blank')).not.toBeNull();
+      expect(guardedOpen('https://storage.r2.dev/video.mp4', '_blank')).not.toBeNull();
+      expect(guardedOpen('https://www.dcard.tw/f/talk/p/123456', '_blank')).not.toBeNull();
+      expect(openedUrls).toEqual([
+        'https://cdn.myppt.cc/uploads/photo.jpg',
+        'https://storage.r2.dev/video.mp4',
+        'https://www.dcard.tw/f/talk/p/123456',
+      ]);
+
+      // Invisible overlay <a target="_blank"> click is blocked even if isTrusted: true; visible trusted link is allowed.
+      let prevented = false;
+      const overlayAnchor = {
+        tagName: 'A',
+        textContent: ' ',
+        _style: { opacity: '0.01', visibility: 'visible', display: 'block', position: 'fixed' },
+        getAttribute: (k: string) => (k === 'target' ? '_blank' : k === 'href' ? 'https://pop-ad.example/' : null),
+        querySelectorAll: () => [],
+        closest: () => overlayAnchor,
+      };
+      for (const fn of docListeners.click || []) {
+        fn({
+          isTrusted: true,
+          target: overlayAnchor,
+          preventDefault: () => {
+            prevented = true;
+          },
+          stopImmediatePropagation: () => {},
+        });
+      }
+      expect(prevented).toBe(true);
+
+      // Programmatic <form target="_blank" action="https://ad.example"> submit is blocked.
+      const adForm = Object.assign(Object.create(MockHTMLFormElement.prototype), {
+        tagName: 'FORM',
+        getAttribute: (k: string) => (k === 'target' ? '_blank' : k === 'action' ? 'https://ad-form.example/go' : null),
+      });
+      adForm.submit();
+      expect(submittedForms).toHaveLength(0);
+
+      // 10. Execute the REAL injected unlock func from background.js to verify user_typing, expiry-date ordering,
+      //     non-<form> destructive container protection, and 3-attempt sessionStorage cap.
+      let capturedUnlockFn: ((code: string, canonicalUrl: string, fallbackCands: string[]) => Record<string, unknown>) | null =
+        null;
+      (globalThis as unknown as { chrome: { scripting: { executeScript: unknown } } }).chrome.scripting.executeScript = async (
+        spec: { func?: (code: string, canonicalUrl: string, fallbackCands: string[]) => Record<string, unknown> },
+      ) => {
+        if (spec.func) capturedUnlockFn = spec.func;
+        return [{ result: { done: true } }];
+      };
+      store.shortMediaAutoUnlock = true;
+      await bg.handleShortMediaTabUpdated(
+        101,
+        { status: 'complete' },
+        { id: 101, url: 'https://drrop.cc/v/DrWatch1', status: 'complete' },
+      );
+      expect(capturedUnlockFn).toBeTypeOf('function');
+
+      const runUnlockInMockDom = (opts: {
+        bodyText?: string;
+        inputVal?: string;
+        inForm?: boolean;
+        btnLabel?: string;
+        hasChallenge?: boolean;
+        session?: Map<string, string>;
+      }) => {
+        const sess = opts.session ?? new Map<string, string>();
+        let clickedSubmit = false;
+        const submitBtn = {
+          textContent: opts.btnLabel ?? '確認',
+          value: '',
+          hidden: false,
+          offsetParent: {},
+          getAttribute: (k: string) => (k === 'type' ? 'submit' : null),
+          click: () => {
+            clickedSubmit = true;
+          },
+        };
+        const container = {
+          hidden: false,
+          offsetParent: {},
+          getAttribute: () => '',
+          querySelectorAll: (sel: string) => (sel.includes('button') ? [submitBtn] : [pwdInput]),
+        };
+        const pwdInput: Record<string, unknown> = {
+          id: 'password',
+          name: 'password',
+          placeholder: '輸入密碼',
+          value: opts.inputVal ?? '',
+          hidden: false,
+          offsetParent: {},
+          parentElement: container,
+          getAttribute: (k: string) => (k === 'type' ? 'password' : null),
+          closest: (sel: string) => (opts.inForm === false ? (sel.includes('form') ? null : container) : container),
+          focus: () => {},
+          dispatchEvent: () => {},
+        };
+        const res = vm.runInNewContext(`(${capturedUnlockFn!.toString()})('DrWatch1', 'https://drrop.cc/v/DrWatch1', ['1224', '1223'])`, {
+          document: {
+            title: 'drrop.cc',
+            cookie: '',
+            body: { innerText: opts.bodyText ?? '請輸入密碼' },
+            querySelector: (sel: string) => {
+              if (opts.hasChallenge && sel.includes('cf-turnstile')) return {};
+              if (sel.includes('input#password')) return pwdInput;
+              return null;
+            },
+            querySelectorAll: () => [],
+          },
+          location: { href: 'https://drrop.cc/v/DrWatch1', origin: 'https://drrop.cc', reload: () => {} },
+          sessionStorage: {
+            getItem: (k: string) => sess.get(k) ?? null,
+            setItem: (k: string, v: string) => sess.set(k, v),
+          },
+          URL,
+        }) as Record<string, unknown>;
+        return { res, clickedSubmit, inputValue: pwdInput.value, sess };
+      };
+
+      // Cloudflare challenge bails out immediately.
+      expect(runUnlockInMockDom({ hasChallenge: true }).res).toEqual({ done: true, reason: 'challenge' });
+      // User already typing a custom password is never overwritten.
+      expect(runUnlockInMockDom({ inputVal: 'my-secret' }).res).toEqual({ done: true, reason: 'user_typing' });
+      // Non-<form> container with a "刪除" button is treated as destructive and skipped!
+      expect(runUnlockInMockDom({ inForm: false, btnLabel: '刪除檔案' }).res).toEqual({
+        done: true,
+        reason: 'no_password_input',
+      });
+      // Expiry date (`到期日: 2026-12-31`) does NOT beat Taipei today (`1224`).
+      const expiryRun = runUnlockInMockDom({ bodyText: '到期日: 2026-12-31 請輸入密碼' });
+      expect(expiryRun.res).toEqual({ done: false, tried: '1224' });
+      expect(expiryRun.clickedSubmit).toBe(true);
+      // 3-attempt cap in sessionStorage stops retrying.
+      const cappedSess = new Map([['__notes_sm_tried_https://drrop.cc/v/DrWatch1', JSON.stringify(['1224', '1223', '1222'])]]);
+      expect(runUnlockInMockDom({ session: cappedSess }).res).toEqual({ done: true, reason: 'max_attempts' });
+    } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
 });

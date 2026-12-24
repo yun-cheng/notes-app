@@ -6168,17 +6168,22 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
   const createdVaultIds: string[] = [];
 
   // Ensure `aiAvailable: true` so the unified Per-board AI summaries UI renders deterministically on CI runners without remote Workers AI.
+  const digestRoutePattern = /\/api\/feeds\/digest(?:\?.*)?$/;
   const digestRouteHandler = async (route: import('@playwright/test').Route) => {
-    const res = await route.fetch();
-    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!json || typeof json !== 'object') return route.fulfill({ response: res });
-    return route.fulfill({
-      response: res,
-      contentType: 'application/json',
-      body: JSON.stringify({ ...json, aiAvailable: true }),
-    });
+    try {
+      const res = await route.fetch();
+      const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!json || typeof json !== 'object') return await route.fulfill({ response: res });
+      return await route.fulfill({
+        response: res,
+        contentType: 'application/json',
+        body: JSON.stringify({ ...json, aiAvailable: true }),
+      });
+    } catch {
+      return await route.abort().catch(() => undefined);
+    }
   };
-  await page.route('**/api/feeds/digest*', digestRouteHandler);
+  await page.route(digestRoutePattern, digestRouteHandler);
 
   await signInDemo(page, 'demo');
 
@@ -6358,7 +6363,7 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
 
     guard.assertClean();
   } finally {
-    await page.unroute('**/api/feeds/digest*', digestRouteHandler).catch(() => undefined);
+    await page.unroute(digestRoutePattern, digestRouteHandler).catch(() => undefined);
     await page.goto('/settings').catch(() => undefined);
     await page
       .evaluate(async () => {

@@ -393,21 +393,26 @@ async function captureFeedScreens(page, vp, variantDir) {
       body: JSON.stringify({ comments: pttComments, pushScore: 102, pushLabel: '爆', cached: true }),
     });
   };
+  const digestRoutePattern = /\/api\/feeds\/digest(?:\?.*)?$/;
   const handleDigestAiAvailable = async (route) => {
-    const res = await route.fetch();
-    const json = await res.json().catch(() => null);
-    if (!json || typeof json !== 'object') return route.fulfill({ response: res });
-    return route.fulfill({
-      response: res,
-      contentType: 'application/json',
-      body: JSON.stringify({ ...json, aiAvailable: true }),
-    });
+    try {
+      const res = await route.fetch();
+      const json = await res.json().catch(() => null);
+      if (!json || typeof json !== 'object') return await route.fulfill({ response: res });
+      return await route.fulfill({
+        response: res,
+        contentType: 'application/json',
+        body: JSON.stringify({ ...json, aiAvailable: true }),
+      });
+    } catch {
+      return await route.abort().catch(() => undefined);
+    }
   };
 
   await page.route('**/api/feeds/resolve-short-media', handleResolveShortMedia);
   await page.route('https://img.lurl.cc/**', handleLurlImage);
   await page.route('**/api/feeds/ptt/comments*', handlePttComments);
-  await page.route('**/api/feeds/digest*', handleDigestAiAvailable);
+  await page.route(digestRoutePattern, handleDigestAiAvailable);
 
   let feedVaultId = null;
   try {
@@ -605,7 +610,7 @@ async function captureFeedScreens(page, vp, variantDir) {
     await page.unroute('**/api/feeds/resolve-short-media', handleResolveShortMedia).catch(() => {});
     await page.unroute('https://img.lurl.cc/**', handleLurlImage).catch(() => {});
     await page.unroute('**/api/feeds/ptt/comments*', handlePttComments).catch(() => {});
-    await page.unroute('**/api/feeds/digest*', handleDigestAiAvailable).catch(() => {});
+    await page.unroute(digestRoutePattern, handleDigestAiAvailable).catch(() => {});
     if (feedVaultId) {
       await page.evaluate(async (vid) => {
         await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' }).catch(() => {});

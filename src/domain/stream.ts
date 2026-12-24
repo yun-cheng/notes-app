@@ -1,5 +1,5 @@
 import type { CardIndex } from './cardIndex';
-import { effectiveExpiresAt, type VaultChatSettings } from './chatSettings';
+import { effectiveExpiresAt, isFeedCardSensitive, type VaultChatSettings } from './chatSettings';
 import { checklistProgress, fileAttachments, hasPhoto, isAudio, isVideo, linkedCardIds, linkUrls, walk } from './content';
 import { addDays, addMonths, formatRange, isDateKey, relativeDay, toDateKey } from './dates';
 import { isStack } from './stacks';
@@ -422,6 +422,7 @@ export function streamItems(
   sharedInto?: SharedInto,
   vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>,
   now = Date.now(),
+  opts?: { includeSensitive?: boolean },
 ): StreamItem[] {
   const keep = entryMatcher(filter, today, sharedInto);
   const group = sortGroup(filter.sort, index.tagGroups.groups);
@@ -429,6 +430,15 @@ export function streamItems(
   const sort = filter.sort && filter.sort in SORT_LABEL ? (filter.sort as BaseSort) : 'written';
   const wantArchived = !!filter.archived;
   const wantTemplate = !!filter.template;
+  const includeSensitive = !!opts?.includeSensitive;
+  const filterVaultFeed = filter.vaultId ? vaultChats?.get(filter.vaultId)?.feed : undefined;
+  const hiddenSensitive = (card: NoteCard | TodoCard) => {
+    if (includeSensitive || !card.feed || !vaultChats) return false;
+    return (
+      isFeedCardSensitive(card.feed, vaultChats.get(card.vaultId)?.feed) ||
+      (filterVaultFeed ? isFeedCardSensitive(card.feed, filterVaultFeed) : false)
+    );
+  };
   const expired = (card: NoteCard | TodoCard) => {
     const exp = effectiveExpiresAt(card, vaultChats?.get(card.vaultId));
     return exp !== null && exp <= now;
@@ -441,14 +451,14 @@ export function streamItems(
     if (sort === 'written') {
       for (let i = 0; i < src.length; i++) {
         const card = src[i];
-        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card)) continue;
+        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card) || hiddenSensitive(card)) continue;
         const day = entryDay(card);
         if (keep(card, day)) items.push({ card, day, at: card.createdAt });
       }
     } else {
       for (let i = src.length - 1; i >= 0; i--) {
         const card = src[i];
-        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card)) continue;
+        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card) || hiddenSensitive(card)) continue;
         const day = entryDay(card);
         if (keep(card, day)) items.push({ card, day, at: card.createdAt });
       }
@@ -459,7 +469,7 @@ export function streamItems(
   const items: StreamItem[] = [];
   for (const card of index.live) {
     // Archived entries only under Archived, and templates only under Templates.
-    if ((card.type !== 'note' && card.type !== 'todo') || !!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card)) continue;
+    if ((card.type !== 'note' && card.type !== 'todo') || !!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card) || hiddenSensitive(card)) continue;
     const day = entryDay(card);
     if (keep(card, day)) items.push({ card, day, at: card.createdAt });
   }

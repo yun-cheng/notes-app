@@ -416,5 +416,25 @@ describe('unified reminder filter', () => {
     const vaultChats = new Map([['v-auto', { autoDeleteSeconds: 60 }]]);
     expect(streamItems(idx, {}, TODAY, undefined, vaultChats, 110_000).map((i) => i.card.id)).toEqual(['e3']);
   });
+
+  it('excludes sensitive-board feed cards from global streamItems by default unless includeSensitive is true', () => {
+    const sensPost = {
+      ...note('f-sens', 'Sensitive Post', { createdAt: 2_000 }),
+      vaultId: 'v-feed',
+      feed: { platform: 'dcard' as const, dcardForum: 'sex' },
+    };
+    const normalPost = {
+      ...note('f-ok', 'Tech Post', { createdAt: 3_000 }),
+      vaultId: 'v-feed',
+      feed: { platform: 'dcard' as const, dcardForum: 'tech_job' },
+    };
+    const idx = buildIndex([sensPost, normalPost]);
+    const vaultChats = new Map([['v-feed', { feed: { enabled: true as const, sensitiveSources: ['dcard:sex'] } }]]);
+
+    expect(streamItems(idx, {}, TODAY, undefined, vaultChats).map((i) => i.card.id)).toEqual(['f-ok']);
+    expect(
+      streamItems(idx, {}, TODAY, undefined, vaultChats, undefined, { includeSensitive: true }).map((i) => i.card.id),
+    ).toEqual(['f-sens', 'f-ok']);
+  });
 });
 

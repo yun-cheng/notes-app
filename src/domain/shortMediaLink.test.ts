@@ -144,5 +144,11 @@ describe('shortMediaLink', () => {
     // Single-segment meee.com.tw/<id> stays a direct PTT-style inline image link.
     expect(parseShortMediaLink('https://meee.com.tw/XyZ987')).toBeNull();
     expect(resolveInlineImageUrl('https://meee.com.tw/XyZ987')).toBe('https://i.meee.com.tw/XyZ987.jpg');
+
+    // Direct ppt.cc raster images (`<id>@.jpg`) stay inline; non-raster share pages & site assets stay suppressed.
+    expect(parseShortMediaLink('https://ppt.cc/fAbC12x@.jpg')).toBeNull();
+    expect(resolveInlineImageUrl('https://ppt.cc/fAbC12x@.jpg')).toBe('https://ppt.cc/fAbC12x@.jpg');
+    expect(resolveInlineImageUrl('https://ppt.cc/fAbC12x')).toBeNull();
+    expect(resolveInlineImageUrl('https://ppt.cc/images/og.png')).toBeNull();
   });
 });

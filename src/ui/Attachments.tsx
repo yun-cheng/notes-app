@@ -309,6 +309,7 @@ export function PhotoViewer({
   facts,
   externalUrls,
   proxyExternalOnError = false,
+  allowExternalHttpProxy = false,
   replaceIds,
   onSaveExternal,
   savingExternal,
@@ -330,6 +331,8 @@ export function PhotoViewer({
   externalUrls?: ReadonlyMap<string, string>;
   /** When true, fall back to `/api/fetch-image` if direct `https://` image loading fails (e.g. short-media images). */
   proxyExternalOnError?: boolean;
+  /** When true, allow falling back to `/api/fetch-image` for legacy `http://` external images in open spaces. */
+  allowExternalHttpProxy?: boolean;
   /** Optional mapping from an old item ID to its replacement ID (e.g. external URL archived into a Drive photo ID) so the viewer stays on the same photo. */
   replaceIds?: ReadonlyMap<string, string>;
   /** Optional handler to archive the currently shown external feed photo into Google Drive. */
@@ -388,7 +391,10 @@ export function PhotoViewer({
   const displayId = externalUrl ? currentId : displayPhotoId(currentId, shown);
   // A video or external feed photo isn't fetched through the Drive attachment pipeline.
   const { url: storedUrl, state } = usePhotoUrl(video || !displayId || externalUrl ? '' : displayId);
-  const externalImg = useFeedImageSrc(externalUrl, { proxyOnError: proxyExternalOnError });
+  const externalImg = useFeedImageSrc(externalUrl, {
+    proxyOnError: proxyExternalOnError,
+    allowHttpProxy: allowExternalHttpProxy || proxyExternalOnError,
+  });
   const url = externalUrl ? (externalImg.broken ? null : (externalImg.displaySrc ?? null)) : storedUrl;
   const step = (d: number) => {
     if (!ids.length) return;
@@ -633,6 +639,7 @@ export function PhotoViewer({
                   id={ext ? id : displayPhotoId(id, facts?.get(id))}
                   externalUrl={ext}
                   proxyExternalOnError={proxyExternalOnError}
+                  allowExternalHttpProxy={allowExternalHttpProxy || proxyExternalOnError}
                   video={ext ? undefined : videos?.get(id)}
                   label={`${!ext && videos?.has(id) ? 'Video' : 'Photo'} ${i + 1} of ${ids.length}`}
                   current={i === at}
@@ -834,6 +841,7 @@ function StripThumb({
   id,
   externalUrl,
   proxyExternalOnError = false,
+  allowExternalHttpProxy = false,
   video,
   label,
   current,
@@ -842,6 +850,7 @@ function StripThumb({
   id: string;
   externalUrl?: string;
   proxyExternalOnError?: boolean;
+  allowExternalHttpProxy?: boolean;
   video?: FileInfo;
   label: string;
   current: boolean;
@@ -861,7 +870,11 @@ function StripThumb({
     <button ref={ref} type="button" className={`viewer__thumb${current ? ' is-current' : ''}`} aria-label={label} aria-current={current || undefined} onClick={onPick}>
       {seen || current ? (
         externalUrl ? (
-          <ExternalStripImage externalUrl={externalUrl} proxyOnError={proxyExternalOnError} />
+          <ExternalStripImage
+            externalUrl={externalUrl}
+            proxyOnError={proxyExternalOnError}
+            allowHttpProxy={allowExternalHttpProxy}
+          />
         ) : video ? (
           <VideoStill file={video} />
         ) : (
@@ -875,8 +888,16 @@ function StripThumb({
   );
 }
 
-function ExternalStripImage({ externalUrl, proxyOnError = false }: { externalUrl: string; proxyOnError?: boolean }) {
-  const { displaySrc, broken, onError } = useFeedImageSrc(externalUrl, { proxyOnError });
+function ExternalStripImage({
+  externalUrl,
+  proxyOnError = false,
+  allowHttpProxy = false,
+}: {
+  externalUrl: string;
+  proxyOnError?: boolean;
+  allowHttpProxy?: boolean;
+}) {
+  const { displaySrc, broken, onError } = useFeedImageSrc(externalUrl, { proxyOnError, allowHttpProxy });
   return !broken && displaySrc ? (
     <img src={displaySrc} alt="" referrerPolicy="no-referrer" draggable={false} onError={onError} />
   ) : (

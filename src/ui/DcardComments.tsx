@@ -15,7 +15,7 @@ import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardComment, DcardSubComment, NoteCard, TodoCard } from '../domain/types';
-import { useCardsSelect } from '../state/CardsContext';
+import { useCardsSelect, useServices } from '../state/CardsContext';
 import { summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
@@ -30,7 +30,7 @@ import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
-import { useFeedImageSrc } from './useFeedImageSrc';
+import { canProxyFeedImageForVault, useFeedImageSrc } from './useFeedImageSrc';
 import { useViewOnly } from './viewOnly';
 
 export function isDcardArticleCard(card: NoteCard | TodoCard): boolean {
@@ -74,14 +74,16 @@ function formatDcardCommentTime(ts?: number): string {
 
 function DcardCommentThumb({
   src,
+  allowHttpProxy = false,
   onOpen,
   onBroken,
 }: {
   src: string;
+  allowHttpProxy?: boolean;
   onOpen: (src: string) => void;
   onBroken: (src: string) => void;
 }) {
-  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  const { displaySrc, broken, onError } = useFeedImageSrc(src, { allowHttpProxy });
   useEffect(() => {
     if (broken) onBroken(src);
   }, [broken, src, onBroken]);
@@ -139,10 +141,12 @@ function CommentText({
   text,
   createdAt,
   autoLoadShortMedia = false,
+  allowHttpProxy = false,
 }: {
   text: string;
   createdAt?: number;
   autoLoadShortMedia?: boolean;
+  allowHttpProxy?: boolean;
 }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
@@ -234,6 +238,7 @@ function CommentText({
             <DcardCommentThumb
               key={src}
               src={src}
+              allowHttpProxy={allowHttpProxy}
               onOpen={setViewingUrl}
               onBroken={(u) =>
                 setBroken((cur) => {
@@ -269,7 +274,7 @@ function CommentText({
         </div>
       )}
       {viewingUrl && (
-        <FeedPhotoLightbox urls={visibleImages} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />
+        <FeedPhotoLightbox urls={visibleImages} startUrl={viewingUrl} allowHttpProxy={allowHttpProxy} onClose={() => setViewingUrl(null)} />
       )}
     </>
   );
@@ -320,6 +325,8 @@ export function DcardComments({
   aiAvailable = true,
   onUsage,
   syncing = false,
+  waitingForSync = false,
+  refreshSeq = 0,
   syncPhase = null,
   syncNotice = null,
   needsVerification = false,
@@ -335,6 +342,8 @@ export function DcardComments({
   aiAvailable?: boolean;
   onUsage?: (usage: FeedAiUsage) => void;
   syncing?: boolean;
+  waitingForSync?: boolean;
+  refreshSeq?: number;
   syncPhase?: 'post' | 'comments' | null;
   syncNotice?: string | null;
   needsVerification?: boolean;
@@ -358,7 +367,9 @@ export function DcardComments({
   }, []);
 
   const viewOnly = useViewOnly();
+  const { keyring } = useServices();
   const homeVault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const allowHttpProxy = canProxyFeedImageForVault(homeVault, keyring.isEncrypted(card.vaultId));
   const comments: readonly DcardComment[] = card.feed?.dcardComments ?? [];
   const totalCount = Math.max(card.feed?.dcardCommentCount ?? 0, comments.length);
   const safePostUrl = card.feed?.url ? safeHttpHref(card.feed.url) : null;
@@ -418,6 +429,20 @@ export function DcardComments({
     setPeekedBlocked(new Set());
     setCommentMenu(null);
   }, [card.id, defaultCollapsed]);
+
+  const lastRefreshSeqRef = useRef(refreshSeq);
+  useEffect(() => {
+    if (refreshSeq === lastRefreshSeqRef.current) return;
+    lastRefreshSeqRef.current = refreshSeq;
+    // Clear stale AI summary & reply-fetch caches when the user manually triggers Refresh/Refetch.
+    summarySeqRef.current++;
+    summarizingRef.current = false;
+    setSummary(null);
+    setSummaryError(null);
+    setSummarizing(false);
+    setAttemptedReplyFloors(new Set());
+    setReplyErrorByFloor({});
+  }, [refreshSeq]);
 
   const scrolledForRef = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -759,6 +784,7 @@ export function DcardComments({
     if (
       collapsed ||
       syncing ||
+      waitingForSync ||
       summarizing ||
       summary ||
       !canAiSummarize ||
@@ -773,7 +799,7 @@ export function DcardComments({
       void handleSummarize(false);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [collapsed, syncing, summarizing, summary, canAiSummarize, card.id, card.feed, comments.length, autoSummarizePrefs, handleSummarize]);
+  }, [collapsed, syncing, waitingForSync, summarizing, summary, canAiSummarize, card.id, card.feed, comments.length, autoSummarizePrefs, handleSummarize]);
 
   if (!comments.length && totalCount === 0 && !safePostUrl && !syncing && !canRefresh) return null;
 
@@ -1231,6 +1257,7 @@ export function DcardComments({
                         text={c.content}
                         createdAt={c.createdAt ?? card.createdAt}
                         autoLoadShortMedia={autoLoadShortMedia}
+                        allowHttpProxy={allowHttpProxy}
                       />
 
                       {hasThreadReplies && (
@@ -1368,6 +1395,7 @@ export function DcardComments({
                                     text={sub.content}
                                     createdAt={sub.createdAt ?? c.createdAt ?? card.createdAt}
                                     autoLoadShortMedia={autoLoadShortMedia}
+                                    allowHttpProxy={allowHttpProxy}
                                   />
                                 </div>
                               </div>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { canWriteIn, mainVault, quickNotesVault } from '../domain/access';
-import { effectiveExpiresAt } from '../domain/chatSettings';
+import { effectiveExpiresAt, isFeedCardSensitive } from '../domain/chatSettings';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { cardText, resolveTags, type Backlink } from '../domain/cardIndex';
 import { displayTitle } from '../domain/content';
@@ -592,6 +592,7 @@ export function Backlinks({ cardId, isTag }: { cardId: string; isTag?: boolean }
   const links: Backlink[] = (index.backlinks.get(cardId) ?? []).filter((l) => {
     if (l.from.type === 'tag') return true;
     if (l.from.viewOnce) return false;
+    if (l.from.feed && isFeedCardSensitive(l.from.feed, vaultChats.get(l.from.vaultId)?.feed)) return false;
     const exp = effectiveExpiresAt(l.from, vaultChats.get(l.from.vaultId));
     return exp === null || exp > now;
   });

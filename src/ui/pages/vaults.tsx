@@ -1922,7 +1922,7 @@ export function VaultSectionPage() {
           <FeedReaderPrefsSection key={`reader-${vault.id}`} vault={vault} />
         </>
       )}
-      {section === 'algorithm' && <FeedAlgorithmSection key={`algo-${vault.id}`} vaultId={vault.id} />}
+      {section === 'algorithm' && <FeedAlgorithmSection key={`algo-${vault.id}`} vaultId={vault.id} standalone />}
       {section === 'general' && (
         <>
           <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />

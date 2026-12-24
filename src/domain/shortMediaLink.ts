@@ -143,11 +143,17 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
       h.endsWith('.lurl.cc') ||
       h === 'myppt.cc' ||
       h.endsWith('.myppt.cc') ||
-      h === 'ppt.cc' ||
-      h.endsWith('.ppt.cc') ||
       h === 'risu.io' ||
       h.endsWith('.risu.io')
     ) {
+      return true;
+    }
+    if (h === 'ppt.cc' || h.endsWith('.ppt.cc')) {
+      const path = u.pathname.toLowerCase();
+      // Keep direct raster images (`https://ppt.cc/<id>@.jpg`) inline; suppress share pages & site assets.
+      if (RASTER_EXT_RE.test(path)) {
+        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+      }
       return true;
     }
     if (h === 'meee.com.tw' || h === 'www.meee.com.tw') {

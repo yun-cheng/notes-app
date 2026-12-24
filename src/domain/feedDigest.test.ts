@@ -570,5 +570,37 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     const scoredNextPhoto = scoreFeedCard(nextPhoto, undefined, trained, 0, NOW + 2);
     const scoredPlain = scoreFeedCard(plainCard, undefined, trained, 0, NOW + 2);
     expect(scoredNextPhoto.score).toBeGreaterThan(scoredPlain.score);
+
+    // Zero-AI keyword affinity also matches native Dcard #topics not repeated in the title.
+    const topicOnlyCard: NoteCard = {
+      ...plainCard,
+      id: 'dc-topic-kw',
+      title: '今天出門走走',
+      feed: { ...plainCard.feed!, dcardTopics: ['京都'] },
+    };
+    const kwProfile: FeedTasteProfile = {
+      ...DEFAULT_FEED_TASTE_PROFILE,
+      learnedKeywords: { '京都': 1.5 },
+    };
+    expect(scoreFeedCard(topicOnlyCard, undefined, kwProfile, 0, NOW + 2).score).toBeGreaterThan(
+      scoreFeedCard(plainCard, undefined, kwProfile, 0, NOW + 2).score,
+    );
+  });
+
+  it('keeps custom-titled Dcard push bridges keyed to bare "dcard" and preserves >40 known keys during wildcard expansion', () => {
+    expect(
+      spaceFeedSourceKey({ kind: 'push', platform: 'dcard', title: 'Dcard Personal', url: null }),
+    ).toBe('dcard');
+    expect(
+      spaceFeedSourceKey({ kind: 'push', platform: 'dcard', title: 'Dcard Main', url: null }),
+    ).toBe('dcard');
+
+    // Wildcard expansion with >40 known keys still keeps the 41st+ boards when excluding one board.
+    const many = Array.from({ length: 45 }, (_, i) => `ptt:board_${i}`);
+    const expanded = togglePerBoardAutoSummarize(true, [], many, 'ptt:board_0', false);
+    expect(expanded.enabled).toBe(true);
+    expect(expanded.sources).not.toContain('ptt:board_0');
+    expect(expanded.sources).toContain('ptt:board_1');
+    expect(expanded.sources).toHaveLength(40);
   });
 });

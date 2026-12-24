@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router';
 import { cardText, linkTitle } from '../../domain/cardIndex';
+import { isFeedCardSensitive } from '../../domain/chatSettings';
 import { holdsWords, usePageSearch } from '../PageSearch';
 import {
   canRedo, canUndo, changeTitle, describeChange, groupChanges, inLog, isViewOnceChange, madeBy, matchesChange, mergeHistory, nextRedo, nextUndo, sealLocked, type Change, type ChangeGroup,
@@ -104,10 +105,17 @@ export function ChangesPage() {
   const ready = !!rows && (synced.settled || waited);
 
   const { shown, others, any } = useMemo(() => {
-    // A hidden vault stays out of sight until it's unlocked from Vaults.
+    // A hidden vault stays out of sight until it's unlocked from Vaults; sensitive-board feed cards also stay hidden from global History.
     const hidden = new Set(vaults.filter((v) => v.hidden && locked.has(v.id)).map((v) => v.id));
+    const vaultChats = new Map(vaults.map((v) => [v.id, v.chat]));
+    const isSensitiveChange = (c: Card | null | undefined) =>
+      !!c &&
+      (c.type === 'note' || c.type === 'todo') &&
+      !!c.feed &&
+      isFeedCardSensitive(c.feed, vaultChats.get(c.vaultId)?.feed);
     const seen = (change: Change) => {
       const current = index.byId.get(change.cardId);
+      if (isSensitiveChange(change.after) || isSensitiveChange(change.before) || isSensitiveChange(current)) return false;
       return (
         !hidden.has(change.after.vaultId) &&
         !(change.before && hidden.has(change.before.vaultId)) &&

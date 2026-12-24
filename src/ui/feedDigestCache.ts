@@ -15,7 +15,11 @@ import { useCardsSelect, useServices } from '../state/CardsContext';
 import { fetchFeedDigestState, getRequestAccount } from '../sync/http';
 import type { FeedDigestStateResponse } from '../sync/protocol';
 import { putCachedFeedCardAiBatch, updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
-import { hydrateFeedInteractions } from './feedInteractions';
+import {
+  captureFeedInteractionsHydrationToken,
+  hydrateFeedInteractions,
+  registerFeedInteractionsHydration,
+} from './feedInteractions';
 import { defaultTargetLanguage, sameLanguageCode } from './translate';
 import { useViewOnly } from './viewOnly';
 
@@ -648,8 +652,19 @@ export function useFeedDigestWarmup(): void {
       if (getRequestAccount() && getRequestAccount() !== accountId) return;
       inflightWarmup.add(accountId);
       const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
-      void fetchFeedDigestState({ limit: 300, lang: browserLang }, accountId)
+      const startedToken = captureFeedInteractionsHydrationToken(accountId);
+      const reqPromise = fetchFeedDigestState({ limit: 300, lang: browserLang }, accountId);
+      registerFeedInteractionsHydration(accountId, 'all', reqPromise);
+      void reqPromise
         .then((res) => {
+          const voteCount = Object.keys(res.votes ?? {}).length;
+          const savedCount = Object.keys(res.saved ?? {}).length;
+          hydrateFeedInteractions(accountId, res.votes, res.saved, {
+            scopeKey: 'all',
+            fullSavedScope: savedCount < 500,
+            fullVoteScope: voteCount < 500,
+            startedToken,
+          });
           if (getRequestAccount() && getRequestAccount() !== accountId) return;
           const eligibleIds = new Set(
             vaultsRef.current.filter((v) => isFeedSpace(v) && isVaultFeedCacheEligible(v)).map((v) => v.id),
@@ -659,11 +674,6 @@ export function useFeedDigestWarmup(): void {
           const resolvedLang = res.profile.lang || browserLang;
           seedFeedDigestCacheFromGlobal(accountId, res, eligibleIds, resolvedLang);
           putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
-          hydrateFeedInteractions(accountId, res.votes, res.saved, {
-            scopeKey: 'all',
-            fullSavedScope: true,
-            fullVoteScope: true,
-          });
           updateFeedAutoSummarizePrefs(accountId, res.profile);
         })
         .catch(() => undefined)

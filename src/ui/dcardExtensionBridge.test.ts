@@ -1185,4 +1185,20 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
     }
   });
+
+  it('never lets a vault-scoped verify alert shadow an active global 429 rate_limit alert in either order', () => {
+    resetDcardExtensionBridgeState();
+    const futureUntil = Date.now() + 10 * 60_000;
+
+    // Order 1: vault verify arrives first, then global (*) 429 arrives -> global 429 wins for that vault!
+    reportDcardVerificationNeeded('v1', { kind: 'verify', message: 'Verify v1' });
+    expect(getDcardVerificationAlert('v1')?.kind).toBe('verify');
+    reportDcardVerificationNeeded(undefined, { kind: 'rate_limit', until: futureUntil });
+    expect(getDcardVerificationAlert('v1')?.kind).toBe('rate_limit');
+
+    // Order 2: another vault verify arrives while global (*) 429 is active -> ignored, global 429 stays active!
+    reportDcardVerificationNeeded('v1', { kind: 'verify', message: 'Stale verify' });
+    expect(getDcardVerificationAlert('v1')?.kind).toBe('rate_limit');
+    resetDcardExtensionBridgeState();
+  });
 });

@@ -340,10 +340,13 @@ export function togglePerBoardAutoSummarize(
   if (!enabled) return { enabled: false, sources: [] };
   const sep = boardKey.indexOf(':');
   const barePlatform = sep > 0 ? boardKey.slice(0, sep) : '';
-  const known = sanitizeSourceKeyList(allKnownKeys);
+  // Preserve up to 200 known keys before removing `boardKey` / bare platform wildcards so active boards aren't clipped at 40.
+  const known = sanitizeSourceKeyList(allKnownKeys, 200);
   if (currentSources.length === 0) {
     // Expand "All boards" into the remaining known boards excluding `boardKey` and any bare platform wildcard covering it.
-    const remaining = known.filter((k) => k !== boardKey && (!barePlatform || k !== barePlatform));
+    const remaining = sanitizeSourceKeyList(
+      known.filter((k) => k !== boardKey && (!barePlatform || k !== barePlatform)),
+    );
     if (remaining.length === 0) return { enabled: false, sources: [] };
     return { enabled: true, sources: remaining };
   }
@@ -407,10 +410,8 @@ export function spaceFeedSourceKey(feed: {
     return feedSourceKey({ platform: feed.platform, source: feed.title, url: feed.url });
   }
   if (feed.platform === 'ptt') return 'ptt';
-  if (feed.platform === 'dcard') {
-    const forum = parseDcardRssHubForum(feed.url ?? null, feed.title);
-    return forum ? `dcard:${forum.toLowerCase()}` : 'dcard';
-  }
+  // Dcard push bridges are multi-board and expand via `vault.chat.feed.dcardBoards`; never guess a forum from a custom bridge title.
+  if (feed.platform === 'dcard') return 'dcard';
   return feedSourceKey({ platform: feed.platform, source: feed.title });
 }
 
@@ -874,9 +875,9 @@ export function scoreFeedCard(
     }
   }
 
-  // Per-user learned bilingual title/entity keywords.
+  // Per-user learned bilingual title/entity keywords (including native Dcard #topics when AI hasn't run).
   if (profile.learnedKeywords && Object.keys(profile.learnedKeywords).length > 0) {
-    const kw = scoreKeywordAffinity(card.title, ai?.entities ?? [], ai?.labels ?? [], profile.learnedKeywords);
+    const kw = scoreKeywordAffinity(card.title, ai?.entities ?? [], inferredSignals.labels, profile.learnedKeywords);
     if (kw.delta !== 0) {
       score += kw.delta;
       if (kw.reason) reasons.push({ text: kw.reason, delta: kw.delta });

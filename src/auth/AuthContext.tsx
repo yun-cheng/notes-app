@@ -13,6 +13,7 @@ import { clearLiveFeedCommentCounts } from '../ui/feedCommentCounts';
 import { clearFeedMediaSaveState } from '../ui/feedMediaSave';
 import { clearFeedReadState, setFeedReadStateAccount } from '../ui/feedReadState';
 import { clearFeedInteractions } from '../ui/feedInteractions';
+import { resetDcardExtensionBridgeState } from '../ui/dcardExtensionBridge';
 import { clearFeedImageProxyCache } from '../ui/useFeedImageSrc';
 import { resetIncomingNotifyState } from '../ui/incomingTranslate';
 import { resetShortMediaCache } from '../ui/shortMediaStore';
@@ -107,17 +108,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const open = useCallback((user: Account | null) => {
     const nextId = user?.id ?? null;
-    if (activeAccountIdRef.current !== nextId) {
+    const changed = activeAccountIdRef.current !== nextId;
+    // Update request account BEFORE clearing per-account caches so in-flight responses for the outgoing account
+    // see the new account immediately and cannot re-hydrate cleared buckets.
+    setRequestAccount(nextId);
+    if (changed) {
       activeAccountIdRef.current = nextId;
       clearFeedImageProxyCache();
       clearLiveFeedCommentCounts();
       clearFeedMediaSaveState();
       clearFeedInteractions();
+      resetFeedSpaceSession();
+      resetDcardExtensionBridgeState();
       resetShortMediaCache();
       resetEntryReminders(nextId);
       resetViewOnceState();
     }
-    setRequestAccount(nextId);
     setFeedSignalsAccount(nextId);
     setFeedReadStateAccount(nextId);
     setPhotoHashAccount(nextId);
@@ -198,6 +204,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       resetSpaceHistory();
       clearFeedReadState(leaving);
       clearFeedInteractions(leaving);
+      resetDcardExtensionBridgeState();
       clearCallAccountStorage(leaving);
       forgetPhotoSignatures(leaving);
       forgetPhotoShapes(leaving);
@@ -232,6 +239,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       resetSpaceHistory();
       clearFeedReadState(account.id);
       clearFeedInteractions(account.id);
+      resetDcardExtensionBridgeState();
       clearCallAccountStorage(account.id);
       forgetPhotoSignatures(account.id);
       resetIncomingNotifyState();

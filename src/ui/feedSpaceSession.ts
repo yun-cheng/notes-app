@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { Location } from 'react-router';
+import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import type { SheetState } from './paths';
 
 export interface SavedFeedScroll {
@@ -197,6 +198,13 @@ export function resetFeedSpaceSession(accountId?: string): void {
     for (const fn of topPostListeners) fn();
   }
   for (const k of [...pendingRestores.keys()]) if (k.startsWith(prefix)) pendingRestores.delete(k);
+}
+
+// Clear remembered feed posts/scrolls/view paths whenever a private space locks so sensitive views never linger in RAM.
+if (typeof window !== 'undefined') {
+  window.addEventListener(BEFORE_LOCK_EVENT, () => {
+    resetFeedSpaceSession();
+  });
 }
 
 /**

@@ -41,6 +41,8 @@ import { ShortMediaGroupProvider } from './shortMediaStore';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { normalizeFeedTopic } from './feedQuickFilter';
 import { FeedAvatar } from './FeedAvatar';
+import { canProxyFeedImageForVault } from './useFeedImageSrc';
+import { getRequestAccount } from '../sync/http';
 import { collectInlineDcardQuotedPostIds, FeedReaderBody } from './FeedReaderBody';
 import { FeedPostAiSummary } from './FeedPostAiSummary';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
@@ -464,16 +466,29 @@ function EntryDetail({
   const { votes: feedVotes, saved: feedSavedMap } = useFeedInteractions(accountId);
   const isFeedLiked = (feedVotes.get(card.id) ?? 0) === 1;
   const isFeedSaved = feedSavedMap.has(card.id);
+  const interactMountedRef = useRef(true);
+  useEffect(() => {
+    interactMountedRef.current = true;
+    return () => {
+      interactMountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (canInteractFeed) ensureFeedInteractionsHydrated(accountId, card.vaultId);
   }, [canInteractFeed, accountId, card.vaultId]);
+  const isSameActiveAccount = () => {
+    if (!interactMountedRef.current) return false;
+    const active = getRequestAccount();
+    return !active || active === accountId;
+  };
   const handleToggleFeedLike = async () => {
     if (!canInteractFeed) return;
     const nextVote: 0 | 1 = isFeedLiked ? 0 : 1;
     try {
       await setFeedCardVote(accountId, card.id, nextVote);
-      toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like');
+      if (isSameActiveAccount()) toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like');
     } catch (err) {
+      if (!isSameActiveAccount() || (err instanceof Error && err.message === 'Account changed')) return;
       toast(err instanceof Error ? err.message : 'Could not update like.');
     }
   };
@@ -482,8 +497,9 @@ function EntryDetail({
     const nextSaved = !isFeedSaved;
     try {
       await setFeedCardSaved(accountId, card.id, nextSaved);
-      toast(nextSaved ? 'Saved post' : 'Removed from saved');
+      if (isSameActiveAccount()) toast(nextSaved ? 'Saved post' : 'Removed from saved');
     } catch (err) {
+      if (!isSameActiveAccount() || (err instanceof Error && err.message === 'Account changed')) return;
       toast(err instanceof Error ? err.message : 'Could not update saved post.');
     }
   };
@@ -666,7 +682,9 @@ function EntryDetail({
     }
   };
 
+  const [dcardRefreshSeq, setDcardRefreshSeq] = useState(0);
   const runDcardPostSync = async (targetCard: NoteCard | TodoCard, manual: boolean, opts?: { commentsOnly?: boolean }) => {
+    if (manual) setDcardRefreshSeq((n) => n + 1);
     if (!targetCard.feed?.url || dcardSyncingRef.current || dcardCommentsSyncingRef.current) return;
     const targetId = targetCard.id;
     const cooldownKey = `${targetCard.vaultId}:${targetId}`;
@@ -1046,7 +1064,7 @@ function EntryDetail({
                     seed={feedAvatarSeed}
                     gender={card.feed.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
                     avatarUrl={card.feed.platform === 'dcard' ? card.feed.dcardAuthorAvatar : undefined}
-                    proxyOnError={!!homeVault && !homeVault.encryption && vaultAllowsCloudTranslate(homeVault)}
+                    proxyOnError={canProxyFeedImageForVault(homeVault, keyring.isEncrypted(card.vaultId))}
                     className="feed-post__avatar"
                   />
                   <div className="feed-post-page__author-meta">
@@ -1311,6 +1329,8 @@ function EntryDetail({
                     defaultCollapsed={comments && !feedComments}
                     scrollIntoView={feedComments}
                     syncing={dcardSyncing || dcardCommentsSyncing}
+                    waitingForSync={dcardCheckingSync || dcardSyncing || dcardCommentsSyncing}
+                    refreshSeq={dcardRefreshSeq}
                     syncPhase={dcardSyncing ? 'post' : dcardCommentsSyncing ? 'comments' : null}
                     syncNotice={showPostDcardVerify ? null : dcardSyncNotice}
                     needsVerification={false}

@@ -268,4 +268,66 @@ describe('shortMediaStore', () => {
     expect(mockResolveShortMedia).toHaveBeenCalledTimes(2);
     void resolveB2;
   });
+
+  it('aborts queued unmounted auto-loads without starving newly opened posts and survives synchronous throws', async () => {
+    let resolveActive!: (v: ShortMediaResolveResponse) => void;
+    mockResolveShortMedia
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveActive = r; }))
+      .mockResolvedValueOnce({ status: 'ok', url: 'https://myppt.cc/PostB', host: 'myppt.cc', images: [] });
+
+    const pActive = resolveShortMediaWithCache({ url: 'https://myppt.cc/PostA1' });
+    const ac = new AbortController();
+    const pQueuedUnmount = resolveShortMediaWithCache({ url: 'https://myppt.cc/PostA2', signal: ac.signal });
+    const pPostB = resolveShortMediaWithCache({ url: 'https://myppt.cc/PostB' });
+
+    // Post A unmounts while PostA2 is still waiting in autoWaitQueue -> PostA2 cancels cleanly and is spliced out!
+    ac.abort();
+    await expect(pQueuedUnmount).rejects.toThrow(/Cancelled/);
+
+    resolveActive({ status: 'ok', url: 'https://myppt.cc/PostA1', host: 'myppt.cc', images: [] });
+    await pActive;
+    const resB = await pPostB;
+    expect(resB.url).toBe('https://myppt.cc/PostB');
+    // PostA2 must NEVER have been fetched!
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(2);
+    expect(mockResolveShortMedia.mock.calls.map((c) => c[0].url)).toEqual([
+      'https://myppt.cc/PostA1',
+      'https://myppt.cc/PostB',
+    ]);
+
+    // Synchronous throw inside resolveShortMedia must not deadlock activeAutoCount.
+    mockResolveShortMedia.mockReset();
+    mockResolveShortMedia
+      .mockImplementationOnce(() => {
+        throw new Error('sync boom');
+      })
+      .mockResolvedValueOnce({ status: 'ok', url: 'https://myppt.cc/AfterThrow', host: 'myppt.cc', images: [] });
+
+    await expect(resolveShortMediaWithCache({ url: 'https://myppt.cc/Throw1' })).rejects.toThrow('sync boom');
+    const afterRes = await resolveShortMediaWithCache({ url: 'https://myppt.cc/AfterThrow' });
+    expect(afterRes.status).toBe('ok');
+  });
+
+  it('evicts synchronously cancelled queued entries from inFlightAuto so React StrictMode remounts succeed immediately', async () => {
+    let resolveFirst!: (v: ShortMediaResolveResponse) => void;
+    mockResolveShortMedia
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveFirst = r; }))
+      .mockResolvedValueOnce({ status: 'ok', url: 'https://myppt.cc/Strict2', host: 'myppt.cc', images: ['https://i.myppt.cc/s2.jpg'] });
+
+    const p1 = resolveShortMediaWithCache({ url: 'https://myppt.cc/Strict1' });
+    // Simulated StrictMode mount #1 queues Strict2, then synchronously aborts before any microtask flushes.
+    const ac1 = new AbortController();
+    const mount1 = resolveShortMediaWithCache({ url: 'https://myppt.cc/Strict2', signal: ac1.signal });
+    ac1.abort();
+    // Same-tick StrictMode remount #2 calls resolveShortMediaWithCache for the same URL — MUST create a fresh entry!
+    const ac2 = new AbortController();
+    const mount2 = resolveShortMediaWithCache({ url: 'https://myppt.cc/Strict2', signal: ac2.signal });
+
+    await expect(mount1).rejects.toThrow(/Cancelled/);
+    resolveFirst({ status: 'ok', url: 'https://myppt.cc/Strict1', host: 'myppt.cc', images: [] });
+    await p1;
+    const res2 = await mount2;
+    expect(res2.status).toBe('ok');
+    expect(res2.images).toEqual(['https://i.myppt.cc/s2.jpg']);
+  });
 });

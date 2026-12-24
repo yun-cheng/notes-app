@@ -25,11 +25,21 @@ interface AccountBucket {
   confirmedSaved: Map<string, number>;
   voteSeq: Map<string, number>;
   saveSeq: Map<string, number>;
+  mutationVersion: number;
+  voteMutatedAt: Map<string, number>;
+  saveMutatedAt: Map<string, number>;
   voteQueue: Map<string, Promise<unknown>>;
   saveQueue: Map<string, Promise<unknown>>;
   snapshot: FeedInteractionsSnapshot;
   hydratedScopes: Set<string>;
-  inflightHydrate: Map<string, Promise<void>>;
+  inflightHydrate: Map<string, Promise<unknown>>;
+}
+
+export interface FeedInteractionsHydrationToken {
+  accountId: string;
+  globalClearEpoch: number;
+  accountClearEpoch: number;
+  mutationVersion: number;
 }
 
 const EMPTY_SNAPSHOT: FeedInteractionsSnapshot = {
@@ -39,6 +49,8 @@ const EMPTY_SNAPSHOT: FeedInteractionsSnapshot = {
 
 const buckets = new Map<string, AccountBucket>();
 const listeners = new Set<() => void>();
+let globalClearEpoch = 0;
+const accountClearEpochs = new Map<string, number>();
 
 function emit() {
   for (const l of listeners) l();
@@ -67,6 +79,9 @@ function bucketFor(accountId: string): AccountBucket {
       confirmedSaved: new Map(),
       voteSeq: new Map(),
       saveSeq: new Map(),
+      mutationVersion: 0,
+      voteMutatedAt: new Map(),
+      saveMutatedAt: new Map(),
       voteQueue: new Map(),
       saveQueue: new Map(),
       snapshot: { votes, saved },
@@ -76,6 +91,34 @@ function bucketFor(accountId: string): AccountBucket {
     buckets.set(accountId, b);
   }
   return b;
+}
+
+/** Captures a pre-fetch token so slow `/api/feeds/digest` responses cannot overwrite newer clicks or survive sign-out/switch. */
+export function captureFeedInteractionsHydrationToken(accountId: string): FeedInteractionsHydrationToken {
+  return {
+    accountId,
+    globalClearEpoch,
+    accountClearEpoch: accountId ? (accountClearEpochs.get(accountId) ?? 0) : 0,
+    mutationVersion: accountId ? (buckets.get(accountId)?.mutationVersion ?? 0) : 0,
+  };
+}
+
+/** Registers an external `/api/feeds/digest` load (e.g. `FeedNewsroom`) so `ensureFeedInteractionsHydrated` dedupes against it. */
+export function registerFeedInteractionsHydration(
+  accountId: string,
+  scopeKey: string,
+  promise: Promise<unknown>,
+): void {
+  if (!accountId || !scopeKey) return;
+  const active = getRequestAccount();
+  if (active && active !== accountId) return;
+  const b = bucketFor(accountId);
+  b.inflightHydrate.set(scopeKey, promise);
+  void promise.catch(() => undefined).finally(() => {
+    if (buckets.get(accountId) === b && b.inflightHydrate.get(scopeKey) === promise) {
+      b.inflightHydrate.delete(scopeKey);
+    }
+  });
 }
 
 function commitSnapshot(b: AccountBucket) {
@@ -109,23 +152,43 @@ export function hydrateFeedInteractions(
   accountId: string,
   votes: Record<string, -1 | 0 | 1> | undefined,
   saved: Record<string, number> | undefined,
-  opts: { scopeKey?: string; scopedCardIds?: readonly string[]; fullSavedScope?: boolean; fullVoteScope?: boolean } = {},
+  opts: {
+    scopeKey?: string;
+    scopedCardIds?: readonly string[];
+    fullSavedScope?: boolean;
+    fullVoteScope?: boolean;
+    startedToken?: FeedInteractionsHydrationToken;
+  } = {},
 ): void {
   if (!accountId) return;
+  if (opts.startedToken) {
+    if (
+      opts.startedToken.accountId !== accountId ||
+      opts.startedToken.globalClearEpoch !== globalClearEpoch ||
+      opts.startedToken.accountClearEpoch !== (accountClearEpochs.get(accountId) ?? 0)
+    ) {
+      return;
+    }
+  }
   const active = getRequestAccount();
   if (active && active !== accountId) return;
   const b = bucketFor(accountId);
+  const startedVersion = opts.startedToken?.mutationVersion;
+  const voteLocked = (id: string) =>
+    (b.voteSeq.get(id) ?? 0) > 0 || (startedVersion !== undefined && (b.voteMutatedAt.get(id) ?? 0) > startedVersion);
+  const saveLocked = (id: string) =>
+    (b.saveSeq.get(id) ?? 0) > 0 || (startedVersion !== undefined && (b.saveMutatedAt.get(id) ?? 0) > startedVersion);
   let changed = false;
 
   if (opts.scopeKey) b.hydratedScopes.add(opts.scopeKey);
 
   if (opts.scopedCardIds) {
     for (const id of opts.scopedCardIds) {
-      if ((b.voteSeq.get(id) ?? 0) === 0 && (!votes || !(id in votes))) {
+      if (!voteLocked(id) && (!votes || !(id in votes))) {
         b.confirmedVotes.delete(id);
         if (b.votes.delete(id)) changed = true;
       }
-      if ((b.saveSeq.get(id) ?? 0) === 0 && (!saved || !(id in saved))) {
+      if (!saveLocked(id) && (!saved || !(id in saved))) {
         b.confirmedSaved.delete(id);
         if (b.saved.delete(id)) changed = true;
       }
@@ -134,7 +197,7 @@ export function hydrateFeedInteractions(
 
   if (opts.fullSavedScope && saved) {
     for (const id of [...b.saved.keys()]) {
-      if ((b.saveSeq.get(id) ?? 0) === 0 && !(id in saved)) {
+      if (!saveLocked(id) && !(id in saved)) {
         b.confirmedSaved.delete(id);
         if (b.saved.delete(id)) changed = true;
       }
@@ -143,7 +206,7 @@ export function hydrateFeedInteractions(
 
   if (opts.fullVoteScope && votes) {
     for (const id of [...b.votes.keys()]) {
-      if ((b.voteSeq.get(id) ?? 0) === 0 && !(id in votes)) {
+      if (!voteLocked(id) && !(id in votes)) {
         b.confirmedVotes.delete(id);
         if (b.votes.delete(id)) changed = true;
       }
@@ -152,32 +215,34 @@ export function hydrateFeedInteractions(
 
   if (votes) {
     for (const [cardId, v] of Object.entries(votes)) {
-      if (v === 1 || v === -1) b.confirmedVotes.set(cardId, v);
-      else b.confirmedVotes.delete(cardId);
-      if ((b.voteSeq.get(cardId) ?? 0) > 0) continue;
+      // Never overwrite confirmed or live vote state for a card mutated after this hydration started.
+      if (voteLocked(cardId)) continue;
       if (v === 1 || v === -1) {
+        b.confirmedVotes.set(cardId, v);
         if (b.votes.get(cardId) !== v) {
           b.votes.set(cardId, v);
           changed = true;
         }
-      } else if (b.votes.delete(cardId)) {
-        changed = true;
+      } else {
+        b.confirmedVotes.delete(cardId);
+        if (b.votes.delete(cardId)) changed = true;
       }
     }
   }
 
   if (saved) {
     for (const [cardId, ts] of Object.entries(saved)) {
-      if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) b.confirmedSaved.set(cardId, ts);
-      else b.confirmedSaved.delete(cardId);
-      if ((b.saveSeq.get(cardId) ?? 0) > 0) continue;
+      // Never overwrite confirmed or live bookmark state for a card mutated after this hydration started.
+      if (saveLocked(cardId)) continue;
       if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+        b.confirmedSaved.set(cardId, ts);
         if (b.saved.get(cardId) !== ts) {
           b.saved.set(cardId, ts);
           changed = true;
         }
-      } else if (b.saved.delete(cardId)) {
-        changed = true;
+      } else {
+        b.confirmedSaved.delete(cardId);
+        if (b.saved.delete(cardId)) changed = true;
       }
     }
   }
@@ -192,15 +257,25 @@ export function ensureFeedInteractionsHydrated(accountId: string, vaultId?: stri
   if (active && active !== accountId) return;
   const scopeKey = vaultId ? `vault:${vaultId}` : 'all';
   const b = bucketFor(accountId);
-  if (b.hydratedScopes.has(scopeKey) || b.inflightHydrate.has(scopeKey)) return;
+  if (
+    b.hydratedScopes.has(scopeKey) ||
+    b.inflightHydrate.has(scopeKey) ||
+    b.hydratedScopes.has('all') ||
+    b.inflightHydrate.has('all')
+  ) {
+    return;
+  }
+  const startedToken = captureFeedInteractionsHydrationToken(accountId);
   const p = fetchFeedDigestState({ vaultId, limit: 250 }, accountId)
     .then((res) => {
       if (!isBucketCurrent(accountId, b)) return;
-      hydrateFeedInteractions(accountId, res.votes, res.saved, { scopeKey });
+      hydrateFeedInteractions(accountId, res.votes, res.saved, { scopeKey, startedToken });
     })
     .catch(() => undefined)
     .finally(() => {
-      if (buckets.get(accountId) === b) b.inflightHydrate.delete(scopeKey);
+      if (buckets.get(accountId) === b && b.inflightHydrate.get(scopeKey) === p) {
+        b.inflightHydrate.delete(scopeKey);
+      }
     });
   b.inflightHydrate.set(scopeKey, p);
 }
@@ -217,6 +292,7 @@ export function setFeedCardVote(
   const b = bucketFor(accountId);
   const seq = (b.voteSeq.get(cardId) ?? 0) + 1;
   b.voteSeq.set(cardId, seq);
+  b.voteMutatedAt.set(cardId, ++b.mutationVersion);
 
   if (nextVote === 0) b.votes.delete(cardId);
   else b.votes.set(cardId, nextVote);
@@ -230,6 +306,7 @@ export function setFeedCardVote(
       if (!isBucketCurrent(accountId, b)) throw new Error('Account changed');
       const res = await sendFeedFeedback(cardId, signal, accountId);
       if (!isBucketCurrent(accountId, b)) return res;
+      b.voteMutatedAt.set(cardId, ++b.mutationVersion);
       if (res.vote === 0) b.confirmedVotes.delete(cardId);
       else b.confirmedVotes.set(cardId, res.vote);
       if (b.voteSeq.get(cardId) === seq) {
@@ -272,6 +349,7 @@ export function setFeedCardSaved(
   const b = bucketFor(accountId);
   const seq = (b.saveSeq.get(cardId) ?? 0) + 1;
   b.saveSeq.set(cardId, seq);
+  b.saveMutatedAt.set(cardId, ++b.mutationVersion);
 
   const optimisticTs = b.saved.get(cardId) ?? Date.now();
   if (nextSaved) b.saved.set(cardId, optimisticTs);
@@ -285,6 +363,7 @@ export function setFeedCardSaved(
       if (!isBucketCurrent(accountId, b)) throw new Error('Account changed');
       const res = await sendFeedFeedback(cardId, nextSaved ? 'save' : 'unsave', accountId);
       if (!isBucketCurrent(accountId, b)) return res;
+      b.saveMutatedAt.set(cardId, ++b.mutationVersion);
       if (res.saved) b.confirmedSaved.set(cardId, b.confirmedSaved.get(cardId) ?? Date.now());
       else b.confirmedSaved.delete(cardId);
       if (b.saveSeq.get(cardId) === seq) {
@@ -318,18 +397,26 @@ export function setFeedCardSaved(
 /** Clears cached interactions on sign-out, account switch, or account deletion. */
 export function clearFeedInteractions(accountId?: string): void {
   if (accountId) {
+    accountClearEpochs.set(accountId, (accountClearEpochs.get(accountId) ?? 0) + 1);
     buckets.delete(accountId);
   } else {
+    globalClearEpoch++;
+    accountClearEpochs.clear();
     buckets.clear();
   }
   emit();
+}
+
+/** Non-hook snapshot accessor (read-only; never creates a bucket). */
+export function getFeedInteractionsSnapshot(accountId: string): FeedInteractionsSnapshot {
+  return (accountId ? buckets.get(accountId)?.snapshot : undefined) ?? EMPTY_SNAPSHOT;
 }
 
 /** Reactive hook returning the current account's `{ votes, saved }` feed interaction maps. */
 export function useFeedInteractions(accountId: string): FeedInteractionsSnapshot {
   return useSyncExternalStore(
     subscribe,
-    () => (accountId ? bucketFor(accountId).snapshot : EMPTY_SNAPSHOT),
+    () => getFeedInteractionsSnapshot(accountId),
     () => EMPTY_SNAPSHOT,
   );
 }

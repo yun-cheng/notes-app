@@ -1078,43 +1078,57 @@
     return '匿名';
   }
 
+  const SHORT_MEDIA_ROOT_HOSTS = [
+    'lurl.cc',
+    'myppt.cc',
+    'ppt.cc',
+    'meee.com.tw',
+    'duk.tw',
+    'risu.io',
+    'drrop.cc',
+    'oktw.cc',
+  ];
+  const SHORT_MEDIA_SITE_ASSET_PATH_RE =
+    /(?:^|\/)(?:img|images?|static|assets|public|og|share|meta|logo|brand|default|preview|card|banner|cover|thumb|icons?|site|ui|_next|_nuxt)\b/i;
+
   function isShortMediaHostedUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return false;
     try {
       const u = new URL(rawUrl.trim());
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
       const host = u.hostname.toLowerCase().replace(/\.+$/, '');
-      if (
-        host === 'lurl.cc' ||
-        host.endsWith('.lurl.cc') ||
-        host === 'myppt.cc' ||
-        host.endsWith('.myppt.cc') ||
-        host === 'ppt.cc' ||
-        host.endsWith('.ppt.cc') ||
-        host === 'risu.io' ||
-        host.endsWith('.risu.io')
-      ) {
+      if (!SHORT_MEDIA_ROOT_HOSTS.some((root) => host === root || host.endsWith(`.${root}`))) {
+        return false;
+      }
+      if (host === 'ppt.cc' || host.endsWith('.ppt.cc')) {
+        const path = u.pathname.toLowerCase();
+        if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i.test(path)) {
+          return SHORT_MEDIA_SITE_ASSET_PATH_RE.test(path);
+        }
         return true;
       }
-      if (host === 'meee.com.tw' || host === 'www.meee.com.tw') {
+      if (host === 'meee.com.tw' || host.endsWith('.meee.com.tw')) {
+        if (host === 'i.meee.com.tw') {
+          return /\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i.test(u.pathname)
+            ? SHORT_MEDIA_SITE_ASSET_PATH_RE.test(u.pathname)
+            : true;
+        }
+        if (host !== 'meee.com.tw' && host !== 'www.meee.com.tw') {
+          return true;
+        }
         const segs = u.pathname.split('/').filter(Boolean);
         if (segs.length === 2 && /^(?:a|v|album|s|p)$/i.test(segs[0])) return true;
-        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(u.pathname);
+        return SHORT_MEDIA_SITE_ASSET_PATH_RE.test(u.pathname);
       }
-      if (host === 'duk.tw' || host === 'www.duk.tw') {
+      if (host === 'duk.tw' || host.endsWith('.duk.tw')) {
         const path = u.pathname.toLowerCase();
         if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i.test(path)) {
-          return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+          return SHORT_MEDIA_SITE_ASSET_PATH_RE.test(path);
         }
         return true;
       }
-      if (host === 'drrop.cc' || host === 'www.drrop.cc' || host === 'oktw.cc' || host === 'www.oktw.cc') {
-        const path = u.pathname.toLowerCase();
-        if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i.test(path)) {
-          return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
-        }
-        return true;
-      }
-      return false;
+      // Default-suppress all other allowlisted short-media hosts (`lurl.cc`, `myppt.cc`, `risu.io`, `drrop.cc`, `oktw.cc`).
+      return true;
     } catch {
       return false;
     }

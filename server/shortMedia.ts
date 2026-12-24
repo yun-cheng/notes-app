@@ -102,12 +102,24 @@ const WRONG_PASSWORD_RE = /(?:密碼錯誤|密碼不正確|驗證失敗|wrong\s+
 const RATE_LIMIT_TEXT_RE = /(?:嘗試次數過多|請勿頻繁|請求過於頻繁|too\s+many\s+(?:attempts|requests)|rate\s*limit)/i;
 
 const NON_CONTENT_IMG_URL_RE =
-  /(?:logo|favicon|(?:^|[/_.-])icons?(?:[/_.-]|$)|avatar|banner|advert|(?:^|[/_.-])ads?(?:[/_.-]|$)|doubleclick|googlesyndication|googletagmanager|google-analytics|facebook\.com\/tr|line\.me|qrcode|(?:^|[/_.-])qr(?:[/_.-]|$)|(?:^|[/_.-])(?:spinner|loading|placeholder)(?:[/_.-]|$)|badge|button|apple-touch|mstile|og[_-]?img|og[_-]?image|(?:^|[/_.-])share(?:[_-]?(?:img|image|card|default|icon))?\.(?:png|jpe?g|webp|gif)|default[_-]?(?:img|image|share|thumb|cover|preview)|link[_-]?(?:icon|img|image|preview|card|bg)|promo|sponsor|donate|app[_-]?store|google[_-]?play|tutorial|guide|howto|watermark|no[_-]?image|not[_-]?found|\/(?:static|assets|public|themes?|dist|css|js|vendor|plugins|components|layout|common|brand|site|template)\/)/i;
+  /(?:logo|favicon|(?:^|[/_.-])icons?(?:[/_.-]|$)|avatar|banner|advert|(?:^|[/_.-])ads?(?:[/_.-]|$)|doubleclick|googlesyndication|googletagmanager|google-analytics|facebook\.com\/tr|line\.me|qrcode|(?:^|[/_.-])qr(?:[/_.-]|$)|(?:^|[/_.-])(?:spinner|loading|placeholder)(?:[/_.-]|$)|badge|button|apple-touch|mstile|og[_-]?(?:img|image|card)|(?:^|[/_.-])share(?:[_-]?(?:img|image|card|default|icon))?\.(?:png|jpe?g|webp|gif)|default[_-]?(?:img|image|share|thumb|cover|preview)|link[_-]?(?:icon|img|image|preview|card|bg)|site[_-]?(?:img|image|logo|banner|icon|card|bg)|promo|sponsor|donate|buymeacoffee|linepay|jkopay|ecpay|paypal|app[_-]?store|google[_-]?play|tutorial|guide|howto|watermark|no[_-]?image|not[_-]?found|\/(?:static|assets|public|themes?|dist|css|js|vendor|plugins|components|layout|common|brand|site|template|_next|_nuxt|icons|illustrations?|ui|home|landing|marketing|resources|build|bundles?|help|docs|faq)\/)/i;
 
 const NON_CONTENT_IMG_ATTR_RE =
-  /(?:logo|favicon|(?:^|[\s_-])icons?(?:[\s_-]|$)|avatar|banner|advert|(?:^|[\s_-])ads?(?:[\s_-]|$)|qrcode|(?:^|[\s_-])qr(?:[\s_-]|$)|badge|button|brand|header|footer|navbar|sidebar|menu|promo|sponsor|social|share|watermark|tutorial|guide|(?:^|[\s_-])steps?(?:[\s_-]|$))/i;
+  /(?:logo|favicon|(?:^|[\s_-])icons?(?:[\s_-]|$)|avatar|banner|advert|(?:^|[\s_-])ads?(?:[\s_-]|$)|qrcode|(?:^|[\s_-])qr(?:[\s_-]|$)|badge|button|brand|header|footer|navbar|sidebar|menu|promo|sponsor|social|watermark|donate)/i;
+
+const SITE_DECOR_IMG_ATTR_RE =
+  /(?:^|[\s_-])(?:hero|mascot|illustration|share|tutorial|guide|howto|steps?)(?:[\s_-]|$)/i;
 
 const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|ppt\.cc|meee|duk\.tw|圖鴨|risu|drrop|oktw|短網址|縮網址)/i;
+const BRAND_IMG_PATH_RE = /(?:^|[/_.-])(?:myppt|lurl|pptcc|meee|duk|risu|drrop|oktw)(?:[/_.-]|$)/i;
+const ROOT_HOST_SITE_IMG_DIR_RE = /^\/(?:img|images)\//i;
+const ROOT_HOST_SITE_DECOR_PATH_RE = /(?:^|[/_.-])(?:hero|mascot|illustration|res)(?:[/_.-]|$)/i;
+const TINY_TW_SIZE_CLASS_RE = /(?:^|[\s:])(?:size|w|h)-(?:[1-9](?:\.5)?|1[0-6]|px)(?=\s|$)/i;
+const TINY_TW_ARBITRARY_PX_RE = /(?:^|[\s:])(?:size|w|h)-\[(\d+(?:\.\d+)?)px\](?=\s|$)/gi;
+const CHROME_CONTAINER_TAGS = new Set(['div', 'section', 'ul', 'ol', 'figure', 'span', 'article']);
+const CHROME_CONTAINER_ROLES = new Set(['navigation', 'banner', 'contentinfo', 'complementary', 'menubar', 'toolbar']);
+const CHROME_CONTAINER_ATTR_RE =
+  /(?:^|\s)(?:header|nav|footer|sidebar|sidenav|topbar|navbar|copyright|breadcrumb|promo|sponsor|advert|donate|qrcode|qr-code|tutorial|guide|howto)(?=\s|$)|(?:^|\s)(?:site|page|app|main|top|bottom|global)[_-](?:header|nav|navbar|footer|sidebar|brand|logo)(?:[_-][a-z0-9-]+)?(?=\s|$)|(?:^|\s)(?:ad|promo|sponsor|cookie|social)[_-](?:box|unit|banner|container|wrap|wrapper|bar|links|icons|consent|card|slot|block)(?:[_-][a-z0-9-]+)?(?=\s|$)/i;
 
 const UPLOADED_MEDIA_HINT_RE =
   /(?:^https:\/\/(?:img\d*|i\d*|cdn\d*|file\d*|files\d*|media\d*|storage\d*|pic\d*|pics\d*|photo\d*|photos\d*|s3|r2|mpr\d*|v\d*|up\d*|dl\d*)\.|(?:r2\.dev|cloudflarestorage\.com|amazonaws\.com|cloudfront\.net|b-cdn\.net|i\.meee\.com\.tw)\/|\/(?:upload|uploads|files?|media|photos?|pics?|p|image_upload|user_uploads?|content|data|20\d{6})\/)/i;
@@ -1106,21 +1118,250 @@ function normalizeCandidateVideoUrl(
   return resolved;
 }
 
+function isBareOrWwwSameHost(imgUrl: URL, pageUrlObj: URL | null): boolean {
+  if (!pageUrlObj) return false;
+  const imgHost = imgUrl.hostname.toLowerCase().replace(/^www\./, '');
+  const pageHost = pageUrlObj.hostname.toLowerCase().replace(/^www\./, '');
+  return imgHost === pageHost;
+}
+
+function isSiteAssetImageUrl(imgUrl: URL, pageUrlObj: URL | null): boolean {
+  if (!isBareOrWwwSameHost(imgUrl, pageUrlObj)) return false;
+  if (UPLOADED_MEDIA_HINT_RE.test(imgUrl.href)) return false;
+  const path = imgUrl.pathname;
+  // On bare/www short-media hosts, top-level `/img/` and `/images/` house site UI/marketing assets
+  // (author uploads live on CDN subdomains or `/uploads/`, `/files/`, `/p/`, `/20YYYYMMDD/`).
+  if (ROOT_HOST_SITE_IMG_DIR_RE.test(path)) return true;
+  if (BRAND_IMG_PATH_RE.test(path) || ROOT_HOST_SITE_DECOR_PATH_RE.test(path)) return true;
+  return false;
+}
+
 function normalizeCandidateImageUrl(raw: string | undefined, pageUrl: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
   let parsed: URL;
+  let pageUrlObj: URL | null = null;
   try {
     parsed = new URL(trimmed, pageUrl);
   } catch {
     return null;
   }
+  try {
+    pageUrlObj = new URL(pageUrl);
+  } catch {
+    pageUrlObj = null;
+  }
   const resolved = parsed.href;
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (!isPublicWebUrl(resolved)) return null;
   if (SVG_OR_ICO_PATH_RE.test(parsed.pathname) || NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
+  if (isSiteAssetImageUrl(parsed, pageUrlObj)) return null;
   return resolved;
+}
+
+function isSiteChromeContainer(attrs: Map<string, string>): boolean {
+  const role = (attrs.get('role') ?? '').trim().toLowerCase();
+  if (role && CHROME_CONTAINER_ROLES.has(role)) return true;
+  const hay = `${attrs.get('class') ?? ''} ${attrs.get('id') ?? ''}`;
+  return CHROME_CONTAINER_ATTR_RE.test(hay);
+}
+
+function containsUploadedMedia(slice: string, pageUrl: string): boolean {
+  if (/<video\b/i.test(slice)) return true;
+  if (slice.includes('<img') || slice.includes('<IMG')) {
+    for (const m of slice.matchAll(/<img\b[^<>]*>/gi)) {
+      const imgAttrs = parseTagAttrs(m[0]);
+      const rawSrc = imgAttrs.get('data-original') || imgAttrs.get('data-src') || imgAttrs.get('data-lazy-src') || imgAttrs.get('src');
+      const norm = normalizeCandidateImageUrl(rawSrc, pageUrl);
+      if (norm && UPLOADED_MEDIA_HINT_RE.test(norm)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Linear-time (`O(N)`) removal of non-semantic site-chrome containers (`<div class="navbar">`, `<div class="footer">`,
+ * `<div class="promo">`, `<section class="tutorial">`, etc.), respecting same-tag nesting depth and preserving any
+ * container that wraps real uploaded media (`<video>` or `UPLOADED_MEDIA_HINT_RE` `<img>`).
+ */
+function stripSiteChromeContainers(html: string, pageUrl: string): string {
+  const lower = asciiLower(html);
+  const len = html.length;
+  let out = '';
+  let cursor = 0;
+
+  while (cursor < len) {
+    const lt = lower.indexOf('<', cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const openEnd = lower.indexOf('>', lt + 1);
+    if (openEnd < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const tagSlice = html.slice(lt + 1, openEnd);
+    const nestedLt = tagSlice.indexOf('<');
+    if (nestedLt >= 0) {
+      const nextLtPos = lt + 1 + nestedLt;
+      out += html.slice(cursor, nextLtPos);
+      cursor = nextLtPos;
+      continue;
+    }
+    const m = tagSlice.match(/^([a-zA-Z][a-zA-Z0-9]*)\b([\s\S]*)$/);
+    if (!m) {
+      out += html.slice(cursor, openEnd + 1);
+      cursor = openEnd + 1;
+      continue;
+    }
+    const tagName = asciiLower(m[1]);
+    const rest = m[2];
+    const isSelfClosing = rest.trimEnd().endsWith('/');
+    if (CHROME_CONTAINER_TAGS.has(tagName) && isSiteChromeContainer(parseTagAttrs(rest))) {
+      if (isSelfClosing) {
+        out += html.slice(cursor, lt) + ' ';
+        cursor = openEnd + 1;
+        continue;
+      }
+      let depth = 1;
+      let scan = openEnd + 1;
+      const openTok = `<${tagName}`;
+      const closeTok = `</${tagName}`;
+      let nextOpen = lower.indexOf(openTok, scan);
+      let nextClose = lower.indexOf(closeTok, scan);
+      while (scan < len && depth > 0) {
+        if (nextClose >= 0 && nextClose < scan) nextClose = lower.indexOf(closeTok, scan);
+        if (nextClose < 0) {
+          scan = len;
+          break;
+        }
+        if (nextOpen >= 0 && nextOpen < scan) nextOpen = lower.indexOf(openTok, scan);
+        if (nextOpen >= 0 && nextOpen < nextClose) {
+          const ch = lower.charCodeAt(nextOpen + openTok.length);
+          const endOfOpen = lower.indexOf('>', nextOpen + openTok.length);
+          if (endOfOpen < 0) {
+            scan = len;
+            break;
+          }
+          if ((ch === 62 || ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 47) && lower.charCodeAt(endOfOpen - 1) !== 47) {
+            depth++;
+          }
+          scan = endOfOpen + 1;
+        } else {
+          const ch = lower.charCodeAt(nextClose + closeTok.length);
+          const endOfClose = lower.indexOf('>', nextClose + closeTok.length);
+          if (endOfClose < 0) {
+            scan = len;
+            break;
+          }
+          if (ch === 62 || ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+            depth--;
+          }
+          scan = endOfClose + 1;
+        }
+      }
+      if (containsUploadedMedia(html.slice(openEnd + 1, scan), pageUrl)) {
+        out += html.slice(cursor, openEnd + 1);
+        cursor = openEnd + 1;
+      } else {
+        out += html.slice(cursor, lt) + ' ';
+        cursor = scan;
+      }
+      continue;
+    }
+    out += html.slice(cursor, openEnd + 1);
+    cursor = openEnd + 1;
+  }
+  return out;
+}
+
+/** Strips `<button>...</button>` icon wrappers unless they wrap an uploaded photo URL (`UPLOADED_MEDIA_HINT_RE`). */
+function stripNonMediaButtonBlocks(html: string, pageUrl: string): string {
+  const lower = asciiLower(html);
+  let out = '';
+  let cursor = 0;
+  const len = html.length;
+  while (cursor < len) {
+    const lt = lower.indexOf('<button', cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const after = lower.charCodeAt(lt + 7);
+    if (after !== 62 && after !== 32 && after !== 9 && after !== 10 && after !== 13 && after !== 47) {
+      out += html.slice(cursor, lt + 7);
+      cursor = lt + 7;
+      continue;
+    }
+    const openEnd = lower.indexOf('>', lt + 7);
+    if (openEnd < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const closeStart = lower.indexOf('</button', openEnd + 1);
+    if (closeStart < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const closeEnd = lower.indexOf('>', closeStart + 8);
+    if (closeEnd < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const innerHtml = html.slice(openEnd + 1, closeStart);
+    let wrapsUploadedPhoto = false;
+    if (innerHtml.includes('<img') || innerHtml.includes('<IMG')) {
+      for (const m of innerHtml.matchAll(/<img\b[^<>]*>/gi)) {
+        const imgAttrs = parseTagAttrs(m[0]);
+        const rawSrc = imgAttrs.get('data-original') || imgAttrs.get('data-src') || imgAttrs.get('data-lazy-src') || imgAttrs.get('src');
+        const norm = normalizeCandidateImageUrl(rawSrc, pageUrl);
+        if (norm && UPLOADED_MEDIA_HINT_RE.test(norm)) {
+          wrapsUploadedPhoto = true;
+          break;
+        }
+      }
+    }
+    if (wrapsUploadedPhoto) {
+      out += html.slice(cursor, closeEnd + 1);
+    } else {
+      out += html.slice(cursor, lt) + ' ';
+    }
+    cursor = closeEnd + 1;
+  }
+  return out;
+}
+
+function parseHtmlPixelAttr(raw: string | undefined): number {
+  if (!raw) return NaN;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed.endsWith('%')) return NaN;
+  const m = trimmed.match(/^(\d+(?:\.\d+)?)(?:px)?$/);
+  return m ? Number(m[1]) : NaN;
+}
+
+function hasTinyInlineOrUtilitySize(attrs: Map<string, string>): boolean {
+  const w = parseHtmlPixelAttr(attrs.get('width'));
+  const h = parseHtmlPixelAttr(attrs.get('height'));
+  if ((Number.isFinite(w) && w > 0 && w < 80) || (Number.isFinite(h) && h > 0 && h < 80)) return true;
+  const style = (attrs.get('style') ?? '').toLowerCase();
+  if (style) {
+    const sw = style.match(/(?:^|[;\s])(?:max-)?width\s*:\s*(\d+(?:\.\d+)?)px/);
+    const sh = style.match(/(?:^|[;\s])(?:max-)?height\s*:\s*(\d+(?:\.\d+)?)px/);
+    if ((sw && Number(sw[1]) > 0 && Number(sw[1]) < 80) || (sh && Number(sh[1]) > 0 && Number(sh[1]) < 80)) {
+      return true;
+    }
+  }
+  const cls = attrs.get('class') ?? '';
+  if (cls) {
+    if (TINY_TW_SIZE_CLASS_RE.test(cls)) return true;
+    for (const m of cls.matchAll(TINY_TW_ARBITRARY_PX_RE)) {
+      const px = Number(m[1]);
+      if (Number.isFinite(px) && px > 0 && px < 80) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -1226,9 +1467,52 @@ export function extractShortMediaFromHtml(
   expiresText?: string;
 } {
   const withoutScripts = stripNonVisibleHtml(html);
-  // Strip page-chrome landmarks (`<header>`, `<nav>`, `<footer>`, `<aside>`) and non-image link wrappers (ads/nav/social).
-  const mainHtml = stripPairedTagBlocks(withoutScripts, ['header', 'nav', 'footer', 'aside']);
-  const bodyContent = stripNonImageAnchorBlocks(mainHtml, pageUrl);
+  // Collect `<meta property="og:image">` / `twitter:image` URLs so root-host site card graphics echoed in <body> are ignored.
+  const metaOgImages = new Set<string>();
+  let pageUrlObj: URL | null = null;
+  try {
+    pageUrlObj = new URL(pageUrl);
+  } catch {
+    pageUrlObj = null;
+  }
+  for (const m of withoutScripts.matchAll(/<meta\b[^<>]*>/gi)) {
+    const attrs = parseTagAttrs(m[0]);
+    const key = (attrs.get('property') ?? attrs.get('name') ?? '').toLowerCase();
+    if (
+      key === 'og:image' ||
+      key === 'og:image:url' ||
+      key === 'og:image:secure_url' ||
+      key === 'twitter:image' ||
+      key === 'twitter:image:src'
+    ) {
+      const rawOg = (attrs.get('content') ?? '').trim();
+      if (rawOg) {
+        try {
+          const ogUrl = new URL(rawOg, pageUrl);
+          if (isBareOrWwwSameHost(ogUrl, pageUrlObj) && !UPLOADED_MEDIA_HINT_RE.test(ogUrl.href)) {
+            metaOgImages.add(ogUrl.href);
+            metaOgImages.add(`${ogUrl.origin}${ogUrl.pathname}`);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  const isEchoedMetaOgImage = (normUrl: string): boolean => {
+    if (metaOgImages.size === 0) return false;
+    if (metaOgImages.has(normUrl)) return true;
+    try {
+      const u = new URL(normUrl);
+      return metaOgImages.has(`${u.origin}${u.pathname}`);
+    } catch {
+      return false;
+    }
+  };
+  // Strip page-chrome landmarks (`<header>`, `<nav>`, `<footer>`, `<aside>`), non-semantic chrome divs, icon buttons, and non-image link wrappers.
+  const semanticMain = stripPairedTagBlocks(withoutScripts, ['header', 'nav', 'footer', 'aside']);
+  const mainHtml = stripSiteChromeContainers(semanticMain, pageUrl);
+  const bodyContent = stripNonMediaButtonBlocks(stripNonImageAnchorBlocks(mainHtml, pageUrl), pageUrl);
 
   const rawImages: string[] = [];
   const preloadImages: string[] = [];
@@ -1252,7 +1536,7 @@ export function extractShortMediaFromHtml(
     if (!href) continue;
     if (asType === 'image' || (!asType && hasDirectRasterPathname(href, pageUrl))) {
       const norm = normalizeCandidateImageUrl(href, pageUrl);
-      if (norm && !seen.has(norm)) {
+      if (norm && !isEchoedMetaOgImage(norm) && !seen.has(norm)) {
         seen.add(norm);
         preloadImages.push(norm);
         rawImages.push(norm);
@@ -1265,19 +1549,23 @@ export function extractShortMediaFromHtml(
 
   for (const m of bodyContent.matchAll(/<img\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
-    const clsId = `${attrs.get('class') ?? ''} ${attrs.get('id') ?? ''} ${attrs.get('alt') ?? ''} ${attrs.get('title') ?? ''}`;
+    const structuralClsId = `${attrs.get('class') ?? ''} ${attrs.get('id') ?? ''}`;
+    const captionAltTitle = `${attrs.get('alt') ?? ''} ${attrs.get('title') ?? ''}`;
+    const clsId = `${structuralClsId} ${captionAltTitle}`;
     const lazySrc = attrs.get('data-original') || attrs.get('data-src') || attrs.get('data-lazy-src');
     const rawCandidate = lazySrc || attrs.get('src');
     const normCandidate = normalizeCandidateImageUrl(rawCandidate, pageUrl);
     if (!normCandidate) continue;
+    if (isEchoedMetaOgImage(normCandidate)) continue;
     if (NON_CONTENT_IMG_ATTR_RE.test(clsId)) continue;
+    const isUploadedCandidate = UPLOADED_MEDIA_HINT_RE.test(normCandidate);
+    if (SITE_DECOR_IMG_ATTR_RE.test(structuralClsId)) continue;
+    if (!isUploadedCandidate && SITE_DECOR_IMG_ATTR_RE.test(captionAltTitle)) continue;
     // Reject brand-named alt/class (e.g. alt="MyPPT 短網址") unless the image URL itself is an uploaded photo path.
-    if (BRAND_IMG_ATTR_RE.test(clsId) && !UPLOADED_MEDIA_HINT_RE.test(normCandidate)) continue;
+    if (BRAND_IMG_ATTR_RE.test(clsId) && !isUploadedCandidate) continue;
     // Only filter spinner/loading/placeholder class names when no real lazy `data-src` URL is attached.
     if (!lazySrc && LAZY_PLACEHOLDER_ATTR_RE.test(clsId)) continue;
-    const w = Number(attrs.get('width') ?? '');
-    const h = Number(attrs.get('height') ?? '');
-    if ((Number.isFinite(w) && w > 0 && w < 80) || (Number.isFinite(h) && h > 0 && h < 80)) continue;
+    if (hasTinyInlineOrUtilitySize(attrs)) continue;
     add(normCandidate);
   }
 
@@ -1345,9 +1633,10 @@ export function extractShortMediaFromHtml(
   }
 
   // Prefer `<link rel="preload" as="image">` and dedicated upload/media URLs over ambiguous root-host UI images.
+  // On video pages without uploaded-media photos, never fall back to ambiguous bare-host graphics.
   const preloadSet = new Set(preloadImages);
   const uploadedOnly = rawImages.filter((u) => preloadSet.has(u) || UPLOADED_MEDIA_HINT_RE.test(u));
-  const images = (uploadedOnly.length > 0 ? uploadedOnly : rawImages).slice(0, MAX_IMAGES);
+  const images = (uploadedOnly.length > 0 ? uploadedOnly : videos.length > 0 ? [] : rawImages).slice(0, MAX_IMAGES);
 
   const hasVideo =
     videos.length > 0 ||

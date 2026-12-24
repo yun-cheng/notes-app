@@ -721,6 +721,34 @@
         "input": "http://www.myppt.cc/xYz_99。",
         "expected": { "host": "myppt.cc", "label": "myppt.cc", "code": "xYz_99", "canonicalUrl": "https://myppt.cc/xYz_99" }
       },
+      {
+        "name": "standard ppt.cc short share link",
+        "input": "https://ppt.cc/fAbC1x",
+        "expected": { "host": "ppt.cc", "label": "ppt.cc", "code": "fAbC1x", "canonicalUrl": "https://ppt.cc/fAbC1x" }
+      },
+      {
+        "name": "http www.duk.tw share page canonicalized to https",
+        "input": "http://www.duk.tw/AbC987?ref=dcard",
+        "expected": { "host": "duk.tw", "label": "duk.tw", "code": "AbC987", "canonicalUrl": "https://duk.tw/AbC987" }
+      },
+      {
+        "name": "standard risu.io share link with trailing CJK bracket",
+        "input": "https://risu.io/Kw9zX】",
+        "expected": { "host": "risu.io", "label": "risu.io", "code": "Kw9zX", "canonicalUrl": "https://risu.io/Kw9zX" }
+      },
+      {
+        "name": "meee.com.tw album link (/a/<code>) canonicalizes prefix to lowercase while preserving code case",
+        "input": "https://www.meee.com.tw/A/Album99",
+        "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Album99", "canonicalUrl": "https://meee.com.tw/a/Album99" }
+      },
+      {
+        "name": "meee.com.tw video link (/v/<code>)",
+        "input": "https://meee.com.tw/v/Vid_42",
+        "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Vid_42", "canonicalUrl": "https://meee.com.tw/v/Vid_42" }
+      },
+      { "name": "rejects single-segment meee.com.tw direct image page (handled as inline image)", "input": "https://meee.com.tw/XyZ987", "expected": null },
+      { "name": "rejects unknown 2-segment meee.com.tw prefix", "input": "https://meee.com.tw/x/Demo123", "expected": null },
+      { "name": "rejects direct duk.tw raster image URL (handled as inline image)", "input": "https://duk.tw/Abc123.jpg", "expected": null },
       { "name": "rejects direct raster image path", "input": "https://lurl.cc/photo123.jpg", "expected": null },
       { "name": "rejects reserved route /login", "input": "https://lurl.cc/login", "expected": null },
       { "name": "rejects reserved route /video", "input": "https://myppt.cc/video", "expected": null },
@@ -733,6 +761,15 @@
     "isHostedUrl": [
       { "input": "https://myppt.cc/images/link-card.png", "expected": true },
       { "input": "https://cdn.lurl.cc/thumb.webp", "expected": true },
+      { "input": "https://ppt.cc/fAbC1x", "expected": true },
+      { "input": "https://risu.io/images/og.png", "expected": true },
+      { "input": "https://meee.com.tw/a/Album99", "expected": true },
+      { "input": "https://meee.com.tw/images/og.png", "expected": true },
+      { "input": "https://meee.com.tw/XyZ987", "expected": false },
+      { "input": "https://i.meee.com.tw/XyZ987.jpg", "expected": false },
+      { "input": "https://duk.tw/AbC987", "expected": true },
+      { "input": "https://duk.tw/assets/og-card.png", "expected": true },
+      { "input": "https://duk.tw/Abc123.jpg", "expected": false },
       { "input": "https://i.imgur.com/abc123.jpg", "expected": false },
       { "input": "javascript:alert(1)", "expected": false }
     ],
@@ -753,24 +790,25 @@
       }
     ],
     "extractFromDocs": {
-      "name": "extracts from paragraph, link mark, image src, and extraTexts while skipping codeBlock and deduplicating",
+      "name": "extracts all 6 short-media hosts from paragraph, link mark, image src, and extraTexts while skipping codeBlock, inline meee/duk images, and deduplicating",
       "doc": {
         "type": "doc",
         "content": [
           {
             "type": "paragraph",
             "content": [
-              { "type": "text", "text": "看這裡 https://lurl.cc/First01 以及 " },
+              { "type": "text", "text": "看這裡 https://lurl.cc/First01 https://ppt.cc/fPpt05 https://duk.tw/Duk06 https://duk.tw/DirectImg.jpg https://meee.com.tw/InlineOnly 以及 " },
               {
                 "type": "text",
                 "text": "連結",
                 "marks": [{ "type": "link", "attrs": { "href": "http://www.myppt.cc/Second2" } }]
-              }
+              },
+              { "type": "text", "text": " 和 https://risu.io/Risu07 與 https://meee.com.tw/a/Meee08" }
             ]
           },
           {
             "type": "codeBlock",
-            "content": [{ "type": "text", "text": "https://lurl.cc/IgnoreCode" }]
+            "content": [{ "type": "text", "text": "https://lurl.cc/IgnoreCode https://risu.io/IgnoreRisu" }]
           },
           {
             "type": "image",
@@ -782,7 +820,11 @@
       "expectedCanonicalUrls": [
         "https://lurl.cc/First01",
         "https://myppt.cc/Title04",
+        "https://ppt.cc/fPpt05",
+        "https://duk.tw/Duk06",
         "https://myppt.cc/Second2",
+        "https://risu.io/Risu07",
+        "https://meee.com.tw/a/Meee08",
         "https://lurl.cc/Third03"
       ]
     }

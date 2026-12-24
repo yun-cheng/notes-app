@@ -1,0 +1,760 @@
+{
+  "$schemaVersion": 1,
+  "$description": "Cross-platform Wave B Feed golden test vectors shared by Web (Vitest), Apple (Swift NotesKit), and Android (Kotlin :core). Every optional field is serialized explicitly as null, false, or [] so strict Codable / kotlinx.serialization decoders never need untyped maps.",
+  "sensitiveSources": {
+    "normalize": [
+      {
+        "name": "trims, lowercases, collapses internal spaces, drops blanks, and deduplicates preserving first-seen order",
+        "input": ["  Dcard:Sex ", "PTT:Gossiping", "dcard:sex", "", "   ", "RSS:  Example.com  ", "ptt:gossiping"],
+        "expected": ["dcard:sex", "ptt:gossiping", "rss: example.com"]
+      },
+      {
+        "name": "caps normalized list at MAX_SENSITIVE_SOURCES (50)",
+        "input": [
+          "dcard:b01", "dcard:b02", "dcard:b03", "dcard:b04", "dcard:b05",
+          "dcard:b06", "dcard:b07", "dcard:b08", "dcard:b09", "dcard:b10",
+          "dcard:b11", "dcard:b12", "dcard:b13", "dcard:b14", "dcard:b15",
+          "dcard:b16", "dcard:b17", "dcard:b18", "dcard:b19", "dcard:b20",
+          "dcard:b21", "dcard:b22", "dcard:b23", "dcard:b24", "dcard:b25",
+          "dcard:b26", "dcard:b27", "dcard:b28", "dcard:b29", "dcard:b30",
+          "dcard:b31", "dcard:b32", "dcard:b33", "dcard:b34", "dcard:b35",
+          "dcard:b36", "dcard:b37", "dcard:b38", "dcard:b39", "dcard:b40",
+          "dcard:b41", "dcard:b42", "dcard:b43", "dcard:b44", "dcard:b45",
+          "dcard:b46", "dcard:b47", "dcard:b48", "dcard:b49", "dcard:b50",
+          "dcard:b51", "dcard:b52"
+        ],
+        "expected": [
+          "dcard:b01", "dcard:b02", "dcard:b03", "dcard:b04", "dcard:b05",
+          "dcard:b06", "dcard:b07", "dcard:b08", "dcard:b09", "dcard:b10",
+          "dcard:b11", "dcard:b12", "dcard:b13", "dcard:b14", "dcard:b15",
+          "dcard:b16", "dcard:b17", "dcard:b18", "dcard:b19", "dcard:b20",
+          "dcard:b21", "dcard:b22", "dcard:b23", "dcard:b24", "dcard:b25",
+          "dcard:b26", "dcard:b27", "dcard:b28", "dcard:b29", "dcard:b30",
+          "dcard:b31", "dcard:b32", "dcard:b33", "dcard:b34", "dcard:b35",
+          "dcard:b36", "dcard:b37", "dcard:b38", "dcard:b39", "dcard:b40",
+          "dcard:b41", "dcard:b42", "dcard:b43", "dcard:b44", "dcard:b45",
+          "dcard:b46", "dcard:b47", "dcard:b48", "dcard:b49", "dcard:b50"
+        ]
+      }
+    ],
+    "toggle": [
+      {
+        "name": "adds a normalized source key when absent",
+        "current": ["ptt:gossiping"],
+        "sourceKey": "  Dcard:Sex  ",
+        "expected": ["ptt:gossiping", "dcard:sex"]
+      },
+      {
+        "name": "removes an existing source key case-insensitively",
+        "current": ["ptt:gossiping", "dcard:sex"],
+        "sourceKey": "DCARD:SEX",
+        "expected": ["ptt:gossiping"]
+      },
+      {
+        "name": "ignores blank source key while still normalizing current list",
+        "current": ["PTT:Sex", "ptt:sex"],
+        "sourceKey": "   ",
+        "expected": ["ptt:sex"]
+      }
+    ],
+    "isSourceKeySensitive": [
+      { "name": "exact board match (case & whitespace normalized)", "sourceKey": "Dcard:Sex", "sensitiveSources": ["  dcard:sex "], "expected": true },
+      { "name": "exact board does not match sibling board", "sourceKey": "dcard:tech_job", "sensitiveSources": ["dcard:sex"], "expected": false },
+      { "name": "bare platform matches any board on that platform", "sourceKey": "dcard:sex", "sensitiveSources": ["dcard"], "expected": true },
+      { "name": "bare platform matches another board on same platform", "sourceKey": "dcard:tech_job", "sensitiveSources": ["  DCARD  "], "expected": true },
+      { "name": "bare platform matches bare platform key directly", "sourceKey": "dcard", "sensitiveSources": ["dcard"], "expected": true },
+      { "name": "specific board does NOT match bare platform key (no reverse match)", "sourceKey": "dcard", "sensitiveSources": ["dcard:sex"], "expected": false },
+      { "name": "bare platform does NOT prefix-match a different platform name", "sourceKey": "dcard2:sex", "sensitiveSources": ["dcard"], "expected": false },
+      { "name": "bare ptt does NOT prefix-match ptt_other:board", "sourceKey": "ptt_other:gossiping", "sensitiveSources": ["ptt"], "expected": false },
+      { "name": "blank entries inside sensitiveSources are ignored", "sourceKey": "ptt:stock", "sensitiveSources": ["", "   "], "expected": false },
+      { "name": "null or blank sourceKey returns false", "sourceKey": "   ", "sensitiveSources": ["dcard"], "expected": false },
+      { "name": "empty sensitiveSources returns false", "sourceKey": "dcard:sex", "sensitiveSources": [], "expected": false }
+    ],
+    "isCardSensitive": [
+      {
+        "name": "Dcard card matches exact sensitive board via dcardForum",
+        "feed": { "platform": "dcard", "url": null, "source": null, "pttBoard": null, "dcardForum": "Sex" },
+        "sensitiveSources": ["dcard:sex"],
+        "expected": true
+      },
+      {
+        "name": "Dcard card matches bare platform wildcard",
+        "feed": { "platform": "dcard", "url": "https://www.dcard.tw/f/relationship/p/256789012", "source": null, "pttBoard": null, "dcardForum": null },
+        "sensitiveSources": ["dcard"],
+        "expected": true
+      },
+      {
+        "name": "PTT card matches exact board via pttBoard",
+        "feed": { "platform": "ptt", "url": null, "source": null, "pttBoard": "Gossiping", "dcardForum": null },
+        "sensitiveSources": ["ptt:gossiping"],
+        "expected": true
+      },
+      {
+        "name": "PTT card on non-sensitive board returns false",
+        "feed": { "platform": "ptt", "url": null, "source": null, "pttBoard": "Soft_Job", "dcardForum": null },
+        "sensitiveSources": ["ptt:gossiping", "dcard"],
+        "expected": false
+      },
+      {
+        "name": "RSS card matches normalized hostname source key",
+        "feed": { "platform": "rss", "url": "https://www.example.com/articles/1", "source": null, "pttBoard": null, "dcardForum": null },
+        "sensitiveSources": ["rss:example.com"],
+        "expected": true
+      },
+      {
+        "name": "null feed returns false",
+        "feed": null,
+        "sensitiveSources": ["dcard", "ptt"],
+        "expected": false
+      }
+    ]
+  },
+  "zeroAiRanking": {
+    "rawEngagementWithImpressions": [
+      {
+        "name": "Dcard impressions below 5,000 threshold alone returns null",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null, "dcardImpressions": 4999 },
+        "expected": null,
+        "tolerance": 0.0001
+      },
+      {
+        "name": "Dcard impressions at exact 5,000 threshold returns 0 (non-null)",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null, "dcardImpressions": 5000 },
+        "expected": 0,
+        "tolerance": 0.0001
+      },
+      {
+        "name": "Dcard 50,000 impressions yields exact +32 log10 bonus",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null, "dcardImpressions": 50000 },
+        "expected": 32,
+        "tolerance": 0.0001
+      },
+      {
+        "name": "Dcard 250,000 impressions yields ~54.36704 log10 bonus",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null, "dcardImpressions": 250000 },
+        "expected": 54.36704,
+        "tolerance": 0.001
+      },
+      {
+        "name": "Dcard 500,000 impressions yields exact +64 log10 bonus",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null, "dcardImpressions": 500000 },
+        "expected": 64,
+        "tolerance": 0.0001
+      },
+      {
+        "name": "Dcard 1,000,000 impressions yields ~73.63296 log10 bonus",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null, "dcardImpressions": 1000000 },
+        "expected": 73.63296,
+        "tolerance": 0.001
+      },
+      {
+        "name": "Dcard 5,000,000 impressions clamps impression bonus at 95 (instead of 96)",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null, "dcardImpressions": 5000000 },
+        "expected": 95,
+        "tolerance": 0.0001
+      },
+      {
+        "name": "Dcard combined likes + comments + collections + 50,000 impressions (89 + 32 = 121)",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": 100, "dcardCommentCount": 20, "dcardCollectionCount": 10, "dcardImpressions": 50000 },
+        "expected": 121,
+        "tolerance": 0.0001
+      },
+      {
+        "name": "Dcard below-5,000 impressions adds 0 bonus when likes are present",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": 50, "dcardCommentCount": 0, "dcardCollectionCount": 0, "dcardImpressions": 4999 },
+        "expected": 30,
+        "tolerance": 0.0001
+      },
+      {
+        "name": "Dcard negative counts clamp to 0 before adding 50,000 impressions bonus",
+        "feed": { "platform": "dcard", "dcardForum": "tech_job", "dcardLikeCount": -10, "dcardCommentCount": -5, "dcardCollectionCount": -2, "dcardImpressions": 50000 },
+        "expected": 32,
+        "tolerance": 0.0001
+      }
+    ],
+    "inferDeterministicFeedKind": [
+      {
+        "name": "non-feed card returns null",
+        "hasFeed": false,
+        "title": "[問卦] 非動態卡片",
+        "body": "普通筆記內容",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": null,
+        "pttCommentCount": null,
+        "expectedKind": null
+      },
+      {
+        "name": "feed.images non-empty yields visual",
+        "hasFeed": true,
+        "title": "普通貼文",
+        "body": "簡短說明",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": ["https://img.example.com/a.jpg"],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": "visual"
+      },
+      {
+        "name": "TipTap photo node yields visual",
+        "hasFeed": true,
+        "title": "附圖貼文",
+        "body": "內含圖片節點",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": true,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": "visual"
+      },
+      {
+        "name": "short-media link (duk.tw) in body yields visual",
+        "hasFeed": true,
+        "title": "分享照片",
+        "body": "相簿連結 https://duk.tw/AbC987",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": "visual"
+      },
+      {
+        "name": "short-media link (meee.com.tw album) in title yields visual",
+        "hasFeed": true,
+        "title": "活動紀錄 https://meee.com.tw/a/Album99",
+        "body": "心得短文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": "visual"
+      },
+      {
+        "name": "short-media link only inside codeBlock is ignored (not visual)",
+        "hasFeed": true,
+        "title": "開發筆記",
+        "body": "https://risu.io/CodeOnly9",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": true,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": null
+      },
+      {
+        "name": "YouTube URL in body yields visual",
+        "hasFeed": true,
+        "title": "精彩片段",
+        "body": "看這支影片 https://youtu.be/dQw4w9WgXcQ",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": "visual"
+      },
+      {
+        "name": "YouTube URL only in title (not body) does not trigger visual",
+        "hasFeed": true,
+        "title": "https://youtu.be/dQw4w9WgXcQ",
+        "body": "沒有影片網址的短內文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": null
+      },
+      {
+        "name": "visual takes precedence over deep-dive (>=700 chars) and opinion ([問卦] + 40 comments)",
+        "hasFeed": true,
+        "title": "[問卦] 長文加附圖",
+        "body": "這是一段十個字的測試文字。",
+        "bodyRepeatCount": 70,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": ["https://img.example.com/1.jpg"],
+        "dcardCommentCount": 40,
+        "pttCommentCount": null,
+        "expectedKind": "visual"
+      },
+      {
+        "name": "plainText length exactly 700 yields deep-dive (and beats opinion)",
+        "hasFeed": true,
+        "title": "[請益] 深度架構長文",
+        "body": "a",
+        "bodyRepeatCount": 700,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 35,
+        "pttCommentCount": null,
+        "expectedKind": "deep-dive"
+      },
+      {
+        "name": "plainText length 699 without discussion cues stays null",
+        "hasFeed": true,
+        "title": "普通紀錄",
+        "body": "a",
+        "bodyRepeatCount": 699,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 14,
+        "pttCommentCount": null,
+        "expectedKind": null
+      },
+      {
+        "name": "dcardCommentCount at exact threshold 15 yields opinion",
+        "hasFeed": true,
+        "title": "普通標題",
+        "body": "簡短內文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 15,
+        "pttCommentCount": null,
+        "expectedKind": "opinion"
+      },
+      {
+        "name": "dcardCommentCount 0 takes nullish precedence over pttCommentCount 50",
+        "hasFeed": true,
+        "title": "普通標題",
+        "body": "簡短內文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": 50,
+        "expectedKind": null
+      },
+      {
+        "name": "pttCommentCount 15 yields opinion when dcardCommentCount is null",
+        "hasFeed": true,
+        "title": "普通標題",
+        "body": "簡短內文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": null,
+        "pttCommentCount": 15,
+        "expectedKind": "opinion"
+      },
+      {
+        "name": "CJK bracket prefix [問卦] triggers opinion even with 0 comments",
+        "hasFeed": true,
+        "title": "[問卦] 台北今天是不是特別冷",
+        "body": "短文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": "opinion"
+      },
+      {
+        "name": "inline CJK question cue (怎麼選) triggers opinion",
+        "hasFeed": true,
+        "title": "兩家 offer 怎麼選比較好",
+        "body": "短文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 2,
+        "pttCommentCount": null,
+        "expectedKind": "opinion"
+      },
+      {
+        "name": "inline CJK pattern 有沒有...卦 triggers opinion",
+        "hasFeed": true,
+        "title": "有沒有這間新餐廳的卦",
+        "body": "短文",
+        "bodyRepeatCount": 1,
+        "inCodeBlock": false,
+        "hasPhotoNode": false,
+        "images": [],
+        "dcardCommentCount": 0,
+        "pttCommentCount": null,
+        "expectedKind": "opinion"
+      }
+    ],
+    "inferDeterministicFeedLabels": [
+      {
+        "name": "strips leading #, title-cases lowercase ASCII, preserves acronyms & CJK, deduplicates, and caps at 6",
+        "dcardTopics": ["#科技業", "rust", "AI", "Rust", "#系統設計", "distributed systems", "面試心得", "半導體", "第七個會被截斷"],
+        "expectedLabels": ["科技業", "Rust", "AI", "系統設計", "Distributed Systems", "面試心得"]
+      },
+      {
+        "name": "empty or missing dcardTopics returns empty array",
+        "dcardTopics": [],
+        "expectedLabels": []
+      }
+    ],
+    "effectiveFeedCardSignals": [
+      {
+        "name": "when AI is null, falls back to deterministic kind and Dcard #topics labels",
+        "title": "[請益] 後端架構選擇",
+        "body": "短文",
+        "dcardTopics": ["#系統設計", "golang"],
+        "ai": null,
+        "expectedKind": "opinion",
+        "expectedLabels": ["系統設計", "Golang"]
+      },
+      {
+        "name": "when AI provides labels & kind, AI wins over deterministic signals",
+        "title": "[請益] 後端架構選擇",
+        "body": "短文",
+        "dcardTopics": ["#系統設計"],
+        "ai": { "kind": "deep-dive", "labels": ["Architecture"] },
+        "expectedKind": "deep-dive",
+        "expectedLabels": ["Architecture"]
+      },
+      {
+        "name": "when AI provides empty labels and null kind, falls back to deterministic per field",
+        "title": "[討論] Rust 編譯時間",
+        "body": "短文",
+        "dcardTopics": ["rust"],
+        "ai": { "kind": null, "labels": [] },
+        "expectedKind": "opinion",
+        "expectedLabels": ["Rust"]
+      }
+    ],
+    "scoreFeedCardZeroAi": {
+      "nowIso": "2026-12-21T12:00:00Z",
+      "cases": [
+        {
+          "name": "zero-AI Dcard deep-dive with 500k views boost, #topics label weight, and interestPrompt topic match",
+          "card": {
+            "id": "wb-zero-ai-1",
+            "title": "大型分散式系統架構實戰分享",
+            "body": "a",
+            "bodyRepeatCount": 720,
+            "ageHours": 2,
+            "pinned": false,
+            "feed": {
+              "platform": "dcard",
+              "url": "https://www.dcard.tw/f/tech_job/p/262990901",
+              "source": null,
+              "author": "國立臺灣大學",
+              "dcardForum": "tech_job",
+              "dcardLikeCount": 100,
+              "dcardCommentCount": 20,
+              "dcardCollectionCount": 10,
+              "dcardImpressions": 500000,
+              "dcardTopics": ["#系統設計", "半導體"]
+            }
+          },
+          "profile": {
+            "interestPrompt": "多看 半導體; 少看 業配",
+            "labelWeights": { "系統設計": 2 },
+            "authorWeights": {},
+            "kindWeights": {},
+            "sourceWeights": {},
+            "learnedLabels": {},
+            "learnedAuthors": {},
+            "learnedKinds": {},
+            "learnedKeywords": {},
+            "sourceStats": {}
+          },
+          "vote": 0,
+          "expectedScore": 133,
+          "expectedReasonsContain": ["Fresh", "#系統設計", "Fast rising in 科技業", "Matches \"半導體\""]
+        },
+        {
+          "name": "zero-AI Dcard post with 500k views gets strong velocity boost",
+          "card": {
+            "id": "wb-zero-ai-2",
+            "title": "面試流程分享",
+            "body": "簡短分享面試過程",
+            "bodyRepeatCount": 1,
+            "ageHours": 1,
+            "pinned": false,
+            "feed": {
+              "platform": "dcard",
+              "url": "https://www.dcard.tw/f/tech_job/p/262990902",
+              "source": null,
+              "author": "匿名",
+              "dcardForum": "tech_job",
+              "dcardLikeCount": 10,
+              "dcardCommentCount": 2,
+              "dcardCollectionCount": 1,
+              "dcardImpressions": 500000,
+              "dcardTopics": []
+            }
+          },
+          "profile": {
+            "interestPrompt": "",
+            "labelWeights": {},
+            "authorWeights": {},
+            "kindWeights": {},
+            "sourceWeights": {},
+            "learnedLabels": {},
+            "learnedAuthors": {},
+            "learnedKinds": {},
+            "learnedKeywords": {},
+            "sourceStats": {}
+          },
+          "vote": 0,
+          "expectedScore": 89,
+          "expectedReasonsContain": ["Fresh", "Fast rising in 科技業"]
+        },
+        {
+          "name": "zero-AI Dcard baseline without impressions scores lower than identical 500k-views post",
+          "card": {
+            "id": "wb-zero-ai-3",
+            "title": "面試流程分享",
+            "body": "簡短分享面試過程",
+            "bodyRepeatCount": 1,
+            "ageHours": 1,
+            "pinned": false,
+            "feed": {
+              "platform": "dcard",
+              "url": "https://www.dcard.tw/f/tech_job/p/262990903",
+              "source": null,
+              "author": "匿名",
+              "dcardForum": "tech_job",
+              "dcardLikeCount": 10,
+              "dcardCommentCount": 2,
+              "dcardCollectionCount": 1,
+              "dcardImpressions": null,
+              "dcardTopics": []
+            }
+          },
+          "profile": {
+            "interestPrompt": "",
+            "labelWeights": {},
+            "authorWeights": {},
+            "kindWeights": {},
+            "sourceWeights": {},
+            "learnedLabels": {},
+            "learnedAuthors": {},
+            "learnedKinds": {},
+            "learnedKeywords": {},
+            "sourceStats": {}
+          },
+          "vote": 0,
+          "expectedScore": 68,
+          "expectedReasonsContain": ["Fresh"]
+        }
+      ]
+    }
+  },
+  "autoSummarizeBatch": {
+    "sourceKeySupportsComments": [
+      { "sourceKey": "ptt", "expected": true },
+      { "sourceKey": "ptt:stock", "expected": true },
+      { "sourceKey": "  PTT:Gossiping  ", "expected": true },
+      { "sourceKey": "dcard", "expected": true },
+      { "sourceKey": "dcard:tech_job", "expected": true },
+      { "sourceKey": "DCARD:Sex", "expected": true },
+      { "sourceKey": "dcard:", "expected": true },
+      { "sourceKey": "rss:stratechery.com", "expected": false },
+      { "sourceKey": "reddit:rust", "expected": false },
+      { "sourceKey": "instagram", "expected": false },
+      { "sourceKey": "youtube:mkbhd", "expected": false },
+      { "sourceKey": "ptt2:stock", "expected": false },
+      { "sourceKey": "dcard_tw:sex", "expected": false },
+      { "sourceKey": "", "expected": false },
+      { "sourceKey": "   ", "expected": false }
+    ],
+    "toggleBatchAutoSummarize": [
+      {
+        "name": "turns ON a batch of space boards when feature was previously off",
+        "enabled": false,
+        "selectedSources": [],
+        "allKnownKeys": ["ptt:stock", "ptt:soft_job", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock", "ptt:soft_job"],
+        "nextOn": true,
+        "expected": { "enabled": true, "sources": ["ptt:stock", "ptt:soft_job"] }
+      },
+      {
+        "name": "turns ON space boards additively while preserving another space's selected boards",
+        "enabled": true,
+        "selectedSources": ["dcard:tech_job"],
+        "allKnownKeys": ["ptt:stock", "ptt:soft_job", "dcard:tech_job"],
+        "targetKeys": ["PTT:Stock", "ptt:soft_job", "ptt:stock"],
+        "nextOn": true,
+        "expected": { "enabled": true, "sources": ["dcard:tech_job", "ptt:stock", "ptt:soft_job"] }
+      },
+      {
+        "name": "when already All boards (enabled=true, sources=[]), turning ON subset keeps wildcard []",
+        "enabled": true,
+        "selectedSources": [],
+        "allKnownKeys": ["ptt:stock", "ptt:soft_job", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock", "ptt:soft_job"],
+        "nextOn": true,
+        "expected": { "enabled": true, "sources": [] }
+      },
+      {
+        "name": "when All boards (enabled=true, sources=[]), turning OFF space subset expands wildcard to preserve other spaces",
+        "enabled": true,
+        "selectedSources": [],
+        "allKnownKeys": ["ptt:stock", "ptt:soft_job", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock", "ptt:soft_job"],
+        "nextOn": false,
+        "expected": { "enabled": true, "sources": ["dcard:tech_job"] }
+      },
+      {
+        "name": "when All boards and allKnownKeys contains bare platform key, disabling a board strips both the board and bare platform",
+        "enabled": true,
+        "selectedSources": [],
+        "allKnownKeys": ["ptt", "ptt:stock", "ptt:soft_job", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock"],
+        "nextOn": false,
+        "expected": { "enabled": true, "sources": ["ptt:soft_job", "dcard:tech_job"] }
+      },
+      {
+        "name": "expands bare platform wildcard ('ptt') into sibling boards when turning OFF one PTT board",
+        "enabled": true,
+        "selectedSources": ["ptt", "dcard:tech_job"],
+        "allKnownKeys": ["ptt:stock", "ptt:gossiping", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock"],
+        "nextOn": false,
+        "expected": { "enabled": true, "sources": ["ptt:gossiping", "dcard:tech_job"] }
+      },
+      {
+        "name": "turning OFF all PTT boards when 'ptt' wildcard + 'dcard:tech_job' are selected leaves only dcard:tech_job",
+        "enabled": true,
+        "selectedSources": ["ptt", "dcard:tech_job"],
+        "allKnownKeys": ["ptt:stock", "ptt:gossiping", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock", "ptt:gossiping"],
+        "nextOn": false,
+        "expected": { "enabled": true, "sources": ["dcard:tech_job"] }
+      },
+      {
+        "name": "turning OFF the last remaining selected boards disables the feature and clears sources",
+        "enabled": true,
+        "selectedSources": ["ptt:stock", "ptt:soft_job"],
+        "allKnownKeys": ["ptt:stock", "ptt:soft_job", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock", "ptt:soft_job"],
+        "nextOn": false,
+        "expected": { "enabled": false, "sources": [] }
+      },
+      {
+        "name": "turning OFF all known boards from All-boards wildcard disables feature cleanly",
+        "enabled": true,
+        "selectedSources": [],
+        "allKnownKeys": ["ptt:stock", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock", "dcard:tech_job"],
+        "nextOn": false,
+        "expected": { "enabled": false, "sources": [] }
+      },
+      {
+        "name": "turning OFF when already disabled with non-empty targets resets stale sources to []",
+        "enabled": false,
+        "selectedSources": ["ptt:stock"],
+        "allKnownKeys": ["ptt:stock", "dcard:tech_job"],
+        "targetKeys": ["ptt:stock"],
+        "nextOn": false,
+        "expected": { "enabled": false, "sources": [] }
+      },
+      {
+        "name": "empty targetKeys is a no-op (only sanitizes existing selectedSources)",
+        "enabled": false,
+        "selectedSources": ["PTT:Stock", "ptt:stock"],
+        "allKnownKeys": ["ptt:stock"],
+        "targetKeys": ["   "],
+        "nextOn": false,
+        "expected": { "enabled": false, "sources": ["ptt:stock"] }
+      }
+    ]
+  },
+  "shortMediaLinks": {
+    "parseLink": [
+      { "name": "lurl.cc standard", "input": "https://lurl.cc/AbC123", "expected": { "host": "lurl.cc", "label": "lurl.cc", "code": "AbC123", "canonicalUrl": "https://lurl.cc/AbC123" } },
+      { "name": "myppt.cc standard with trailing punctuation", "input": "http://www.myppt.cc/xYz_99。", "expected": { "host": "myppt.cc", "label": "myppt.cc", "code": "xYz_99", "canonicalUrl": "https://myppt.cc/xYz_99" } },
+      { "name": "ppt.cc standard", "input": "https://ppt.cc/fAbC1x", "expected": { "host": "ppt.cc", "label": "ppt.cc", "code": "fAbC1x", "canonicalUrl": "https://ppt.cc/fAbC1x" } },
+      { "name": "ppt.cc http www strips query and hash", "input": "http://www.ppt.cc/fXyZ9x?ref=1#top", "expected": { "host": "ppt.cc", "label": "ppt.cc", "code": "fXyZ9x", "canonicalUrl": "https://ppt.cc/fXyZ9x" } },
+      { "name": "duk.tw share page", "input": "https://duk.tw/AbC987", "expected": { "host": "duk.tw", "label": "duk.tw", "code": "AbC987", "canonicalUrl": "https://duk.tw/AbC987" } },
+      { "name": "duk.tw rejects direct raster image URL", "input": "https://duk.tw/AbC987.jpg", "expected": null },
+      { "name": "risu.io share page", "input": "https://www.risu.io/Kw9zX", "expected": { "host": "risu.io", "label": "risu.io", "code": "Kw9zX", "canonicalUrl": "https://risu.io/Kw9zX" } },
+      { "name": "risu.io rejects reserved /about path", "input": "https://risu.io/about", "expected": null },
+      { "name": "meee.com.tw /a/ album", "input": "https://meee.com.tw/a/Album99", "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Album99", "canonicalUrl": "https://meee.com.tw/a/Album99" } },
+      { "name": "meee.com.tw /v/ video", "input": "https://www.meee.com.tw/V/Vid_42", "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Vid_42", "canonicalUrl": "https://meee.com.tw/v/Vid_42" } },
+      { "name": "meee.com.tw /album/ route", "input": "https://meee.com.tw/album/Trip2026", "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Trip2026", "canonicalUrl": "https://meee.com.tw/album/Trip2026" } },
+      { "name": "meee.com.tw /s/ share route", "input": "https://meee.com.tw/s/Share_7", "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Share_7", "canonicalUrl": "https://meee.com.tw/s/Share_7" } },
+      { "name": "meee.com.tw /p/ post route", "input": "https://meee.com.tw/p/Post_88", "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Post_88", "canonicalUrl": "https://meee.com.tw/p/Post_88" } },
+      { "name": "meee.com.tw rejects single-segment inline image page", "input": "https://meee.com.tw/XyZ987", "expected": null },
+      { "name": "meee.com.tw rejects raster extension in /a/", "input": "https://meee.com.tw/a/pic123.png", "expected": null },
+      { "name": "meee.com.tw rejects unknown prefix /x/", "input": "https://meee.com.tw/x/Demo123", "expected": null },
+      { "name": "ppt.cc rejects nested path", "input": "https://ppt.cc/a/fAbC1x", "expected": null },
+      { "name": "rejects non-standard port on risu.io", "input": "https://risu.io:8443/Kw9zX", "expected": null }
+    ],
+    "isHostedUrl": [
+      { "input": "https://lurl.cc/AbC123", "expected": true },
+      { "input": "https://cdn.lurl.cc/thumb.webp", "expected": true },
+      { "input": "https://myppt.cc/images/link-card.png", "expected": true },
+      { "input": "https://ppt.cc/fAbC1x", "expected": true },
+      { "input": "https://img.ppt.cc/og.png", "expected": true },
+      { "input": "https://risu.io/Kw9zX", "expected": true },
+      { "input": "https://cdn.risu.io/thumb.jpg", "expected": true },
+      { "input": "https://duk.tw/AbC987", "expected": true },
+      { "input": "https://duk.tw/assets/og-card.png", "expected": true },
+      { "input": "https://duk.tw/AbC987.jpg", "expected": false },
+      { "input": "https://i.duk.tw/AbC987.jpg", "expected": false },
+      { "input": "https://meee.com.tw/a/Album99", "expected": true },
+      { "input": "https://meee.com.tw/v/Vid_42", "expected": true },
+      { "input": "https://meee.com.tw/images/og.png", "expected": true },
+      { "input": "https://meee.com.tw/XyZ987", "expected": false },
+      { "input": "https://i.meee.com.tw/XyZ987.jpg", "expected": false },
+      { "input": "https://i.imgur.com/abc123.jpg", "expected": false }
+    ],
+    "extractFromDocs": [
+      {
+        "name": "extracts all 6 hosts in order (extraTexts first), skips codeBlock & inline-only URLs, and deduplicates",
+        "doc": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "合集 https://ppt.cc/fPpt01 https://duk.tw/Duk02 https://duk.tw/RawImg.webp https://meee.com.tw/SingleImg " },
+                {
+                  "type": "text",
+                  "text": "影片",
+                  "marks": [{ "type": "link", "attrs": { "href": "https://www.meee.com.tw/v/Vid03" } }]
+                },
+                { "type": "text", "text": " 與 https://risu.io/Risu04 和 https://myppt.cc/Myppt05" }
+              ]
+            },
+            {
+              "type": "codeBlock",
+              "content": [{ "type": "text", "text": "https://ppt.cc/fSkip01 https://duk.tw/Skip02 https://risu.io/Skip03" }]
+            },
+            {
+              "type": "image",
+              "attrs": { "src": "https://lurl.cc/Lurl06" }
+            }
+          ]
+        },
+        "extraTexts": ["標題 https://lurl.cc/Lurl06 https://meee.com.tw/a/Album00"],
+        "expectedCanonicalUrls": [
+          "https://lurl.cc/Lurl06",
+          "https://meee.com.tw/a/Album00",
+          "https://ppt.cc/fPpt01",
+          "https://duk.tw/Duk02",
+          "https://meee.com.tw/v/Vid03",
+          "https://risu.io/Risu04",
+          "https://myppt.cc/Myppt05"
+        ]
+      }
+    ]
+  }
+}

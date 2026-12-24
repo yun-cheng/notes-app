@@ -21,8 +21,10 @@ import {
   scoreFeedCard,
   shouldAutoSummarizeComments,
   shouldAutoSummarizePost,
+  sourceKeySupportsComments,
   spaceFeedSourceKey,
   TASTE_CHECKIN_COOLDOWN_MS,
+  toggleBatchAutoSummarize,
   togglePerBoardAutoSummarize,
   tzOffsetMinutesForZone,
   VOTE_WEIGHT,
@@ -451,6 +453,61 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
       }),
     ).toBe('rss:stratechery.com');
     expect(spaceFeedSourceKey({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge', url: null })).toBe('dcard');
+
+    // `sourceKeySupportsComments` matches PTT and Dcard boards only
+    expect(sourceKeySupportsComments('ptt:stock')).toBe(true);
+    expect(sourceKeySupportsComments('PTT:Gossiping')).toBe(true);
+    expect(sourceKeySupportsComments('ptt')).toBe(true);
+    expect(sourceKeySupportsComments('dcard:tech_job')).toBe(true);
+    expect(sourceKeySupportsComments('dcard')).toBe(true);
+    expect(sourceKeySupportsComments('rss:stratechery.com')).toBe(false);
+    expect(sourceKeySupportsComments('instagram')).toBe(false);
+    expect(sourceKeySupportsComments('')).toBe(false);
+
+    // `toggleBatchAutoSummarize` toggles visible Space boards while preserving other Spaces' boards
+    const pttBoards = ['ptt:stock', 'ptt:gossiping'];
+    const allBoards = ['ptt:stock', 'ptt:gossiping', 'dcard:tech_job'];
+
+    // OFF -> enable all PTT boards
+    expect(toggleBatchAutoSummarize(false, [], allBoards, pttBoards, true)).toEqual({
+      enabled: true,
+      sources: ['ptt:stock', 'ptt:gossiping'],
+    });
+    // ON for another Space's board -> enable all PTT boards -> preserves Dcard board
+    expect(toggleBatchAutoSummarize(true, ['dcard:tech_job'], allBoards, pttBoards, true)).toEqual({
+      enabled: true,
+      sources: ['dcard:tech_job', 'ptt:stock', 'ptt:gossiping'],
+    });
+    // ON for "All boards" (`[]`) -> disable PTT Space boards -> keeps Dcard board enabled!
+    expect(toggleBatchAutoSummarize(true, [], allBoards, pttBoards, false)).toEqual({
+      enabled: true,
+      sources: ['dcard:tech_job'],
+    });
+    // ON with bare platform wildcard `ptt` + `dcard:tech_job` -> disable PTT Space boards -> keeps Dcard board
+    expect(toggleBatchAutoSummarize(true, ['ptt', 'dcard:tech_job'], allBoards, pttBoards, false)).toEqual({
+      enabled: true,
+      sources: ['dcard:tech_job'],
+    });
+    // ON with only PTT boards -> disable PTT Space boards -> turns flag OFF
+    expect(toggleBatchAutoSummarize(true, ['ptt:stock', 'ptt:gossiping'], allBoards, pttBoards, false)).toEqual({
+      enabled: false,
+      sources: [],
+    });
+    // ON for "All boards" (`[]`) -> disable ALL known boards -> turns flag OFF
+    expect(toggleBatchAutoSummarize(true, [], allBoards, allBoards, false)).toEqual({
+      enabled: false,
+      sources: [],
+    });
+    // Already "All boards" (`[]`) -> enable batch -> stays "All boards" (`[]`)
+    expect(toggleBatchAutoSummarize(true, [], allBoards, pttBoards, true)).toEqual({
+      enabled: true,
+      sources: [],
+    });
+    // Empty target list is a no-op
+    expect(toggleBatchAutoSummarize(true, ['dcard:tech_job'], allBoards, [], false)).toEqual({
+      enabled: true,
+      sources: ['dcard:tech_job'],
+    });
   });
 
   it('learns visual media kind, native Dcard topics, and weights Dcard impressions even with zero AI enrichment', () => {

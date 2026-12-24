@@ -712,7 +712,12 @@
     const prev = pendingSpaModal;
     pendingSpaModal = null;
     if (prev.timer) clearTimeout(prev.timer);
-    await closeDcardSpaModal(prev.prevHref);
+    // Never close or call `history.back()` if the user switched to this tab or navigated away from the modal's post.
+    const cur =
+      typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+    if (document.visibilityState !== 'visible' && cur?.postId === prev.postId) {
+      await closeDcardSpaModal(prev.prevHref);
+    }
   }
 
   /**
@@ -1210,7 +1215,7 @@
     //    Dcard tab and the post card link is on screen, click it so Dcard's own SPA loads it cleanly (0 raw API calls!).
     const curPagePost =
       typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
-    if (curPagePost?.postId === postId) {
+    if (!manual && curPagePost?.postId === postId) {
       const { items } = api.extractPostsForDocument(document, location.href);
       if (items.length > 0) {
         const hasDomDetail = (items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0;

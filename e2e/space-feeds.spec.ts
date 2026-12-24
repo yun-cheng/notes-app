@@ -5217,8 +5217,8 @@ test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on s
     const genderBox = await genderBtn.boundingBox();
     expect(genderBox!.width).toBeLessThan(56);
 
+    await assertLayoutInvariants(page, 'Feed UX Polish Desktop Light');
     if (visualDir) {
-      await assertLayoutInvariants(page, 'Feed UX Polish Desktop Light');
       await page.screenshot({ path: `${visualDir}/10-feed-ux-polish-desktop-light.png` });
     }
 
@@ -5246,12 +5246,12 @@ test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on s
     const savedFilterBtn = chipsBar.getByRole('button', { name: 'Saved', exact: true });
     await expect(savedFilterBtn).toBeVisible();
 
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Feed Liked & Saved Desktop Dark', { expectDark: true });
     if (visualDir) {
-      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-      await assertLayoutInvariants(page, 'Feed Liked & Saved Desktop Dark', { expectDark: true });
       await page.screenshot({ path: `${visualDir}/11-feed-liked-saved-desktop-dark.png` });
-      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
     }
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
 
     await techCard.getByText(`Tech Like Save Post ${marker}`).click();
     const postPage = page.locator('.feed-post-page');
@@ -5260,12 +5260,12 @@ test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on s
     await expect(postPage.getByRole('button', { name: 'Saved', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(postPage.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
 
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Feed Post Liked & Saved 768px Light');
     if (visualDir) {
-      await page.setViewportSize({ width: 768, height: 900 });
-      await assertLayoutInvariants(page, 'Feed Post Liked & Saved 768px Light');
       await page.screenshot({ path: `${visualDir}/12-feed-post-liked-saved-768-light.png` });
-      await page.setViewportSize({ width: 1280, height: 800 });
     }
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     await expect(chipsBar.getByRole('button', { name: 'Saved', exact: true })).toBeVisible({ timeout: 15_000 });
@@ -5276,14 +5276,14 @@ test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on s
     await expect(savedCard.getByRole('button', { name: /^Unlike\b/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(savedCard.getByRole('button', { name: /^Remove saved\b/ })).toHaveAttribute('aria-pressed', 'true');
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Feed Saved Filter Mobile 390px Dark', { expectDark: true });
     if (visualDir) {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-      await assertLayoutInvariants(page, 'Feed Saved Filter Mobile 390px Dark', { expectDark: true });
       await page.screenshot({ path: `${visualDir}/13-feed-saved-mobile-390-dark.png` });
-      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
-      await page.setViewportSize({ width: 1280, height: 800 });
     }
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     guard.assertClean();
   } finally {
@@ -5594,6 +5594,704 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
           }, vid)
           .catch(() => undefined);
       }
+    }
+  }
+});
+
+test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command Palette, unread badges, sidebar previews, Latest & All Feeds until opted in', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const guard = watchPageErrors(page);
+  const marker = `wb-sens-${Date.now().toString(36)}`;
+  const spaceName = `PrivFeed ${marker}`;
+  const sensTitle = `Sensitive Secret Story ${marker}`;
+  const sensBody = `sensbodytoken${marker}`;
+  const pubTitle = `Public Tech Story ${marker}`;
+  const pubBody = `pubbodytoken${marker}`;
+  let vaultId = '';
+
+  await signInDemo(page, 'demo');
+
+  try {
+    // 1. Create a Feed Space with `dcard:sex` marked sensitive (calmMode off so unread badges are active after first visit).
+    const created = await page.evaluate(
+      async ({ name }) => {
+        const vRes = await fetch('/api/vaults', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            chat: {
+              feed: {
+                enabled: true,
+                calmMode: false,
+                dcardBoards: ['tech_job', 'sex'],
+                sensitiveSources: ['dcard:sex'],
+              },
+            },
+          }),
+        });
+        if (!vRes.ok) throw new Error(`Create vault failed: ${vRes.status}`);
+        const vault = (await vRes.json()) as { id: string };
+        const fRes = await fetch(`/api/vaults/${encodeURIComponent(vault.id)}/feeds`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }),
+        });
+        if (!fRes.ok) throw new Error(`Create feed bridge failed: ${fRes.status}`);
+        const feed = (await fRes.json()) as { token: string };
+        return { vaultId: vault.id, token: feed.token };
+      },
+      { name: spaceName },
+    );
+    vaultId = created.vaultId;
+
+    // Visit the Feed Space once so `seen[vaultId].at > 0` (prerequisite for per-space unread badge counting), then leave it.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 45_000 });
+    await page.goto('/journal?vault=notes-u-demo');
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
+
+    // 2. Push ONLY a sensitive post (`dcard:sex`) with a timestamp strictly after `seen.at`.
+    const pushSensOk = await page.evaluate(
+      async ({ token, m, title, body }) => {
+        const now = Date.now() + 5_000;
+        const res = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:290001-${m}`,
+                platform: 'dcard',
+                dcardForum: 'sex',
+                dcardForumName: '西斯',
+                title,
+                text: body,
+                url: `https://www.dcard.tw/f/sex/p/290001`,
+                author: '匿名',
+                dcardAuthorGender: 'F',
+                dcardLikeCount: 880,
+                dcardCommentCount: 140,
+                publishedAt: now,
+              },
+            ],
+          }),
+        });
+        return res.ok;
+      },
+      { token: created.token, m: marker, title: sensTitle, body: sensBody },
+    );
+    expect(pushSensOk).toBe(true);
+
+    // Pull the new sensitive card into the client and verify sidebar preview + zero unread badge.
+    await page.reload();
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
+    const sidebarRow = page.locator('.sidebar .nav-chat', { hasText: spaceName }).first();
+    await expect(sidebarRow).toBeVisible({ timeout: 15_000 });
+    await expect(sidebarRow).toContainText('Sensitive posts hidden', { timeout: 15_000 });
+    await expect(sidebarRow).not.toContainText(sensTitle);
+    await expect(sidebarRow.locator('.nav-item__badge')).toHaveCount(0);
+
+    // 3. Global Search (`/search`) MUST exclude sensitive posts by title and body.
+    await page.goto(`/search?q=${encodeURIComponent(sensTitle)}`);
+    await expect(page.getByText(`No results for “${sensTitle}”.`)).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.search-results')).toHaveCount(0);
+    await page.goto(`/search?q=${encodeURIComponent(sensBody)}`);
+    await expect(page.getByText(`No results for “${sensBody}”.`)).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.search-results')).toHaveCount(0);
+
+    // 4. Command Palette (`Ctrl+K`) MUST exclude sensitive posts from `Notes` search hits (`#palette-card-*`).
+    await page.keyboard.press('ControlOrMeta+k');
+    const palette = page.getByRole('dialog', { name: 'Commands' });
+    await expect(palette).toBeVisible({ timeout: 10_000 });
+    await palette.locator('.palette__input').fill(sensTitle);
+    await expect(palette.locator('.palette__item[id^="palette-card-"]')).toHaveCount(0);
+    await expect(palette.locator('#palette-search-all-results')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(palette).toHaveCount(0);
+
+    // 5. Opening the Feed Space in For You and Latest hides the sensitive post and offers "Show sensitive";
+    //    `?sensitive=1` deep-link survives reload, and selecting the sensitive board directly auto-shows it.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const main = page.locator('main.main');
+    await expect(main.getByText(sensTitle)).toHaveCount(0);
+    await expect(main.locator('.newsroom-empty')).toContainText(/sensitive/i, { timeout: 15_000 });
+    await expect(main.getByRole('button', { name: 'Show sensitive' })).toBeVisible();
+
+    await pickMenu(page, /^Feed view/, 'Latest');
+    await expect(main.getByText(sensTitle)).toHaveCount(0);
+    await expect(main.getByRole('button', { name: 'Show sensitive' })).toBeVisible({ timeout: 10_000 });
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}&sensitive=1`);
+    await expect(main.getByText(sensTitle)).toBeVisible({ timeout: 15_000 });
+    await expect(main.locator('.feed-sensitive-badge').first()).toHaveText('Sensitive');
+    await page.reload();
+    await expect(main.getByText(sensTitle)).toBeVisible({ timeout: 15_000 });
+
+    // 6. Leave space and push ONE non-sensitive post -> unread badge MUST be `1` (never `2`),
+    //    sidebar preview shows ONLY the non-sensitive post, and Search / Command Palette find ONLY the non-sensitive post!
+    await page.goto('/journal?vault=notes-u-demo');
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
+
+    const pushPubOk = await page.evaluate(
+      async ({ token, m, title, body }) => {
+        const now = Date.now() + 10_000;
+        const res = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:290002-${m}`,
+                platform: 'dcard',
+                dcardForum: 'tech_job',
+                dcardForumName: '科技業',
+                title,
+                text: body,
+                url: `https://www.dcard.tw/f/tech_job/p/290002`,
+                author: '工程師',
+                dcardAuthorGender: 'M',
+                dcardLikeCount: 120,
+                dcardCommentCount: 18,
+                publishedAt: now,
+              },
+            ],
+          }),
+        });
+        return res.ok;
+      },
+      { token: created.token, m: marker, title: pubTitle, body: pubBody },
+    );
+    expect(pushPubOk).toBe(true);
+
+    await page.reload();
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
+    const sidebarRowAfter = page.locator('.sidebar .nav-chat', { hasText: spaceName }).first();
+    await expect(sidebarRowAfter).toContainText(pubTitle, { timeout: 15_000 });
+    await expect(sidebarRowAfter).not.toContainText(sensTitle);
+    await expect(sidebarRowAfter.locator('.nav-item__badge')).toHaveText('1', { timeout: 10_000 });
+
+    // Direct sensitive-board filter (now that >=2 boards have posts) auto-shows sensitive post and hides the `Sensitive` toggle chip.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(main.getByText(pubTitle)).toBeVisible({ timeout: 15_000 });
+    await expect(main.getByText(sensTitle)).toHaveCount(0);
+    await pickMenu(page, /^Filter by source/, /Dcard sex · Sensitive/);
+    await expect(page.locator('.filter-bar__chips').getByRole('button', { name: 'Sensitive', exact: true })).toHaveCount(0);
+    await expect(main.getByText(sensTitle)).toBeVisible({ timeout: 15_000 });
+    await page.locator('.filter-bar__chips').getByRole('button', { name: 'Clear all' }).click();
+    await expect(main.getByText(sensTitle)).toHaveCount(0);
+
+    // Positive control on Search and Command Palette: non-sensitive post IS found, sensitive post remains hidden.
+    await page.goto(`/search?q=${encodeURIComponent(pubTitle)}`);
+    await expect(page.locator('.search-results')).toContainText(pubTitle, { timeout: 15_000 });
+    await expect(page.locator('.search-results')).not.toContainText(sensTitle);
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(palette).toBeVisible({ timeout: 10_000 });
+    await palette.locator('.palette__input').fill(pubTitle);
+    await expect(palette.locator('.palette__item[id^="palette-card-"]', { hasText: pubTitle }).first()).toBeVisible({ timeout: 10_000 });
+    await palette.locator('.palette__input').fill(sensTitle);
+    await expect(palette.locator('.palette__item[id^="palette-card-"]')).toHaveCount(0);
+    await expect(palette.locator('#palette-search-all-results')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(palette).toHaveCount(0);
+
+    // 7. All Feeds (`/journal?feeds=1`) hides sensitive post by default and shows it with `?sensitive=1`.
+    await page.goto('/journal?feeds=1');
+    await expect(main.getByText(pubTitle)).toBeVisible({ timeout: 15_000 });
+    await expect(main.getByText(sensTitle)).toHaveCount(0);
+    await page.goto('/journal?feeds=1&sensitive=1');
+    await expect(main.getByText(sensTitle)).toBeVisible({ timeout: 15_000 });
+
+    // Layout invariants across Desktop Light, 768px Tablet, and 390px Dark Mobile.
+    await assertLayoutInvariants(page, 'Sensitive Privacy All Feeds Desktop Light');
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await assertLayoutInvariants(page, 'Sensitive Privacy All Feeds 768px Tablet');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Sensitive Privacy All Feeds Mobile 390px Dark', { expectDark: true });
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    guard.assertClean();
+  } finally {
+    await page.goto('/settings').catch(() => undefined);
+    if (vaultId) {
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / EntrySheet sync, ?saved=1 filter, and Demo vs Sam cross-account isolation', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const demoCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+  const samCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+  const demoPage = await demoCtx.newPage();
+  const samPage = await samCtx.newPage();
+  const demoGuard = watchPageErrors(demoPage);
+  const samGuard = watchPageErrors(samPage);
+
+  const marker = `wb-save-${Date.now().toString(36)}`;
+  const alphaTitle = `Alpha Bookmark Story ${marker}`;
+  const betaTitle = `Beta Bookmark Story ${marker}`;
+  let vaultId = '';
+
+  try {
+    await signInDemo(demoPage, 'demo');
+    await signInDemo(samPage, 'sam');
+
+    // 1. Demo creates a shared Feed Space, invites Sam as editor, and pushes 2 posts.
+    const setup = await demoPage.evaluate(
+      async ({ m, alpha, beta }) => {
+        const vRes = await fetch('/api/vaults', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: `Feed ${m.slice(-4)}`,
+            chat: { feed: { enabled: true, defaultMode: 'for-you', dcardBoards: ['tech_job'] } },
+          }),
+        });
+        if (!vRes.ok) throw new Error(`Create vault failed: ${vRes.status}`);
+        const vault = (await vRes.json()) as { id: string };
+
+        const mRes = await fetch(`/api/vaults/${encodeURIComponent(vault.id)}/members`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'sam@demo.test', role: 'editor' }),
+        });
+        if (!mRes.ok) throw new Error(`Add Sam member failed: ${mRes.status}`);
+
+        const fRes = await fetch(`/api/vaults/${encodeURIComponent(vault.id)}/feeds`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }),
+        });
+        if (!fRes.ok) throw new Error(`Create feed bridge failed: ${fRes.status}`);
+        const feed = (await fRes.json()) as { token: string };
+
+        const now = Date.now();
+        const pRes = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${feed.token}` },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:291001-${m}`,
+                platform: 'dcard',
+                dcardForum: 'tech_job',
+                dcardForumName: '科技業',
+                title: alpha,
+                text: 'Alpha post body for Like and Save sync verification.',
+                url: 'https://www.dcard.tw/f/tech_job/p/291001',
+                author: '國立臺灣大學',
+                dcardAuthorGender: 'M',
+                dcardLikeCount: 150,
+                dcardCommentCount: 22,
+                dcardCollectionCount: 40,
+                publishedAt: now - 5 * 60_000,
+              },
+              {
+                externalId: `dcard:291002-${m}`,
+                platform: 'dcard',
+                dcardForum: 'tech_job',
+                dcardForumName: '科技業',
+                title: beta,
+                text: 'Beta post body for cross-account isolation verification.',
+                url: 'https://www.dcard.tw/f/tech_job/p/291002',
+                author: '國立清華大學',
+                dcardAuthorGender: 'F',
+                dcardLikeCount: 95,
+                dcardCommentCount: 11,
+                dcardCollectionCount: 20,
+                publishedAt: now - 3 * 60_000,
+              },
+            ],
+          }),
+        });
+        if (!pRes.ok) throw new Error(`Push failed: ${pRes.status}`);
+        return { vaultId: vault.id };
+      },
+      { m: marker, alpha: alphaTitle, beta: betaTitle },
+    );
+    vaultId = setup.vaultId;
+
+    // 2. Demo Likes & Saves Alpha in For You -> verifies sync into Latest (`mode=stream`) & toggling in Latest ->
+    //    verifies sync into EntrySheet -> verifies full page reload persistence on `?saved=1` (For You + Latest).
+    await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const demoMain = demoPage.locator('main.main');
+    const demoChips = demoPage.locator('.filter-bar__chips');
+    const alphaCard = demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
+    await expect(alphaCard).toBeVisible({ timeout: 15_000 });
+
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      alphaCard.getByRole('button', { name: /^Like\b/ }).click(),
+    ]);
+    await expect(alphaCard.getByRole('button', { name: /^Unlike\b/ })).toHaveAttribute('aria-pressed', 'true');
+
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      alphaCard.getByRole('button', { name: /^Save\b/ }).click(),
+    ]);
+    await expect(alphaCard.getByRole('button', { name: /^Remove saved\b/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(demoChips.getByRole('button', { name: 'Saved', exact: true })).toBeVisible();
+
+    // Switch to Latest (`mode=stream`) -> verify `.bubble--feed` shows synced Like & Save active states,
+    // and test toggling Like OFF and back ON directly from Latest mode.
+    await pickMenu(demoPage, /^Feed view/, 'Latest');
+    const alphaBubble = demoMain.locator('.bubble--feed', { hasText: alphaTitle }).first();
+    await expect(alphaBubble).toBeVisible({ timeout: 15_000 });
+    await expect(alphaBubble.locator('.bubble__feed-action--like')).toHaveAttribute('aria-pressed', 'true');
+    await expect(alphaBubble.locator('.bubble__feed-action--save')).toHaveAttribute('aria-pressed', 'true');
+
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      alphaBubble.locator('.bubble__feed-action--like').click(),
+    ]);
+    await expect(alphaBubble.locator('.bubble__feed-action--like')).toHaveAttribute('aria-pressed', 'false');
+
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      alphaBubble.locator('.bubble__feed-action--like').click(),
+    ]);
+    await expect(alphaBubble.locator('.bubble__feed-action--like')).toHaveAttribute('aria-pressed', 'true');
+
+    // Open Alpha in Post Detail (`EntrySheet` / `.feed-post-page`), verify Liked & Saved, mark read implicitly.
+    await pickMenu(demoPage, /^Feed view/, 'For You');
+    await demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first().getByText(alphaTitle).click();
+    const postPage = demoPage.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 15_000 });
+    await expect(postPage.getByRole('button', { name: 'Liked', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(postPage.getByRole('button', { name: 'Saved', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    // Reload directly on `?saved=1` -> read + saved Alpha still appears with Liked & Saved active in For You & Latest!
+    await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&saved=1`);
+    await demoPage.reload();
+    await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first()).toBeVisible({ timeout: 15_000 });
+    await expect(demoMain.locator('.newsroom-card', { hasText: betaTitle })).toHaveCount(0);
+    await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first().getByRole('button', { name: /^Unlike\b/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first().getByRole('button', { name: /^Remove saved\b/ })).toHaveAttribute('aria-pressed', 'true');
+
+    await pickMenu(demoPage, /^Feed view/, 'Latest');
+    await expect(demoMain.locator('.bubble--feed', { hasText: alphaTitle }).first().locator('.bubble__feed-action--like')).toHaveAttribute('aria-pressed', 'true');
+    await expect(demoMain.locator('.bubble--feed', { hasText: alphaTitle }).first().locator('.bubble__feed-action--save')).toHaveAttribute('aria-pressed', 'true');
+
+    // Layout invariants on Demo (Desktop Light, 768px Tablet, 390px Dark Mobile).
+    await assertLayoutInvariants(demoPage, 'Like Save Latest Saved Desktop Light');
+    await demoPage.setViewportSize({ width: 768, height: 1024 });
+    await assertLayoutInvariants(demoPage, 'Like Save Latest Saved 768px Tablet');
+    await demoPage.setViewportSize({ width: 390, height: 844 });
+    await demoPage.emulateMedia({ colorScheme: 'dark' });
+    await demoPage.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(demoPage, 'Like Save Latest Saved Mobile 390px Dark', { expectDark: true });
+    await demoPage.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await demoPage.emulateMedia({ colorScheme: 'light' });
+    await demoPage.setViewportSize({ width: 1280, height: 800 });
+
+    // 3. Sam (different account) opens the SAME shared Feed Space -> strict cross-account isolation:
+    //    Demo's Like & Save on Alpha MUST NOT leak to Sam, and Sam's Like & Save on Beta MUST NOT leak to Demo!
+    await samPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const samMain = samPage.locator('main.main');
+    const samChips = samPage.locator('.filter-bar__chips');
+    const samAlpha = samMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
+    const samBeta = samMain.locator('.newsroom-card', { hasText: betaTitle }).first();
+    await expect(samAlpha).toBeVisible({ timeout: 15_000 });
+    await expect(samBeta).toBeVisible({ timeout: 15_000 });
+
+    await expect(samAlpha.getByRole('button', { name: /^Like\b/ })).toHaveAttribute('aria-pressed', 'false');
+    await expect(samAlpha.getByRole('button', { name: /^Save\b/ })).toHaveAttribute('aria-pressed', 'false');
+    await expect(samChips.getByRole('button', { name: 'Saved', exact: true })).toHaveCount(0);
+
+    // Sam independently Likes & Saves Beta and reloads on `?saved=1`.
+    await Promise.all([
+      samPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      samBeta.getByRole('button', { name: /^Like\b/ }).click(),
+    ]);
+    await Promise.all([
+      samPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      samBeta.getByRole('button', { name: /^Save\b/ }).click(),
+    ]);
+    await samPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&saved=1`);
+    await samPage.reload();
+    await expect(samMain.locator('.newsroom-card', { hasText: betaTitle }).first()).toBeVisible({ timeout: 15_000 });
+    await expect(samMain.locator('.newsroom-card', { hasText: alphaTitle })).toHaveCount(0);
+
+    // 4. Demo reloads All posts -> Beta is STILL unliked & unsaved for Demo; Demo unlikes & unsaves Alpha from EntrySheet
+    //    and verifies Alpha disappears from `?saved=1` and stays unliked/unsaved across reload.
+    await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&read=all`);
+    await demoPage.reload();
+    const demoBeta = demoMain.locator('.newsroom-card', { hasText: betaTitle }).first();
+    await expect(demoBeta).toBeVisible({ timeout: 15_000 });
+    await expect(demoBeta.getByRole('button', { name: /^Like\b/ })).toHaveAttribute('aria-pressed', 'false');
+    await expect(demoBeta.getByRole('button', { name: /^Save\b/ })).toHaveAttribute('aria-pressed', 'false');
+
+    await demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first().getByText(alphaTitle).click();
+    await expect(postPage).toBeVisible({ timeout: 15_000 });
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      postPage.getByRole('button', { name: 'Liked', exact: true }).click(),
+    ]);
+    await expect(postPage.getByRole('button', { name: 'Like', exact: true })).toHaveAttribute('aria-pressed', 'false');
+    await Promise.all([
+      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
+      postPage.getByRole('button', { name: 'Saved', exact: true }).click(),
+    ]);
+    await expect(postPage.getByRole('button', { name: 'Save', exact: true })).toHaveAttribute('aria-pressed', 'false');
+
+    await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&saved=1`);
+    await demoPage.reload();
+    await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle })).toHaveCount(0);
+
+    demoGuard.assertClean();
+    samGuard.assertClean();
+  } finally {
+    await samPage.goto('/settings').catch(() => undefined);
+    await demoPage.goto('/settings').catch(() => undefined);
+    await samPage
+      .evaluate(async () => {
+        await fetch('/api/feeds/taste', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resetLearned: true }),
+        });
+      })
+      .catch(() => undefined);
+    await demoPage
+      .evaluate(async () => {
+        await fetch('/api/feeds/taste', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resetLearned: true }),
+        });
+      })
+      .catch(() => undefined);
+    if (vaultId) {
+      await demoPage
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+    await samCtx.close().catch(() => undefined);
+    await demoCtx.close().catch(() => undefined);
+  }
+});
+
+test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, Space scoping, Cloud-AI-off gate, and Desktop/768px/390px Dark invariants', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const guard = watchPageErrors(page);
+  const marker = `wb-ai-${Date.now().toString(36)}`;
+  const createdVaultIds: string[] = [];
+
+  // Ensure `aiAvailable: true` so the unified Per-board AI summaries UI renders deterministically on CI runners without remote Workers AI.
+  const digestRouteHandler = async (route: import('@playwright/test').Route) => {
+    const res = await route.fetch();
+    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!json || typeof json !== 'object') return route.fulfill({ response: res });
+    return route.fulfill({
+      response: res,
+      contentType: 'application/json',
+      body: JSON.stringify({ ...json, aiAvailable: true }),
+    });
+  };
+  await page.route('**/api/feeds/digest*', digestRouteHandler);
+
+  await signInDemo(page, 'demo');
+
+  try {
+    // 1. Create 3 Feed Spaces: Dcard multi-board (Cloud AI on), RSS (non-comment source, Cloud AI on), and Dcard with Cloud AI OFF.
+    const setup = await page.evaluate(async (m) => {
+      const mkVault = async (name: string, feed: Record<string, unknown>, cloudTranslate: boolean) => {
+        const res = await fetch('/api/vaults', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, chat: { feed } }),
+        });
+        if (!res.ok) throw new Error(`Create vault ${name} failed: ${res.status}`);
+        const v = (await res.json()) as { id: string };
+        if (!cloudTranslate) {
+          const pRes = await fetch(`/api/vaults/${encodeURIComponent(v.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cloud_translate: false }),
+          });
+          if (!pRes.ok) throw new Error(`Disable cloud_translate failed: ${pRes.status}`);
+        }
+        return v.id;
+      };
+
+      const dcardVaultId = await mkVault(
+        `DcardAI ${m}`,
+        { enabled: true, dcardBoards: ['tech_job', 'stock'] },
+        true,
+      );
+      const rssVaultId = await mkVault(`RssAI ${m}`, { enabled: true }, true);
+      const rssFeedRes = await fetch(`/api/vaults/${encodeURIComponent(rssVaultId)}/feeds`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'push',
+          platform: 'rss',
+          title: `BlogRSS ${m}`,
+          url: `https://rss-${m}.example.test/feed.xml`,
+        }),
+      });
+      if (!rssFeedRes.ok) throw new Error(`Create RSS feed failed: ${rssFeedRes.status}`);
+      const rssFeed = (await rssFeedRes.json()) as { token: string };
+      await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rssFeed.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: `rss:item-${m}`,
+              platform: 'rss',
+              title: `RSS Post ${m}`,
+              text: 'Non-comment RSS article.',
+              url: `https://rss-${m}.example.test/post-1`,
+              publishedAt: Date.now() - 60_000,
+            },
+          ],
+        }),
+      });
+
+      const noAiVaultId = await mkVault(
+        `NoCloudAI ${m}`,
+        { enabled: true, dcardBoards: ['tech_job'] },
+        false,
+      );
+
+      // Reset per-board AI summary toggles cleanly before assertions.
+      await fetch('/api/feeds/taste', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          autoDigest: false,
+          autoDigestSources: [],
+          autoSummarizePosts: false,
+          autoSummarizePostSources: [],
+          autoSummarizeComments: false,
+          autoSummarizeSources: [],
+        }),
+      });
+
+      return { dcardVaultId, rssVaultId, noAiVaultId };
+    }, marker);
+    createdVaultIds.push(setup.dcardVaultId, setup.rssVaultId, setup.noAiVaultId);
+
+    const checkResponsiveInvariants = async (prefix: string) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+      await assertLayoutInvariants(page, `${prefix} Desktop 1280px Light`);
+
+      await page.setViewportSize({ width: 768, height: 1024 });
+      await assertLayoutInvariants(page, `${prefix} Tablet 768px Light`);
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await assertLayoutInvariants(page, `${prefix} Mobile 390px Dark`, { expectDark: true });
+
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.setViewportSize({ width: 1280, height: 800 });
+    };
+
+    // 2. Dcard Space Settings -> Sources & sync (`/vault/:id/feeds`): toggle per-board Auto-digest & Comments on open.
+    await page.goto(`/vault/${encodeURIComponent(setup.dcardVaultId)}/feeds`);
+    const dcardAiBlock = page.locator('.feed-cfg__dcard-ai');
+    await expect(dcardAiBlock).toBeVisible({ timeout: 15_000 });
+    const techGroup = dcardAiBlock.getByRole('group', { name: /Board settings for Dcard 科技業/ });
+    await expect(techGroup).toBeVisible();
+    await techGroup.getByRole('button', { name: /Background auto-digest for Dcard 科技業/ }).click();
+    await expect(techGroup.getByRole('button', { name: /Background auto-digest for Dcard 科技業/ })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await techGroup.getByRole('button', { name: /Auto-summarize comments on open for Dcard 科技業/ }).click();
+    await expect(techGroup.getByRole('button', { name: /Auto-summarize comments on open for Dcard 科技業/ })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await checkResponsiveInvariants('Dcard Sources & sync');
+
+    // 3. Dcard Space Settings -> Feed algorithm (`/vault/:id/algorithm`): strictly scoped to Dcard boards (zero RSS bleed),
+    //    inherits `/feeds` state, and batch toggles `Post on open` & `Comments on open` persist across reload!
+    await page.goto(`/vault/${encodeURIComponent(setup.dcardVaultId)}/algorithm`);
+    const algoRegion = page.getByRole('region', { name: 'Per-board AI summaries' });
+    await expect(algoRegion).toBeVisible({ timeout: 15_000 });
+    await expect(algoRegion).toContainText('Dcard 科技業');
+    await expect(algoRegion).toContainText('Dcard 股票');
+    await expect(algoRegion).not.toContainText(`rss-${marker}`);
+
+    const algoTechGroup = algoRegion.getByRole('group', { name: 'AI summaries for Dcard 科技業' });
+    await expect(algoTechGroup.getByRole('button', { name: 'Background auto-digest for Dcard 科技業' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(algoTechGroup.getByRole('button', { name: 'Auto-summarize comments on open for Dcard 科技業' })).toHaveAttribute('aria-pressed', 'true');
+
+    const spaceBatch = algoRegion.getByRole('group', { name: 'Toggle AI summaries for all boards shown' });
+    await expect(algoRegion).toContainText('All in this space (2)');
+    await spaceBatch.getByRole('button', { name: 'Auto-summarize post on open for all boards in this space' }).click();
+    await expect(spaceBatch.getByRole('button', { name: 'Auto-summarize post on open for all boards in this space' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await spaceBatch.getByRole('button', { name: 'Auto-summarize comments on open for all boards in this space' }).click();
+    await expect(spaceBatch.getByRole('button', { name: 'Auto-summarize comments on open for all boards in this space' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+
+    await page.reload();
+    await expect(algoRegion).toBeVisible({ timeout: 15_000 });
+    await expect(algoRegion.getByRole('group', { name: 'AI summaries for Dcard 股票' }).getByRole('button', { name: 'Auto-summarize post on open for Dcard 股票' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(algoRegion.getByRole('group', { name: 'AI summaries for Dcard 股票' }).getByRole('button', { name: 'Auto-summarize comments on open for Dcard 股票' })).toHaveAttribute('aria-pressed', 'true');
+    await checkResponsiveInvariants('Dcard Space Algorithm');
+
+    // 4. Cloud-AI-off Space (`/vault/:id/algorithm`): hides Per-board AI summaries and shows Privacy & AI guidance.
+    await page.goto(`/vault/${encodeURIComponent(setup.noAiVaultId)}/algorithm`);
+    await expect(page.getByText(/Enable Cloud AI in Privacy & AI to turn on per-board auto-digest/i)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('region', { name: 'Per-board AI summaries' })).toHaveCount(0);
+
+    // 5. Global Settings -> Feeds (`/settings/feeds`): shows `All boards (N)` batch row, Dcard rows have `Comments on open`,
+    //    and non-comment RSS row omits `Comments on open` (`sourceKeySupportsComments === false`).
+    await page.goto('/settings/feeds');
+    const globalRegion = page.getByRole('region', { name: 'Per-board AI summaries' });
+    await expect(globalRegion).toBeVisible({ timeout: 15_000 });
+    await expect(globalRegion).toContainText(/All boards \(\d+\)/);
+    const rssRow = globalRegion.locator('.newsroom-board-ai__row', { hasText: `rss-${marker}.example.test` }).first();
+    await expect(rssRow).toBeVisible({ timeout: 15_000 });
+    await expect(rssRow.getByRole('button', { name: /Background auto-digest/ })).toBeVisible();
+    await expect(rssRow.getByRole('button', { name: /Auto-summarize post on open/ })).toBeVisible();
+    await expect(rssRow.getByRole('button', { name: /Auto-summarize comments on open/ })).toHaveCount(0);
+    await checkResponsiveInvariants('Global Settings Feeds');
+
+    guard.assertClean();
+  } finally {
+    await page.unroute('**/api/feeds/digest*', digestRouteHandler).catch(() => undefined);
+    await page.goto('/settings').catch(() => undefined);
+    await page
+      .evaluate(async () => {
+        await fetch('/api/feeds/taste', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            autoDigest: false,
+            autoDigestSources: [],
+            autoSummarizePosts: false,
+            autoSummarizePostSources: [],
+            autoSummarizeComments: false,
+            autoSummarizeSources: [],
+          }),
+        });
+      })
+      .catch(() => undefined);
+    for (const vid of createdVaultIds) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, vid)
+        .catch(() => undefined);
     }
   }
 });

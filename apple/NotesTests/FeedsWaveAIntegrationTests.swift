@@ -17,6 +17,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         if let model, let server {
             FeedAutoSummarizeStore.shared.clear()
             FeedInteractionsStore.shared.clear()
+            FeedDigestCacheStore.shared.clear()
             await ShortMediaCache.shared.clear()
             await PttCommentThumbLoader.shared.clearCache()
             await NotesTestEnv.tearDown(model: model, server: server)
@@ -334,5 +335,118 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: pinVault, viewOnly: false, lockedVaults: []))
         XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: hiddenVault, viewOnly: false, lockedVaults: []))
         XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: noAiVault, viewOnly: false, lockedVaults: []))
+    }
+
+    func testPr135DestructiveDeleteUrlsNeverHitServerOrThumbLoader() async throws {
+        let deleteUrl = "https://drrop.cc/d/SecretDeleteToken"
+        let encodedDeleteUrl = "https://drrop.cc/d%2fSecretDeleteToken"
+        let queryDeleteUrl = "https://oktw.cc/AbCd123?action=delete"
+
+        // ServerAPI.unfurl returns bare LinkPreview without calling /api/unfurl
+        let unfurled = try await model.api.unfurl(deleteUrl)
+        XCTAssertEqual(unfurled.url, deleteUrl)
+        XCTAssertNil(unfurled.title)
+
+        // LinkPreviews.preview returns nil without calling server
+        let preview = await LinkPreviews.shared.preview(encodedDeleteUrl, api: model.api)
+        XCTAssertNil(preview)
+
+        // fetchPicture, fetchWebPicture, resolveShortMedia, clipWebUrl all throw locally without touching the server
+        do {
+            _ = try await model.api.fetchPicture(deleteUrl)
+            XCTFail("Expected fetchPicture to reject destructive URL")
+        } catch {}
+        do {
+            _ = try await model.api.fetchWebPicture(url: encodedDeleteUrl)
+            XCTFail("Expected fetchWebPicture to reject destructive URL")
+        } catch {}
+        do {
+            _ = try await model.api.resolveShortMedia(url: queryDeleteUrl)
+            XCTFail("Expected resolveShortMedia to reject destructive URL")
+        } catch {}
+        do {
+            _ = try await model.api.clipWebUrl(url: deleteUrl)
+            XCTFail("Expected clipWebUrl to reject destructive URL")
+        } catch {}
+
+        // PttCommentThumbLoader refuses destructive URL before issuing direct or proxied GET
+        let thumb = await PttCommentThumbLoader.shared.load(url: URL(string: deleteUrl)!, proxyAPI: model.api)
+        XCTAssertNil(thumb)
+        XCTAssertTrue(server.snapshot().fetchImageCalls.isEmpty)
+    }
+
+    func testPr130SwrFeedCacheAndDetailSummaryRoundTrip() async throws {
+        let account = server.snapshot().account
+        let feedSpace = FakeNotesHttpServer.makeVault(
+            id: "v-swr-\(account.id)",
+            name: "Feeds SWR",
+            ownerId: account.id,
+            chat: Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true))
+        )
+        let aiItem = FeedCardAi(
+            cardId: "card-swr-1",
+            vaultId: feedSpace.id,
+            lang: "en",
+            labels: ["Tech"],
+            summary: "1-line TL;DR",
+            detailSummary: "• First key point\n• Second key point",
+            clusterKey: "k-swr",
+            clusterTitle: "Cluster",
+            kind: "news",
+            quality: 5,
+            entities: [],
+            updatedAt: 1_760_000_000_000
+        )
+        server.withState {
+            $0.vaults.append(feedSpace)
+            $0.feedEnrichments = [aiItem]
+            $0.feedTasteProfile.lang = "en"
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(feedSpace.id) != nil }
+        let loadedVault = try XCTUnwrap(model.vault(feedSpace.id))
+
+        // First visit populates SWR cache and hydrates detailSummary
+        await FeedDigestCacheStore.shared.revalidateIfNeeded(
+            accountId: account.id,
+            vault: loadedVault,
+            lockedVaults: [],
+            api: model.api,
+            expectedLang: "en",
+            force: false,
+            isCurrentAccount: { self.model.accountId == account.id }
+        )
+        let cached = try XCTUnwrap(FeedDigestCacheStore.shared.entry(accountId: account.id, vaultId: feedSpace.id, expectedLang: "en"))
+        XCTAssertEqual(cached.enrichments["card-swr-1"]?.detailSummary, "• First key point\n• Second key point")
+        let callsAfterFirst = server.snapshot().feedDigestCalls
+        XCTAssertEqual(callsAfterFirst, 1)
+
+        // Second visit within 30s TTL skips redundant network call
+        await FeedDigestCacheStore.shared.revalidateIfNeeded(
+            accountId: account.id,
+            vault: loadedVault,
+            lockedVaults: [],
+            api: model.api,
+            expectedLang: "en",
+            force: false,
+            isCurrentAccount: { self.model.accountId == account.id }
+        )
+        XCTAssertEqual(server.snapshot().feedDigestCalls, callsAfterFirst)
+
+        // Explicit force refresh revalidates
+        await FeedDigestCacheStore.shared.revalidateIfNeeded(
+            accountId: account.id,
+            vault: loadedVault,
+            lockedVaults: [],
+            api: model.api,
+            expectedLang: "en",
+            force: true,
+            isCurrentAccount: { self.model.accountId == account.id }
+        )
+        XCTAssertEqual(server.snapshot().feedDigestCalls, callsAfterFirst + 1)
+
+        // Clearing vault wipes cached space entry
+        FeedDigestCacheStore.shared.clearForVault(accountId: account.id, vaultId: feedSpace.id)
+        XCTAssertNil(FeedDigestCacheStore.shared.entry(accountId: account.id, vaultId: feedSpace.id, expectedLang: "en"))
     }
 }

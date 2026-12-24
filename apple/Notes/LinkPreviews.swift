@@ -35,6 +35,9 @@ final class LinkPreviews {
 
     /// The link's preview: the one kept while it's fresh, else asked of the server and kept.
     func preview(_ url: String, api: ServerAPI) async -> LinkPreview? {
+        if ShortMediaLink.isHostedURL(url) || ShortMediaLink.isDestructiveURL(url) {
+            return nil
+        }
         let was = kept[url]
         if let was, Date().timeIntervalSince(was.at) < (was.preview == nil ? Self.hour : Self.week) { return was.preview }
         guard !asking.contains(url) else { return was?.preview }
@@ -110,7 +113,17 @@ struct LinkCard: View {
     var fullWidth = false
     /// What the server said this time; until then, what was kept from before shows at once, however old.
     @State private var fetched: LinkPreview?
-    private var preview: LinkPreview? { fetched ?? (previewing ? LinkPreviews.shared.kept(url) : nil) }
+    private var shortMedia: ParsedShortMediaLink? { ShortMediaLink.parse(url) }
+    private var canPreview: Bool {
+        previewing
+            && shortMedia == nil
+            && !ShortMediaLink.isHostedURL(url)
+            && !ShortMediaLink.isDestructiveURL(url)
+    }
+    private var preview: LinkPreview? {
+        guard canPreview else { return nil }
+        return fetched ?? LinkPreviews.shared.kept(url)
+    }
 
     private var path: String {
         guard let u = URL(string: url) else { return "" }
@@ -120,6 +133,20 @@ struct LinkCard: View {
     }
 
     var body: some View {
+        if let shortMedia, !address {
+            ShortMediaLinkCardView(
+                link: shortMedia,
+                allowServerPreview: previewing,
+                compact: true,
+                autoLoad: false
+            )
+            .frame(maxWidth: (embedded || fullWidth) ? .infinity : 440, alignment: .leading)
+        } else {
+            standardLinkBody
+        }
+    }
+
+    private var standardLinkBody: some View {
         Button { if let u = URL(string: url) { openURL(u) } } label: {
             if compact {
                 HStack(spacing: 6) {
@@ -134,7 +161,7 @@ struct LinkCard: View {
             } else {
                 let rich = preview?.title != nil
                 HStack(alignment: rich ? .top : .center, spacing: 10) {
-                    if let image = preview?.image.flatMap(URL.init(string:)) {
+                    if let image = preview?.image.flatMap({ ShortMediaLink.isDestructiveURL($0) ? nil : URL(string: $0) }) {
                         AsyncImage(url: image) { $0.resizable().scaledToFill() } placeholder: { Theme.sunken }
                             .frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 8))
                     } else {
@@ -193,7 +220,7 @@ struct LinkCard: View {
         }
         .task(id: url) {
             fetched = nil
-            if previewing { fetched = await LinkPreviews.shared.preview(url, api: model.api) }
+            if canPreview { fetched = await LinkPreviews.shared.preview(url, api: model.api) }
         }
     }
 }

@@ -194,6 +194,7 @@ struct PhotoLibraryImportSheet: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .segmentedAccentTint()
                 if createNewSpace {
                     TextField("Space name", text: $newSpaceName)
                 } else {

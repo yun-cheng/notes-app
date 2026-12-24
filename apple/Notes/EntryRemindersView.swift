@@ -142,6 +142,7 @@ struct ReminderDialog: View {
                     Text("Everyone").tag("everyone")
                 }
                 .pickerStyle(.segmented)
+                .segmentedAccentTint()
                 .disabled(busy)
             }
 

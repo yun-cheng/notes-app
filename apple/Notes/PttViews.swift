@@ -1151,6 +1151,10 @@ actor PttCommentThumbLoader {
     }
 
     func load(url: URL, proxyAPI: ServerAPI? = nil) async -> CGImage? {
+        // Never issue direct or proxied GETs to destructive/management short-media URLs (e.g. drrop.cc/d/<token>).
+        if ShortMediaLink.isDestructiveURL(url.absoluteString) {
+            return nil
+        }
         if let cached = cachedImage(for: url) {
             return cached
         }
@@ -1256,6 +1260,7 @@ actor PttCommentThumbLoader {
         var current = url
         for hop in 0...maxRedirects {
             if Task.isCancelled { return nil }
+            if ShortMediaLink.isDestructiveURL(current.absoluteString) { return nil }
             guard current.scheme?.lowercased() == "https",
                   current.user() == nil,
                   current.password() == nil,

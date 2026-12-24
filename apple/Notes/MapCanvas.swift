@@ -37,8 +37,8 @@ enum MapLook: String, CaseIterable {
             map.preferredConfiguration = look
         default:
             #if os(macOS)
-            // `.realistic` avoids macOS flat-map white Equator/Tropic stroke artifacts at low world zoom levels.
-            let look = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: self == .minimal ? .muted : .default)
+            // Keep macOS flat 2D matching iOS and use `.muted` emphasis to tone down bright white Tropic/Equator lines at world zoom.
+            let look = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
             #else
             let look = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: self == .minimal ? .muted : .default)
             #endif
@@ -171,10 +171,26 @@ struct MapCanvas {
         return map
     }
 
+    #if os(macOS)
+    @MainActor
+    private func makeHost(_ c: Coordinator) -> MacMapHostView {
+        let map = make(c)
+        let host = MacMapHostView(mapView: map)
+        c.pinOverlay = host.pinOverlay
+        host.onLayout = { [weak c] in c?.repositionMacPins() }
+        host.pinOverlay.onSelectCluster = { [weak c] cluster in c?.selectCluster(cluster) }
+        host.pinOverlay.onAppearanceChanged = { [weak c] in c?.invalidateMacPins() }
+        return host
+    }
+    #endif
+
     @MainActor
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: MapCanvas
         weak var map: SizedMapView?
+        #if os(macOS)
+        weak var pinOverlay: MacMapPinOverlayView?
+        #endif
         var look: MapLook?
         private var opened = false
         private var shownVersion = -1
@@ -213,7 +229,13 @@ struct MapCanvas {
         func update() {
             guard opened, let map else { return }
             keepCredits(map)
-            if look != parent.look { look = parent.look; parent.look.apply(to: map, places: false) }
+            if look != parent.look {
+                look = parent.look
+                parent.look.apply(to: map, places: false)
+                #if os(macOS)
+                covered = nil
+                #endif
+            }
             let changed = shownVersion != parent.version
             if changed {
                 if let heat { map.removeOverlay(heat) }
@@ -284,9 +306,15 @@ struct MapCanvas {
         private func drawPins() {
             guard let map else { return }
             let view = map.visibleMapRect, zoom = WebZoom.of(map), z = min(18, max(0, Int(zoom.rounded(.down))))
-            if let covered, covered.zoom == z, covered.rect.contains(view) { return }
+            if let covered, covered.zoom == z, covered.rect.contains(view) {
+                #if os(macOS)
+                repositionMacPins()
+                #endif
+                return
+            }
             let rect = view.insetBy(dx: -view.width / 2, dy: -view.height / 2)
             covered = (rect, z)
+            var visibleClusters: [MapCluster] = []
             var next: [String: PinAnnotation] = [:]
             var new: [PinAnnotation] = []
             if parent.pins {
@@ -295,16 +323,45 @@ struct MapCanvas {
                     let p = MKMapPoint(CLLocationCoordinate2D(latitude: c.place.lat, longitude: c.place.lng))
                     // The map goes round: what's just past the date line is in view too.
                     guard rect.contains(p) || rect.contains(MKMapPoint(x: p.x + world, y: p.y)) || rect.contains(MKMapPoint(x: p.x - world, y: p.y)) else { continue }
+                    visibleClusters.append(c)
+                    #if !os(macOS)
                     if let was = pins[c.id], was.cluster == c { next[c.id] = was } else {
                         let pin = PinAnnotation(c)
                         next[c.id] = pin
                         new.append(pin)
                     }
+                    #endif
                 }
             }
+            #if os(macOS)
+            pinOverlay?.sync(clusters: visibleClusters, map: map, model: parent.model)
+            #else
             map.removeAnnotations(pins.values.filter { next[$0.cluster.id] !== $0 })
             map.addAnnotations(new)
             pins = next
+            #endif
+        }
+
+        #if os(macOS)
+        func repositionMacPins() {
+            guard let map else { return }
+            pinOverlay?.reposition(using: map)
+        }
+
+        func invalidateMacPins() {
+            guard opened else { return }
+            covered = nil
+            drawPins()
+        }
+        #endif
+
+        func selectCluster(_ c: MapCluster) {
+            guard let map else { return }
+            if c.count > 1, let zoom = parent.clusters.splitZoom(c, from: WebZoom.of(map)) {
+                move(map, .place(c.place, zoom: min(zoom + 0.5, 18.5)))
+            } else {
+                parent.onOpen(c)
+            }
         }
 
         private func drawHighlight() {
@@ -348,22 +405,181 @@ struct MapCanvas {
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
             guard let pin = view.annotation as? PinAnnotation else { return }
             mapView.deselectAnnotation(pin, animated: false)
-            let c = pin.cluster
-            if c.count > 1, let zoom = parent.clusters.splitZoom(c, from: WebZoom.of(mapView)) {
-                move(mapView, .place(c.place, zoom: min(zoom + 0.5, 18.5)))
-            } else {
-                parent.onOpen(c)
-            }
+            selectCluster(pin.cluster)
         }
     }
 }
 
 #if os(macOS)
 extension MapCanvas: NSViewRepresentable {
-    func makeNSView(context: Context) -> SizedMapView { make(context.coordinator) }
-    func updateNSView(_ map: SizedMapView, context: Context) {
+    func makeNSView(context: Context) -> MacMapHostView { makeHost(context.coordinator) }
+    func updateNSView(_ host: MacMapHostView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.update()
+    }
+}
+
+/// Hosts `SizedMapView` beneath a flipped, hit-test-passthrough `MacMapPinOverlayView` so macOS renders the exact
+/// same `PinFace` photo clusters as iOS in both live MapKit and AppKit `cacheDisplay` snapshots.
+@MainActor
+final class MacMapHostView: NSView {
+    let mapView: SizedMapView
+    let pinOverlay: MacMapPinOverlayView
+    var onLayout: (() -> Void)?
+
+    init(mapView: SizedMapView) {
+        self.mapView = mapView
+        self.pinOverlay = MacMapPinOverlayView(frame: .zero)
+        super.init(frame: .zero)
+        clipsToBounds = true
+        addSubview(mapView)
+        addSubview(pinOverlay)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        mapView.frame = bounds
+        pinOverlay.frame = bounds
+        onLayout?()
+    }
+}
+
+@MainActor
+final class MacMapPinOverlayView: NSView {
+    var onSelectCluster: ((MapCluster) -> Void)?
+    var onAppearanceChanged: (() -> Void)?
+    private var viewsById: [String: MacMapPinItemView] = [:]
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChanged?()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard bounds.contains(convert(point, from: superview)) else { return nil }
+        for sub in subviews.reversed() {
+            let local = sub.convert(point, from: superview)
+            if sub.bounds.contains(local) {
+                return sub
+            }
+        }
+        return nil
+    }
+
+    func sync(clusters: [MapCluster], map: MKMapView, model: AppModel) {
+        let dark = (window?.effectiveAppearance ?? effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let scale = window?.backingScaleFactor ?? 2
+        let ordered = clusters.sorted { $0.count < $1.count }
+        var next: [String: MacMapPinItemView] = [:]
+        for c in ordered {
+            if let existing = viewsById[c.id], existing.cluster == c, existing.renderedDark == dark {
+                next[c.id] = existing
+            } else {
+                let item = MacMapPinItemView(cluster: c, dark: dark, scale: scale, model: model) { [weak self] picked in
+                    self?.onSelectCluster?(picked)
+                }
+                next[c.id] = item
+            }
+        }
+        for (id, old) in viewsById where next[id] !== old {
+            old.cancel()
+            old.removeFromSuperview()
+        }
+        for c in ordered {
+            guard let item = next[c.id] else { continue }
+            if item.superview == nil {
+                addSubview(item)
+            }
+        }
+        viewsById = next
+        reposition(using: map)
+    }
+
+    func reposition(using map: MKMapView) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        for item in viewsById.values {
+            let coord = CLLocationCoordinate2D(latitude: item.cluster.place.lat, longitude: item.cluster.place.lng)
+            let pt = map.convert(coord, toPointTo: self)
+            let yOffset: CGFloat = (item.cluster.count == 1 && item.cluster.points[0].kind == .entry) ? -17 : 0
+            let sz = item.bounds.size
+            item.frame = CGRect(x: pt.x - sz.width / 2, y: pt.y + yOffset - sz.height / 2, width: sz.width, height: sz.height)
+        }
+    }
+}
+
+@MainActor
+private final class MacMapPinItemView: NSView {
+    let cluster: MapCluster
+    let renderedDark: Bool
+    private let imageView = NSImageView()
+    private let onTap: (MapCluster) -> Void
+    private var thumbTask: Task<Void, Never>?
+
+    init(cluster: MapCluster, dark: Bool, scale: CGFloat, model: AppModel, onTap: @escaping (MapCluster) -> Void) {
+        self.cluster = cluster
+        self.renderedDark = dark
+        self.onTap = onTap
+        super.init(frame: .zero)
+        let first = cluster.points[0]
+        let label = cluster.count > 1 ? "\(cluster.count) here: zoom in" : first.isVideo ? "Video: open" : first.kind == .photo ? "Photo: open" : "Entry: open"
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(label)
+        imageView.imageScaling = .scaleProportionallyDown
+        addSubview(imageView)
+        render(photo: nil, dark: dark, scale: scale)
+        if let thumb = cluster.face?.thumb {
+            thumbTask = Task { @MainActor [weak self] in
+                guard let photo = await Attachments.shared.thumbnail(thumb, pixels: 200, model: model),
+                      let self, !Task.isCancelled else { return }
+                self.render(photo: photo, dark: dark, scale: self.window?.backingScaleFactor ?? scale)
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func cancel() {
+        thumbTask?.cancel()
+        thumbTask = nil
+    }
+
+    private func render(photo: PlatformImage?, dark: Bool, scale: CGFloat) {
+        let safeScale = max(1, scale)
+        let renderer = ImageRenderer(content: PinFace(cluster: cluster, photo: photo).environment(\.colorScheme, dark ? .dark : .light))
+        renderer.scale = safeScale
+        if let cg = renderer.cgImage {
+            let ptSize = CGSize(width: CGFloat(cg.width) / safeScale, height: CGFloat(cg.height) / safeScale)
+            let img = NSImage(cgImage: cg, size: ptSize)
+            imageView.image = img
+            imageView.frame = CGRect(origin: .zero, size: ptSize)
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            frame = CGRect(x: center.x - ptSize.width / 2, y: center.y - ptSize.height / 2, width: ptSize.width, height: ptSize.height)
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        if bounds.contains(local) {
+            onTap(cluster)
+        }
     }
 }
 #else

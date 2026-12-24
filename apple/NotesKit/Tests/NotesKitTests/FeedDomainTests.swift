@@ -852,4 +852,257 @@ struct FeedDomainTests {
         #expect(decodedFeedback.vote == 1)
         #expect(decodedFeedback.saved == true)
     }
+
+    @Test("PR #135: drrop.cc and oktw.cc short-media parsing + strict delete-URL safety")
+    func pr135ShortMediaAndDeleteUrlSafety() {
+        // Valid drrop.cc 1-segment & 2-segment routes
+        let drropSingle = ShortMediaLink.parse("https://drrop.cc/AbCd123")
+        #expect(drropSingle?.host == "drrop.cc")
+        #expect(drropSingle?.code == "AbCd123")
+        #expect(drropSingle?.canonicalUrl == "https://drrop.cc/AbCd123")
+        #expect(drropSingle?.displayPath == "drrop.cc/AbCd123")
+
+        let drropVideo = ShortMediaLink.parse("https://www.drrop.cc/V/Clip9876.")
+        #expect(drropVideo?.host == "drrop.cc")
+        #expect(drropVideo?.code == "Clip9876")
+        #expect(drropVideo?.canonicalUrl == "https://drrop.cc/v/Clip9876")
+        #expect(drropVideo?.displayPath == "drrop.cc/v/Clip9876")
+
+        for prefix in ["v", "l", "f", "i", "p", "s", "a"] {
+            let parsed = ShortMediaLink.parse("https://drrop.cc/\(prefix)/Code123")
+            #expect(parsed?.canonicalUrl == "https://drrop.cc/\(prefix)/Code123")
+        }
+
+        // Valid oktw.cc route
+        let oktw = ShortMediaLink.parse("https://www.oktw.cc/XyZ9876!")
+        #expect(oktw?.host == "oktw.cc")
+        #expect(oktw?.code == "XyZ9876")
+        #expect(oktw?.canonicalUrl == "https://oktw.cc/XyZ9876")
+        #expect(oktw?.displayPath == "oktw.cc/XyZ9876")
+
+        // meee.com.tw displayPath keeps subpath and rejects reserved codes
+        let meee = ShortMediaLink.parse("https://meee.com.tw/album/DemoAlb1")
+        #expect(meee?.displayPath == "meee.com.tw/album/DemoAlb1")
+        #expect(ShortMediaLink.parse("https://meee.com.tw/a/delete") == nil)
+
+        // Cross-scheme ports & trailing-dot FQDNs rejected in parse
+        #expect(ShortMediaLink.parse("https://drrop.cc:80/AbCd123") == nil)
+        #expect(ShortMediaLink.parse("http://oktw.cc:443/AbCd123") == nil)
+        #expect(ShortMediaLink.parse("https://drrop.cc:443/AbCd123")?.canonicalUrl == "https://drrop.cc/AbCd123")
+        #expect(ShortMediaLink.parse("http://oktw.cc:80/AbCd123")?.canonicalUrl == "https://oktw.cc/AbCd123")
+        #expect(ShortMediaLink.parse("https://drrop.cc./AbCd123") == nil)
+
+        // Destructive / management delete URLs strictly blocked everywhere
+        let destructiveUrls = [
+            "https://drrop.cc/d/SecretDeleteToken",
+            "https://drrop.cc/D/SecretDeleteToken",
+            "https://drrop.cc//d/SecretDeleteToken",
+            "https://drrop.cc/d%2fSecretDeleteToken",
+            "https://drrop.cc./d/SecretDeleteToken",
+            "https://sub.drrop.cc/d/SecretDeleteToken",
+            "https://oktw.cc/delete/AbCd123",
+            "https://oktw.cc/manage/AbCd123",
+            "https://lurl.cc/remove/AbCd123",
+            "https://myppt.cc/destroy/AbCd123",
+            "https://risu.io/revoke/AbCd123",
+            "https://drrop.cc/AbCd123?action=delete",
+            "https://oktw.cc/AbCd123?delete=1",
+            "https://drrop.cc/AbCd123?mode=remove",
+            "https://oktw.cc/AbCd123?manage=true",
+            "https://drrop.cc/d/SecretDeleteToken?pad=" + String(repeating: "a", count: 2200),
+        ]
+        for u in destructiveUrls {
+            #expect(ShortMediaLink.isDestructiveURL(u), "Expected destructive URL to be flagged: \(u)")
+            #expect(ShortMediaLink.parse(u) == nil, "Expected parse to reject destructive URL: \(u)")
+            #expect(FeedDisplay.resolveInlineImageUrl(u) == nil, "Expected inline image resolver to reject: \(u)")
+        }
+
+        // Benign URLs are not flagged as destructive
+        #expect(!ShortMediaLink.isDestructiveURL("https://drrop.cc/v/AbCd123"))
+        #expect(!ShortMediaLink.isDestructiveURL("https://oktw.cc/AbCd123"))
+        #expect(!ShortMediaLink.isDestructiveURL("https://example.com/d/delete"))
+
+        // Hosted URL suppression preserves CDN subdomains & ppt.cc direct raster images
+        #expect(ShortMediaLink.isHostedURL("https://drrop.cc/v/AbCd123"))
+        #expect(ShortMediaLink.isHostedURL("https://www.oktw.cc/AbCd123"))
+        #expect(ShortMediaLink.isHostedURL("https://drrop.cc/images/og.jpg"))
+        #expect(!ShortMediaLink.isHostedURL("https://cdn.drrop.cc/images/photo1.jpg"))
+        #expect(!ShortMediaLink.isHostedURL("https://i.oktw.cc/uploads/photo2.png"))
+        #expect(!ShortMediaLink.isHostedURL("https://ppt.cc/fAbC12x@.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://ppt.cc/images/og.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://ppt.cc/fAbC12x"))
+    }
+
+    @Test("PR #130: 2-tier detailSummary decoding and per-space SWR FeedDigestCacheEngine invariants")
+    func pr130DetailSummaryAndSwrFeedCache() throws {
+        // 1. FeedCardAi decodes both with and without `detailSummary`.
+        let withDetailJson = Data(#"""
+        {
+          "cardId": "c-1",
+          "vaultId": "v-feed",
+          "lang": "zh-Hant",
+          "labels": ["Tech"],
+          "summary": "One-line TL;DR",
+          "detailSummary": "• Point A\n• Point B",
+          "clusterKey": "k1",
+          "clusterTitle": "Cluster",
+          "kind": "news",
+          "quality": 5,
+          "entities": [],
+          "updatedAt": 1000
+        }
+        """#.utf8)
+        let aiWithDetail = try JSONDecoder().decode(FeedCardAi.self, from: withDetailJson)
+        #expect(aiWithDetail.summary == "One-line TL;DR")
+        #expect(aiWithDetail.detailSummary == "• Point A\n• Point B")
+
+        let legacyJson = Data(#"""
+        {
+          "cardId": "c-legacy",
+          "vaultId": "v-feed",
+          "lang": "zh-Hant",
+          "labels": [],
+          "summary": "Legacy summary",
+          "clusterKey": "k2",
+          "clusterTitle": "Cluster",
+          "kind": "news",
+          "quality": 3,
+          "entities": [],
+          "updatedAt": 900
+        }
+        """#.utf8)
+        let aiLegacy = try JSONDecoder().decode(FeedCardAi.self, from: legacyJson)
+        #expect(aiLegacy.detailSummary == nil)
+
+        // 2. Privacy eligibility gate
+        let openFeed = Vault(id: "v-open", name: "Feeds", owner_id: "u1", lock: .none, ai_access: .write, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil, cloud_translate: true)
+        let encFeed = Vault(id: "v-enc", name: "Secret", owner_id: "u1", lock: .pin, ai_access: .off, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, encryption: .object(["v": .int(1)]), waiting: nil, members_need_pin: nil, withheld: nil)
+        let pinFeed = Vault(id: "v-pin", name: "PIN", owner_id: "u1", lock: .pin, ai_access: .write, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil)
+        let hiddenFeed = Vault(id: "v-hid", name: "Hidden", owner_id: "u1", lock: .none, ai_access: .write, created_at: 1, pin: nil, hidden: true, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil)
+        let noAiFeed = Vault(id: "v-noai", name: "NoAI", owner_id: "u1", lock: .none, ai_access: .write, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil, cloud_translate: false)
+        #expect(FeedDigestCacheEngine.isVaultEligible(openFeed, lockedVaults: []))
+        #expect(!FeedDigestCacheEngine.isVaultEligible(openFeed, lockedVaults: ["v-open"]))
+        #expect(!FeedDigestCacheEngine.isVaultEligible(encFeed, lockedVaults: []))
+        #expect(!FeedDigestCacheEngine.isVaultEligible(pinFeed, lockedVaults: []))
+        #expect(!FeedDigestCacheEngine.isVaultEligible(hiddenFeed, lockedVaults: []))
+        #expect(!FeedDigestCacheEngine.isVaultEligible(noAiFeed, lockedVaults: []))
+
+        // 3. SWR 30s TTL, frozen rankingSnapshot, language invalidation, and disk hydration
+        func makeProfile(lang: String = "zh-Hant", prompt: String = "") -> FeedTasteProfile {
+            FeedTasteProfile(
+                lang: lang, interestPrompt: prompt, labelWeights: [:], authorWeights: [:], kindWeights: [:],
+                learnedLabels: [:], learnedAuthors: [:], learnedKinds: [:], learnedKeywords: [:],
+                serendipity: 0.15, autoDigest: false, tzOffsetMinutes: 480, timeZone: "Asia/Taipei",
+                morningBriefingPush: false, lastMorningBriefingDay: "", checkinDismissedAt: 0, updatedAt: 1
+            )
+        }
+        let usage = FeedAiUsage(used: 1, limit: 100, remaining: 99, resetsAt: "2026-12-25T00:00:00Z")
+        let t0: Int64 = 1_760_000_000_000
+        var engine = FeedDigestCacheEngine()
+
+        let resp1 = FeedDigestStateResponse(
+            enrichments: [aiWithDetail],
+            profile: makeProfile(lang: "zh-Hant", prompt: "initial"),
+            votes: ["c-1": 1],
+            saved: ["c-1": t0],
+            unenrichedCount: 0,
+            usage: usage,
+            aiAvailable: true
+        )
+        engine.put(accountId: "u1", vaultId: "v-feed", response: resp1, lang: "zh-Hant", persistable: true, preserveRankingSnapshot: false, nowMs: t0)
+        let hit1 = engine.entry(accountId: "u1", vaultId: "v-feed", expectedLang: "zh-Hant")
+        #expect(hit1 != nil)
+        #expect(FeedDigestCacheEngine.isFresh(hit1, nowMs: t0 + 15_000))
+        #expect(!FeedDigestCacheEngine.isFresh(hit1, nowMs: t0 + 30_000))
+        // Language mismatch returns nil
+        #expect(engine.entry(accountId: "u1", vaultId: "v-feed", expectedLang: "en") == nil)
+
+        // Background revalidation with preserveRankingSnapshot=true keeps original frozen snapshot
+        let resp2 = FeedDigestStateResponse(
+            enrichments: [aiWithDetail, aiLegacy],
+            profile: makeProfile(lang: "zh-Hant", prompt: "updated"),
+            votes: ["c-1": 1, "c-legacy": -1],
+            saved: ["c-1": t0],
+            unenrichedCount: 0,
+            usage: usage,
+            aiAvailable: true
+        )
+        engine.put(accountId: "u1", vaultId: "v-feed", response: resp2, lang: "zh-Hant", persistable: true, preserveRankingSnapshot: true, nowMs: t0 + 40_000)
+        let hit2 = engine.entry(accountId: "u1", vaultId: "v-feed", expectedLang: "zh-Hant")
+        #expect(hit2?.enrichments.count == 2)
+        #expect(hit2?.rankingSnapshot.nowMs == t0)
+        #expect(hit2?.rankingSnapshot.profile.interestPrompt == "initial")
+        #expect(hit2?.profile.interestPrompt == "updated")
+
+        // Disk encode + hydrate restores summaries with fetchedAt=0 (triggers 1 background revalidation)
+        let encoded = try #require(engine.encodePersisted(accountId: "u1", nowMs: t0 + 40_000))
+        var restored = FeedDigestCacheEngine()
+        restored.hydrate(accountId: "u1", persistedData: encoded, nowMs: t0 + 50_000)
+        let diskHit = restored.entry(accountId: "u1", vaultId: "v-feed", expectedLang: "zh-Hant")
+        #expect(diskHit?.enrichments["c-1"]?.detailSummary == "• Point A\n• Point B")
+        #expect(diskHit?.fetchedAt == 0)
+        #expect(!FeedDigestCacheEngine.isFresh(diskHit, nowMs: t0 + 50_000))
+        // seedFromGlobal on disk-hydrated entry drops votes/saves omitted by fresh response (no resurrection)
+        let clearedGlobalResp = FeedDigestStateResponse(
+            enrichments: [aiWithDetail],
+            profile: makeProfile(lang: "zh-Hant"),
+            votes: [:],
+            saved: [:],
+            unenrichedCount: 0,
+            usage: usage,
+            aiAvailable: true
+        )
+        restored.seedFromGlobal(accountId: "u1", response: clearedGlobalResp, eligibleFeedVaultIds: ["v-feed"], lang: "zh-Hant", nowMs: t0 + 55_000)
+        #expect(restored.entry(accountId: "u1", vaultId: "v-feed")?.votes["c-1"] == nil)
+        #expect(restored.entry(accountId: "u1", vaultId: "v-feed")?.saved["c-1"] == nil)
+
+        // 4. seedFromGlobal filters out ineligible vaults, never downgrades fresher direct scope, and never lets empty spaces evict active ones
+        let secretAi = FeedCardAi(cardId: "c-sec", vaultId: "v-secret", lang: "zh-Hant", labels: [], summary: "Private", detailSummary: "Secret detail", clusterKey: "ks", clusterTitle: "S", kind: "news", quality: 4, entities: [], updatedAt: t0)
+        let globalResp = FeedDigestStateResponse(
+            enrichments: [aiWithDetail, secretAi],
+            profile: makeProfile(lang: "zh-Hant"),
+            votes: ["c-1": 1, "c-sec": 1],
+            saved: ["c-1": t0, "c-sec": t0],
+            unenrichedCount: 0,
+            usage: usage,
+            aiAvailable: true
+        )
+        var manyEligible = Set(["v-feed"])
+        for i in 0..<20 { manyEligible.insert("v-empty-\(i)") }
+        engine.seedFromGlobal(accountId: "u1", response: globalResp, eligibleFeedVaultIds: manyEligible, lang: "zh-Hant", nowMs: t0 + 45_000)
+        // Fresher direct v-feed was NOT downgraded to seededFromGlobal
+        #expect(engine.entry(accountId: "u1", vaultId: "v-feed")?.seededFromGlobal == false)
+        // Secret vault enrichments, votes, and saved bookmarks were filtered out of __all__
+        #expect(engine.entry(accountId: "u1", vaultId: nil)?.enrichments["c-sec"] == nil)
+        #expect(engine.entry(accountId: "u1", vaultId: nil)?.votes["c-sec"] == nil)
+        #expect(engine.entry(accountId: "u1", vaultId: nil)?.saved["c-sec"] == nil)
+        #expect(engine.entry(accountId: "u1", vaultId: nil)?.votes["c-1"] == 1)
+        #expect(engine.entry(accountId: "u1", vaultId: nil)?.saved["c-1"] == t0)
+        // Disk persistence prioritizes active space v-feed over 20 empty spaces
+        let encodedWithEmpties = try #require(engine.encodePersisted(accountId: "u1", nowMs: t0 + 45_000))
+        let decodedAccount = try JSONDecoder().decode(PersistedFeedDigestAccount.self, from: encodedWithEmpties)
+        #expect(decodedAccount.scopes.contains { $0.scopeKey == "v-feed" })
+        #expect(!decodedAccount.scopes.contains { $0.scopeKey.hasPrefix("v-empty-") })
+
+        // 5. pruneIneligible & patchProfile language invalidation
+        #expect(engine.pruneIneligible(accountId: "u1", eligibleVaultIds: []))
+        #expect(engine.entry(accountId: "u1", vaultId: "v-feed") == nil)
+        #expect(engine.entry(accountId: "u1", vaultId: nil)?.enrichments.isEmpty == true)
+
+        engine.put(accountId: "u1", vaultId: "v-feed", response: resp1, lang: "zh-Hant", persistable: true, preserveRankingSnapshot: false, nowMs: t0)
+        engine.put(accountId: "u1", vaultId: "v-other", response: resp1, lang: "zh-Hant", persistable: true, preserveRankingSnapshot: false, nowMs: t0)
+        // patchVote/patchSaved scoped to v-feed must not cross-pollute v-other
+        engine.patchVote(accountId: "u1", cardId: "c-only-feed", vote: 1, vaultId: "v-feed")
+        engine.patchSaved(accountId: "u1", cardId: "c-only-feed", savedAt: t0 + 5, vaultId: "v-feed")
+        #expect(engine.entry(accountId: "u1", vaultId: "v-feed")?.votes["c-only-feed"] == 1)
+        #expect(engine.entry(accountId: "u1", vaultId: "v-other")?.votes["c-only-feed"] == nil)
+        #expect(engine.entry(accountId: "u1", vaultId: "v-other")?.saved["c-only-feed"] == nil)
+        // patchEnrichments with non-persistable vault evicts instead of persisting
+        engine.patchEnrichments(accountId: "u1", items: [aiWithDetail], persistableVaultIds: [])
+        #expect(engine.entry(accountId: "u1", vaultId: "v-feed") == nil)
+
+        engine.put(accountId: "u1", vaultId: "v-feed", response: resp1, lang: "zh-Hant", persistable: true, preserveRankingSnapshot: false, nowMs: t0)
+        engine.patchProfile(accountId: "u1", profile: makeProfile(lang: "en"), rerankAll: true, nowMs: t0 + 1_000)
+        #expect(engine.entry(accountId: "u1", vaultId: "v-feed") == nil)
+    }
 }

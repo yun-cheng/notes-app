@@ -90,7 +90,7 @@ struct FeedbackForm: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Picker("Kind", selection: $kind) { ForEach(ReportKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .pickerStyle(.segmented).segmentedAccentTint().labelsHidden().fixedSize()
                 WordsField(words: $words, prompt: ask, focus: true)
                 ShotsField(shots: $shots, screen: screen)
                 VStack(alignment: .leading, spacing: 8) {
@@ -361,7 +361,7 @@ private struct ShotMarker: View {
                     Text("Hide").tag(true)
                     Text("Highlight").tag(false)
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .pickerStyle(.segmented).segmentedAccentTint().labelsHidden().fixedSize()
                 Spacer(minLength: 0)
                 Button { marks.removeLast() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(marks.isEmpty).accessibilityLabel("Undo the last box")
                 Button(action: finish) { Text("Done") }.prominentOnAccent().keyboardShortcut(.defaultAction).fixedSize()

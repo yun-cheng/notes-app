@@ -1179,11 +1179,15 @@ struct EntryPanelView: View {
         .background(Theme.bg)
         .frame(minWidth: 380, idealWidth: 420, minHeight: 340)
         #else
+        let isDue: Bool = {
+            if case .due = panel { return true }
+            return false
+        }()
         NavigationStack {
             panelBody
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(isDue ? [.fraction(0.74), .large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         #endif
     }

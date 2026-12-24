@@ -43,6 +43,8 @@ final class FakeNotesHttpServer: Sendable {
         var shortMediaByUrl: [String: ShortMediaResolveResponse] = [:]
         var shortMediaCalls: [(url: String, password: String?, candidates: [String]?)] = []
         var fetchImageCalls: [String] = []
+        var feedDigestCalls = 0
+        var feedEnrichments: [FeedCardAi] = []
         var feedEnrichCalls: [(cardIds: [String], lang: String?, force: Bool)] = []
         var feedVotes: [String: Int] = [:]
         var feedSaved: [String: Int64] = [:]
@@ -741,8 +743,9 @@ final class FakeNotesHttpServer: Sendable {
                 ))
             }
             if path == "/api/feeds/digest" && method == "GET" {
+                s.feedDigestCalls += 1
                 return encodeJSON(FeedDigestStateResponse(
-                    enrichments: [],
+                    enrichments: s.feedEnrichments,
                     profile: s.feedTasteProfile,
                     votes: s.feedVotes,
                     saved: s.feedSaved,
@@ -767,6 +770,7 @@ final class FakeNotesHttpServer: Sendable {
                         lang: effectiveLang,
                         labels: ["Tech", "Taiwan"],
                         summary: force ? "Fresh summary for \(cid) (\(effectiveLang))" : "Cached summary for \(cid) (\(effectiveLang))",
+                        detailSummary: "• Point 1 for \(cid)\n• Point 2 (\(effectiveLang))",
                         clusterKey: "c-\(cid)",
                         clusterTitle: "Cluster",
                         kind: "news",

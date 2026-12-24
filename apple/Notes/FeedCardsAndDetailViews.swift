@@ -120,6 +120,10 @@ final class ShortMediaAutoQueue {
 final class FeedInteractionsStore {
     static let shared = FeedInteractionsStore()
 
+    struct HydrationToken: Sendable, Equatable {
+        let mutationVersion: UInt64
+    }
+
     @MainActor
     private final class AccountBucket {
         var votes: [String: Int] = [:]
@@ -128,12 +132,16 @@ final class FeedInteractionsStore {
         var confirmedSaved: [String: Int64] = [:]
         var voteSeq: [String: UInt64] = [:]
         var saveSeq: [String: UInt64] = [:]
+        var voteMutatedAt: [String: UInt64] = [:]
+        var saveMutatedAt: [String: UInt64] = [:]
+        var cardVaults: [String: String] = [:]
         var voteQueue: [String: Task<Void, Never>] = [:]
         var saveQueue: [String: Task<Void, Never>] = [:]
         var hydratedScopes: Set<String> = []
         var inflightHydrate: [String: Task<Void, Never>] = [:]
         var profile: FeedTasteProfile?
         var nextSeq: UInt64 = 0
+        var mutationVersion: UInt64 = 0
     }
 
     private(set) var revision: UInt64 = 0
@@ -223,64 +231,125 @@ final class FeedInteractionsStore {
         topPostRevision &+= 1
     }
 
+    func captureHydrationToken(accountId: String) -> HydrationToken {
+        guard !accountId.isEmpty, accountId != "local" else { return HydrationToken(mutationVersion: 0) }
+        return HydrationToken(mutationVersion: buckets[accountId]?.mutationVersion ?? 0)
+    }
+
+    /// Preserves any votes/saves mutated in this session after `since` so an in-flight `/api/feeds/digest`
+    /// response never overwrites fresh local clicks when persisted to SWR disk cache. Strictly scoped to
+    /// `vaultId` (or `allowedVaultIds`) so cross-vault mutations never leak into another space's cache entry.
+    func overlayMutatedInteractions(
+        accountId: String,
+        since token: HydrationToken,
+        votes: [String: Int],
+        saved: [String: Int64]?,
+        vaultId: String? = nil,
+        allowedVaultIds: Set<String>? = nil,
+        knownScopeCardIds: Set<String> = []
+    ) -> (votes: [String: Int], saved: [String: Int64]?) {
+        guard !accountId.isEmpty, accountId != "local", let b = buckets[accountId] else {
+            return (votes, saved)
+        }
+        func belongsToScope(_ cid: String) -> Bool {
+            if let vaultId {
+                if let recorded = b.cardVaults[cid] { return recorded == vaultId }
+                return knownScopeCardIds.contains(cid) || votes[cid] != nil || saved?[cid] != nil
+            }
+            if let allowedVaultIds {
+                if let recorded = b.cardVaults[cid] { return allowedVaultIds.contains(recorded) }
+                return knownScopeCardIds.contains(cid)
+            }
+            return true
+        }
+        var outVotes = votes
+        for (cid, ver) in b.voteMutatedAt where ver > token.mutationVersion && belongsToScope(cid) {
+            let live = b.votes[cid] ?? 0
+            if live == 0 { outVotes.removeValue(forKey: cid) } else { outVotes[cid] = live }
+        }
+        var outSaved = saved
+        if !b.saveMutatedAt.isEmpty {
+            var map = outSaved ?? [:]
+            var touched = false
+            for (cid, ver) in b.saveMutatedAt where ver > token.mutationVersion && belongsToScope(cid) {
+                touched = true
+                if let ts = b.saved[cid], ts > 0 { map[cid] = ts } else { map.removeValue(forKey: cid) }
+            }
+            if touched { outSaved = map }
+        }
+        return (outVotes, outSaved)
+    }
+
     func hydrate(
         accountId: String,
         votes: [String: Int],
         saved: [String: Int64]?,
         profile: FeedTasteProfile? = nil,
         scopeKey: String? = nil,
-        fullScope: Bool = false
+        fullScope: Bool = false,
+        scopedCardIds: Set<String>? = nil,
+        startedToken: HydrationToken? = nil
     ) {
         guard !accountId.isEmpty, accountId != "local" else { return }
         let b = bucket(for: accountId)
         var changed = false
+
+        func isVoteProtected(_ cid: String) -> Bool {
+            if (b.voteSeq[cid] ?? 0) != 0 { return true }
+            if let token = startedToken, (b.voteMutatedAt[cid] ?? 0) > token.mutationVersion { return true }
+            return false
+        }
+
+        func isSaveProtected(_ cid: String) -> Bool {
+            if (b.saveSeq[cid] ?? 0) != 0 { return true }
+            if let token = startedToken, (b.saveMutatedAt[cid] ?? 0) > token.mutationVersion { return true }
+            return false
+        }
 
         if let profile {
             b.profile = profile
             changed = true
         }
 
-        if fullScope {
+        if fullScope || scopedCardIds != nil {
             for existingId in Array(b.confirmedVotes.keys) where votes[existingId] == nil {
+                guard fullScope || scopedCardIds?.contains(existingId) == true else { continue }
+                guard !isVoteProtected(existingId) else { continue }
                 b.confirmedVotes.removeValue(forKey: existingId)
-                if (b.voteSeq[existingId] ?? 0) == 0 {
-                    if b.votes.removeValue(forKey: existingId) != nil { changed = true }
-                }
+                if b.votes.removeValue(forKey: existingId) != nil { changed = true }
             }
         }
         for (cid, v) in votes {
+            guard !isVoteProtected(cid) else { continue }
             let clamped = v > 0 ? 1 : (v < 0 ? -1 : 0)
             if clamped == 0 {
                 b.confirmedVotes.removeValue(forKey: cid)
             } else {
                 b.confirmedVotes[cid] = clamped
             }
-            if (b.voteSeq[cid] ?? 0) == 0 {
-                let cur = b.votes[cid] ?? 0
-                if cur != clamped {
-                    if clamped == 0 { b.votes.removeValue(forKey: cid) } else { b.votes[cid] = clamped }
-                    changed = true
-                }
+            let cur = b.votes[cid] ?? 0
+            if cur != clamped {
+                if clamped == 0 { b.votes.removeValue(forKey: cid) } else { b.votes[cid] = clamped }
+                changed = true
             }
         }
 
         if let saved {
-            if fullScope {
+            if fullScope || scopedCardIds != nil {
                 for existingId in Array(b.confirmedSaved.keys) where saved[existingId] == nil {
+                    guard fullScope || scopedCardIds?.contains(existingId) == true else { continue }
+                    guard !isSaveProtected(existingId) else { continue }
                     b.confirmedSaved.removeValue(forKey: existingId)
-                    if (b.saveSeq[existingId] ?? 0) == 0 {
-                        if b.saved.removeValue(forKey: existingId) != nil { changed = true }
-                    }
+                    if b.saved.removeValue(forKey: existingId) != nil { changed = true }
                 }
             }
             for (cid, at) in saved {
+                guard !isSaveProtected(cid) else { continue }
                 let ts = at > 0 ? at : 1
                 b.confirmedSaved[cid] = ts
-                if (b.saveSeq[cid] ?? 0) == 0 {
-                    if b.saved[cid] != ts {
-                        b.saved[cid] = ts
-                        changed = true
-                    }
+                if b.saved[cid] != ts {
+                    b.saved[cid] = ts
+                    changed = true
                 }
             }
         }
@@ -310,6 +379,7 @@ final class FeedInteractionsStore {
             await existing.value
             return
         }
+        let startedToken = captureHydrationToken(accountId: accountId)
         let task = Task { @MainActor [weak self] in
             defer {
                 if let self, self.isBucketCurrent(accountId, b) {
@@ -325,7 +395,8 @@ final class FeedInteractionsStore {
                     saved: res.saved,
                     profile: res.profile,
                     scopeKey: scopeKey,
-                    fullScope: vaultId == nil
+                    fullScope: vaultId == nil,
+                    startedToken: startedToken
                 )
                 FeedAutoSummarizeStore.shared.updatePrefs(accountId: accountId, profile: res.profile)
                 if !res.enrichments.isEmpty {
@@ -342,6 +413,7 @@ final class FeedInteractionsStore {
     func setVote(
         accountId: String,
         cardId: String,
+        vaultId: String? = nil,
         nextVote: Int,
         api: ServerAPI,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
@@ -353,6 +425,9 @@ final class FeedInteractionsStore {
         b.nextSeq &+= 1
         let seq = b.nextSeq
         b.voteSeq[cardId] = seq
+        b.mutationVersion &+= 1
+        b.voteMutatedAt[cardId] = b.mutationVersion
+        if let vaultId, !vaultId.isEmpty { b.cardVaults[cardId] = vaultId }
 
         if clamped == 0 {
             b.votes.removeValue(forKey: cardId)
@@ -371,7 +446,10 @@ final class FeedInteractionsStore {
                 guard !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
                 let serverVote = res.vote > 0 ? 1 : (res.vote < 0 ? -1 : 0)
                 if serverVote == 0 { b.confirmedVotes.removeValue(forKey: cardId) } else { b.confirmedVotes[cardId] = serverVote }
+                b.mutationVersion &+= 1
+                b.voteMutatedAt[cardId] = b.mutationVersion
                 b.profile = res.profile
+                FeedDigestCacheStore.shared.patchVote(accountId: accountId, cardId: cardId, vote: serverVote, vaultId: vaultId, profile: res.profile)
                 if b.voteSeq[cardId] == seq {
                     b.voteSeq.removeValue(forKey: cardId)
                     if serverVote == 0 { b.votes.removeValue(forKey: cardId) } else { b.votes[cardId] = serverVote }
@@ -396,6 +474,7 @@ final class FeedInteractionsStore {
     func setSaved(
         accountId: String,
         cardId: String,
+        vaultId: String? = nil,
         nextSaved: Bool,
         api: ServerAPI,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
@@ -406,6 +485,9 @@ final class FeedInteractionsStore {
         b.nextSeq &+= 1
         let seq = b.nextSeq
         b.saveSeq[cardId] = seq
+        b.mutationVersion &+= 1
+        b.saveMutatedAt[cardId] = b.mutationVersion
+        if let vaultId, !vaultId.isEmpty { b.cardVaults[cardId] = vaultId }
 
         let optimisticAt = Int64(Date().timeIntervalSince1970 * 1000)
         if nextSaved {
@@ -424,10 +506,15 @@ final class FeedInteractionsStore {
                 let res = try await api.sendFeedFeedback(cardId: cardId, signal: signal)
                 guard !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
                 let serverSaved = res.saved ?? nextSaved
+                b.mutationVersion &+= 1
+                b.saveMutatedAt[cardId] = b.mutationVersion
                 if serverSaved {
-                    b.confirmedSaved[cardId] = b.confirmedSaved[cardId] ?? optimisticAt
+                    let savedAt = b.confirmedSaved[cardId] ?? optimisticAt
+                    b.confirmedSaved[cardId] = savedAt
+                    FeedDigestCacheStore.shared.patchSaved(accountId: accountId, cardId: cardId, savedAt: savedAt, vaultId: vaultId)
                 } else {
                     b.confirmedSaved.removeValue(forKey: cardId)
+                    FeedDigestCacheStore.shared.patchSaved(accountId: accountId, cardId: cardId, savedAt: 0, vaultId: vaultId)
                 }
                 if b.saveSeq[cardId] == seq {
                     b.saveSeq.removeValue(forKey: cardId)
@@ -470,11 +557,13 @@ final class FeedInteractionsStore {
                 .union(b.confirmedVotes.keys)
                 .union(b.voteSeq.keys)
                 .union(b.voteQueue.keys)
+                .union(b.voteMutatedAt.keys)
             for cid in voteIds {
                 if let vid = cardVault(cid), lockedIds.contains(vid) {
                     b.votes.removeValue(forKey: cid)
                     b.confirmedVotes.removeValue(forKey: cid)
                     b.voteSeq.removeValue(forKey: cid)
+                    b.voteMutatedAt.removeValue(forKey: cid)
                     b.voteQueue.removeValue(forKey: cid)?.cancel()
                     changed = true
                 }
@@ -483,14 +572,19 @@ final class FeedInteractionsStore {
                 .union(b.confirmedSaved.keys)
                 .union(b.saveSeq.keys)
                 .union(b.saveQueue.keys)
+                .union(b.saveMutatedAt.keys)
             for cid in saveIds {
                 if let vid = cardVault(cid), lockedIds.contains(vid) {
                     b.saved.removeValue(forKey: cid)
                     b.confirmedSaved.removeValue(forKey: cid)
                     b.saveSeq.removeValue(forKey: cid)
+                    b.saveMutatedAt.removeValue(forKey: cid)
                     b.saveQueue.removeValue(forKey: cid)?.cancel()
                     changed = true
                 }
+            }
+            for (cid, vid) in b.cardVaults where lockedIds.contains(vid) {
+                b.cardVaults.removeValue(forKey: cid)
             }
         }
         for (acc, var map) in topCardByAccount {
@@ -526,6 +620,408 @@ final class FeedInteractionsStore {
         }
         bump()
         topPostRevision &+= 1
+    }
+}
+
+// MARK: - Per-Space SWR Feed Cache Store (`src/ui/feedDigestCache.ts`)
+
+@MainActor
+@Observable
+final class FeedDigestCacheStore {
+    static let shared = FeedDigestCacheStore()
+
+    private(set) var revision: Int = 0
+    @ObservationIgnored private var engine = FeedDigestCacheEngine()
+    @ObservationIgnored private var hydratedAccounts = Set<String>()
+    @ObservationIgnored private var warmedAccounts = Set<String>()
+    @ObservationIgnored private var inflight: [String: (token: UInt64, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var nextInflightToken: UInt64 = 0
+    @ObservationIgnored private var warmupTask: Task<Void, Never>?
+
+    private static var storageKeyPrefix: String {
+        AppBuild.kept("feedDigestCache.v1:")
+    }
+
+    private static func storageKey(for accountId: String) -> String {
+        AppBuild.kept("feedDigestCache.v1:\(accountId)")
+    }
+
+    private func bump() {
+        revision &+= 1
+    }
+
+    private func ensureDiskHydrated(accountId: String) {
+        guard !accountId.isEmpty, accountId != "local", !hydratedAccounts.contains(accountId) else { return }
+        hydratedAccounts.insert(accountId)
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey(for: accountId)) {
+            engine.hydrate(accountId: accountId, persistedData: data, nowMs: Repository.milliseconds())
+        }
+    }
+
+    private func persist(accountId: String) {
+        guard !accountId.isEmpty, accountId != "local" else { return }
+        let key = Self.storageKey(for: accountId)
+        if let data = engine.encodePersisted(accountId: accountId, nowMs: Repository.milliseconds()) {
+            UserDefaults.standard.set(data, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    /// Synchronously reads cached SWR entry for `(accountId, vaultId)` (hydrating from disk on first access)
+    /// so Feed Spaces paint summaries & For You ranking at t=0ms with zero flash.
+    func entry(accountId: String, vaultId: String?, expectedLang: String? = nil) -> FeedDigestCacheEntry? {
+        _ = revision
+        ensureDiskHydrated(accountId: accountId)
+        return engine.entry(accountId: accountId, vaultId: vaultId, expectedLang: expectedLang)
+    }
+
+    /// SWR revalidation for a single Feed Space: skips network when `< 30s` fresh (unless `force == true`),
+    /// preserves the frozen `rankingSnapshot` on background revalidation, and hydrates `FeedInteractionsStore` &
+    /// `FeedAutoSummarizeStore`.
+    func revalidateIfNeeded(
+        accountId: String,
+        vault: Vault,
+        lockedVaults: Set<String>,
+        api: ServerAPI,
+        expectedLang: String? = nil,
+        force: Bool = false,
+        isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
+        isStillEligible: (@MainActor @Sendable () -> Bool)? = nil
+    ) async {
+        guard !accountId.isEmpty, accountId != "local", isCurrentAccount() else { return }
+        let eligible = FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: lockedVaults)
+        guard eligible, isStillEligible?() ?? true else { return }
+        ensureDiskHydrated(accountId: accountId)
+
+        let nowMs = Repository.milliseconds()
+        let existing = engine.entry(accountId: accountId, vaultId: vault.id, expectedLang: expectedLang)
+        let hadCache = existing != nil
+        if let existing {
+            FeedInteractionsStore.shared.hydrate(
+                accountId: accountId,
+                votes: existing.votes,
+                saved: existing.saved,
+                profile: existing.profile,
+                scopeKey: nil,
+                fullScope: false,
+                startedToken: FeedInteractionsStore.HydrationToken(mutationVersion: 0)
+            )
+            if !existing.enrichments.isEmpty {
+                FeedAutoSummarizeStore.shared.putCachedCardAiBatch(
+                    accountId: accountId,
+                    items: Array(existing.enrichments.values)
+                )
+            }
+        }
+        if !force && FeedDigestCacheEngine.isFresh(existing, nowMs: nowMs) {
+            return
+        }
+
+        let inflightKey = "\(accountId):\(vault.id)"
+        if !force, let running = inflight[inflightKey] {
+            await running.task.value
+            return
+        }
+        if force {
+            inflight.removeValue(forKey: inflightKey)?.task.cancel()
+        }
+
+        let reqLang = expectedLang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? FeedAutoSummarizeStore.shared.prefs(for: accountId)?.resolvedLang
+            ?? TranslationCore.deviceLanguage()
+
+        let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accountId)
+        nextInflightToken &+= 1
+        let token = nextInflightToken
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.inflight[inflightKey]?.token == token {
+                    self.inflight.removeValue(forKey: inflightKey)
+                }
+            }
+            do {
+                let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang)
+                guard let self, !Task.isCancelled, isCurrentAccount(), isStillEligible?() ?? true else { return }
+                self.ensureDiskHydrated(accountId: accountId)
+                let prior = self.engine.entry(accountId: accountId, vaultId: vault.id, expectedLang: nil)
+                var scopeKnownIds = Set(res.enrichments.map(\.cardId))
+                if let prior { scopeKnownIds.formUnion(prior.enrichments.keys) }
+                let overlaid = FeedInteractionsStore.shared.overlayMutatedInteractions(
+                    accountId: accountId,
+                    since: startedToken,
+                    votes: res.votes,
+                    saved: res.saved,
+                    vaultId: vault.id,
+                    knownScopeCardIds: scopeKnownIds
+                )
+                let mergedResponse = FeedDigestStateResponse(
+                    enrichments: res.enrichments,
+                    profile: res.profile,
+                    votes: overlaid.votes,
+                    saved: overlaid.saved,
+                    unenrichedCount: res.unenrichedCount,
+                    usage: res.usage,
+                    aiAvailable: res.aiAvailable,
+                    configuredSources: res.configuredSources
+                )
+                let resolvedLang = res.profile.lang.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? reqLang
+                self.engine.put(
+                    accountId: accountId,
+                    vaultId: vault.id,
+                    response: mergedResponse,
+                    lang: resolvedLang,
+                    persistable: true,
+                    preserveRankingSnapshot: hadCache && !force,
+                    seededFromGlobal: false,
+                    nowMs: Repository.milliseconds()
+                )
+                self.persist(accountId: accountId)
+                self.bump()
+                var scopedIds = Set(res.enrichments.map(\.cardId))
+                if let prior {
+                    scopedIds.formUnion(prior.votes.keys)
+                    scopedIds.formUnion(prior.saved.keys)
+                    scopedIds.formUnion(prior.enrichments.keys)
+                }
+                FeedInteractionsStore.shared.hydrate(
+                    accountId: accountId,
+                    votes: res.votes,
+                    saved: res.saved,
+                    profile: res.profile,
+                    scopeKey: "vault:\(vault.id)",
+                    fullScope: false,
+                    scopedCardIds: scopedIds,
+                    startedToken: startedToken
+                )
+                FeedAutoSummarizeStore.shared.updatePrefs(accountId: accountId, profile: res.profile)
+                if !res.enrichments.isEmpty {
+                    FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accountId, items: res.enrichments)
+                }
+            } catch {
+                // On transient error with existing cached data, keep cached summaries intact without clobbering UI.
+            }
+        }
+        inflight[inflightKey] = (token: token, task: task)
+        await task.value
+    }
+
+    /// Boot-time background warmup across all eligible open Cloud-AI Feed Spaces (once per account per session).
+    func warmupIfNeeded(model: AppModel) {
+        let accId = model.accountId
+        guard !accId.isEmpty, accId != "local", !model.viewOnly, !warmedAccounts.contains(accId) else { return }
+        let eligibleFeedVaultIds = Set(
+            model.vaults
+                .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+                .map(\.id)
+        )
+        guard !eligibleFeedVaultIds.isEmpty else { return }
+        warmedAccounts.insert(accId)
+        warmupTask?.cancel()
+        let api = model.api
+        warmupTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_100))
+            guard let self, !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
+            let liveEligible = Set(
+                model.vaults
+                    .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+                    .map(\.id)
+            )
+            guard !liveEligible.isEmpty else { return }
+            let lang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang ?? TranslationCore.deviceLanguage()
+            let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accId)
+            do {
+                let res = try await api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang)
+                guard !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
+                let stillEligible = Set(
+                    model.vaults
+                        .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+                        .map(\.id)
+                )
+                guard !stillEligible.isEmpty else { return }
+                self.ensureDiskHydrated(accountId: accId)
+                let eligibleEnrichIds = Set(res.enrichments.filter { stillEligible.contains($0.vaultId) }.map(\.cardId))
+                let overlaid = FeedInteractionsStore.shared.overlayMutatedInteractions(
+                    accountId: accId,
+                    since: startedToken,
+                    votes: res.votes,
+                    saved: res.saved,
+                    allowedVaultIds: stillEligible,
+                    knownScopeCardIds: eligibleEnrichIds
+                )
+                let mergedResponse = FeedDigestStateResponse(
+                    enrichments: res.enrichments,
+                    profile: res.profile,
+                    votes: overlaid.votes,
+                    saved: overlaid.saved,
+                    unenrichedCount: res.unenrichedCount,
+                    usage: res.usage,
+                    aiAvailable: res.aiAvailable,
+                    configuredSources: res.configuredSources
+                )
+                let resolvedLang = res.profile.lang.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? lang
+                self.engine.seedFromGlobal(
+                    accountId: accId,
+                    response: mergedResponse,
+                    eligibleFeedVaultIds: stillEligible,
+                    lang: resolvedLang,
+                    preserveRankingSnapshot: true,
+                    nowMs: Repository.milliseconds()
+                )
+                self.persist(accountId: accId)
+                self.bump()
+                let eligibleItems = res.enrichments.filter { stillEligible.contains($0.vaultId) }
+                let eligibleItemIds = Set(eligibleItems.map(\.cardId))
+                let allEligibleVaultIds = Set(
+                    model.vaults
+                        .filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+                        .map(\.id)
+                )
+                let isCardEligible: (String) -> Bool = { cid in
+                    guard model.index.lockedCards[cid] == nil else { return false }
+                    if eligibleItemIds.contains(cid) { return true }
+                    if let card = model.index.byId[cid] { return allEligibleVaultIds.contains(card.vaultId) }
+                    return false
+                }
+                let filteredVotes = res.votes.filter { isCardEligible($0.key) }
+                let filteredSaved = res.saved?.filter { isCardEligible($0.key) }
+                FeedInteractionsStore.shared.hydrate(
+                    accountId: accId,
+                    votes: filteredVotes,
+                    saved: filteredSaved,
+                    profile: res.profile,
+                    scopeKey: nil,
+                    fullScope: false,
+                    startedToken: startedToken
+                )
+                FeedAutoSummarizeStore.shared.updatePrefs(accountId: accId, profile: res.profile)
+                if !eligibleItems.isEmpty {
+                    FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accId, items: eligibleItems)
+                }
+            } catch {
+                // Allow retry on a later session if offline at boot.
+                self.warmedAccounts.remove(accId)
+            }
+        }
+    }
+
+    func patchEnrichments(accountId: String, items: [FeedCardAi], persistableVaultIds: Set<String>) {
+        guard !accountId.isEmpty, accountId != "local", !items.isEmpty else { return }
+        ensureDiskHydrated(accountId: accountId)
+        engine.patchEnrichments(accountId: accountId, items: items, persistableVaultIds: persistableVaultIds)
+        persist(accountId: accountId)
+        bump()
+    }
+
+    func patchProfile(accountId: String, profile: FeedTasteProfile, rerankScopeKey: String? = nil, rerankAll: Bool = false) {
+        guard !accountId.isEmpty, accountId != "local" else { return }
+        ensureDiskHydrated(accountId: accountId)
+        engine.patchProfile(
+            accountId: accountId,
+            profile: profile,
+            rerankScopeKey: rerankScopeKey,
+            rerankAll: rerankAll,
+            nowMs: Repository.milliseconds()
+        )
+        persist(accountId: accountId)
+        bump()
+    }
+
+    func patchVote(accountId: String, cardId: String, vote: Int, vaultId: String? = nil, profile: FeedTasteProfile? = nil) {
+        guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty else { return }
+        ensureDiskHydrated(accountId: accountId)
+        engine.patchVote(accountId: accountId, cardId: cardId, vote: vote, vaultId: vaultId, profile: profile)
+        persist(accountId: accountId)
+        bump()
+    }
+
+    func patchSaved(accountId: String, cardId: String, savedAt: Int64, vaultId: String? = nil) {
+        guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty else { return }
+        ensureDiskHydrated(accountId: accountId)
+        engine.patchSaved(accountId: accountId, cardId: cardId, savedAt: savedAt, vaultId: vaultId)
+        persist(accountId: accountId)
+        bump()
+    }
+
+    func clearForVault(accountId: String, vaultId: String) {
+        guard !accountId.isEmpty, accountId != "local", !vaultId.isEmpty else { return }
+        ensureDiskHydrated(accountId: accountId)
+        inflight.removeValue(forKey: "\(accountId):\(vaultId)")?.task.cancel()
+        engine.clearForVault(accountId: accountId, vaultId: vaultId)
+        persist(accountId: accountId)
+        bump()
+    }
+
+    func pruneIneligible(accountId: String, eligibleVaultIds: Set<String>) {
+        guard !accountId.isEmpty, accountId != "local" else { return }
+        ensureDiskHydrated(accountId: accountId)
+        let prefix = "\(accountId):"
+        for key in Array(inflight.keys) where key.hasPrefix(prefix) {
+            let vid = String(key.dropFirst(prefix.count))
+            if !eligibleVaultIds.contains(vid) {
+                inflight.removeValue(forKey: key)?.task.cancel()
+            }
+        }
+        if engine.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleVaultIds) {
+            persist(accountId: accountId)
+            bump()
+        }
+    }
+
+    func clearMemoryOnLock(accountId: String, lockedVaultIds: Set<String>) {
+        guard !lockedVaultIds.isEmpty else { return }
+        warmupTask?.cancel()
+        warmupTask = nil
+        for entry in inflight.values { entry.task.cancel() }
+        inflight.removeAll()
+        if !accountId.isEmpty, accountId != "local" {
+            ensureDiskHydrated(accountId: accountId)
+            for vid in lockedVaultIds {
+                engine.clearForVault(accountId: accountId, vaultId: vid)
+            }
+            persist(accountId: accountId)
+        }
+        engine.clearMemoryOnLock(lockedVaultIds: lockedVaultIds)
+        hydratedAccounts.removeAll()
+        warmedAccounts.removeAll()
+        bump()
+    }
+
+    /// Drops only in-memory scopes & tasks (keeping persisted per-account disk caches intact across cold starts).
+    func clearMemory() {
+        warmupTask?.cancel()
+        warmupTask = nil
+        for entry in inflight.values { entry.task.cancel() }
+        inflight.removeAll()
+        engine.clear()
+        hydratedAccounts.removeAll()
+        warmedAccounts.removeAll()
+        bump()
+    }
+
+    func clear(accountId: String? = nil) {
+        warmupTask?.cancel()
+        warmupTask = nil
+        if let accountId {
+            for key in Array(inflight.keys) where key.hasPrefix("\(accountId):") {
+                inflight.removeValue(forKey: key)?.task.cancel()
+            }
+            engine.clear(accountId: accountId)
+            hydratedAccounts.remove(accountId)
+            warmedAccounts.remove(accountId)
+            UserDefaults.standard.removeObject(forKey: Self.storageKey(for: accountId))
+        } else {
+            for entry in inflight.values { entry.task.cancel() }
+            inflight.removeAll()
+            let prefix = Self.storageKeyPrefix
+            for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            engine.clear()
+            hydratedAccounts.removeAll()
+            warmedAccounts.removeAll()
+        }
+        bump()
     }
 }
 
@@ -842,10 +1338,21 @@ struct FeedPostAiSummaryView: View {
                 }
 
                 Text(ai.summary)
-                    .font(.callout)
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if let detail = ai.detailSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                    Divider()
+                        .overlay(Theme.accent.opacity(0.2))
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(Theme.text.opacity(0.92))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if !ai.labels.isEmpty {
                     FlowLayout(spacing: 5, fits: true) {
@@ -978,6 +1485,14 @@ struct FeedPostAiSummaryView: View {
                     ai = match
                     cached = (res.cacheHits ?? 0) > 0 && (res.freshCount ?? 0) == 0
                     store.putCachedCardAiBatch(accountId: targetAccountId, items: [match])
+                    if let v = model.vault(targetVaultId),
+                       FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults) {
+                        FeedDigestCacheStore.shared.patchEnrichments(
+                            accountId: targetAccountId,
+                            items: [match],
+                            persistableVaultIds: [targetVaultId]
+                        )
+                    }
                 } else {
                     errorMessage = "Could not generate a summary for this post."
                 }
@@ -1273,7 +1788,8 @@ struct FeedRemoteImageView: View {
             cgImage = nil
             failed = false
             resolvedUrl = urlString
-            guard let clean = FeedDisplay.cleanPublicHttpUrl(urlString) else {
+            guard !ShortMediaLink.isDestructiveURL(urlString),
+                  let clean = FeedDisplay.cleanPublicHttpUrl(urlString) else {
                 failed = true
                 return
             }
@@ -1390,6 +1906,7 @@ struct ShortMediaLinkCardView: View {
     let allowServerPreview: Bool
     var postCreatedAt: Int64? = nil
     var compact: Bool = false
+    var autoLoad: Bool = true
     var group: ShortMediaGroupCoordinator? = nil
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
@@ -1426,7 +1943,7 @@ struct ShortMediaLinkCardView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Theme.sunken, in: Capsule())
-                        Text("\(link.host)/\(link.code)")
+                        Text(link.displayPath)
                             .font(.caption)
                             .lineLimit(1)
                         Spacer(minLength: 4)
@@ -1456,6 +1973,7 @@ struct ShortMediaLinkCardView: View {
                         applyResult(cached, isManual: false)
                         return
                     }
+                    guard autoLoad else { return }
                     guard !Task.isCancelled, resolvedCanonicalUrl == link.canonicalUrl else { return }
                     guard await ShortMediaAutoQueue.shared.acquire() else { return }
                     var didNetwork = false
@@ -1498,7 +2016,7 @@ struct ShortMediaLinkCardView: View {
                     .padding(.vertical, 2)
                     .background(Theme.accentSoft, in: Capsule())
                 if let dest = URL(string: link.canonicalUrl) {
-                    Link(result?.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? result!.title! : "\(link.host)/\(link.code)", destination: dest)
+                    Link(result?.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? result!.title! : link.displayPath, destination: dest)
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
@@ -1525,7 +2043,7 @@ struct ShortMediaLinkCardView: View {
                         .font(.caption)
                         .buttonStyle(.borderless)
                 } else if result?.reason != "expired" {
-                    Button("Retry") {
+                    Button(result == nil && !autoLoad ? "Preview" : "Retry") {
                         Task { await resolve(password: nil, candidates: ShortMediaLink.buildDatePasswordCandidates(postCreatedAt: postCreatedAt)) }
                     }
                     .font(.caption)
@@ -1552,6 +2070,7 @@ struct ShortMediaLinkCardView: View {
                         // Plain TextField (never SecureField) matching Web's non-password input invariant.
                         TextField("Enter password (e.g. 1221)", text: $passwordInput)
                             .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Password for \(link.displayPath)")
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
@@ -1636,6 +2155,7 @@ struct ShortMediaLinkCardView: View {
     private func resolve(password: String?, candidates: [String]?, fromBroadcast: Bool = false, retryOnceOnTransient: Bool = false) async {
         guard allowServerPreview, !model.viewOnly else { return }
         let targetUrl = link.canonicalUrl
+        guard !ShortMediaLink.isDestructiveURL(targetUrl) else { return }
         loading = true
         errorMessage = nil
         defer { if targetUrl == link.canonicalUrl { loading = false } }
@@ -1775,6 +2295,11 @@ struct FeedStreamCardView: View {
     let currentSpaceName: String?
     var muteReason: String? = nil
     var isSensitive: Bool = false
+    var ai: FeedCardAi? = nil
+    var isAiExpanded: Bool = false
+    var generatingFullerSummary: Bool = false
+    var onToggleAiExpanded: (() -> Void)? = nil
+    var onGenerateFullerSummary: (() -> Void)? = nil
     var onFilterSource: ((String) -> Void)? = nil
     var onFilterCategory: ((String) -> Void)? = nil
     var onFilterTopic: ((String) -> Void)? = nil
@@ -1916,6 +2441,13 @@ struct FeedStreamCardView: View {
                     feedOverflowMenu(header: header)
                 }
 
+                // Expandable 2-tier AI summary (1-line TL;DR -> inline multi-point detailSummary)
+                if allowProxy,
+                   let ai,
+                   !ai.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    expandableAiSummaryBox(ai)
+                }
+
                 // Title
                 if !displayTitle.isEmpty {
                     Text(displayTitle)
@@ -1984,6 +2516,7 @@ struct FeedStreamCardView: View {
                             FeedInteractionsStore.shared.setVote(
                                 accountId: accId,
                                 cardId: card.id,
+                                vaultId: card.vaultId,
                                 nextVote: isLiked ? 0 : 1,
                                 api: appModel.api,
                                 isCurrentAccount: { appModel.accountId == accId },
@@ -2023,6 +2556,7 @@ struct FeedStreamCardView: View {
                             FeedInteractionsStore.shared.setSaved(
                                 accountId: accId,
                                 cardId: card.id,
+                                vaultId: card.vaultId,
                                 nextSaved: !isSaved,
                                 api: appModel.api,
                                 isCurrentAccount: { appModel.accountId == accId },
@@ -2140,6 +2674,84 @@ struct FeedStreamCardView: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+    }
+
+    @ViewBuilder
+    private func expandableAiSummaryBox(_ ai: FeedCardAi) -> some View {
+        let summaryText = ai.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detailText = ai.detailSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                onToggleAiExpanded?()
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text(summaryText)
+                        .font(.system(size: 13, weight: isAiExpanded ? .semibold : .medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(isAiExpanded ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: isAiExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isAiExpanded ? "Collapse AI summary" : "Expand fuller AI summary")
+
+            if isAiExpanded {
+                Divider()
+                    .overlay(Theme.accent.opacity(0.22))
+                if !detailText.isEmpty {
+                    Text(detailText)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.text.opacity(0.9))
+                        .lineSpacing(3)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Full breakdown not generated for this older summary yet.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                    if !model.viewOnly, let onGenerateFullerSummary {
+                        Button(generatingFullerSummary ? "Generating…" : "Generate fuller summary") {
+                            onGenerateFullerSummary()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(generatingFullerSummary)
+                    }
+                }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        openCard(scrollToComments: false)
+                    } label: {
+                        Text("Read full post →")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Theme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(Theme.accent)
+                .frame(width: 3)
+                .padding(.vertical, 3)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {}
     }
 
     private func toggleMuteAuthor(_ author: String, in vault: Vault, currentlyMuted: Bool) {
@@ -2460,6 +3072,7 @@ struct FeedPostDetailView: View {
                                     FeedInteractionsStore.shared.setVote(
                                         accountId: accId,
                                         cardId: card.id,
+                                        vaultId: card.vaultId,
                                         nextVote: isLiked ? 0 : 1,
                                         api: appModel.api,
                                         isCurrentAccount: { appModel.accountId == accId },
@@ -2478,6 +3091,7 @@ struct FeedPostDetailView: View {
                                     FeedInteractionsStore.shared.setSaved(
                                         accountId: accId,
                                         cardId: card.id,
+                                        vaultId: card.vaultId,
                                         nextSaved: !isSaved,
                                         api: appModel.api,
                                         isCurrentAccount: { appModel.accountId == accId },
@@ -2770,7 +3384,7 @@ struct FeedReaderBodyView: View {
         var trailingImages: [String] = []
         for raw in feed.images {
             guard let resolved = FeedDisplay.resolveInlineImageUrl(raw, feedImageSet: feedImageSet) ?? FeedDisplay.cleanPublicHttpUrl(raw) else { continue }
-            if ShortMediaLink.isHostedURL(resolved) { continue }
+            if ShortMediaLink.isHostedURL(resolved) || ShortMediaLink.isDestructiveURL(resolved) { continue }
             let key = FeedDisplay.feedImageDedupeKey(resolved)
             if renderedImageKeys.insert(key).inserted {
                 trailingImages.append(resolved)

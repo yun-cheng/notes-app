@@ -73,7 +73,14 @@ struct SpaceSettingsHubRow: View {
                     .foregroundStyle(Theme.muted)
                     .lineLimit(2)
             }
+            Spacer(minLength: 0)
+            #if os(macOS)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.muted.opacity(0.6))
+            #endif
         }
+        .contentShape(Rectangle())
         .padding(.vertical, 2)
     }
 }
@@ -722,6 +729,7 @@ struct FeedSourcesHubView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .segmentedAccentTint()
             .disabled(submitting)
 
             switch addTab {
@@ -1322,6 +1330,7 @@ struct FeedSourcesHubView: View {
                 aiAvailable = res.aiAvailable
                 FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: res.profile)
                 FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: res.profile)
+                FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: res.profile)
             } else {
                 aiAvailable = false
             }
@@ -1415,6 +1424,7 @@ struct FeedSourcesHubView: View {
                     aiProfile = saved
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
+                    FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)
                     let kindText: String = switch kind {
                     case .digest: "auto-digest"
                     case .post: "post summary on open"
@@ -1822,6 +1832,8 @@ struct FeedSourcesHubView: View {
             let res = try await model.api.clearSpaceFeedEntries(vaultId: targetId, keepPinned: clearKeepPinned)
             guard !Task.isCancelled, targetId == vaultId else { return }
             confirmClear = false
+            FeedAutoSummarizeStore.shared.purgeLockedVaults([targetId])
+            FeedDigestCacheStore.shared.clearForVault(accountId: model.accountId, vaultId: targetId)
             await model.sync?.sync()
             if refetchAfter && !activeRss.isEmpty {
                 await refetchAll(activeRss)
@@ -2563,6 +2575,7 @@ struct FeedAlgorithmSettingsView: View {
             syncFields(from: res.profile)
             FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: res.profile)
             FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: res.profile)
+            FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: res.profile)
         } catch {
             _ = await feedsResult
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
@@ -2681,6 +2694,7 @@ struct FeedAlgorithmSettingsView: View {
                     profile = saved
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
+                    FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)
                     model.say(successToast)
                 }
             } catch {
@@ -2734,6 +2748,7 @@ struct FeedAlgorithmSettingsView: View {
                     syncFields(from: saved)
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
+                    FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)
                     model.say("Algorithm preferences saved")
                 }
             } catch {
@@ -2765,6 +2780,7 @@ struct FeedAlgorithmSettingsView: View {
                     syncFields(from: saved)
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
+                    FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)
                     model.say("Learned signals reset")
                 }
             } catch {
@@ -2828,6 +2844,7 @@ struct FeedAlgorithmSettingsView: View {
                     profile = updated
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: updated)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: updated)
+                    FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: updated, rerankAll: true)
                 }
             } catch {
                 guard model.accountId == expectedAccount, vaultId == targetVaultId else { return }

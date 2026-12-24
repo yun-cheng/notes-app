@@ -971,6 +971,13 @@ public struct ParsedShortMediaLink: Sendable, Hashable {
         self.code = code
         self.canonicalUrl = canonicalUrl
     }
+
+    /// Canonical host + path without scheme (e.g. `drrop.cc/v/AbCd123`, `meee.com.tw/album/DemoAlb1`).
+    public var displayPath: String {
+        if canonicalUrl.hasPrefix("https://") { return String(canonicalUrl.dropFirst(8)) }
+        if canonicalUrl.hasPrefix("http://") { return String(canonicalUrl.dropFirst(7)) }
+        return "\(host)/\(code)"
+    }
 }
 
 public enum ShortMediaLink {
@@ -978,11 +985,26 @@ public enum ShortMediaLink {
     private static let codeRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{3,40}$")
     private static let rasterExtRe = try! NSRegularExpression(pattern: "\\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$", options: [.caseInsensitive])
     private static let genericAssetPathRe = try! NSRegularExpression(pattern: "(?:^|/)(?:images?|static|assets|og|share|meta|logo|brand|default)\\b", options: [.caseInsensitive])
+    private static let destructivePathRe = try! NSRegularExpression(
+        pattern: "(?:^|/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout)(?:/|$)",
+        options: [.caseInsensitive]
+    )
+    private static let destructiveQueryRe = try! NSRegularExpression(
+        pattern: "(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=",
+        options: [.caseInsensitive]
+    )
     private static let meeeSubpathPrefixes: Set<String> = ["a", "v", "album", "s", "p"]
+    // Intentionally excludes "d" (drrop.cc/d/<token> is a destructive delete endpoint).
+    private static let drropSubpathPrefixes: Set<String> = ["v", "l", "f", "i", "p", "s", "a"]
     private static let reservedPaths: Set<String> = [
-        "about", "api", "contact", "dmca", "faq", "help", "img", "index", "index.php",
-        "login", "logout", "member", "policy", "privacy", "register", "report",
-        "robots.txt", "service", "signin", "signup", "terms", "tos", "upload", "video",
+        "about", "abuse", "account", "admin", "api", "contact", "dashboard", "del", "delete",
+        "destroy", "dmca", "edit", "faq", "help", "img", "index", "index.php",
+        "login", "logout", "manage", "member", "policy", "privacy", "profile",
+        "register", "remove", "report", "revoke", "robots.txt", "service",
+        "settings", "signin", "signup", "terms", "tos", "upload", "video",
+    ]
+    private static let rootHosts: [String] = [
+        "lurl.cc", "myppt.cc", "ppt.cc", "meee.com.tw", "duk.tw", "risu.io", "drrop.cc", "oktw.cc",
     ]
     private static let hostMap: [String: String] = [
         "lurl.cc": "lurl.cc",
@@ -997,18 +1019,89 @@ public enum ShortMediaLink {
         "www.duk.tw": "duk.tw",
         "risu.io": "risu.io",
         "www.risu.io": "risu.io",
+        "drrop.cc": "drrop.cc",
+        "www.drrop.cc": "drrop.cc",
+        "oktw.cc": "oktw.cc",
+        "www.oktw.cc": "oktw.cc",
     ]
+
+    private static func normalizeHost(_ host: String) -> String {
+        var h = host.lowercased()
+        while h.hasSuffix(".") { h.removeLast() }
+        return h
+    }
+
+    private static func isHostFamily(_ host: String) -> Bool {
+        let h = normalizeHost(host)
+        return rootHosts.contains { h == $0 || h.hasSuffix(".\($0)") }
+    }
+
+    /// Returns true for destructive/management endpoints on short-media hosts (e.g. `drrop.cc/d/<token>`,
+    /// `/delete`, `/manage`, `?action=delete`, percent-encoded `/d%2f...`). Callers must NEVER auto-fetch,
+    /// preview, proxy, or unfurl these URLs.
+    public static func isDestructiveURL(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let cleaned = trailingPunctRe.stringByReplacingMatches(
+            in: trimmed,
+            range: NSRange(trimmed.startIndex..., in: trimmed),
+            withTemplate: ""
+        )
+        guard let url = URL(string: cleaned),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let rawHost = url.host(),
+              isHostFamily(rawHost) else {
+            return false
+        }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        var pathCandidates: [String] = []
+        if let rawPath = comps?.percentEncodedPath, !rawPath.isEmpty {
+            pathCandidates.append(rawPath)
+            if let decoded = rawPath.removingPercentEncoding, decoded != rawPath {
+                pathCandidates.append(decoded)
+            }
+        }
+        let decodedPath = url.path(percentEncoded: false)
+        if !decodedPath.isEmpty && !pathCandidates.contains(decodedPath) {
+            pathCandidates.append(decodedPath)
+        }
+        for p in pathCandidates {
+            if destructivePathRe.firstMatch(in: p, range: NSRange(p.startIndex..., in: p)) != nil {
+                return true
+            }
+        }
+        var queryCandidates: [String] = []
+        if let rawQuery = comps?.percentEncodedQuery, !rawQuery.isEmpty {
+            queryCandidates.append("?\(rawQuery)")
+            if let decoded = rawQuery.removingPercentEncoding, decoded != rawQuery {
+                queryCandidates.append("?\(decoded)")
+            }
+        }
+        if let decodedQuery = url.query(percentEncoded: false), !decodedQuery.isEmpty {
+            let q = "?\(decodedQuery)"
+            if !queryCandidates.contains(q) { queryCandidates.append(q) }
+        }
+        for q in queryCandidates {
+            if destructiveQueryRe.firstMatch(in: q, range: NSRange(q.startIndex..., in: q)) != nil {
+                return true
+            }
+        }
+        return false
+    }
 
     public static func parse(_ raw: String?) -> ParsedShortMediaLink? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 512 else { return nil }
         let cleaned = trailingPunctRe.stringByReplacingMatches(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed), withTemplate: "")
-        guard let url = URL(string: cleaned),
+        guard !isDestructiveURL(cleaned),
+              let url = URL(string: cleaned),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               url.user == nil, url.password == nil,
-              (url.port == nil || url.port == 80 || url.port == 443),
+              (url.port == nil || (scheme == "http" && url.port == 80) || (scheme == "https" && url.port == 443)),
               let rawHost = url.host()?.lowercased(),
               let canonicalHost = hostMap[rawHost] else {
             return nil
@@ -1021,10 +1114,32 @@ public enum ShortMediaLink {
             let code = segs[1]
             guard meeeSubpathPrefixes.contains(prefix),
                   codeRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil,
-                  rasterExtRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) == nil else {
+                  rasterExtRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) == nil,
+                  !reservedPaths.contains(code.lowercased()) else {
                 return nil
             }
             return ParsedShortMediaLink(host: canonicalHost, code: code, canonicalUrl: "https://meee.com.tw/\(prefix)/\(code)")
+        }
+        if canonicalHost == "drrop.cc" {
+            if segs.count == 2 {
+                let prefix = segs[0].lowercased()
+                let code = segs[1]
+                guard drropSubpathPrefixes.contains(prefix),
+                      codeRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil,
+                      rasterExtRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) == nil,
+                      !reservedPaths.contains(code.lowercased()) else {
+                    return nil
+                }
+                return ParsedShortMediaLink(host: canonicalHost, code: code, canonicalUrl: "https://drrop.cc/\(prefix)/\(code)")
+            }
+            guard segs.count == 1 else { return nil }
+            let code = segs[0]
+            guard codeRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil,
+                  rasterExtRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) == nil,
+                  !reservedPaths.contains(code.lowercased()) else {
+                return nil
+            }
+            return ParsedShortMediaLink(host: canonicalHost, code: code, canonicalUrl: "https://drrop.cc/\(code)")
         }
         guard segs.count == 1 else { return nil }
         let code = segs[0]
@@ -1038,16 +1153,22 @@ public enum ShortMediaLink {
 
     public static func isHostedURL(_ raw: String?) -> Bool {
         guard let raw, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let host = url.host()?.lowercased() else {
+              let rawHost = url.host() else {
             return false
         }
+        let host = normalizeHost(rawHost)
         if host == "lurl.cc" || host.hasSuffix(".lurl.cc")
             || host == "myppt.cc" || host.hasSuffix(".myppt.cc")
-            || host == "ppt.cc" || host.hasSuffix(".ppt.cc")
             || host == "risu.io" || host.hasSuffix(".risu.io") {
             return true
         }
         let path = url.path()
+        if host == "ppt.cc" || host.hasSuffix(".ppt.cc") {
+            if rasterExtRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil {
+                return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
+            }
+            return true
+        }
         if host == "meee.com.tw" || host == "www.meee.com.tw" {
             let segs = path.split(separator: "/").map(String.init)
             if segs.count == 2 && meeeSubpathPrefixes.contains(segs[0].lowercased()) {
@@ -1055,7 +1176,9 @@ public enum ShortMediaLink {
             }
             return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
         }
-        if host == "duk.tw" || host == "www.duk.tw" {
+        if host == "duk.tw" || host == "www.duk.tw"
+            || host == "drrop.cc" || host == "www.drrop.cc"
+            || host == "oktw.cc" || host == "www.oktw.cc" {
             if rasterExtRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil {
                 return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
             }
@@ -1702,7 +1825,7 @@ public enum FeedDisplay {
             withTemplate: ""
         )
         guard !trimmed.isEmpty else { return nil }
-        if ShortMediaLink.parse(trimmed) != nil || ShortMediaLink.isHostedURL(trimmed) { return nil }
+        if ShortMediaLink.isDestructiveURL(trimmed) || ShortMediaLink.parse(trimmed) != nil || ShortMediaLink.isHostedURL(trimmed) { return nil }
 
         // Dcard bare-UUID megapx URL resolution
         if let m = dcardMegapxRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),

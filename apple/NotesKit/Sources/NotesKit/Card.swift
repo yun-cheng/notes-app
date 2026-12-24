@@ -184,7 +184,7 @@ public struct CardReply: Sendable, Hashable {
     }
 }
 
-extension String {
+public extension String {
     /// `nil` for an empty string, else the string itself.
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }

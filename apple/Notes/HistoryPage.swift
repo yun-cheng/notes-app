@@ -63,6 +63,7 @@ struct HistoryPage: View {
                     Text("Settings").tag(true)
                 }
                 .pickerStyle(.segmented)
+                .segmentedAccentTint()
                 .labelsHidden()
                 .frame(maxWidth: 220)
                 Spacer()
@@ -133,7 +134,7 @@ struct HistoryPage: View {
                 PhoneTail()
             }
         }
-        .macSerifTitle(pageTitle, inlineOnIOS: true, backVaultId: inSpace)
+        .macSerifTitle(pageTitle, inlineOnIOS: true, backVaultId: inSpace, showSettingsBack: true)
         .placesPhoneTail()
         .task(id: model.cardsVersion) { await load() }
     }

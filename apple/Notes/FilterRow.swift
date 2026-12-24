@@ -553,6 +553,7 @@ struct PickMenuContent: View {
     let searchNoun: String?
     let emptyText: String?
     let items: [FilterPickItem]
+    var fitContent: Bool = false
     let close: () -> Void
 
     @State private var query = ""
@@ -633,53 +634,62 @@ struct PickMenuContent: View {
                 .foregroundStyle(Theme.accent)
                 Divider()
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if nonAnyCount == 0, let emptyText {
-                        Text(emptyText).font(.subheadline).foregroundStyle(Theme.muted).padding(16)
-                    } else if !q.isEmpty {
-                        if filteredItems.isEmpty {
-                            Text("No matches.").font(.subheadline).foregroundStyle(Theme.muted).padding(16)
-                        } else {
-                            ForEach(filteredItems) { row($0) }
-                        }
-                    } else if sectionId != nil {
-                        ForEach(filteredItems) { row($0) }
-                    } else {
-                        // Top ungrouped items (e.g. Any…, or flat list like Type/Status/Contains/Space)
-                        ForEach(filteredItems.filter { $0.headingId == nil }) { row($0) }
-                        let groups = sectionGroups
-                        ForEach(groups) { g in
-                            let preview = g.all.filter { $0.topRank != nil }
-                            let shown = preview.isEmpty ? g.all : preview
-                            let hasMore = g.all.count > shown.count
-                            Button {
-                                if hasMore { sectionId = g.id }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(g.title).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
-                                    Spacer()
-                                    if hasMore {
-                                        Text("\(g.all.count)").font(.caption).foregroundStyle(Theme.muted)
-                                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
-                                    }
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.top, 10)
-                                .padding(.bottom, 4)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!hasMore)
-                            ForEach(shown) { row($0) }
-                        }
-                    }
+            if fitContent {
+                itemsList
+            } else {
+                ScrollView {
+                    itemsList
                 }
-                .padding(.vertical, 6)
             }
         }
         .background(Theme.surface)
+    }
+
+    @ViewBuilder
+    private var itemsList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if nonAnyCount == 0, let emptyText {
+                Text(emptyText).font(.subheadline).foregroundStyle(Theme.muted).padding(16)
+            } else if !q.isEmpty {
+                if filteredItems.isEmpty {
+                    Text("No matches.").font(.subheadline).foregroundStyle(Theme.muted).padding(16)
+                } else {
+                    ForEach(filteredItems) { row($0) }
+                }
+            } else if sectionId != nil {
+                ForEach(filteredItems) { row($0) }
+            } else {
+                // Top ungrouped items (e.g. Any…, or flat list like Type/Status/Contains/Space)
+                ForEach(filteredItems.filter { $0.headingId == nil }) { row($0) }
+                let groups = sectionGroups
+                ForEach(groups) { g in
+                    let preview = g.all.filter { $0.topRank != nil }
+                    let shown = preview.isEmpty ? g.all : preview
+                    let hasMore = g.all.count > shown.count
+                    Button {
+                        if hasMore { sectionId = g.id }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(g.title).font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                            Spacer()
+                            if hasMore {
+                                Text("\(g.all.count)").font(.caption).foregroundStyle(Theme.muted)
+                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                        .padding(.bottom, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasMore)
+                    ForEach(shown) { row($0) }
+                }
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     private var activeSectionTitle: String? {
@@ -850,12 +860,13 @@ struct DatesDialog: View {
 
             if compact {
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 10) {
                         quickHorizontal
                         calendarSection(days: writtenDays, months: writtenMonths, years: writtenYears)
                             .padding(.horizontal, 16)
                     }
-                    .padding(.vertical, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 16)
                 }
             } else {
                 HStack(alignment: .top, spacing: 0) {
@@ -890,7 +901,7 @@ struct DatesDialog: View {
         #if os(macOS)
         .frame(minWidth: 448)
         #endif
-        .presentationDetents([.fraction(0.68), .large])
+        .presentationDetents([.fraction(0.72), .large])
         .presentationDragIndicator(.visible)
         .onAppear {
             if let startDay {
@@ -983,7 +994,7 @@ struct DatesDialog: View {
             case .years: return 144
             }
         }()
-        VStack(spacing: 12) {
+        VStack(spacing: compact ? 8 : 12) {
             HStack {
                 if view != .years {
                     Button { view = view == .days ? .months : .years } label: {
@@ -1160,7 +1171,7 @@ struct MonthGrid: View {
         let days = DateKey.monthGrid(month, weekStart: weekStart)
         let symbols = Calendar.current.veryShortWeekdaySymbols
         let names = (0..<7).map { symbols[(weekStart - 1 + $0) % 7] }
-        Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+        Grid(horizontalSpacing: 4, verticalSpacing: 3) {
             GridRow { ForEach(names.indices, id: \.self) { Text(names[$0]).font(.caption).foregroundStyle(Theme.muted) } }
             ForEach(0..<6, id: \.self) { row in
                 GridRow {
@@ -1176,7 +1187,7 @@ struct MonthGrid: View {
                                     .lineLimit(1)
                                 Circle().fill(marked.contains(day) ? Theme.accent : .clear).frame(width: 4, height: 4)
                             }
-                            .frame(width: 34, height: 36)
+                            .frame(width: 34, height: 32)
                             .background(RoundedRectangle(cornerRadius: 8).fill(isSelected ? Theme.accentSoft : .clear))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(isAnchor ? Theme.accent : .clear, lineWidth: 1.5))
                             .foregroundStyle(inMonth ? Theme.text : Theme.muted.opacity(0.6))

@@ -520,6 +520,9 @@ public struct LinkPreview: Codable, Sendable, Hashable {
 extension ServerAPI {
     /// The server reads the page's Open Graph tags, as the web app's `fetchLinkPreview`.
     public func unfurl(_ url: String) async throws -> LinkPreview {
+        if ShortMediaLink.isHostedURL(url) || ShortMediaLink.isDestructiveURL(url) {
+            return LinkPreview(url: url, title: nil, description: nil, image: nil, site: nil)
+        }
         struct Body: Encodable { let url: String }
         return try await json(LinkPreview.self, "/unfurl", method: "POST", body: Body(url: url))
     }
@@ -1146,6 +1149,9 @@ extension StreamFilter {
 extension ServerAPI {
     /// A picture on the web, fetched by the server, since most sites don't let others fetch their pictures.
     public func fetchPicture(_ url: String) async throws -> Data {
+        if ShortMediaLink.isDestructiveURL(url) {
+            throw NSError(domain: "notes", code: 400, userInfo: [NSLocalizedDescriptionKey: "That link cannot be fetched automatically."])
+        }
         struct Body: Encodable { let url: String }
         let (data, status) = try await send("/fetch-image", method: "POST", body: Body(url: url))
         guard (200..<300).contains(status) else {

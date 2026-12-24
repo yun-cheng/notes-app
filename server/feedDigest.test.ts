@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { quantizeEmbedding } from '../src/domain/photoVision';
 import type {
   CreateSpaceFeedResponse,
   EnrichFeedDigestResponse,
@@ -3191,5 +3192,185 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       ann.cookie,
     );
     expect(askRes.status).toBe(200);
+  });
+
+  it('learns from expand_summary in feedback & batch without counting as read, deduplicates repeats, and suppresses skips', async () => {
+    const start = Date.parse('2026-12-24T12:00:00Z');
+    const ai: AiBinding = {
+      async run(model: string) {
+        if (model.includes('bge')) {
+          return { data: [[0.8, 0.2, 0.1, 0.0]] };
+        }
+        return { response: JSON.stringify({ items: [] }) };
+      },
+    };
+    const { signIn, call, db } = setup({ ai, startAt: start });
+    const ann = await signIn('expand-sig');
+
+    const vRes = await call(
+      '/api/vaults',
+      { method: 'POST', body: JSON.stringify({ name: 'PTT Expand', chat: { feed: { enabled: true } } }) },
+      ann.cookie,
+    );
+    const vaultId = ((await vRes.json()) as { id: string }).id;
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(vaultId).run();
+    const tok = ((await (
+      await call(
+        `/api/vaults/${vaultId}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Stock' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string }).token;
+    const pushed = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tok}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'ptt-expand-1',
+              platform: 'ptt',
+              pttBoard: 'Stock',
+              author: 'chipguru',
+              title: '[新聞] TSMC 2nm mass production update',
+              text: 'Detailed semiconductor outlook for 2nm capacity.',
+              url: 'https://www.ptt.cc/bbs/Stock/M.1766520001.A.001.html',
+              publishedAt: start - 60_000,
+            },
+            {
+              externalId: 'ptt-expand-2',
+              platform: 'ptt',
+              pttBoard: 'Gossiping',
+              author: 'gossipwriter',
+              title: '[問卦] Taipei ramen recommendation',
+              text: 'Looking for great ramen shops near Zhongshan station.',
+              url: 'https://www.ptt.cc/bbs/Gossiping/M.1766520002.A.002.html',
+              publishedAt: start - 30_000,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const [card1, card2] = pushed.cardIds;
+
+    // Seed AI enrichment & quantized shared embeddings for both cards so centroid blending (`posVec`, lr=0.09) is exercised.
+    await db
+      .prepare(
+        `INSERT INTO feed_card_ai (card_id, lang, vault_id, source_hash, labels, summary, detail_summary, cluster_key, cluster_title, kind, quality, entities, updated_at)
+         VALUES (?, 'zh-Hant', ?, 'h1', '["Semiconductor"]', '一Line', '• 重點', '', '', 'news', 4, '["TSMC"]', ?)`,
+      )
+      .bind(card1, vaultId, start)
+      .run();
+    const canon1 = canonicalPublicFeedUrl('https://www.ptt.cc/bbs/Stock/M.1766520001.A.001.html')!;
+    const canon2 = canonicalPublicFeedUrl('https://www.ptt.cc/bbs/Gossiping/M.1766520002.A.002.html')!;
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO feed_url_embeddings
+         (url_hash, platform, source_key, title, url, author, push_label, push_score, comment_count, published_at, source_hash, embedding, updated_at)
+         VALUES (?, 'ptt', 'ptt:stock', '[新聞] TSMC 2nm mass production update', ?, 'chipguru', '', 0, 0, ?, 'h1', ?, ?)`,
+      )
+      .bind(canon1.urlHash, canon1.url, start - 60_000, quantizeEmbedding([0.9, 0.1, 0.0, 0.0]), start)
+      .run();
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO feed_url_embeddings
+         (url_hash, platform, source_key, title, url, author, push_label, push_score, comment_count, published_at, source_hash, embedding, updated_at)
+         VALUES (?, 'ptt', 'ptt:gossiping', '[問卦] Taipei ramen recommendation', ?, 'gossipwriter', '', 0, 0, ?, 'h2', ?, ?)`,
+      )
+      .bind(canon2.urlHash, canon2.url, start - 30_000, quantizeEmbedding([0.0, 0.9, 0.1, 0.0]), start)
+      .run();
+
+    // 1. Batch with out-of-order `[skip, expand_summary]` on card1 MUST ignore `skip`, apply `expand_summary` ONCE,
+    //    boost labels/author/source bandit + posVec centroid, and NOT increment daily readingBudget!
+    const batchRes1 = await call(
+      '/api/feeds/feedback/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          events: [
+            { cardId: card1, signal: 'skip' },
+            { cardId: card1, signal: 'expand_summary' },
+          ],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(batchRes1.status).toBe(200);
+    const b1 = (await batchRes1.json()) as {
+      processed: number;
+      profile: {
+        learnedLabels: Record<string, number>;
+        learnedAuthors: Record<string, number>;
+        sourceStats: Record<string, { a: number; b: number }>;
+        posVec: string;
+        readingBudget: { todayReads: number };
+      };
+    };
+    expect(b1.processed).toBe(1);
+    expect(b1.profile.learnedLabels.semiconductor).toBeGreaterThan(0);
+    expect(b1.profile.learnedAuthors.chipguru).toBeGreaterThan(0);
+    expect(b1.profile.sourceStats['ptt:stock']?.a ?? 0).toBeGreaterThan(1);
+    expect(b1.profile.posVec.length).toBeGreaterThan(0);
+    expect(b1.profile.readingBudget.todayReads).toBe(0);
+
+    // 2. Duplicate expand_summary and later skip on card1 are BOTH no-ops!
+    const batchRes2 = await call(
+      '/api/feeds/feedback/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          events: [
+            { cardId: card1, signal: 'expand_summary' },
+            { cardId: card1, signal: 'skip' },
+          ],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(batchRes2.status).toBe(200);
+    expect(((await batchRes2.json()) as { processed: number }).processed).toBe(0);
+
+    const row1 = await db
+      .prepare(`SELECT signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      .bind(ann.user.id, card1)
+      .first<{ signals: string }>();
+    expect(JSON.parse(row1!.signals)).toEqual(['expand_summary']);
+
+    // Follow-up `open` on card1 STILL counts as a read (expand_summary never blocks readingBudget tracking).
+    const openAfterExpand = await call(
+      '/api/feeds/feedback/batch',
+      { method: 'POST', body: JSON.stringify({ events: [{ cardId: card1, signal: 'open' }] }) },
+      ann.cookie,
+    );
+    expect(openAfterExpand.status).toBe(200);
+    const openJson = (await openAfterExpand.json()) as { profile: { readingBudget: { todayReads: number } } };
+    expect(openJson.profile.readingBudget.todayReads).toBe(1);
+
+    // 3. Single POST /api/feeds/feedback with `expand_summary` on card2 boosts author + posVec centroid & suppresses later `skip`.
+    const singleExpand = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId: card2, signal: 'expand_summary' }) },
+      ann.cookie,
+    );
+    expect(singleExpand.status).toBe(200);
+    const sJson = (await singleExpand.json()) as {
+      profile: { learnedAuthors: Record<string, number>; posVec: string; readingBudget: { todayReads: number } };
+    };
+    expect(sJson.profile.learnedAuthors.gossipwriter).toBeGreaterThan(0);
+    expect(sJson.profile.posVec.length).toBeGreaterThan(0);
+    expect(sJson.profile.posVec).not.toBe(b1.profile.posVec);
+    expect(sJson.profile.readingBudget.todayReads).toBe(1);
+
+    const lateSkip = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId: card2, signal: 'skip' }) },
+      ann.cookie,
+    );
+    expect(lateSkip.status).toBe(200);
+    const row2 = await db
+      .prepare(`SELECT signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      .bind(ann.user.id, card2)
+      .first<{ signals: string }>();
+    expect(JSON.parse(row2!.signals)).toEqual(['expand_summary']);
   });
 });

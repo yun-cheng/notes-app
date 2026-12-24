@@ -7,7 +7,7 @@ import { sendFeedFeedbackBatch } from '../sync/http';
  * - Resets completely on account switch / sign-out (`setFeedSignalsAccount`) with a generation guard
  *   so in-flight requests from Account A never leak into Account B's state or profile.
  * - Deduplicates `(cardId, signal)` per session so scrolling up & down never double-counts.
- * - Batches implicit events (`open`, `dwell`, `skip`) into a single debounced `POST /api/feeds/feedback/batch` call.
+ * - Batches implicit events (`open`, `dwell`, `expand_summary`, `skip`) into a single debounced `POST /api/feeds/feedback/batch` call.
  * - Uses `keepalive: true` when flushing on tab hide / `pagehide`.
  */
 
@@ -28,13 +28,13 @@ const sentSignals = new Set<string>();
 const engagedCards = new Set<string>();
 const pendingQueue: QueuedEvent[] = [];
 const profileListeners = new Set<(profile: FeedTasteProfile) => void>();
-let flushTimer: number | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let flushingGen: number | null = null;
 let lifecycleHooked = false;
 
 function clearPendingTimer(): void {
   if (flushTimer !== null) {
-    window.clearTimeout(flushTimer);
+    globalThis.clearTimeout(flushTimer);
     flushTimer = null;
   }
 }
@@ -67,7 +67,7 @@ function scheduleFlush(): void {
     return;
   }
   if (flushTimer !== null) return;
-  flushTimer = window.setTimeout(() => {
+  flushTimer = globalThis.setTimeout(() => {
     flushTimer = null;
     void flushFeedSignals();
   }, FLUSH_DELAY_MS);
@@ -130,6 +130,13 @@ function recordEngagedCard(cardId: string): void {
     const oldest = engagedCards.values().next().value;
     if (oldest !== undefined) engagedCards.delete(oldest);
   }
+  // Drop any unsent `skip` still sitting in the debounce queue for this card so a quick scroll-back + engage never contradicts itself.
+  for (let i = pendingQueue.length - 1; i >= 0; i--) {
+    if (pendingQueue[i]?.cardId === cardId && pendingQueue[i]?.signal === 'skip') {
+      pendingQueue.splice(i, 1);
+    }
+  }
+  if (pendingQueue.length === 0) clearPendingTimer();
 }
 
 /** Marks a feed card as positively interacted with so scrolling past it later never queues a `skip`. */

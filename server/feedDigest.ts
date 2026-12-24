@@ -121,6 +121,7 @@ const VALID_SIGNALS = new Set<FeedFeedbackSignal>([
   'unsave',
   'open',
   'dwell',
+  'expand_summary',
   'skip',
   'pin',
   'save_photo',
@@ -3289,6 +3290,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       prevVote === 1 ||
       appliedSignals.has('open') ||
       appliedSignals.has('dwell') ||
+      appliedSignals.has('expand_summary') ||
       appliedSignals.has('pin') ||
       appliedSignals.has('save_photo') ||
       appliedSignals.has('todo') ||
@@ -3318,6 +3320,9 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       if (signal === 'open' || signal === 'dwell') {
         centroidPolarity = 1;
         centroidLr = signal === 'dwell' ? 0.22 : 0.14;
+      } else if (signal === 'expand_summary') {
+        centroidPolarity = 1;
+        centroidLr = 0.09;
       } else if (signal === 'pin' || signal === 'save_photo' || signal === 'todo' || signal === 'remind') {
         centroidPolarity = 1;
         centroidLr = 0.24;
@@ -3541,6 +3546,20 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     let processed = 0;
+    const positiveInBatch = new Set<string>();
+    for (const ev of events) {
+      if (
+        ev.signal === 'open' ||
+        ev.signal === 'dwell' ||
+        ev.signal === 'expand_summary' ||
+        ev.signal === 'pin' ||
+        ev.signal === 'save_photo' ||
+        ev.signal === 'todo' ||
+        ev.signal === 'remind'
+      ) {
+        positiveInBatch.add(ev.cardId);
+      }
+    }
     const acceptedEvents: { card: NoteCard | TodoCard; signal: FeedFeedbackSignal; countsAsRead: boolean }[] = [];
     for (const ev of events) {
       const card = cardsById.get(ev.cardId);
@@ -3551,12 +3570,14 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         fbByCard.set(ev.cardId, state);
       }
       if (state.signals.has(ev.signal)) continue;
-      // Ignore a scroll-past `skip` if the user already engaged positively with this card.
+      // Ignore a scroll-past `skip` if the user already engaged positively with this card (earlier or in this batch).
       if (
         ev.signal === 'skip' &&
-        (state.vote === 1 ||
+        (positiveInBatch.has(ev.cardId) ||
+          state.vote === 1 ||
           state.signals.has('open') ||
           state.signals.has('dwell') ||
+          state.signals.has('expand_summary') ||
           state.signals.has('pin') ||
           state.signals.has('save_photo') ||
           state.signals.has('todo') ||
@@ -3590,12 +3611,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
           if (
             item.signal === 'open' ||
             item.signal === 'dwell' ||
+            item.signal === 'expand_summary' ||
             item.signal === 'pin' ||
             item.signal === 'save_photo' ||
             item.signal === 'todo' ||
             item.signal === 'remind'
           ) {
-            const lr = item.signal === 'open' ? 0.14 : 0.22;
+            const lr = item.signal === 'expand_summary' ? 0.09 : item.signal === 'open' ? 0.14 : 0.22;
             updated = { ...updated, posVec: blendTasteCentroid(updated.posVec, cardEmb, lr) };
           } else if (item.signal === 'skip' || item.signal === 'dismiss') {
             const lr = item.signal === 'skip' ? 0.06 : 0.2;

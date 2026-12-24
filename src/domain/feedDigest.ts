@@ -81,7 +81,7 @@ export interface FeedTasteProfile {
   authorWeights: Record<string, number>;
   kindWeights: Record<string, number>;
   sourceWeights?: Record<string, number>;
-  /** Implicit learned weights in [-2, +2] updated from pins, saves, opens, dwell, skips, and 👍/👎 feedback. */
+  /** Implicit learned weights in [-2, +2] updated from pins, saves, opens, dwell, summary expands, skips, and 👍/👎 feedback. */
   learnedLabels: Record<string, number>;
   learnedAuthors: Record<string, number>;
   learnedKinds: Record<string, number>;
@@ -141,6 +141,7 @@ export type FeedFeedbackSignal =
   | 'unsave'
   | 'open'
   | 'dwell'
+  | 'expand_summary'
   | 'skip'
   | 'pin'
   | 'save_photo'
@@ -1256,6 +1257,7 @@ const SIGNAL_DELTA: Record<FeedFeedbackSignal, number> = {
   remind: 0.25,
   dwell: 0.22,
   open: 0.15,
+  expand_summary: 0.1,
   skip: -0.08,
   dismiss: -0.35,
 };

@@ -684,4 +684,22 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     expect(resolveFeedSpaceDefaultLang({ spaceSummaryLang: 'en', platforms: ['ptt'], browserLang: 'zh-Hant' })).toBe('en');
     expect(resolveFeedSpaceDefaultLang({ profileLang: 'ja', platforms: ['ptt'], browserLang: 'en' })).toBe('ja');
   });
+
+  it('treats expand_summary as a gentle positive taste signal below open and stronger than skip', () => {
+    const now = Date.parse('2026-12-24T12:00:00Z');
+    const ai = { labels: ['Semiconductor'], kind: 'news' as const, entities: ['TSMC'] };
+    const opts = { sourceKey: 'ptt:stock', title: 'TSMC N2 yield update' };
+
+    const afterExpand = applyTasteSignal(DEFAULT_FEED_TASTE_PROFILE, ai, 'analyst1', 'expand_summary', now, opts);
+    const afterOpen = applyTasteSignal(DEFAULT_FEED_TASTE_PROFILE, ai, 'analyst1', 'open', now, opts);
+    const afterSkip = applyTasteSignal(DEFAULT_FEED_TASTE_PROFILE, ai, 'analyst1', 'skip', now, opts);
+
+    expect(afterExpand.learnedLabels.semiconductor).toBeGreaterThan(0);
+    expect(afterExpand.learnedLabels.semiconductor).toBeLessThan(afterOpen.learnedLabels.semiconductor);
+    expect(afterExpand.learnedLabels.semiconductor).toBeGreaterThan(Math.abs(afterSkip.learnedLabels.semiconductor));
+    expect(afterExpand.learnedAuthors.analyst1).toBeGreaterThan(0);
+    expect(afterExpand.learnedKinds.news).toBeGreaterThan(0);
+    expect(afterExpand.sourceStats?.['ptt:stock']?.a ?? 0).toBeGreaterThan(DEFAULT_FEED_TASTE_PROFILE.sourceStats?.['ptt:stock']?.a ?? 1);
+    expect(afterExpand.learnedKeywords?.tsmc ?? 0).toBeGreaterThan(0);
+  });
 });

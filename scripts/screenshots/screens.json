@@ -138,8 +138,8 @@
       "title": "Tags",
       "group": "Organize",
       "fullPage": true,
-      "description": "Color-coded tags, mutually-exclusive tag groups, and pinned tags.",
-      "expected": "Tag list with colors, usage counts, pin toggles, create/edit/delete tag actions, and mutually-exclusive Tag Groups section.",
+      "description": "Color-coded tags, live tag search, mutually-exclusive tag groups, and pinned tags.",
+      "expected": "Live tag search box, collapsible 8-item preview groups ('Show all N tags'), grouped reorder mode, mutually-exclusive Tag Groups section, usage counts, pin toggles, and viewport-clamped overflow menu for edit/delete actions.",
       "differences": []
     },
     {
@@ -166,7 +166,7 @@
       "title": "Templates",
       "group": "Organize",
       "description": "Reusable note and checklist templates to start new entries in one tap.",
-      "expected": "Clean Template Card Gallery (2-column grid on desktop, 1-column stack on mobile) with '+ New template' header action and no chat chrome or composer; each card displays bold title, quiet multi-line/checklist preview, tags + checklist count + space footer, and pine-tinted 'Use' pill.",
+      "expected": "Clean Template Card Gallery (2-column grid on desktop, 1-column stack on mobile) with '+ New template' header action (compacting to icon-only '+' below 600px) and no chat chrome or composer; each card displays bold title, quiet multi-line/checklist preview, tags + checklist count + space footer, and pine-tinted 'Use' pill.",
       "differences": []
     },
     {
@@ -442,8 +442,8 @@
       "id": "feature-sticker-picker",
       "title": "Emoji & Stickers Picker",
       "group": "Features",
-      "description": "Send emojis, favorite custom stickers, collections, or synced Telegram sticker packs.",
-      "expected": "Emoji & Stickers tabs, search bar, Favorites, custom Collections, Telegram packs, and quick '+' Create sticker trigger.",
+      "description": "Send emojis, favorite custom stickers, collections, synced Telegram sticker packs, or GIFs.",
+      "expected": "Single-row Emoji / Stickers / GIFs mode bar, search bar, Favorites, custom Collections, Telegram packs, and quick '+' Create sticker trigger.",
       "differences": []
     },
     {
@@ -483,7 +483,7 @@
       "title": "Locked Space",
       "group": "Security",
       "description": "PIN-protected and end-to-end encrypted private spaces that auto-lock on background or unfocus.",
-      "expected": "Locked space header (no view-only eye or call icons), calm locked message bubble, bottom masked PIN composer with '+' unlock menu (Biometric / Forgot PIN recovery key) and no mic button.",
+      "expected": "Locked space header (no view-only eye or call icons), centered lock-state prompt with padlock icon ('This space is locked' / 'Enter your PIN below to unlock.') on ordinary PIN spaces (or discreet cover mode on disguised/hidden spaces), and bottom masked PIN composer with unlock options (Biometric / Forgot PIN recovery key) and Unlock submit button.",
       "differences": [
         "Discreet lock mode: Header title/icon reflect the space's discreet display preference while locked."
       ]
@@ -503,8 +503,8 @@
       "title": "Feed Space (For You)",
       "group": "Feeds",
       "webOnly": true,
-      "description": "Dedicated Feed Space in For You view combining PTT ANSI, Dcard discussions, and rich link excerpts.",
-      "expected": "Pinned single-row Feed filter bar in the header (For You / source / read status / time), centered story cards with source badges, topic pills, and engagement counts, and no bottom composer.",
+      "description": "Dedicated Feed Space in For You view combining PTT ANSI, Dcard discussions, rich link excerpts, and Like/Save bookmarks.",
+      "expected": "Pinned single-row Feed filter bar in the header (For You / source / read status / time / compact icon-only Gender chip / Sensitive & Saved toggle chips, with no AI Digest button), centered story cards with board/author avatars, source badges, topic pills, and interactive Like & Save bookmark buttons, and no bottom composer.",
       "differences": [
         "Android / Apple: Feed Space UI capture pending full native Feed Space parity."
       ]
@@ -515,8 +515,8 @@
       "group": "Feeds",
       "fullPage": true,
       "webOnly": true,
-      "description": "Full-page Feed post reader with PTT ANSI color styling, auto-unlocked lurl.cc rich media card, and BBS/Dcard comments.",
-      "expected": "Sticky reader header with Back and space name, readable ANSI-colored body text in both Light and Dark themes, unlocked lurl.cc image card, and structured comments list below without horizontal overflow.",
+      "description": "Full-page Feed post reader with PTT ANSI color styling, auto-unlocked lurl.cc rich media card, Like/Save actions, and BBS/Dcard comments.",
+      "expected": "Sticky reader header with Back and space name, readable ANSI-colored body text in both Light and Dark themes, interactive Like / Save / Pin / Save to Space… actions, unlocked lurl.cc image card, and structured comments list below without horizontal overflow.",
       "differences": [
         "Android / Apple: Feed post reader screenshot capture pending full native Feed Space parity."
       ]
@@ -527,8 +527,8 @@
       "group": "Feeds",
       "fullPage": true,
       "webOnly": true,
-      "description": "Feed taste profile and algorithm controls: interest prompt, digest language, serendipity slider, and source/topic weight pills.",
-      "expected": "Clean Settings sub-page with interest prompt textarea, digest language selector, serendipity range slider, board/source weights, and Save algorithm preferences CTA.",
+      "description": "Feed taste profile, unified per-board AI summary toggles, and algorithm controls: interest prompt, digest language, serendipity slider, and source/topic weight pills.",
+      "expected": "Clean Settings sub-page with unified Per-board AI summaries section ('All boards' batch row + per-board Auto-digest / Post on open / Comments on open pills), interest prompt textarea, digest language selector, serendipity range slider, Morning Briefing schedule, board/source weights, and Save algorithm preferences CTA.",
       "differences": [
         "Android / Apple: Feed Algorithm Settings capture pending native parity."
       ]

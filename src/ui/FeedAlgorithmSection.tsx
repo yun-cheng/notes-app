@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { isVaultAdmin } from '../domain/chatSettings';
+import { isVaultAdmin, parseVaultChatSettings, type SpaceFeedSettings } from '../domain/chatSettings';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
   computeAdaptiveReadingPace,
@@ -10,12 +10,15 @@ import {
   normalizeSourceKey,
 } from '../domain/feedAdaptive';
 import {
+  canonicalFeedLang,
   DEFAULT_FEED_TASTE_PROFILE,
   FEED_CONTENT_KINDS,
   FEED_KIND_LABELS,
+  FEED_SUMMARY_LANG_AUTO,
   feedAuthorKey,
   feedLabelKey,
   isSourceAutoSummarizeEnabled,
+  resolveFeedSpaceDefaultLang,
   sourceKeySupportsComments,
   spaceFeedSourceKey,
   toggleBatchAutoSummarize,
@@ -27,9 +30,10 @@ import {
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { fetchFeedDigestState, getRequestAccount, listSpaceFeeds, saveFeedTasteProfile, type SpaceFeedItem } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
+import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
-import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
-import { patchFeedDigestCacheProfile } from './feedDigestCache';
+import { clearCachedFeedCardAiForVault, updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import { clearFeedDigestCacheForVault, patchFeedDigestCacheProfile } from './feedDigestCache';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
 import { resetFeedSignalsSession } from './useFeedSignals';
@@ -253,11 +257,13 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const viewOnly = useViewOnly();
   const toast = useToast();
   const { accountId } = useServices();
+  const saveVault = useVaultSaver();
   const liveCards = useCardsSelect((v) => v.index.live);
   const vaults = useCardsSelect((v) => v.vaults);
   const currentVault = useMemo(() => (vaultId ? vaults.find((v) => v.id === vaultId) : undefined), [vaults, vaultId]);
   const [spaceFeeds, setSpaceFeeds] = useState<SpaceFeedItem[]>([]);
   const [configuredSources, setConfiguredSources] = useState<Array<{ vaultId: string; key: string }>>([]);
+  const [savingSpaceLang, setSavingSpaceLang] = useState(false);
 
   const mountedRef = useRef(true);
   const loadReqRef = useRef(0);
@@ -560,7 +566,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
   const langOptions = useMemo(() => {
     const base = [
-      { code: '', label: 'Follow browser language' },
+      { code: '', label: 'Auto (follow post / browser language)' },
       ...TRANSLATE_LANGUAGES.map((l) => ({ code: l.code, label: l.label })),
     ];
     if (langDraft && !base.some((o) => o.code === langDraft)) {
@@ -568,6 +574,71 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     }
     return base;
   }, [langDraft]);
+
+  const currentSpaceSummaryLang = canonicalFeedLang(currentVault?.chat?.feed?.summaryLang);
+  const canEditSpaceSettings = !!vaultId && !!currentVault && !viewOnly && isVaultAdmin(currentVault.role);
+  const resolvedSpaceAutoLangLabel = useMemo(() => {
+    const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
+    const spacePlatforms = knownSources.map((s) => s.key.split(':')[0] ?? '').filter(Boolean);
+    const resolved = resolveFeedSpaceDefaultLang({
+      spaceSummaryLang: undefined,
+      profileLang: profile.lang,
+      browserLang,
+      platforms: spacePlatforms,
+    });
+    return TRANSLATE_LANGUAGES.find((l) => l.code === resolved)?.label ?? resolved;
+  }, [knownSources, profile.lang]);
+
+  const spaceLangOptions = useMemo(() => {
+    const base = [
+      {
+        code: '',
+        label: profile.lang
+          ? `Account default (${resolvedSpaceAutoLangLabel})`
+          : `Auto (${resolvedSpaceAutoLangLabel})`,
+      },
+      { code: FEED_SUMMARY_LANG_AUTO, label: "Match each post's language" },
+      ...TRANSLATE_LANGUAGES.map((l) => ({ code: l.code, label: l.label })),
+    ];
+    if (currentSpaceSummaryLang && !base.some((o) => o.code === currentSpaceSummaryLang)) {
+      base.push({ code: currentSpaceSummaryLang, label: currentSpaceSummaryLang });
+    }
+    return base;
+  }, [profile.lang, resolvedSpaceAutoLangLabel, currentSpaceSummaryLang]);
+
+  const handleSpaceSummaryLangChange = async (nextVal: string) => {
+    if (!vaultId || !currentVault || !canEditSpaceSettings || savingSpaceLang) return;
+    const clean = canonicalFeedLang(nextVal);
+    if (clean === currentSpaceSummaryLang) return;
+    const targetAccountId = accountId;
+    const nextFeed: SpaceFeedSettings = {
+      ...(currentVault.chat?.feed ?? {}),
+      enabled: true,
+      ...(clean ? { summaryLang: clean } : { summaryLang: undefined }),
+    };
+    const nextChat = parseVaultChatSettings({ ...(currentVault.chat ?? {}), feed: nextFeed });
+    if (nextChat === undefined) {
+      toast('Could not save summary language.');
+      return;
+    }
+    setSavingSpaceLang(true);
+    try {
+      const ok = await saveVault(vaultId, { chat: nextChat });
+      if (!mountedRef.current) return;
+      if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
+      if (!ok) {
+        toast('Could not save summary language.');
+        return;
+      }
+      clearFeedDigestCacheForVault(targetAccountId, vaultId);
+      clearCachedFeedCardAiForVault(targetAccountId, vaultId);
+      const label = spaceLangOptions.find((o) => o.code === clean)?.label ?? (clean || 'Auto');
+      toast(`Summary language set to ${label}`);
+      void load();
+    } finally {
+      if (mountedRef.current) setSavingSpaceLang(false);
+    }
+  };
 
   const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -592,7 +663,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         const res = await saveFeedTasteProfile(
           {
             interestPrompt: promptSnap,
-            lang: langSnap,
+            ...(vaultId ? {} : { lang: langSnap }),
             serendipity: serendipitySnap,
             ...(includeBriefing
               ? {
@@ -817,8 +888,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         <div className="newsroom-taste__head">
           <p className="prose-note">
             {vaultId
-              ? 'Boards shown below belong to this space only. Interest prompt, language, and ranking weights apply across your Feed Spaces.'
-              : 'Applies across all your Feed Spaces. Tell your For You feed what you want more or less of; pins, opens, and votes also tune ranking automatically.'}
+              ? 'Summary language and boards below apply to this space only. Interest prompt and ranking weights apply across your Feed Spaces.'
+              : 'Applies across all your Feed Spaces. Individual Feed Spaces can override the AI summary language in Space settings.'}
           </p>
           {usage && (
             <span className="newsroom-quota" title={`Resets at ${usage.resetsAt}`}>
@@ -838,6 +909,28 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
         {aiAvailable && spaceCloudAiAllowed ? (
           <div className="newsroom-taste__automation">
+            {vaultId && currentVault && (
+              <div className="newsroom-taste__space-lang">
+                <label className="feed-cfg__mute-field">
+                  <span>AI summary language (this space)</span>
+                  <select
+                    aria-label="Space summary language"
+                    disabled={!canEditSpaceSettings || savingSpaceLang}
+                    value={currentSpaceSummaryLang}
+                    onChange={(e) => void handleSpaceSummaryLangChange(e.target.value)}
+                  >
+                    {spaceLangOptions.map((opt) => (
+                      <option key={opt.code || 'default'} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!canEditSpaceSettings && !viewOnly && (
+                  <p className="prose-note">Only space admins can change this space’s AI summary language.</p>
+                )}
+              </div>
+            )}
             <span className="newsroom-taste__sub">
               {vaultId ? 'Per-board AI summaries (this space)' : 'Per-board AI summaries'}
             </span>
@@ -875,16 +968,18 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           </label>
 
           <div className="newsroom-taste__row">
-            <label className="feed-cfg__mute-field">
-              <span>AI labels &amp; summaries language</span>
-              <select aria-label="Digest language" value={langDraft} onChange={(e) => setLangDraft(e.target.value)}>
-                {langOptions.map((opt) => (
-                  <option key={opt.code || 'auto'} value={opt.code}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!vaultId && (
+              <label className="feed-cfg__mute-field">
+                <span>Default AI summary language (all Feed Spaces)</span>
+                <select aria-label="Digest language" value={langDraft} onChange={(e) => setLangDraft(e.target.value)}>
+                  {langOptions.map((opt) => (
+                    <option key={opt.code || 'auto'} value={opt.code}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <label className="feed-cfg__mute-field">
               <span>Serendipity / Exploration ({Math.round(serendipityDraft * 100)}%)</span>

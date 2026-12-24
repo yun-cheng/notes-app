@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { plainText } from '../domain/content';
-import { shouldAutoSummarizePost, type FeedCardAi } from '../domain/feedDigest';
+import {
+  canonicalFeedLang,
+  resolveFeedCardSummaryLang,
+  shouldAutoSummarizePost,
+  type FeedCardAi,
+} from '../domain/feedDigest';
 import type { NoteCard, TodoCard } from '../domain/types';
-import { useServices } from '../state/CardsContext';
+import { useCardsSelect, useServices } from '../state/CardsContext';
 import { enrichFeedDigest, getRequestAccount } from '../sync/http';
 import {
   ensureFeedAutoSummarizePrefsLoaded,
@@ -40,14 +45,29 @@ export function FeedPostAiSummary({
   onStatusChange,
 }: FeedPostAiSummaryProps) {
   const { accountId, latest } = useServices();
+  const spaceSummaryLang = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.chat?.feed?.summaryLang);
   const autoSummarizePrefs = useFeedAutoSummarizePrefs(cloudAiAllowed);
-  // Only resolve an explicit language once prefs are loaded; before that, `runSummarize` awaits prefs first.
-  const resolvedLang = autoSummarizePrefs ? autoSummarizePrefs.lang || canonicalBrowserLang() : undefined;
 
   const plainBody = useMemo(() => plainText(card.content), [card.content]);
   const bodyLength = plainBody.trim().length;
   const sourceKey = `${card.title}\n${plainBody.length}\n${plainBody.slice(0, 1200)}`;
   const dcardDetailSyncedAt = card.feed?.dcardDetailSyncedAt ?? 0;
+
+  // Resolve target language using per-Space override first (works immediately without waiting for prefs when set
+  // explicitly or to `'auto'`), falling back to account `profile.lang` once prefs load, then platform/script auto.
+  const canonicalSpaceLang = canonicalFeedLang(spaceSummaryLang);
+  const resolvedLang =
+    canonicalSpaceLang || autoSummarizePrefs
+      ? resolveFeedCardSummaryLang({
+          spaceSummaryLang,
+          profileLang: autoSummarizePrefs?.lang,
+          browserLang: canonicalBrowserLang(),
+          platform: card.feed?.platform,
+          title: card.title,
+          text: plainBody,
+          url: card.feed?.url,
+        })
+      : undefined;
 
   const initialEntry = getCachedFeedCardAiEntry(accountId, card.id, resolvedLang, {
     sourceKey,
@@ -63,6 +83,12 @@ export function FeedPostAiSummary({
   const accountIdRef = useRef(accountId);
   const resolvedLangRef = useRef<string | undefined>(resolvedLang);
   const sourceKeyRef = useRef(sourceKey);
+  const cardLangInputRef = useRef({
+    platform: card.feed?.platform,
+    title: card.title,
+    plainBody,
+    url: card.feed?.url,
+  });
   const aiSourceKeyRef = useRef<string | null>(initialEntry?.verified ? sourceKey : null);
   const prevLangRef = useRef<string | undefined>(resolvedLang);
   const reqSeqRef = useRef(0);
@@ -74,6 +100,12 @@ export function FeedPostAiSummary({
   accountIdRef.current = accountId;
   resolvedLangRef.current = resolvedLang;
   sourceKeyRef.current = sourceKey;
+  cardLangInputRef.current = {
+    platform: card.feed?.platform,
+    title: card.title,
+    plainBody,
+    url: card.feed?.url,
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -169,7 +201,18 @@ export function FeedPostAiSummary({
           ) {
             return;
           }
-          effectiveLang = resolvedLangRef.current ?? (loaded?.lang || canonicalBrowserLang());
+          const langInput = cardLangInputRef.current;
+          effectiveLang =
+            resolvedLangRef.current ??
+            resolveFeedCardSummaryLang({
+              spaceSummaryLang: latest().vaults.find((x) => x.id === card.vaultId)?.chat?.feed?.summaryLang,
+              profileLang: loaded?.lang,
+              browserLang: canonicalBrowserLang(),
+              platform: langInput.platform,
+              title: langInput.title,
+              text: langInput.plainBody,
+              url: langInput.url,
+            });
         }
         if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) {
           return;

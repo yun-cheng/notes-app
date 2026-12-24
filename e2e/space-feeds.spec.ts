@@ -1790,9 +1790,15 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await saveDialog.getByRole('menuitem', { name: normalSpaceName }).click();
     await expect(saveDialog).toHaveCount(0);
 
-    // Pin from the post page -> Back -> verify PinnedBanner opens post page in For You mode (never dead-clicks).
-    await postPage.getByRole('button', { name: 'Pin' }).click();
-    await expect(postPage.getByRole('button', { name: 'Pinned' })).toBeVisible();
+    // Inline Pin and Remind buttons are hidden from the post bottom bar (still available in ⋯ More options).
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: /^Pin/ })).toHaveCount(0);
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: /Remind/ })).toHaveCount(0);
+    // Open original is promoted to the sticky pinned top header bar of the post.
+    await expect(postPage.locator('.feed-post-page__head').getByRole('link', { name: 'Open original' })).toBeVisible();
+
+    // Pin from the post page's ⋯ More options menu -> Back -> verify PinnedBanner opens post page in For You mode (never dead-clicks).
+    await postPage.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menu', { name: 'More options' }).getByRole('menuitem', { name: 'Pin' }).click();
     await postPage.getByRole('button', { name: 'Back' }).click();
     await expect(postPage).toHaveCount(0);
     const pinnedBanner = page.locator('.pinned-banner');
@@ -5438,7 +5444,7 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
           {
             cardId: setup.cardA0,
             vaultId: vaultA,
-            lang: 'en',
+            lang: 'zh-Hant',
             summary: summaryText,
             detailSummary: detailText,
             labels: ['半導體'],
@@ -5452,7 +5458,7 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
           {
             cardId: setup.cardA1,
             vaultId: vaultA,
-            lang: 'en',
+            lang: 'zh-Hant',
             summary: summaryTextUnread,
             detailSummary: detailText,
             labels: ['半導體'],
@@ -5478,13 +5484,22 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     await expect(main.getByText('第一點：系統設計聚焦高併發排程與分片策略')).toHaveCount(0);
 
     // 2. Progressive AI summary UX:
-    //    Step 1: see 1-line summary -> Step 2: click 1-line summary -> expands inline fuller summary WITHOUT opening the post!
+    //    Step 1: full 1-line summary is shown unclamped before expanding (no ellipsis cut-off).
+    const tldrTextStyles = await tldrBtn.locator('.newsroom-card__tldr-text').evaluate((el) => {
+      const s = window.getComputedStyle(el);
+      return { textOverflow: s.textOverflow, webkitLineClamp: s.webkitLineClamp };
+    });
+    expect(tldrTextStyles.textOverflow).not.toBe('ellipsis');
+    expect(tldrTextStyles.webkitLineClamp === 'none' || tldrTextStyles.webkitLineClamp === '' || tldrTextStyles.webkitLineClamp === '0').toBe(true);
+
+    //    Step 2: click 1-line summary -> expands inline fuller summary WITHOUT opening the post and WITHOUT a redundant `Read full post →` button!
     await tldrBtn.click();
     await expect(tldrBtn).toHaveAttribute('aria-expanded', 'true');
     const postPage = page.locator('.feed-post-page');
     await expect(postPage).toHaveCount(0);
     await expect(main.getByText('第一點：系統設計聚焦高併發排程與分片策略')).toBeVisible();
     await expect(main.getByText(`第二點：整體薪資結構包含底薪與股票分紅 ${marker}`)).toBeVisible();
+    await expect(main.getByRole('button', { name: 'Read full post →' })).toHaveCount(0);
 
     // Verify windowed rendering: only 36 cards mount initially out of 45 posts, with `Show more posts` button!
     await expect(main.locator('.newsroom-card')).toHaveCount(36);
@@ -5498,13 +5513,21 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     const hitsAfterFirstLoadA = digestHitsA;
     expect(hitsAfterFirstLoadA).toBeGreaterThanOrEqual(1);
 
-    // Step 3: click `Read full post →` inside the expanded summary -> opens post page showing BOTH 1-line & fuller summary!
-    await main.getByRole('button', { name: 'Read full post →' }).first().click();
+    // Step 3: click the post title directly -> opens post page showing BOTH 1-line & fuller summary,
+    //         with Refetch & Open original on the sticky pinned top header bar and NO Pin/Remind in the bottom bar!
+    await main.locator('.newsroom-card', { hasText: summaryText }).first().locator('.newsroom-card__title-btn').click();
     await expect(postPage).toBeVisible({ timeout: 10_000 });
     await expect(page).toHaveURL(new RegExp(`/journal/${setup.cardA0}$`));
     const postSummaryBox = postPage.getByRole('region', { name: 'AI post summary' });
     await expect(postSummaryBox).toContainText(summaryText);
     await expect(postSummaryBox).toContainText('第一點：系統設計聚焦高併發排程與分片策略');
+    const postHead = postPage.locator('.feed-post-page__head');
+    await expect(postHead.getByRole('button', { name: 'Refetch' })).toBeVisible();
+    await expect(postHead.getByRole('link', { name: 'Open original' })).toBeVisible();
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: /^Pin/ })).toHaveCount(0);
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: /Remind/ })).toHaveCount(0);
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: 'Refetch' })).toHaveCount(0);
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: 'Summarize post' })).toHaveCount(0);
 
     // 3. Space-scoped Back/Forward history isolation:
     //    While Post A0 is open in Space A -> click Space B in desktop sidebar -> Space A & Post A0 are unwound to idx=0,
@@ -5575,13 +5598,44 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     await expect(main.getByText(summaryTextUnread)).toBeVisible({ timeout: 2500 });
     delayDigestMs = 0;
 
-    // Verify 390px Dark mobile layout invariants on the windowed feed list with expanded summary.
+    // Verify 390px Dark mobile layout invariants on the windowed feed list with expanded summary AND sticky post header!
     await main.locator('.newsroom-card__tldr', { hasText: summaryTextUnread }).first().click();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
     await assertLayoutInvariants(page, 'Feed Windowed Expandable Summary Mobile 390px Dark', { expectDark: true });
-    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+
+    // Open unread post #3 (no summary yet -> shows Summarize post + Refetch + Open original as compact icon buttons on 390px sticky top bar!).
+    await main.getByRole('button', { name: new RegExp(`SpaceA PTT Post 3 ${marker}`) }).first().click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(postPage.locator('.feed-post-page__head').getByRole('button', { name: 'Summarize post' })).toBeVisible();
+    await expect(postPage.locator('.feed-post-page__head').getByRole('button', { name: 'Refetch' })).toBeVisible();
+    await expect(postPage.locator('.feed-post-page__head').getByRole('link', { name: 'Open original' })).toBeVisible();
+    await assertLayoutInvariants(page, 'Feed Post Sticky Top Bar Actions Mobile 390px Dark', { expectDark: true });
+    // Also verify mid-width tablet compact seam (768px) on the sticky post top bar.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await assertLayoutInvariants(page, 'Feed Post Sticky Top Bar Actions Tablet 768px Dark', { expectDark: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    // 5. Per-Space AI summary language in Space Settings -> Feed algorithm:
+    //    PTT space defaults to `Auto (繁體中文)`, switches cleanly to `English` (`en`), persists across reload,
+    //    and invalidates the previously cached `zh-Hant` summary when returning to Space A!
+    await page.goto(`/vault/${encodeURIComponent(vaultA)}/algorithm`);
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    const spaceLangSelect = page.getByLabel('Space summary language');
+    await expect(spaceLangSelect).toBeVisible({ timeout: 15_000 });
+    await expect(spaceLangSelect).toHaveValue('');
+    await expect(spaceLangSelect.locator('option[value=""]')).toContainText('繁體中文');
+    await assertLayoutInvariants(page, 'Feed Space Summary Language Mobile 390px Dark', { expectDark: true });
+    await spaceLangSelect.selectOption('en');
+    await expect(page.getByText(/Summary language set to English/)).toBeVisible({ timeout: 10_000 });
+    await page.reload();
+    await expect(page.getByLabel('Space summary language')).toHaveValue('en', { timeout: 15_000 });
     await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Verify switching summaryLang invalidated Space A's cached digest (triggers a fresh fetch instead of stale cache).
+    const hitsBeforeReturnA = digestHitsA;
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultA)}`);
+    await expect.poll(() => digestHitsA, { timeout: 10_000 }).toBeGreaterThan(hitsBeforeReturnA);
 
     guard.assertClean();
   } finally {

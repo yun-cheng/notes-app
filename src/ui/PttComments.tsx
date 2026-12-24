@@ -470,6 +470,19 @@ export function PttComments({
     void load(false);
   }, [refreshSeq, load]);
 
+  const spaceSummaryLang = vault?.chat?.feed?.summaryLang ?? '';
+  const prevSpaceSummaryLangRef = useRef(spaceSummaryLang);
+  useEffect(() => {
+    if (prevSpaceSummaryLangRef.current === spaceSummaryLang) return;
+    prevSpaceSummaryLangRef.current = spaceSummaryLang;
+    summarySeqRef.current++;
+    summarizingRef.current = false;
+    setSummary(null);
+    setSummaryError(null);
+    setSummarizing(false);
+    autoSummarizedForRef.current = null;
+  }, [spaceSummaryLang]);
+
   const scrolledForRef = useRef<string | null>(null);
   const userScrolledRef = useRef(false);
   useEffect(() => {

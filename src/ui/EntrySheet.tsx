@@ -461,7 +461,6 @@ function EntryDetail({
   const editableReminder = canEditActiveReminder ? activeReminder : null;
   const safeFeedUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
   const toast = useToast();
-  const { pin } = useEntryActions();
   const canInteractFeed = canInteractWithFeedCard(card, homeVault, viewOnly);
   const { votes: feedVotes, saved: feedSavedMap } = useFeedInteractions(accountId);
   const isFeedLiked = (feedVotes.get(card.id) ?? 0) === 1;
@@ -1040,6 +1039,19 @@ function EntryDetail({
           canSaveToSpace={!viewOnly && saveDestinations.length > 0}
           preserveLineBreaks={preserveLineBreaks}
           onTogglePreserveLineBreaks={() => setPreserveLineBreaks((v) => !v)}
+          canRefetchFeedPost={canRefetchFeedPost}
+          isRefetchingPost={isRefetchingPost}
+          refetchTitle={
+            isDcardArticleCard(card)
+              ? 'Refetch latest content and comments via Notes Chrome extension'
+              : 'Refetch latest content and comments from source'
+          }
+          onRefetchPost={() => void runGenericFeedRefetch(card)}
+          canSummarizePost={feedPostAiAllowed && !postSummaryStatus.hasSummary}
+          summarizingPost={postSummaryStatus.summarizing}
+          onSummarizePost={() =>
+            setPostSummaryTrigger((cur) => ({ cardId: card.id, seq: (cur?.seq ?? 0) + 1 }))
+          }
           page={page}
           storedCount={stored.length}
           showTitle={showTitle}
@@ -1049,6 +1061,7 @@ function EntryDetail({
           onShare={() => setSharing(true)}
           onSchedule={() => setScheduling(true)}
           onRemind={() => setReminding(true)}
+          activeReminderLabel={activeReminder ? formatReminderTime(activeReminder.remindAt) : undefined}
           onSaveToSpace={() => setSavingToSpace(true)}
           onClose={onClose}
           onCloseWithoutSaving={closeWithoutSaving}
@@ -1223,91 +1236,42 @@ function EntryDetail({
                 );
               })()}
               {isStack(card) && !onLaterPage && <StackList stack={card} />}
-              <div className="feed-post-page__actions">
-                <div className="feed-post-page__actions-left">
-                  {canInteractFeed && (
-                    <button
-                      type="button"
-                      className={`btn btn--quiet feed-post-page__like${isFeedLiked ? ' is-active is-liked' : ''}`}
-                      aria-pressed={isFeedLiked}
-                      title={isFeedLiked ? 'Liked · boosts similar posts in For You' : 'Like · boosts similar posts in For You'}
-                      onClick={() => void handleToggleFeedLike()}
-                    >
-                      <Icon name="heart" size={14} />
-                      <span>{isFeedLiked ? 'Liked' : 'Like'}</span>
-                    </button>
-                  )}
-                  {canInteractFeed && (
-                    <button
-                      type="button"
-                      className={`btn btn--quiet feed-post-page__save${isFeedSaved ? ' is-active is-saved' : ''}`}
-                      aria-pressed={isFeedSaved}
-                      title={isFeedSaved ? 'Saved in your feed bookmarks' : 'Save to your feed bookmarks'}
-                      onClick={() => void handleToggleFeedSave()}
-                    >
-                      <Icon name="bookmark" size={14} />
-                      <span>{isFeedSaved ? 'Saved' : 'Save'}</span>
-                    </button>
-                  )}
-                  {canRefetchFeedPost && (
-                    <button
-                      type="button"
-                      className="btn btn--quiet"
-                      disabled={isRefetchingPost}
-                      title={
-                        isDcardArticleCard(card)
-                          ? 'Refetch latest content and comments via Notes Chrome extension'
-                          : 'Refetch latest content and comments from source'
-                      }
-                      onClick={() => void runGenericFeedRefetch(card)}
-                    >
-                      <Icon name="sync" size={14} />
-                      <span>{isRefetchingPost ? 'Refetching…' : 'Refetch'}</span>
-                    </button>
-                  )}
-                  {!viewOnly && can.pin && !card.archived && !card.template && (
-                    <button
-                      type="button"
-                      className={`btn btn--quiet${card.pinnedAt ? ' is-active' : ''}`}
-                      aria-pressed={!!card.pinnedAt}
-                      onClick={() => void pin([card.id], !card.pinnedAt)}
-                    >
-                      <Icon name="pin" size={14} />
-                      <span>{card.pinnedAt ? 'Pinned' : 'Pin'}</span>
-                    </button>
-                  )}
-                  {!viewOnly && saveDestinations.length > 0 && (
-                    <button type="button" className="btn btn--quiet" onClick={() => setSavingToSpace(true)}>
-                      <Icon name="forward" size={14} />
-                      <span>Save to Space…</span>
-                    </button>
-                  )}
-                  {feedPostAiAllowed && !postSummaryStatus.hasSummary && (
-                    <button
-                      type="button"
-                      className="btn btn--quiet"
-                      disabled={postSummaryStatus.summarizing}
-                      onClick={() =>
-                        setPostSummaryTrigger((cur) => ({ cardId: card.id, seq: (cur?.seq ?? 0) + 1 }))
-                      }
-                    >
-                      <Icon name="sparkle" size={14} />
-                      <span>{postSummaryStatus.summarizing ? 'Summarizing…' : 'Summarize post'}</span>
-                    </button>
-                  )}
-                  {!viewOnly && !card.archived && (
-                    <button type="button" className="btn btn--quiet" onClick={() => setReminding(true)}>
-                      <Icon name="bell" size={14} />
-                      <span>{activeReminder ? formatReminderTime(activeReminder.remindAt) : 'Remind'}</span>
-                    </button>
-                  )}
+              {(canInteractFeed || (!viewOnly && saveDestinations.length > 0)) && (
+                <div className="feed-post-page__actions">
+                  <div className="feed-post-page__actions-left">
+                    {canInteractFeed && (
+                      <button
+                        type="button"
+                        className={`btn btn--quiet feed-post-page__like${isFeedLiked ? ' is-active is-liked' : ''}`}
+                        aria-pressed={isFeedLiked}
+                        title={isFeedLiked ? 'Liked · boosts similar posts in For You' : 'Like · boosts similar posts in For You'}
+                        onClick={() => void handleToggleFeedLike()}
+                      >
+                        <Icon name="heart" size={14} />
+                        <span>{isFeedLiked ? 'Liked' : 'Like'}</span>
+                      </button>
+                    )}
+                    {canInteractFeed && (
+                      <button
+                        type="button"
+                        className={`btn btn--quiet feed-post-page__save${isFeedSaved ? ' is-active is-saved' : ''}`}
+                        aria-pressed={isFeedSaved}
+                        title={isFeedSaved ? 'Saved in your feed bookmarks' : 'Save to your feed bookmarks'}
+                        onClick={() => void handleToggleFeedSave()}
+                      >
+                        <Icon name="bookmark" size={14} />
+                        <span>{isFeedSaved ? 'Saved' : 'Save'}</span>
+                      </button>
+                    )}
+                    {!viewOnly && saveDestinations.length > 0 && (
+                      <button type="button" className="btn btn--quiet" onClick={() => setSavingToSpace(true)}>
+                        <Icon name="forward" size={14} />
+                        <span>Save to Space…</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-                {safeFeedUrl && (
-                  <a className="btn btn--quiet feed-post-page__original" href={safeFeedUrl} target="_blank" rel="noopener noreferrer">
-                    Open original ↗
-                  </a>
-                )}
-              </div>
+              )}
             </div>
             {hasCommentsSection && (
               <div className="feed-post-page__replies">
@@ -1554,6 +1518,13 @@ function EntrySheetHeader({
   canSaveToSpace,
   preserveLineBreaks,
   onTogglePreserveLineBreaks,
+  canRefetchFeedPost,
+  isRefetchingPost,
+  refetchTitle,
+  onRefetchPost,
+  canSummarizePost,
+  summarizingPost,
+  onSummarizePost,
   page,
   storedCount,
   showTitle,
@@ -1563,6 +1534,7 @@ function EntrySheetHeader({
   onShare,
   onSchedule,
   onRemind,
+  activeReminderLabel,
   onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
@@ -1575,6 +1547,13 @@ function EntrySheetHeader({
   canSaveToSpace: boolean;
   preserveLineBreaks?: boolean;
   onTogglePreserveLineBreaks?: () => void;
+  canRefetchFeedPost?: boolean;
+  isRefetchingPost?: boolean;
+  refetchTitle?: string;
+  onRefetchPost?: () => void;
+  canSummarizePost?: boolean;
+  summarizingPost?: boolean;
+  onSummarizePost?: () => void;
   page: number;
   storedCount: number;
   showTitle: boolean;
@@ -1584,6 +1563,7 @@ function EntrySheetHeader({
   onShare: () => void;
   onSchedule: () => void;
   onRemind: () => void;
+  activeReminderLabel?: string;
   onSaveToSpace: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
@@ -1648,6 +1628,7 @@ function EntrySheetHeader({
           onShare={onShare}
           onSchedule={onSchedule}
           onRemind={onRemind}
+          activeReminderLabel={activeReminderLabel}
           onSaveToSpace={onSaveToSpace}
           onClose={onClose}
           onCloseWithoutSaving={onCloseWithoutSaving}
@@ -1670,7 +1651,48 @@ function EntrySheetHeader({
             <Icon name="left" size={18} />
           </button>
           <span className="feed-post-page__space">{homeVault ? homeVault.name : 'Post'}</span>
-          <div className="feed-post-page__head-right">{moreControl}</div>
+          <div className="feed-post-page__head-right">
+            {canSummarizePost && onSummarizePost && (
+              <button
+                type="button"
+                className="btn btn--quiet feed-post-page__head-action"
+                disabled={summarizingPost}
+                aria-label={summarizingPost ? 'Summarizing…' : 'Summarize post'}
+                title="Summarize post with AI"
+                onClick={onSummarizePost}
+              >
+                <Icon name="sparkle" size={15} />
+                <span className="feed-post-page__head-label">{summarizingPost ? 'Summarizing…' : 'Summarize'}</span>
+              </button>
+            )}
+            {canRefetchFeedPost && onRefetchPost && (
+              <button
+                type="button"
+                className="btn btn--quiet feed-post-page__head-action"
+                disabled={isRefetchingPost}
+                aria-label={isRefetchingPost ? 'Refetching…' : 'Refetch'}
+                title={refetchTitle || 'Refetch latest content and comments'}
+                onClick={onRefetchPost}
+              >
+                <Icon name="sync" size={15} />
+                <span className="feed-post-page__head-label">{isRefetchingPost ? 'Refetching…' : 'Refetch'}</span>
+              </button>
+            )}
+            {safeFeedUrl && (
+              <a
+                className="btn btn--quiet feed-post-page__head-action feed-post-page__original"
+                href={safeFeedUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open original"
+                title="Open original ↗"
+              >
+                <Icon name="open" size={15} />
+                <span className="feed-post-page__head-label">Original</span>
+              </a>
+            )}
+            {moreControl}
+          </div>
         </div>
       </header>
     );
@@ -1733,6 +1755,7 @@ function EntryOverflowMenu({
   onShare,
   onSchedule,
   onRemind,
+  activeReminderLabel,
   onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
@@ -1759,6 +1782,7 @@ function EntryOverflowMenu({
   onShare: () => void;
   onSchedule: () => void;
   onRemind: () => void;
+  activeReminderLabel?: string;
   onSaveToSpace: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
@@ -1831,7 +1855,13 @@ function EntryOverflowMenu({
             })}
           {canPin && item({ icon: 'pin', label: card.pinnedAt ? 'Unpin' : 'Pin', onSelect: () => void pin([card.id], !card.pinnedAt) })}
           {canSaveToSpace && item({ icon: 'forward', label: 'Save to Space…', onSelect: () => afterClosing(onSaveToSpace) })}
-          {!viewOnly && !card.archived && item({ icon: 'bell', label: 'Remind…', onSelect: () => afterClosing(onRemind) })}
+          {!viewOnly &&
+            !card.archived &&
+            item({
+              icon: 'bell',
+              label: activeReminderLabel ? `Remind (${activeReminderLabel})` : 'Remind…',
+              onSelect: () => afterClosing(onRemind),
+            })}
         </div>
         <div className="style-menu__group">
           {item({ icon: 'copy', label: 'Copy', onSelect: () => copy([card.id]) })}

@@ -6018,9 +6018,39 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
     await expect(postPage.getByRole('button', { name: 'Liked', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(postPage.getByRole('button', { name: 'Saved', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
+    const encodedVaultId = encodeURIComponent(vaultId);
+    const coldGotoAndAwaitDigest = async (targetPage: import('@playwright/test').Page, url: string) => {
+      // Tear down the current document first so no stale pre-navigation /api/feeds/digest
+      // (e.g. from background warmup) can satisfy waitForResponse on the fresh load.
+      await targetPage.goto('about:blank');
+      const [digestRes] = await Promise.all([
+        targetPage.waitForResponse(
+          (r) =>
+            r.request().method() === 'GET' &&
+            /\/api\/feeds\/digest(?:\?.*)?$/.test(r.url()) &&
+            r.url().includes(encodedVaultId) &&
+            r.ok(),
+        ),
+        targetPage.goto(url),
+      ]);
+      const payload = (await digestRes.json()) as {
+        votes?: Record<string, number>;
+        saved?: Record<string, number>;
+      };
+      // Wait for React to commit hydrated votes/saved state from the freshly received digest payload.
+      await targetPage.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      );
+      return payload;
+    };
+
     // Reload directly on `?saved=1` -> read + saved Alpha still appears with Liked & Saved active in For You & Latest!
-    await demoPage.goto(`/journal?vault=${encodeURIComponent(vaultId)}&saved=1`);
-    await demoPage.reload();
+    const demoSavedDigest = await coldGotoAndAwaitDigest(demoPage, `/journal?vault=${encodedVaultId}&saved=1`);
+    const demoSavedIds = Object.keys(demoSavedDigest.saved ?? {});
+    expect(demoSavedIds).toHaveLength(1);
+    const alphaCardId = demoSavedIds[0]!;
+    expect(demoSavedDigest.votes?.[alphaCardId]).toBe(1);
+    expect(demoSavedDigest.saved?.[alphaCardId]).toBeGreaterThan(0);
     await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first()).toBeVisible({ timeout: 15_000 });
     await expect(demoMain.locator('.newsroom-card', { hasText: betaTitle })).toHaveCount(0);
     await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first().getByRole('button', { name: /^Unlike\b/ })).toHaveAttribute('aria-pressed', 'true');
@@ -6042,13 +6072,13 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
     await demoPage.emulateMedia({ colorScheme: 'light' });
     await demoPage.setViewportSize({ width: 1280, height: 800 });
 
-    // 3. Sam (different account) opens the SAME shared Feed Space -> await `/api/feeds/digest` hydration before asserting
-    //    strict cross-account isolation: Demo's Like & Save on Alpha MUST NOT leak to Sam, and Sam's on Beta MUST NOT leak to Demo!
-    const encodedVaultId = encodeURIComponent(vaultId);
-    await Promise.all([
-      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
-      samPage.goto(`/journal?vault=${encodedVaultId}`),
-    ]);
+    // 3. Sam (different account) opens the SAME shared Feed Space -> verify both the server `/api/feeds/digest` payload
+    //    and hydrated DOM enforce strict cross-account isolation: Demo's Like & Save on Alpha MUST NOT leak to Sam!
+    const samInitialDigest = await coldGotoAndAwaitDigest(samPage, `/journal?vault=${encodedVaultId}`);
+    expect(samInitialDigest.votes?.[alphaCardId]).toBeUndefined();
+    expect(samInitialDigest.saved?.[alphaCardId]).toBeUndefined();
+    expect(Object.keys(samInitialDigest.votes ?? {})).toHaveLength(0);
+    expect(Object.keys(samInitialDigest.saved ?? {})).toHaveLength(0);
     const samMain = samPage.locator('main.main');
     const samChips = samPage.locator('.filter-bar__chips');
     const samAlpha = samMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
@@ -6069,21 +6099,24 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
       samPage.waitForResponse((r) => r.url().includes('/api/feeds/feedback') && r.request().method() === 'POST' && r.ok()),
       samBeta.getByRole('button', { name: /^Save\b/ }).click(),
     ]);
-    await samPage.goto(`/journal?vault=${encodedVaultId}&saved=1`);
-    await Promise.all([
-      samPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
-      samPage.reload(),
-    ]);
+    const samSavedDigest = await coldGotoAndAwaitDigest(samPage, `/journal?vault=${encodedVaultId}&saved=1`);
+    const samSavedIds = Object.keys(samSavedDigest.saved ?? {});
+    expect(samSavedIds).toHaveLength(1);
+    const betaCardId = samSavedIds[0]!;
+    expect(betaCardId).not.toBe(alphaCardId);
+    expect(samSavedDigest.votes?.[betaCardId]).toBe(1);
+    expect(samSavedDigest.votes?.[alphaCardId]).toBeUndefined();
+    expect(samSavedDigest.saved?.[alphaCardId]).toBeUndefined();
     await expect(samMain.locator('.newsroom-card', { hasText: betaTitle }).first()).toBeVisible({ timeout: 15_000 });
     await expect(samMain.locator('.newsroom-card', { hasText: alphaTitle })).toHaveCount(0);
 
-    // 4. Demo reloads All posts -> await digest hydration, verify positive control (Alpha still liked & saved for Demo),
-    //    verify Beta is STILL unliked & unsaved for Demo, then unlike & unsave Alpha from EntrySheet and verify persistence.
-    await demoPage.goto(`/journal?vault=${encodedVaultId}&read=all`);
-    await Promise.all([
-      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
-      demoPage.reload(),
-    ]);
+    // 4. Demo reloads All posts -> verify both the server payload and hydrated DOM keep Alpha liked & saved while
+    //    Beta remains unliked & unsaved for Demo, then unlike & unsave Alpha from EntrySheet and verify persistence.
+    const demoAfterSamDigest = await coldGotoAndAwaitDigest(demoPage, `/journal?vault=${encodedVaultId}&read=all`);
+    expect(demoAfterSamDigest.votes?.[alphaCardId]).toBe(1);
+    expect(demoAfterSamDigest.saved?.[alphaCardId]).toBeGreaterThan(0);
+    expect(demoAfterSamDigest.votes?.[betaCardId]).toBeUndefined();
+    expect(demoAfterSamDigest.saved?.[betaCardId]).toBeUndefined();
     const demoAlphaAfter = demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
     const demoBeta = demoMain.locator('.newsroom-card', { hasText: betaTitle }).first();
     await expect(demoAlphaAfter).toBeVisible({ timeout: 15_000 });
@@ -6106,19 +6139,15 @@ test('Wave B Like & Save bookmarks: reload persistence, For You / Latest / Entry
     ]);
     await expect(postPage.getByRole('button', { name: 'Save', exact: true })).toHaveAttribute('aria-pressed', 'false');
 
-    await demoPage.goto(`/journal?vault=${encodedVaultId}&saved=1`);
-    await Promise.all([
-      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
-      demoPage.reload(),
-    ]);
+    const demoUnsavedDigest = await coldGotoAndAwaitDigest(demoPage, `/journal?vault=${encodedVaultId}&saved=1`);
+    expect(Object.keys(demoUnsavedDigest.votes ?? {})).toHaveLength(0);
+    expect(Object.keys(demoUnsavedDigest.saved ?? {})).toHaveLength(0);
     await expect(demoMain.locator('.newsroom-empty')).toBeVisible({ timeout: 15_000 });
     await expect(demoMain.locator('.newsroom-card', { hasText: alphaTitle })).toHaveCount(0);
 
-    await demoPage.goto(`/journal?vault=${encodedVaultId}&read=all`);
-    await Promise.all([
-      demoPage.waitForResponse((r) => r.url().includes('/api/feeds/digest') && r.url().includes(encodedVaultId) && r.ok()),
-      demoPage.reload(),
-    ]);
+    const demoAllAfterUnlikeDigest = await coldGotoAndAwaitDigest(demoPage, `/journal?vault=${encodedVaultId}&read=all`);
+    expect(Object.keys(demoAllAfterUnlikeDigest.votes ?? {})).toHaveLength(0);
+    expect(Object.keys(demoAllAfterUnlikeDigest.saved ?? {})).toHaveLength(0);
     const demoAlphaUnliked = demoMain.locator('.newsroom-card', { hasText: alphaTitle }).first();
     await expect(demoAlphaUnliked).toBeVisible({ timeout: 15_000 });
     await expect(demoAlphaUnliked.getByRole('button', { name: /^Like\b/ })).toHaveAttribute('aria-pressed', 'false');

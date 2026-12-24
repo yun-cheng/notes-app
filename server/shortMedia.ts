@@ -1,6 +1,9 @@
 import { decodeEntities } from '../src/domain/feedParser';
 import {
+  DESTRUCTIVE_SHORT_MEDIA_PATH_RE,
+  DESTRUCTIVE_SHORT_MEDIA_QUERY_RE,
   formatTaipeiMmdd,
+  isShortMediaDestructiveUrl,
   parseShortMediaLink,
   type ParsedShortMediaLink,
   type ShortMediaHost,
@@ -77,6 +80,8 @@ const ALLOWED_SHORT_MEDIA_HOSTS = new Set<ShortMediaHost>([
   'duk.tw',
   'risu.io',
   'meee.com.tw',
+  'drrop.cc',
+  'oktw.cc',
 ]);
 
 /** Defensive runtime allowlist check (guards against prototype property lookups like `constructor` / `__proto__`). */
@@ -91,7 +96,7 @@ const CHALLENGE_TITLE_RE =
   /^\s*(?:Just a moment|Attention Required|One more step|請稍候|请稍候|確認您是人類|确认您是人类)/i;
 
 const EXPIRED_TEXT_RE =
-  /(?:連結已失效|已過期|檔案已過期|檔案不存在|找不到(?:檔案|頁面|連結)|連結不存在|已刪除|超過觀看次數|link\s+(?:has\s+)?expired|file\s+(?:not\s+found|expired|deleted))/i;
+  /(?:連結已失效|連結已過期|連結已被?移除|已過期|檔案已過期|檔案不存在|檔案已被?移除|找不到(?:檔案|頁面|連結)|連結不存在|已刪除|超過觀看次數|已達(?:觀看|瀏覽|下載)上限|(?:觀看|瀏覽|下載)次數已達上限|view\s+limit\s+reached|link\s+(?:has\s+)?expired|file\s+(?:not\s+found|expired|deleted))/i;
 
 const WRONG_PASSWORD_RE = /(?:密碼錯誤|密碼不正確|驗證失敗|wrong\s+password|incorrect\s+password|invalid\s+password)/i;
 const RATE_LIMIT_TEXT_RE = /(?:嘗試次數過多|請勿頻繁|請求過於頻繁|too\s+many\s+(?:attempts|requests)|rate\s*limit)/i;
@@ -102,7 +107,7 @@ const NON_CONTENT_IMG_URL_RE =
 const NON_CONTENT_IMG_ATTR_RE =
   /(?:logo|favicon|(?:^|[\s_-])icons?(?:[\s_-]|$)|avatar|banner|advert|(?:^|[\s_-])ads?(?:[\s_-]|$)|qrcode|(?:^|[\s_-])qr(?:[\s_-]|$)|badge|button|brand|header|footer|navbar|sidebar|menu|promo|sponsor|social|share|watermark|tutorial|guide|(?:^|[\s_-])steps?(?:[\s_-]|$))/i;
 
-const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|ppt\.cc|meee|duk\.tw|圖鴨|risu|短網址|縮網址)/i;
+const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|ppt\.cc|meee|duk\.tw|圖鴨|risu|drrop|oktw|短網址|縮網址)/i;
 
 const UPLOADED_MEDIA_HINT_RE =
   /(?:^https:\/\/(?:img\d*|i\d*|cdn\d*|file\d*|files\d*|media\d*|storage\d*|pic\d*|pics\d*|photo\d*|photos\d*|s3|r2|mpr\d*|v\d*|up\d*|dl\d*)\.|(?:r2\.dev|cloudflarestorage\.com|amazonaws\.com|cloudfront\.net|b-cdn\.net|i\.meee\.com\.tw)\/|\/(?:upload|uploads|files?|media|photos?|pics?|p|image_upload|user_uploads?|content|data|20\d{6})\/)/i;
@@ -141,6 +146,7 @@ function isSameShortMediaFamily(urlStr: string, host: ShortMediaHost): boolean {
 
 /** Allowed same-host Referer for `POST /api/fetch-image` when loading images resolved from allowlisted short-media hosts. */
 export function allowlistedShortMediaReferer(imageUrl: string): string | null {
+  if (isShortMediaDestructiveUrl(imageUrl)) return null;
   try {
     const u = new URL(imageUrl);
     if (u.protocol !== 'https:' || u.port) return null;
@@ -151,6 +157,8 @@ export function allowlistedShortMediaReferer(imageUrl: string): string | null {
     if (h === 'meee.com.tw' || h.endsWith('.meee.com.tw')) return 'https://meee.com.tw/';
     if (h === 'duk.tw' || h.endsWith('.duk.tw')) return 'https://duk.tw/';
     if (h === 'risu.io' || h.endsWith('.risu.io')) return 'https://risu.io/';
+    if (h === 'drrop.cc' || h.endsWith('.drrop.cc')) return 'https://drrop.cc/';
+    if (h === 'oktw.cc' || h.endsWith('.oktw.cc')) return 'https://oktw.cc/';
     return null;
   } catch {
     return null;
@@ -347,7 +355,7 @@ async function fetchAllowlistedStep(
   let leftHostFamily = false;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!isPublicWebUrl(current)) return null;
+    if (!isPublicWebUrl(current) || isShortMediaDestructiveUrl(current)) return null;
     const sameFamily = !leftHostFamily && isSameShortMediaFamily(current, hostFamily);
     if (!sameFamily) leftHostFamily = true;
     // Never send POST requests off the allowlisted HTTPS short-media host family.
@@ -394,7 +402,7 @@ async function fetchAllowlistedStep(
       } catch {
         return null;
       }
-      if (!isPublicWebUrl(nextUrl)) return null;
+      if (!isPublicWebUrl(nextUrl) || isShortMediaDestructiveUrl(nextUrl)) return null;
 
       let nextMethod = method;
       let nextBody = body;
@@ -513,7 +521,9 @@ function isEditablePasswordCandidate(attrs: Map<string, string>): boolean {
 }
 
 const AGE_GATE_HINT_RE = /(?:over\s*18|over18|age[_-]?sync|age[_-]?verify|adult|年滿\s*18|滿\s*18\s*歲|18\s*歲以上|成年)/i;
-const AGE_GATE_BLOCKED_ACTION_RE = /\/(?:report|abuse|delete|remove|logout|contact|search|login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i;
+const AGE_GATE_BLOCKED_ACTION_RE =
+  /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout|contact|search|login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i;
+const DESTRUCTIVE_FORM_HINT_RE = /(?:delete|remove|destroy|revoke|刪除|移除)/i;
 const AGE_GATE_NEGATIVE_VALUE_RE = /^(?:no|false|0|decline|leave|cancel|exit|back|under18|離開|取消|未滿|否)$/i;
 
 interface ParsedAgeVerifyForm {
@@ -549,7 +559,9 @@ function parseAgeVerifyForm(html: string, pageUrl: string, hostFamily: ShortMedi
       try {
         const resolved = new URL(rawAction, pageUrl);
         if (!isPublicWebUrl(resolved.href) || !isSameShortMediaFamily(resolved.href, hostFamily)) continue;
-        if (AGE_GATE_BLOCKED_ACTION_RE.test(resolved.pathname)) continue;
+        if (AGE_GATE_BLOCKED_ACTION_RE.test(resolved.pathname) || DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(resolved.search) || isShortMediaDestructiveUrl(resolved.href)) {
+          continue;
+        }
         actionUrl = resolved.href;
       } catch {
         continue;
@@ -617,6 +629,17 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
     });
     if (hasAccountField) continue;
 
+    // Skip destructive/management forms (e.g. uploader delete-password forms on drrop.cc/oktw.cc).
+    const pwdHay = `${pwdInput.get('name') ?? ''} ${pwdInput.get('id') ?? ''} ${pwdInput.get('placeholder') ?? ''}`;
+    if (DESTRUCTIVE_FORM_HINT_RE.test(pwdHay)) continue;
+    const submitTexts = [
+      ...inputs
+        .filter((a) => (a.get('type') ?? '').toLowerCase() === 'submit')
+        .map((a) => a.get('value') ?? ''),
+      ...extractPairedTagBlocks(fm.inner, 'button', 16).map((b) => decodeEntities(b.inner.replace(/<[^<>]+>/g, ' '))),
+    ].join(' ');
+    if (DESTRUCTIVE_FORM_HINT_RE.test(submitTexts)) continue;
+
     const rawAction = (formAttrs.get('action') ?? '').trim();
     let actionUrl = pageUrl;
     let hasExplicitAction = false;
@@ -624,7 +647,14 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
       try {
         const resolved = new URL(rawAction, pageUrl);
         if (!isPublicWebUrl(resolved.href) || !isSameShortMediaFamily(resolved.href, hostFamily)) continue;
-        if (AUTH_FORM_ACTION_RE.test(resolved.pathname)) continue;
+        if (
+          AUTH_FORM_ACTION_RE.test(resolved.pathname) ||
+          DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(resolved.pathname) ||
+          DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(resolved.search) ||
+          isShortMediaDestructiveUrl(resolved.href)
+        ) {
+          continue;
+        }
         actionUrl = resolved.href;
         hasExplicitAction = true;
       } catch {
@@ -957,15 +987,17 @@ function extractRawTitle(html: string): string | undefined {
 }
 
 const GENERIC_SITE_TITLE_RE =
-  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|ppt(?:\.cc)?|meee(?:\.com\.tw)?|duk(?:\.tw)?|圖鴨上床|risu(?:\.io)?|短網址|縮網址|免費縮網址|免費圖床|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址|ppt\s*縮網址)$/i;
+  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|ppt(?:\.cc)?|meee(?:\.com\.tw)?|duk(?:\.tw)?|圖鴨上床|risu(?:\.io)?|drrop(?:\.cc)?|oktw(?:\.cc)?|短網址|縮網址|免費縮網址|免費圖床|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址|ppt\s*縮網址|drrop\s*[縮短]網址|oktw\s*[縮短]網址)$/i;
 
 const GENERIC_SITE_DESC_RE =
-  /(?:免費縮網址|短網址產生器|縮短網址|免費圖床|lurl\.cc|myppt\.cc|ppt\.cc|meee\.com\.tw|duk\.tw|risu\.io|free url shortener|shorten your url)/i;
+  /(?:免費縮網址|短網址產生器|縮短網址|免費圖床|lurl\.cc|myppt\.cc|ppt\.cc|meee\.com\.tw|duk\.tw|risu\.io|drrop\.cc|oktw\.cc|free url shortener|shorten your url)/i;
 
 function cleanPageTitle(cleanHtml: string): string | undefined {
   const raw = extractRawTitleFromClean(cleanHtml);
   if (!raw) return undefined;
-  const stripped = raw.replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|PPT\.cc|Meee|duk\.tw|圖鴨上床|Risu|短網址|縮網址).*$/i, '').trim();
+  const stripped = raw
+    .replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|PPT\.cc|Meee|duk\.tw|圖鴨上床|Risu|drrop(?:\.cc)?|oktw(?:\.cc)?|短網址|縮網址).*$/i, '')
+    .trim();
   const candidate = (stripped || raw).slice(0, 120).trim();
   if (!candidate || GENERIC_SITE_TITLE_RE.test(candidate)) return undefined;
   return candidate;

@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { isShortMediaDestructiveUrl, isShortMediaHostedUrl } from '../src/domain/shortMediaLink';
 import type { LinkPreview } from '../src/sync/protocol';
 import type { AppEnv } from './db';
 import { allowlistedShortMediaReferer } from './shortMedia';
@@ -208,7 +209,7 @@ async function fetchPublic(
   const signal = AbortSignal.timeout(timeout);
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!isPublicWebUrl(current)) return null;
+    if (!isPublicWebUrl(current) || isShortMediaDestructiveUrl(current)) return null;
     const headers: Record<string, string> = { accept, 'user-agent': 'Mozilla/5.0 (compatible; notes-app link preview)' };
     if (opts.allowShortMediaReferer) {
       const ref = allowlistedShortMediaReferer(current);
@@ -516,7 +517,7 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
   app.post('/clip-url', async (c) => {
     const body = await c.req.json<{ url?: unknown }>().catch(() => null);
     const url = typeof body?.url === 'string' ? body.url.trim() : '';
-    if (!isPublicWebUrl(url)) return c.json({ error: 'That address can’t be clipped.' }, 400);
+    if (!isPublicWebUrl(url) || isShortMediaDestructiveUrl(url)) return c.json({ error: 'That address can’t be clipped.' }, 400);
     try {
       const clipped = await clipWebUrl(url, fetcher);
       if (!clipped) return c.json({ error: 'Could not read that webpage.' }, 422);
@@ -530,6 +531,8 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
     const body = await c.req.json<{ url?: unknown }>().catch(() => null);
     const url = typeof body?.url === 'string' ? body.url.trim() : '';
     if (!isPublicWebUrl(url)) return c.json({ error: 'That address can’t be previewed' }, 400);
+    // Never auto-fetch short-media share pages or destructive/management endpoints (e.g. drrop.cc/d/<token>) via /unfurl.
+    if (isShortMediaHostedUrl(url) || isShortMediaDestructiveUrl(url)) return c.json({ url });
 
     const cache = edgeCache();
     const key = new Request(`https://link-preview.invalid/${encodeURIComponent(url)}`);
@@ -564,7 +567,7 @@ export function imageRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
   app.post('/fetch-image', async (c) => {
     const body = await c.req.json<{ url?: unknown }>().catch(() => null);
     const url = typeof body?.url === 'string' ? body.url.trim() : '';
-    if (!isPublicWebUrl(url)) return c.json({ error: 'That picture’s address can’t be fetched.' }, 400);
+    if (!isPublicWebUrl(url) || isShortMediaDestructiveUrl(url)) return c.json({ error: 'That picture’s address can’t be fetched.' }, 400);
     try {
       const image = await fetchPublic(
         url,

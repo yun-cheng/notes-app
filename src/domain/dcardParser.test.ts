@@ -1263,5 +1263,54 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     const hydratedItems = ext.extractDcardPosts(nextDoc, 'https://www.dcard.tw/f/tech_job');
     expect(hydratedItems).toHaveLength(1);
     expect(hydratedItems[0]?.dcardAuthorAvatar).toBe(nextAvatarUrl);
+
+    // 5. Dcard API & DOM posts preserve drrop.cc and oktw.cc share links without polluting `images` with link-card thumbnails.
+    const shortMediaApiPost = ext.extractDcardApiPost({
+      id: 262900203,
+      title: '短網址圖床測試',
+      content: '分享兩張圖',
+      forumAlias: 'talk',
+      links: ['https://drrop.cc/v/DrDemo1', 'https://oktw.cc/OkDemo1'],
+      mediaMeta: [
+        { type: 'image/megapx', url: 'https://megapx-assets.dcard.tw/images/real-photo-01/full.jpeg' },
+        { type: 'image/og', url: 'https://drrop.cc/images/og.png' },
+        { type: 'image/og', url: 'https://oktw.cc/static/share.jpg' },
+        { type: 'link', url: 'https://drrop.cc/v/DrDemo1' },
+      ],
+    });
+    expect(shortMediaApiPost?.text).toContain('https://drrop.cc/v/DrDemo1');
+    expect(shortMediaApiPost?.text).toContain('https://oktw.cc/OkDemo1');
+    expect(shortMediaApiPost?.images).toEqual(['https://megapx-assets.dcard.tw/images/real-photo-01/full.jpeg']);
+
+    const drropCardAnchor = makeNode('a', { href: 'https://drrop.cc/v/DrDemo1' }, [
+      makeNode('img', { src: 'https://drrop.cc/og-card.png', width: '320', height: '180' }),
+      makeNode('span', {}, [makeText('drrop.cc')]),
+    ]);
+    const oktwCardAnchor = makeNode('a', { href: 'https://oktw.cc/OkDemo1' }, [
+      makeNode('img', { src: 'https://oktw.cc/og-card.jpg', width: '320', height: '180' }),
+      makeNode('span', {}, [makeText('oktw.cc')]),
+    ]);
+    const realPhotoImg = makeNode('img', {
+      src: 'https://megapx-assets.dcard.tw/images/real-photo-02/full.jpeg',
+      width: '600',
+      height: '400',
+    });
+    const shortMediaArticle = makeNode('article', {}, [
+      makeNode('h1', {}, [makeText('DOM 短網址測試')]),
+      makeNode('div', {}, [drropCardAnchor, oktwCardAnchor, realPhotoImg]),
+    ]);
+    const shortMediaDomItems = ext.extractDcardPosts(
+      {
+        body: makeNode('body', {}, [shortMediaArticle]),
+        getElementById: () => null,
+        querySelector: (sel: string) => (sel.includes('article') ? shortMediaArticle : null),
+        querySelectorAll: (sel: string) => (sel.includes('article') ? [shortMediaArticle] : []),
+      },
+      'https://www.dcard.tw/f/talk/p/262900204',
+    );
+    expect(shortMediaDomItems).toHaveLength(1);
+    expect(shortMediaDomItems[0]?.text).toContain('https://drrop.cc/v/DrDemo1');
+    expect(shortMediaDomItems[0]?.text).toContain('https://oktw.cc/OkDemo1');
+    expect(shortMediaDomItems[0]?.images).toEqual(['https://megapx-assets.dcard.tw/images/real-photo-02/full.jpeg']);
   });
 });

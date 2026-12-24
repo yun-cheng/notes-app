@@ -5,6 +5,8 @@ import {
   buildDatePasswordCandidates,
   extractShortMediaLinksFromDocs,
   formatTaipeiMmdd,
+  isShortMediaDestructiveUrl,
+  isShortMediaHostedUrl,
   isShortMediaLinkUrl,
   parseShortMediaLink,
 } from './shortMediaLink';
@@ -150,5 +152,116 @@ describe('shortMediaLink', () => {
     expect(resolveInlineImageUrl('https://ppt.cc/fAbC12x@.jpg')).toBe('https://ppt.cc/fAbC12x@.jpg');
     expect(resolveInlineImageUrl('https://ppt.cc/fAbC12x')).toBeNull();
     expect(resolveInlineImageUrl('https://ppt.cc/images/og.png')).toBeNull();
+  });
+
+  it('supports drrop.cc and oktw.cc share links while strictly rejecting delete/management URLs', () => {
+    expect(parseShortMediaLink('https://drrop.cc/v/AbCd123')).toEqual({
+      host: 'drrop.cc',
+      label: 'drrop.cc',
+      code: 'AbCd123',
+      canonicalUrl: 'https://drrop.cc/v/AbCd123',
+    });
+    expect(parseShortMediaLink('https://www.drrop.cc/l/Short99，')).toEqual({
+      host: 'drrop.cc',
+      label: 'drrop.cc',
+      code: 'Short99',
+      canonicalUrl: 'https://drrop.cc/l/Short99',
+    });
+    expect(parseShortMediaLink('https://drrop.cc/DirectCode1')).toEqual({
+      host: 'drrop.cc',
+      label: 'drrop.cc',
+      code: 'DirectCode1',
+      canonicalUrl: 'https://drrop.cc/DirectCode1',
+    });
+    expect(parseShortMediaLink('https://oktw.cc/OkDemo1')).toEqual({
+      host: 'oktw.cc',
+      label: 'oktw.cc',
+      code: 'OkDemo1',
+      canonicalUrl: 'https://oktw.cc/OkDemo1',
+    });
+    expect(parseShortMediaLink('http://www.oktw.cc/Ok_99）')).toEqual({
+      host: 'oktw.cc',
+      label: 'oktw.cc',
+      code: 'Ok_99',
+      canonicalUrl: 'https://oktw.cc/Ok_99',
+    });
+
+    // CRITICAL: never match drrop.cc delete token links (/d/<token>) or management/admin routes on either host.
+    expect(parseShortMediaLink('https://drrop.cc/d/SecretDeleteToken')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/D/SecretDeleteToken')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc//d/SecretDeleteToken')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/d%2fSecretDeleteToken')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/d/SecretDeleteToken/')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc./d/SecretDeleteToken')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/v/AbCd123?action=delete')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/v/AbCd123?delete=1')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/delete/Abc123')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/v/login')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/v/remove')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/v/photo.jpg')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/manage')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/destroy')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc/abuse')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/manage')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/delete')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/remove')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/revoke')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/settings')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/admin')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/m/ManageToken1')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/OkDemo1?manage=1')).toBeNull();
+    expect(parseShortMediaLink('https://oktw.cc/photo.jpg')).toBeNull();
+    // Prototype-property hostnames & cross-scheme ports fail closed on client too.
+    expect(parseShortMediaLink('https://constructor/AbCd123')).toBeNull();
+    expect(parseShortMediaLink('https://toString/AbCd123')).toBeNull();
+    expect(parseShortMediaLink('https://drrop.cc:80/v/AbCd123')).toBeNull();
+    expect(parseShortMediaLink('http://oktw.cc:443/OkDemo1')).toBeNull();
+
+    // Destructive URL detector catches path, encoded-slash, trailing-dot FQDN, and query variants.
+    expect(isShortMediaDestructiveUrl('https://drrop.cc/d/SecretDeleteToken')).toBe(true);
+    expect(isShortMediaDestructiveUrl('https://drrop.cc./d/SecretDeleteToken')).toBe(true);
+    expect(isShortMediaDestructiveUrl('https://drrop.cc/d%2fSecretDeleteToken')).toBe(true);
+    expect(isShortMediaDestructiveUrl('https://oktw.cc/manage/Token1')).toBe(true);
+    expect(isShortMediaDestructiveUrl('https://oktw.cc/OkDemo1?action=delete')).toBe(true);
+    expect(isShortMediaDestructiveUrl('https://drrop.cc/v/AbCd123')).toBe(false);
+    expect(isShortMediaDestructiveUrl('https://oktw.cc/OkDemo1')).toBe(false);
+
+    // Share pages & site OG/brand assets are suppressed from inline <img> rendering; direct CDN uploads stay inline.
+    expect(isShortMediaHostedUrl('https://drrop.cc/v/AbCd123')).toBe(true);
+    expect(isShortMediaHostedUrl('https://drrop.cc./v/AbCd123')).toBe(true);
+    expect(isShortMediaHostedUrl('https://drrop.cc/images/og.png')).toBe(true);
+    expect(isShortMediaHostedUrl('https://oktw.cc/OkDemo1')).toBe(true);
+    expect(isShortMediaHostedUrl('https://oktw.cc/static/share.jpg')).toBe(true);
+    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/uploads/photo1.jpg')).toBe(false);
+    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe(false);
+    expect(isShortMediaHostedUrl('https://i.oktw.cc/uploads/photo2.png')).toBe(false);
+    expect(isShortMediaHostedUrl('https://i.oktw.cc/files/abc123?format=webp')).toBe(false);
+    expect(resolveInlineImageUrl('https://drrop.cc/v/AbCd123')).toBeNull();
+    expect(resolveInlineImageUrl('https://oktw.cc/OkDemo1')).toBeNull();
+    expect(resolveInlineImageUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe('https://cdn.drrop.cc/images/photo1.jpg');
+
+    const extracted = extractShortMediaLinksFromDocs(
+      [
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: 'See https://drrop.cc/v/AbCd123, https://oktw.cc/OkDemo1, ignore delete https://drrop.cc/d/DoNotTouch',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      12,
+    );
+    expect(extracted.map((l) => l.canonicalUrl)).toEqual([
+      'https://drrop.cc/v/AbCd123',
+      'https://oktw.cc/OkDemo1',
+    ]);
   });
 });

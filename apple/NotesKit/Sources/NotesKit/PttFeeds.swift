@@ -1323,13 +1323,45 @@ public struct FeedCardAi: Codable, Sendable, Equatable {
     public let updatedAt: Int64
 }
 
+public struct FeedConfiguredSource: Codable, Sendable, Equatable, Hashable {
+    public let vaultId: String
+    public let key: String
+
+    public init(vaultId: String, key: String) {
+        self.vaultId = vaultId
+        self.key = key
+    }
+}
+
 public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
     public let enrichments: [FeedCardAi]
     public let profile: FeedTasteProfile
     public let votes: [String: Int]
+    public let saved: [String: Int64]?
     public let unenrichedCount: Int
     public let usage: FeedAiUsage
     public let aiAvailable: Bool
+    public let configuredSources: [FeedConfiguredSource]?
+
+    public init(
+        enrichments: [FeedCardAi],
+        profile: FeedTasteProfile,
+        votes: [String: Int],
+        saved: [String: Int64]? = nil,
+        unenrichedCount: Int,
+        usage: FeedAiUsage,
+        aiAvailable: Bool,
+        configuredSources: [FeedConfiguredSource]? = nil
+    ) {
+        self.enrichments = enrichments
+        self.profile = profile
+        self.votes = votes
+        self.saved = saved
+        self.unenrichedCount = unenrichedCount
+        self.usage = usage
+        self.aiAvailable = aiAvailable
+        self.configuredSources = configuredSources
+    }
 }
 
 public struct EnrichFeedDigestResponse: Codable, Sendable, Equatable {
@@ -1364,6 +1396,13 @@ public struct SaveFeedTasteResponse: Codable, Sendable, Equatable {
 public struct FeedFeedbackResponse: Codable, Sendable, Equatable {
     public let profile: FeedTasteProfile
     public let vote: Int
+    public let saved: Bool?
+
+    public init(profile: FeedTasteProfile, vote: Int, saved: Bool? = nil) {
+        self.profile = profile
+        self.vote = vote
+        self.saved = saved
+    }
 }
 
 // MARK: - ServerAPI

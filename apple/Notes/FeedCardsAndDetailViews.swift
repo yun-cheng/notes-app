@@ -54,6 +54,481 @@ actor ShortMediaCache {
     }
 }
 
+/// Serializes automatic short-media unlock requests (`MAX_AUTO_CONCURRENCY = 1`, `280ms` spacing)
+/// so multi-link posts don't burst upstream hosts and trigger rate limits.
+@MainActor
+final class ShortMediaAutoQueue {
+    static let shared = ShortMediaAutoQueue()
+    private var busy = false
+    private var waiters: [(id: UUID, cont: CheckedContinuation<Bool, Never>)] = []
+    private var cancelledIds = Set<UUID>()
+
+    func acquire() async -> Bool {
+        if Task.isCancelled { return false }
+        if !busy {
+            busy = true
+            return true
+        }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if Task.isCancelled || cancelledIds.remove(id) != nil {
+                    cont.resume(returning: false)
+                    return
+                }
+                waiters.append((id, cont))
+            }
+        } onCancel: {
+            Task { @MainActor in
+                let q = ShortMediaAutoQueue.shared
+                if let idx = q.waiters.firstIndex(where: { $0.id == id }) {
+                    let removed = q.waiters.remove(at: idx)
+                    removed.cont.resume(returning: false)
+                } else {
+                    q.cancelledIds.insert(id)
+                }
+            }
+        }
+    }
+
+    func release(spaceMs: Int = 280) {
+        if spaceMs > 0 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(spaceMs))
+                self.advance()
+            }
+        } else {
+            advance()
+        }
+    }
+
+    private func advance() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.cont.resume(returning: true)
+            return
+        }
+        busy = false
+        cancelledIds.removeAll()
+    }
+}
+
+// MARK: - Per-Account Reactive Feed Like / Save / Top-Post Store (`src/ui/feedInteractions.ts`, `src/ui/feedSpaceSession.ts`)
+
+@MainActor
+@Observable
+final class FeedInteractionsStore {
+    static let shared = FeedInteractionsStore()
+
+    @MainActor
+    private final class AccountBucket {
+        var votes: [String: Int] = [:]
+        var confirmedVotes: [String: Int] = [:]
+        var saved: [String: Int64] = [:]
+        var confirmedSaved: [String: Int64] = [:]
+        var voteSeq: [String: UInt64] = [:]
+        var saveSeq: [String: UInt64] = [:]
+        var voteQueue: [String: Task<Void, Never>] = [:]
+        var saveQueue: [String: Task<Void, Never>] = [:]
+        var hydratedScopes: Set<String> = []
+        var inflightHydrate: [String: Task<Void, Never>] = [:]
+        var profile: FeedTasteProfile?
+        var nextSeq: UInt64 = 0
+    }
+
+    private(set) var revision: UInt64 = 0
+    private(set) var topPostRevision: UInt64 = 0
+
+    @ObservationIgnored private var buckets: [String: AccountBucket] = [:]
+    @ObservationIgnored private var topCardByAccount: [String: [String: String]] = [:]
+
+    private func bump() { revision &+= 1 }
+
+    private func bucket(for accountId: String) -> AccountBucket {
+        if let existing = buckets[accountId] { return existing }
+        let created = AccountBucket()
+        buckets[accountId] = created
+        return created
+    }
+
+    private func isBucketCurrent(_ accountId: String, _ b: AccountBucket) -> Bool {
+        buckets[accountId] === b
+    }
+
+    /// Whether a feed card is eligible for server-synced Like & Save interactions (fail-closed for E2EE / PIN / hidden / withheld / view-only / Cloud-AI-off).
+    static func canInteract(card: Card?, vault: Vault?, viewOnly: Bool, lockedVaults: Set<String>) -> Bool {
+        guard !viewOnly,
+              let card, card.feed != nil, !card.deleted, !card.archived, !card.template, card.seq > 0,
+              let vault,
+              !vault.isEncrypted,
+              vault.lock != .pin,
+              vault.pin == nil,
+              !vault.hidden,
+              vault.members_need_pin != true,
+              !vault.isWithheld,
+              !lockedVaults.contains(vault.id),
+              vault.allowsCloudTranslate else {
+            return false
+        }
+        return true
+    }
+
+    func vote(accountId: String, cardId: String) -> Int {
+        _ = revision
+        guard !accountId.isEmpty, accountId != "local" else { return 0 }
+        return buckets[accountId]?.votes[cardId] ?? 0
+    }
+
+    func isSaved(accountId: String, cardId: String) -> Bool {
+        _ = revision
+        guard !accountId.isEmpty, accountId != "local" else { return false }
+        return (buckets[accountId]?.saved[cardId] ?? 0) > 0
+    }
+
+    func savedMap(accountId: String) -> [String: Int64] {
+        _ = revision
+        guard !accountId.isEmpty, accountId != "local" else { return [:] }
+        return buckets[accountId]?.saved ?? [:]
+    }
+
+    func votesMap(accountId: String) -> [String: Int] {
+        _ = revision
+        guard !accountId.isEmpty, accountId != "local" else { return [:] }
+        return buckets[accountId]?.votes ?? [:]
+    }
+
+    func cachedProfile(accountId: String) -> FeedTasteProfile? {
+        _ = revision
+        guard !accountId.isEmpty, accountId != "local" else { return nil }
+        return buckets[accountId]?.profile
+    }
+
+    func topFeedCardIds(accountId: String) -> [String: String] {
+        _ = topPostRevision
+        guard !accountId.isEmpty else { return [:] }
+        return topCardByAccount[accountId] ?? [:]
+    }
+
+    func rememberTopFeedCard(accountId: String, vaultId: String, cardId: String?) {
+        guard !accountId.isEmpty, !vaultId.isEmpty else { return }
+        var map = topCardByAccount[accountId] ?? [:]
+        let prev = map[vaultId]
+        if prev == cardId { return }
+        if let cardId, !cardId.isEmpty {
+            map[vaultId] = cardId
+        } else {
+            map.removeValue(forKey: vaultId)
+        }
+        topCardByAccount[accountId] = map
+        topPostRevision &+= 1
+    }
+
+    func hydrate(
+        accountId: String,
+        votes: [String: Int],
+        saved: [String: Int64]?,
+        profile: FeedTasteProfile? = nil,
+        scopeKey: String? = nil,
+        fullScope: Bool = false
+    ) {
+        guard !accountId.isEmpty, accountId != "local" else { return }
+        let b = bucket(for: accountId)
+        var changed = false
+
+        if let profile {
+            b.profile = profile
+            changed = true
+        }
+
+        if fullScope {
+            for existingId in Array(b.confirmedVotes.keys) where votes[existingId] == nil {
+                b.confirmedVotes.removeValue(forKey: existingId)
+                if (b.voteSeq[existingId] ?? 0) == 0 {
+                    if b.votes.removeValue(forKey: existingId) != nil { changed = true }
+                }
+            }
+        }
+        for (cid, v) in votes {
+            let clamped = v > 0 ? 1 : (v < 0 ? -1 : 0)
+            if clamped == 0 {
+                b.confirmedVotes.removeValue(forKey: cid)
+            } else {
+                b.confirmedVotes[cid] = clamped
+            }
+            if (b.voteSeq[cid] ?? 0) == 0 {
+                let cur = b.votes[cid] ?? 0
+                if cur != clamped {
+                    if clamped == 0 { b.votes.removeValue(forKey: cid) } else { b.votes[cid] = clamped }
+                    changed = true
+                }
+            }
+        }
+
+        if let saved {
+            if fullScope {
+                for existingId in Array(b.confirmedSaved.keys) where saved[existingId] == nil {
+                    b.confirmedSaved.removeValue(forKey: existingId)
+                    if (b.saveSeq[existingId] ?? 0) == 0 {
+                        if b.saved.removeValue(forKey: existingId) != nil { changed = true }
+                    }
+                }
+            }
+            for (cid, at) in saved {
+                let ts = at > 0 ? at : 1
+                b.confirmedSaved[cid] = ts
+                if (b.saveSeq[cid] ?? 0) == 0 {
+                    if b.saved[cid] != ts {
+                        b.saved[cid] = ts
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        if let scopeKey { b.hydratedScopes.insert(scopeKey) }
+        if changed { bump() }
+    }
+
+    func updateProfile(accountId: String, profile: FeedTasteProfile) {
+        guard !accountId.isEmpty, accountId != "local" else { return }
+        let b = bucket(for: accountId)
+        b.profile = profile
+        bump()
+    }
+
+    func ensureHydrated(
+        accountId: String,
+        vaultId: String?,
+        api: ServerAPI,
+        isCurrentAccount: @escaping @MainActor @Sendable () -> Bool
+    ) async {
+        guard !accountId.isEmpty, accountId != "local", isCurrentAccount() else { return }
+        let scopeKey = vaultId.map { "vault:\($0)" } ?? "all"
+        let b = bucket(for: accountId)
+        if b.hydratedScopes.contains(scopeKey) || b.hydratedScopes.contains("all") { return }
+        if let existing = b.inflightHydrate[scopeKey] {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.isBucketCurrent(accountId, b) {
+                    b.inflightHydrate.removeValue(forKey: scopeKey)
+                }
+            }
+            do {
+                let res = try await api.fetchFeedDigest(vaultId: vaultId, limit: 250)
+                guard let self, !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
+                self.hydrate(
+                    accountId: accountId,
+                    votes: res.votes,
+                    saved: res.saved,
+                    profile: res.profile,
+                    scopeKey: scopeKey,
+                    fullScope: vaultId == nil
+                )
+                FeedAutoSummarizeStore.shared.updatePrefs(accountId: accountId, profile: res.profile)
+                if !res.enrichments.isEmpty {
+                    FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accountId, items: res.enrichments)
+                }
+            } catch {
+                // Keep scope unhydrated so a later visit retries cleanly once back online.
+            }
+        }
+        b.inflightHydrate[scopeKey] = task
+        await task.value
+    }
+
+    func setVote(
+        accountId: String,
+        cardId: String,
+        nextVote: Int,
+        api: ServerAPI,
+        isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
+        onToast: (@MainActor @Sendable (String) -> Void)? = nil
+    ) {
+        guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty, isCurrentAccount() else { return }
+        let clamped = nextVote > 0 ? 1 : (nextVote < 0 ? -1 : 0)
+        let b = bucket(for: accountId)
+        b.nextSeq &+= 1
+        let seq = b.nextSeq
+        b.voteSeq[cardId] = seq
+
+        if clamped == 0 {
+            b.votes.removeValue(forKey: cardId)
+        } else {
+            b.votes[cardId] = clamped
+        }
+        bump()
+
+        let signal = clamped > 0 ? "vote_up" : (clamped < 0 ? "vote_down" : "vote_clear")
+        let prev = b.voteQueue[cardId]
+        let task = Task { @MainActor [weak self] in
+            await prev?.value
+            guard let self, !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
+            do {
+                let res = try await api.sendFeedFeedback(cardId: cardId, signal: signal)
+                guard !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
+                let serverVote = res.vote > 0 ? 1 : (res.vote < 0 ? -1 : 0)
+                if serverVote == 0 { b.confirmedVotes.removeValue(forKey: cardId) } else { b.confirmedVotes[cardId] = serverVote }
+                b.profile = res.profile
+                if b.voteSeq[cardId] == seq {
+                    b.voteSeq.removeValue(forKey: cardId)
+                    if serverVote == 0 { b.votes.removeValue(forKey: cardId) } else { b.votes[cardId] = serverVote }
+                    self.bump()
+                    if clamped > 0 { onToast?("Liked · boosts similar topics & author") }
+                    else if clamped == 0 { onToast?("Removed like") }
+                }
+            } catch {
+                guard isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
+                if b.voteSeq[cardId] == seq {
+                    b.voteSeq.removeValue(forKey: cardId)
+                    let confirmed = b.confirmedVotes[cardId] ?? 0
+                    if confirmed == 0 { b.votes.removeValue(forKey: cardId) } else { b.votes[cardId] = confirmed }
+                    self.bump()
+                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update like."))
+                }
+            }
+        }
+        b.voteQueue[cardId] = task
+    }
+
+    func setSaved(
+        accountId: String,
+        cardId: String,
+        nextSaved: Bool,
+        api: ServerAPI,
+        isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
+        onToast: (@MainActor @Sendable (String) -> Void)? = nil
+    ) {
+        guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty, isCurrentAccount() else { return }
+        let b = bucket(for: accountId)
+        b.nextSeq &+= 1
+        let seq = b.nextSeq
+        b.saveSeq[cardId] = seq
+
+        let optimisticAt = Int64(Date().timeIntervalSince1970 * 1000)
+        if nextSaved {
+            b.saved[cardId] = b.confirmedSaved[cardId] ?? optimisticAt
+        } else {
+            b.saved.removeValue(forKey: cardId)
+        }
+        bump()
+
+        let signal = nextSaved ? "save" : "unsave"
+        let prev = b.saveQueue[cardId]
+        let task = Task { @MainActor [weak self] in
+            await prev?.value
+            guard let self, !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
+            do {
+                let res = try await api.sendFeedFeedback(cardId: cardId, signal: signal)
+                guard !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
+                let serverSaved = res.saved ?? nextSaved
+                if serverSaved {
+                    b.confirmedSaved[cardId] = b.confirmedSaved[cardId] ?? optimisticAt
+                } else {
+                    b.confirmedSaved.removeValue(forKey: cardId)
+                }
+                if b.saveSeq[cardId] == seq {
+                    b.saveSeq.removeValue(forKey: cardId)
+                    if serverSaved {
+                        b.saved[cardId] = b.confirmedSaved[cardId] ?? optimisticAt
+                    } else {
+                        b.saved.removeValue(forKey: cardId)
+                    }
+                    self.bump()
+                    onToast?(serverSaved ? "Saved post" : "Removed from saved")
+                }
+            } catch {
+                guard isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
+                if b.saveSeq[cardId] == seq {
+                    b.saveSeq.removeValue(forKey: cardId)
+                    if let confirmed = b.confirmedSaved[cardId], confirmed > 0 {
+                        b.saved[cardId] = confirmed
+                    } else {
+                        b.saved.removeValue(forKey: cardId)
+                    }
+                    self.bump()
+                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update saved state."))
+                }
+            }
+        }
+        b.saveQueue[cardId] = task
+    }
+
+    func purgeLockedVaults(_ lockedIds: Set<String>, cardVault: (String) -> String?) {
+        guard !lockedIds.isEmpty else { return }
+        var changed = false
+        var topChanged = false
+        for b in buckets.values {
+            for vid in lockedIds {
+                let scope = "vault:\(vid)"
+                b.hydratedScopes.remove(scope)
+                b.inflightHydrate.removeValue(forKey: scope)?.cancel()
+            }
+            let voteIds = Set(b.votes.keys)
+                .union(b.confirmedVotes.keys)
+                .union(b.voteSeq.keys)
+                .union(b.voteQueue.keys)
+            for cid in voteIds {
+                if let vid = cardVault(cid), lockedIds.contains(vid) {
+                    b.votes.removeValue(forKey: cid)
+                    b.confirmedVotes.removeValue(forKey: cid)
+                    b.voteSeq.removeValue(forKey: cid)
+                    b.voteQueue.removeValue(forKey: cid)?.cancel()
+                    changed = true
+                }
+            }
+            let saveIds = Set(b.saved.keys)
+                .union(b.confirmedSaved.keys)
+                .union(b.saveSeq.keys)
+                .union(b.saveQueue.keys)
+            for cid in saveIds {
+                if let vid = cardVault(cid), lockedIds.contains(vid) {
+                    b.saved.removeValue(forKey: cid)
+                    b.confirmedSaved.removeValue(forKey: cid)
+                    b.saveSeq.removeValue(forKey: cid)
+                    b.saveQueue.removeValue(forKey: cid)?.cancel()
+                    changed = true
+                }
+            }
+        }
+        for (acc, var map) in topCardByAccount {
+            var removedAny = false
+            for vid in lockedIds where map.removeValue(forKey: vid) != nil {
+                removedAny = true
+            }
+            if removedAny {
+                topCardByAccount[acc] = map
+                topChanged = true
+            }
+        }
+        if changed { bump() }
+        if topChanged { topPostRevision &+= 1 }
+    }
+
+    func clear(accountId: String? = nil) {
+        if let accountId {
+            if let b = buckets.removeValue(forKey: accountId) {
+                for t in b.inflightHydrate.values { t.cancel() }
+                for t in b.voteQueue.values { t.cancel() }
+                for t in b.saveQueue.values { t.cancel() }
+            }
+            topCardByAccount.removeValue(forKey: accountId)
+        } else {
+            for b in buckets.values {
+                for t in b.inflightHydrate.values { t.cancel() }
+                for t in b.voteQueue.values { t.cancel() }
+                for t in b.saveQueue.values { t.cancel() }
+            }
+            buckets.removeAll()
+            topCardByAccount.removeAll()
+        }
+        bump()
+        topPostRevision &+= 1
+    }
+}
+
 // MARK: - Per-Account Auto-Summarize Prefs & Post Summary Cache (`src/ui/feedAutoSummarizePrefs.ts`)
 
 struct FeedAutoSummarizePrefs: Equatable, Sendable {
@@ -652,9 +1127,10 @@ struct FeedAvatarView: View {
     var gender: DcardGender? = nil
     var avatarUrl: String? = nil
     var size: CGFloat = 36
-    var allowProxy: Bool = true
+    var allowProxy: Bool = false
 
     @State private var loadedImage: CGImage?
+    @State private var loadedForUrl: String?
 
     private static let senderColors: [Color] = [
         Theme.color(0xC62828, 0xF87171),
@@ -690,30 +1166,44 @@ struct FeedAvatarView: View {
 
     var body: some View {
         let colors = palette
+        let isAnonymousGender = (gender == .M || gender == .F) && FeedDisplay.isGenericAnonymousAuthor(name)
+        let activeImage = loadedForUrl == avatarUrl ? loadedImage : nil
         ZStack {
-            if let loadedImage {
-                Image(decorative: loadedImage, scale: 1.0)
+            // Keep the fallback underlay behind the image until decoded so there is zero broken-image flash.
+            if activeImage == nil {
+                Circle()
+                    .fill(colors.bg)
+                    .overlay(Circle().strokeBorder(colors.border, lineWidth: 1))
+                if isAnonymousGender {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: size * 0.48, weight: .medium))
+                        .foregroundStyle(colors.fg)
+                } else {
+                    Text(FeedDisplay.avatarInitial(name))
+                        .font(.system(size: size * 0.44, weight: .semibold))
+                        .foregroundStyle(colors.fg)
+                }
+            }
+            if let activeImage {
+                Image(decorative: activeImage, scale: 1.0)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(width: size, height: size)
                     .clipShape(Circle())
-            } else {
-                Circle()
-                    .fill(colors.bg)
-                    .overlay(Circle().strokeBorder(colors.border, lineWidth: 1))
-                Text(FeedDisplay.avatarInitial(name))
-                    .font(.system(size: size * 0.44, weight: .semibold))
-                    .foregroundStyle(colors.fg)
+                    .overlay(Circle().strokeBorder(colors.border.opacity(0.6), lineWidth: 0.75))
             }
         }
         .frame(width: size, height: size)
-        .task(id: avatarUrl) {
+        .task(id: "\(avatarUrl ?? "")|\(allowProxy)") {
+            let targetUrl = avatarUrl
             loadedImage = nil
-            guard let safeUrl = DcardFeeds.sanitizeAvatarURL(avatarUrl) else { return }
+            loadedForUrl = nil
+            guard let safeUrl = DcardFeeds.sanitizeAvatarURL(targetUrl) else { return }
             let api = allowProxy && !model.viewOnly ? model.api : nil
             let loaded = await PttCommentThumbLoader.shared.load(url: safeUrl, proxyAPI: api)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, avatarUrl == targetUrl else { return }
             loadedImage = loaded
+            loadedForUrl = targetUrl
         }
     }
 }
@@ -967,11 +1457,22 @@ struct ShortMediaLinkCardView: View {
                         return
                     }
                     guard !Task.isCancelled, resolvedCanonicalUrl == link.canonicalUrl else { return }
+                    guard await ShortMediaAutoQueue.shared.acquire() else { return }
+                    var didNetwork = false
+                    defer { ShortMediaAutoQueue.shared.release(spaceMs: didNetwork ? 280 : 0) }
+                    guard !Task.isCancelled, resolvedCanonicalUrl == link.canonicalUrl else { return }
+                    if let cached = await ShortMediaCache.shared.get(link.canonicalUrl) {
+                        guard !Task.isCancelled, resolvedCanonicalUrl == link.canonicalUrl else { return }
+                        applyResult(cached, isManual: false)
+                        return
+                    }
+                    // Lazily inherit passwords verified by earlier cards right before our turn runs.
                     let extra = group?.verifiedPasswords ?? []
                     let dateCands = ShortMediaLink.buildDatePasswordCandidates(postCreatedAt: postCreatedAt)
                     var merged: [String] = []
                     for p in extra + dateCands where !merged.contains(p) { merged.append(p) }
-                    await resolve(password: nil, candidates: Array(merged.prefix(4)))
+                    didNetwork = true
+                    await resolve(password: nil, candidates: Array(merged.prefix(4)), retryOnceOnTransient: true)
                 }
                 .onChange(of: group?.latestBroadcast) { _, broadcast in
                     guard let b = broadcast, b.sourceUrl != link.canonicalUrl else { return }
@@ -1091,8 +1592,11 @@ struct ShortMediaLinkCardView: View {
                                         }
                                         .prominentOnAccent()
                                         .controlSize(.small)
-                                        Link("Open video ↗", destination: vidUrl)
-                                            .font(.caption)
+                                        // Hide direct video URL link on myppt.cc (requires Referer/cookie unlock); header link still opens the page.
+                                        if link.host != "myppt.cc" {
+                                            Link("Open video ↗", destination: vidUrl)
+                                                .font(.caption)
+                                        }
                                     }
                                 }
                             }
@@ -1129,7 +1633,7 @@ struct ShortMediaLinkCardView: View {
     }
 
     @MainActor
-    private func resolve(password: String?, candidates: [String]?, fromBroadcast: Bool = false) async {
+    private func resolve(password: String?, candidates: [String]?, fromBroadcast: Bool = false, retryOnceOnTransient: Bool = false) async {
         guard allowServerPreview, !model.viewOnly else { return }
         let targetUrl = link.canonicalUrl
         loading = true
@@ -1138,11 +1642,19 @@ struct ShortMediaLinkCardView: View {
         let gen = await ShortMediaCache.shared.currentGeneration()
         guard !Task.isCancelled, targetUrl == link.canonicalUrl else { return }
         do {
-            let res = try await model.api.resolveShortMedia(
+            var res = try await model.api.resolveShortMedia(
                 url: targetUrl,
                 password: password,
                 candidatePasswords: candidates
             )
+            if retryOnceOnTransient && res.status == "external_only" && res.reason == "unreachable" && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(900))
+                if !Task.isCancelled && targetUrl == link.canonicalUrl {
+                    if let retried = try? await model.api.resolveShortMedia(url: targetUrl, password: password, candidatePasswords: candidates) {
+                        res = retried
+                    }
+                }
+            }
             await ShortMediaCache.shared.set(targetUrl, response: res, expectedGeneration: gen)
             guard !Task.isCancelled, targetUrl == link.canonicalUrl else { return }
             applyResult(res, isManual: password != nil && !fromBroadcast)
@@ -1171,7 +1683,7 @@ struct DcardQuotedPostCardView: View {
     @Environment(WindowState.self) private var window
     let quoted: DcardQuotedPost
     let vaultId: String
-    var allowProxy: Bool = true
+    var allowProxy: Bool = false
 
     private var syncedCard: Card? {
         let ext = "dcard:\(quoted.postId)"
@@ -1262,6 +1774,7 @@ struct FeedStreamCardView: View {
     let card: Card
     let currentSpaceName: String?
     var muteReason: String? = nil
+    var isSensitive: Bool = false
     var onFilterSource: ((String) -> Void)? = nil
     var onFilterCategory: ((String) -> Void)? = nil
     var onFilterTopic: ((String) -> Void)? = nil
@@ -1275,7 +1788,13 @@ struct FeedStreamCardView: View {
     }
 
     private var vault: Vault? { model.vault(card.vaultId) }
-    private var allowProxy: Bool { !model.viewOnly && vault?.isEncrypted == false && vault?.isWithheld == false }
+    private var allowProxy: Bool {
+        guard !model.viewOnly, let v = vault else { return false }
+        return !v.isEncrypted && v.lock != .pin && v.pin == nil && !v.hidden && v.members_need_pin != true && !v.isWithheld && !model.lockedVaults.contains(v.id) && v.allowsCloudTranslate
+    }
+    private var canInteract: Bool {
+        FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
+    }
     private var isRead: Bool { model.isFeedCardRead(card.id) }
 
     var body: some View {
@@ -1380,6 +1899,14 @@ struct FeedStreamCardView: View {
                             .font(.system(size: 10))
                             .foregroundStyle(Theme.accent)
                     }
+                    if isSensitive {
+                        Text("Sensitive")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.alert)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Theme.alert.opacity(0.14), in: Capsule())
+                    }
                     Spacer(minLength: 4)
                     if muteReason != nil && peeking {
                         Button("Hide") { peeking = false }
@@ -1442,12 +1969,39 @@ struct FeedStreamCardView: View {
                     }
                 }
 
-                // Footer stats row
+                // Footer stats & Like/Save actions row
+                let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
+                let isLiked = vote > 0
+                let isSaved = FeedInteractionsStore.shared.isSaved(accountId: model.accountId, cardId: card.id)
                 HStack(spacing: 14) {
                     if feed.platform.lowercased() == "ptt" {
                         PttPushBadgeView(label: feed.pttPushLabel, score: feed.pttPushScore)
                     }
-                    if let likes = feed.dcardLikeCount, likes > 0 {
+                    if canInteract {
+                        Button {
+                            let appModel = model
+                            let accId = appModel.accountId
+                            FeedInteractionsStore.shared.setVote(
+                                accountId: accId,
+                                cardId: card.id,
+                                nextVote: isLiked ? 0 : 1,
+                                api: appModel.api,
+                                isCurrentAccount: { appModel.accountId == accId },
+                                onToast: { appModel.say($0) }
+                            )
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: isLiked ? "heart.fill" : "heart")
+                                if let likes = feed.dcardLikeCount, likes > 0 {
+                                    Text(DcardFeeds.formatCountLabel(likes))
+                                }
+                            }
+                            .font(.caption.weight(isLiked ? .semibold : .regular))
+                            .foregroundStyle(isLiked ? Theme.alert : Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isLiked ? "Unlike post" : "Like post")
+                    } else if let likes = feed.dcardLikeCount, likes > 0 {
                         Label(DcardFeeds.formatCountLabel(likes), systemImage: "heart")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
@@ -1462,7 +2016,31 @@ struct FeedStreamCardView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if let saved = feed.dcardCollectionCount, saved > 0 {
+                    if canInteract {
+                        Button {
+                            let appModel = model
+                            let accId = appModel.accountId
+                            FeedInteractionsStore.shared.setSaved(
+                                accountId: accId,
+                                cardId: card.id,
+                                nextSaved: !isSaved,
+                                api: appModel.api,
+                                isCurrentAccount: { appModel.accountId == accId },
+                                onToast: { appModel.say($0) }
+                            )
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
+                                if let savedCount = feed.dcardCollectionCount, savedCount > 0 {
+                                    Text(DcardFeeds.formatCountLabel(savedCount))
+                                }
+                            }
+                            .font(.caption.weight(isSaved ? .semibold : .regular))
+                            .foregroundStyle(isSaved ? Theme.accent : Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isSaved ? "Remove from saved" : "Save post")
+                    } else if let saved = feed.dcardCollectionCount, saved > 0 {
                         Label(DcardFeeds.formatCountLabel(saved), systemImage: "bookmark")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
@@ -1608,6 +2186,20 @@ struct FeedPostDetailView: View {
         guard !model.viewOnly, let v = vault else { return false }
         return !v.isEncrypted && !v.isWithheld && !model.lockedVaults.contains(v.id)
     }
+    private var allowAvatarProxy: Bool {
+        guard !model.viewOnly, let v = vault else { return false }
+        return !v.isEncrypted
+            && v.lock != .pin
+            && v.pin == nil
+            && !v.hidden
+            && v.members_need_pin != true
+            && !v.isWithheld
+            && !model.lockedVaults.contains(v.id)
+            && v.allowsCloudTranslate
+    }
+    private var canInteract: Bool {
+        FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
+    }
     private var feedPostAiAllowed: Bool {
         guard let card, let v = vault, !model.viewOnly else { return false }
         guard !v.isEncrypted, !v.isWithheld, !model.lockedVaults.contains(v.id), v.allowsCloudTranslate else { return false }
@@ -1632,10 +2224,20 @@ struct FeedPostDetailView: View {
             EntryPanelView(panel: panel)
         }
         #endif
-        .task(id: cardId) {
+        .task(id: "\(model.accountId):\(cardId)") {
             originalLineBreaks = false
             postSummaryStatus = FeedPostAiSummaryStatus()
             model.markFeedCardRead(cardId)
+            if canInteract, let vid = card?.vaultId {
+                let appModel = model
+                let accId = appModel.accountId
+                await FeedInteractionsStore.shared.ensureHydrated(
+                    accountId: accId,
+                    vaultId: vid,
+                    api: appModel.api,
+                    isCurrentAccount: { appModel.accountId == accId }
+                )
+            }
         }
         .onChange(of: feedPostAiAllowed) { _, allowed in
             if !allowed { postSummaryStatus = FeedPostAiSummaryStatus() }
@@ -1738,7 +2340,7 @@ struct FeedPostDetailView: View {
                                 gender: feed.dcardAuthorGender,
                                 avatarUrl: feed.dcardAuthorAvatar,
                                 size: 40,
-                                allowProxy: allowServerPreview
+                                allowProxy: allowAvatarProxy
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
@@ -1760,6 +2362,14 @@ struct FeedPostDetailView: View {
                                         .foregroundStyle(Theme.muted)
                                     if feed.platform.lowercased() == "ptt" {
                                         PttPushBadgeView(label: feed.pttPushLabel, score: feed.pttPushScore)
+                                    }
+                                    if FeedDigest.isFeedCardSensitive(feed, settings: vault?.chat?.feed) {
+                                        Text("Sensitive")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(Theme.alert)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Theme.alert.opacity(0.14), in: Capsule())
                                     }
                                 }
                             }
@@ -1790,6 +2400,7 @@ struct FeedPostDetailView: View {
                             feed: feed,
                             originalLineBreaks: originalLineBreaks,
                             allowServerPreview: allowServerPreview,
+                            allowAvatarProxy: allowAvatarProxy,
                             shortMediaGroup: shortMediaGroup,
                             onTapImage: { lightbox = $0 }
                         )
@@ -1839,7 +2450,46 @@ struct FeedPostDetailView: View {
                         }
 
                         // Action bar
+                        let isLiked = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id) > 0
+                        let isSaved = FeedInteractionsStore.shared.isSaved(accountId: model.accountId, cardId: card.id)
                         FlowLayout(spacing: 8, fits: true) {
+                            if canInteract {
+                                Button {
+                                    let appModel = model
+                                    let accId = appModel.accountId
+                                    FeedInteractionsStore.shared.setVote(
+                                        accountId: accId,
+                                        cardId: card.id,
+                                        nextVote: isLiked ? 0 : 1,
+                                        api: appModel.api,
+                                        isCurrentAccount: { appModel.accountId == accId },
+                                        onToast: { appModel.say($0) }
+                                    )
+                                } label: {
+                                    Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
+                                        .foregroundStyle(isLiked ? Theme.alert : Theme.text)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button {
+                                    let appModel = model
+                                    let accId = appModel.accountId
+                                    FeedInteractionsStore.shared.setSaved(
+                                        accountId: accId,
+                                        cardId: card.id,
+                                        nextSaved: !isSaved,
+                                        api: appModel.api,
+                                        isCurrentAccount: { appModel.accountId == accId },
+                                        onToast: { appModel.say($0) }
+                                    )
+                                } label: {
+                                    Label(isSaved ? "Saved" : "Save", systemImage: isSaved ? "bookmark.fill" : "bookmark")
+                                        .foregroundStyle(isSaved ? Theme.accent : Theme.text)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                             if model.canPin(card) {
                                 Button {
                                     model.pin([card], card.pinnedAt == nil)
@@ -1906,6 +2556,7 @@ struct FeedPostDetailView: View {
                                     card: card,
                                     feed: feed,
                                     allowServerPreview: allowServerPreview,
+                                    allowAvatarProxy: allowAvatarProxy,
                                     shortMediaGroup: shortMediaGroup,
                                     onTapImage: { lightbox = $0 }
                                 )
@@ -1937,6 +2588,7 @@ struct FeedReaderBodyView: View {
     let feed: CardFeedSource
     let originalLineBreaks: Bool
     let allowServerPreview: Bool
+    var allowAvatarProxy: Bool = false
     let shortMediaGroup: ShortMediaGroupCoordinator
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
@@ -1999,7 +2651,7 @@ struct FeedReaderBodyView: View {
                         onTapImage: onTapImage
                     )
                 case .quotedPost(_, let post):
-                    DcardQuotedPostCardView(quoted: post, vaultId: card.vaultId, allowProxy: allowServerPreview)
+                    DcardQuotedPostCardView(quoted: post, vaultId: card.vaultId, allowProxy: allowAvatarProxy)
                 }
             }
 
@@ -2016,7 +2668,7 @@ struct FeedReaderBodyView: View {
             if !built.trailingQuoted.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(built.trailingQuoted) { q in
-                        DcardQuotedPostCardView(quoted: q, vaultId: card.vaultId, allowProxy: allowServerPreview)
+                        DcardQuotedPostCardView(quoted: q, vaultId: card.vaultId, allowProxy: allowAvatarProxy)
                     }
                 }
             }
@@ -2276,6 +2928,7 @@ struct DcardCommentsSection: View {
     let card: Card
     let feed: CardFeedSource
     let allowServerPreview: Bool
+    var allowAvatarProxy: Bool = false
     let shortMediaGroup: ShortMediaGroupCoordinator
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
@@ -2595,7 +3248,7 @@ struct DcardCommentsSection: View {
                 .background(Theme.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
             } else {
                 HStack(alignment: .top, spacing: 8) {
-                    FeedAvatarView(name: c.author, gender: c.gender, avatarUrl: c.avatar, size: 28, allowProxy: allowServerPreview)
+                    FeedAvatarView(name: c.author, gender: c.gender, avatarUrl: c.avatar, size: 28, allowProxy: allowAvatarProxy)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 5) {
                             Text("B\(c.floor)").font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
@@ -2721,7 +3374,7 @@ struct DcardCommentsSection: View {
             .background(Theme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
         } else {
             HStack(alignment: .top, spacing: 6) {
-                FeedAvatarView(name: sub.author, gender: sub.gender, avatarUrl: sub.avatar, size: 22, allowProxy: allowServerPreview)
+                FeedAvatarView(name: sub.author, gender: sub.gender, avatarUrl: sub.avatar, size: 22, allowProxy: allowAvatarProxy)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
                         Text("B\(parentFloor)-\(sub.subFloor)").font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
@@ -2889,7 +3542,7 @@ struct CommentMediaTextView: View {
         for part in Doc.splitLinks(text) {
             if let href = part.href {
                 if let short = ShortMediaLink.parse(href) {
-                    if shortLinks.count < 2 && seenShort.insert(short.canonicalUrl).inserted {
+                    if shortLinks.count < 8 && seenShort.insert(short.canonicalUrl).inserted {
                         shortLinks.append(short)
                     }
                     continue

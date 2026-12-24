@@ -977,10 +977,26 @@ public enum ShortMediaLink {
     private static let trailingPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]）】」』》。，、；：！？]+$")
     private static let codeRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{3,40}$")
     private static let rasterExtRe = try! NSRegularExpression(pattern: "\\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$", options: [.caseInsensitive])
+    private static let genericAssetPathRe = try! NSRegularExpression(pattern: "(?:^|/)(?:images?|static|assets|og|share|meta|logo|brand|default)\\b", options: [.caseInsensitive])
+    private static let meeeSubpathPrefixes: Set<String> = ["a", "v", "album", "s", "p"]
     private static let reservedPaths: Set<String> = [
         "about", "api", "contact", "dmca", "faq", "help", "img", "index", "index.php",
         "login", "logout", "member", "policy", "privacy", "register", "report",
         "robots.txt", "service", "signin", "signup", "terms", "tos", "upload", "video",
+    ]
+    private static let hostMap: [String: String] = [
+        "lurl.cc": "lurl.cc",
+        "www.lurl.cc": "lurl.cc",
+        "myppt.cc": "myppt.cc",
+        "www.myppt.cc": "myppt.cc",
+        "ppt.cc": "ppt.cc",
+        "www.ppt.cc": "ppt.cc",
+        "meee.com.tw": "meee.com.tw",
+        "www.meee.com.tw": "meee.com.tw",
+        "duk.tw": "duk.tw",
+        "www.duk.tw": "duk.tw",
+        "risu.io": "risu.io",
+        "www.risu.io": "risu.io",
     ]
 
     public static func parse(_ raw: String?) -> ParsedShortMediaLink? {
@@ -993,16 +1009,23 @@ public enum ShortMediaLink {
               scheme == "http" || scheme == "https",
               url.user == nil, url.password == nil,
               (url.port == nil || url.port == 80 || url.port == 443),
-              let rawHost = url.host()?.lowercased() else {
+              let rawHost = url.host()?.lowercased(),
+              let canonicalHost = hostMap[rawHost] else {
             return nil
         }
-        let canonicalHost: String
-        switch rawHost {
-        case "lurl.cc", "www.lurl.cc": canonicalHost = "lurl.cc"
-        case "myppt.cc", "www.myppt.cc": canonicalHost = "myppt.cc"
-        default: return nil
-        }
         let segs = url.path().split(separator: "/").map(String.init)
+        if canonicalHost == "meee.com.tw" {
+            // Single-segment `meee.com.tw/<id>` stays a direct inline image link; only 2-segment album/video routes resolve as short media.
+            guard segs.count == 2 else { return nil }
+            let prefix = segs[0].lowercased()
+            let code = segs[1]
+            guard meeeSubpathPrefixes.contains(prefix),
+                  codeRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil,
+                  rasterExtRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) == nil else {
+                return nil
+            }
+            return ParsedShortMediaLink(host: canonicalHost, code: code, canonicalUrl: "https://meee.com.tw/\(prefix)/\(code)")
+        }
         guard segs.count == 1 else { return nil }
         let code = segs[0]
         guard codeRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil,
@@ -1018,7 +1041,55 @@ public enum ShortMediaLink {
               let host = url.host()?.lowercased() else {
             return false
         }
-        return host == "lurl.cc" || host.hasSuffix(".lurl.cc") || host == "myppt.cc" || host.hasSuffix(".myppt.cc")
+        if host == "lurl.cc" || host.hasSuffix(".lurl.cc")
+            || host == "myppt.cc" || host.hasSuffix(".myppt.cc")
+            || host == "ppt.cc" || host.hasSuffix(".ppt.cc")
+            || host == "risu.io" || host.hasSuffix(".risu.io") {
+            return true
+        }
+        let path = url.path()
+        if host == "meee.com.tw" || host == "www.meee.com.tw" {
+            let segs = path.split(separator: "/").map(String.init)
+            if segs.count == 2 && meeeSubpathPrefixes.contains(segs[0].lowercased()) {
+                return true
+            }
+            return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
+        }
+        if host == "duk.tw" || host == "www.duk.tw" {
+            if rasterExtRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil {
+                return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
+            }
+            return true
+        }
+        return false
+    }
+
+    /// Extracts deduplicated short-media links from a card's TipTap content (links + plain text) and title.
+    public static func extractFromCard(_ card: Card, limit: Int = 6) -> [ParsedShortMediaLink] {
+        guard limit > 0 else { return [] }
+        var out: [ParsedShortMediaLink] = []
+        var seen = Set<String>()
+        func consider(_ raw: String) {
+            guard out.count < limit, let parsed = parse(raw) else { return }
+            if seen.insert(parsed.canonicalUrl).inserted {
+                out.append(parsed)
+            }
+        }
+        for url in Doc.linkUrls(card.content) {
+            consider(url)
+            if out.count >= limit { return out }
+        }
+        for part in Doc.splitLinks(Doc.plainText(card.content)) {
+            if let href = part.href { consider(href) }
+            if out.count >= limit { return out }
+        }
+        if !card.title.isEmpty {
+            for part in Doc.splitLinks(card.title) {
+                if let href = part.href { consider(href) }
+                if out.count >= limit { return out }
+            }
+        }
+        return out
     }
 
     /// Builds up to 4 deduplicated Taiwan UTC+8 `MMDD` date password candidates (`postCreatedAt`, today, yesterday).
@@ -2344,13 +2415,372 @@ public enum FeedDigest {
 
         // Turning OFF:
         guard enabled == true else { return (false, []) }
+        let barePlatform: String = {
+            if let sep = boardKey.firstIndex(of: ":"), sep > boardKey.startIndex {
+                return String(boardKey[..<sep])
+            }
+            return ""
+        }()
+        let known = sanitizeSourceKeyList(allKnownKeys)
         if currentSources.isEmpty {
-            let remaining = sanitizeSourceKeyList(allKnownKeys).filter { $0 != boardKey }
+            let remaining = known.filter { $0 != boardKey && (barePlatform.isEmpty || $0 != barePlatform) }
             if remaining.isEmpty { return (false, []) }
             return (true, remaining)
         }
-        let remaining = currentSources.filter { $0 != boardKey }
+        var expanded: [String] = []
+        for key in currentSources {
+            if key == boardKey { continue }
+            if !barePlatform.isEmpty && key == barePlatform {
+                let prefix = "\(barePlatform):"
+                for sibling in known where sibling.hasPrefix(prefix) && sibling != boardKey {
+                    expanded.append(sibling)
+                }
+                continue
+            }
+            expanded.append(key)
+        }
+        let remaining = sanitizeSourceKeyList(expanded)
         if remaining.isEmpty { return (false, []) }
         return (true, remaining)
+    }
+
+    /// Applies `togglePerBoardAutoSummarize` across a batch of boards in one space, preserving empty/other-space boards
+    /// from `allKnownKeys` whenever a wildcard (`enabled == true && selectedSources.isEmpty`) expands.
+    public static func toggleBatchAutoSummarize(
+        enabled: Bool?,
+        selectedSources: [String]?,
+        allKnownKeys: [String],
+        rawTargetKeys: [String],
+        nextOn: Bool
+    ) -> (enabled: Bool, sources: [String]) {
+        let targets = sanitizeSourceKeyList(rawTargetKeys)
+        var state = (enabled: enabled == true, sources: sanitizeSourceKeyList(selectedSources))
+        for key in targets {
+            state = togglePerBoardAutoSummarize(
+                enabled: state.enabled,
+                selectedSources: state.sources,
+                allKnownKeys: allKnownKeys,
+                rawBoardKey: key,
+                nextOn: nextOn
+            )
+        }
+        return state
+    }
+
+    /// Whether a canonical source/board key supports AI comment summaries (PTT & Dcard).
+    public static func sourceKeySupportsComments(_ sourceKey: String) -> Bool {
+        let norm = normalizeSourceKey(sourceKey)
+        return norm == "ptt" || norm.hasPrefix("ptt:") || norm == "dcard" || norm.hasPrefix("dcard:")
+    }
+
+    // MARK: - Sensitive Boards Filter (`src/domain/chatSettings.ts`)
+
+    public static let maxSensitiveSources = Vault.FeedSettings.maxSensitiveSources
+
+    public static func normalizeSensitiveSources(_ raw: [String]?) -> [String] {
+        sanitizeSourceKeyList(raw, max: maxSensitiveSources)
+    }
+
+    public static func toggleSensitiveSource(_ current: [String]?, sourceKey: String) -> [String] {
+        let norm = normalizeSourceKey(sourceKey)
+        let list = normalizeSensitiveSources(current)
+        guard !norm.isEmpty else { return list }
+        if list.contains(norm) {
+            return list.filter { $0 != norm }
+        }
+        return normalizeSensitiveSources(list + [norm])
+    }
+
+    /// Exact match or bare-platform prefix match (e.g. `"dcard"` marks every `"dcard:*"` board sensitive).
+    public static func isFeedSourceKeySensitive(_ sourceKey: String?, settings: Vault.FeedSettings?) -> Bool {
+        guard let sourceKey, let rawList = settings?.sensitiveSources, !rawList.isEmpty else { return false }
+        let key = normalizeSourceKey(sourceKey)
+        guard !key.isEmpty else { return false }
+        let barePlatform: String
+        if let sep = key.firstIndex(of: ":"), sep > key.startIndex {
+            barePlatform = String(key[..<sep])
+        } else {
+            barePlatform = ""
+        }
+        for entry in rawList {
+            let norm = normalizeSourceKey(entry)
+            if norm == key || (!barePlatform.isEmpty && norm == barePlatform) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func isFeedCardSensitive(_ feed: CardFeedSource?, settings: Vault.FeedSettings?) -> Bool {
+        guard let feed, let list = settings?.sensitiveSources, !list.isEmpty else { return false }
+        return isFeedSourceKeySensitive(feedSourceKey(feed), settings: settings)
+    }
+
+    // MARK: - Zero-AI Engagement, Kind, Topics & Ranking (`src/domain/feedAdaptive.ts`, `src/domain/feedDigest.ts`)
+
+    private static let discussionTitleRe = try! NSRegularExpression(
+        pattern: "^\\[(?:問卦|請益|討論|閒聊|問題|求救|發問)\\]|(?:請問|請益|怎麼選|求推薦|有沒有.+卦)"
+    )
+    private static let youtubeUrlRe = try! NSRegularExpression(
+        pattern: "(?:https?://)?(?:www\\.|m\\.)?(?:youtube\\.com/(?:watch\\?v=|shorts/)|youtu\\.be/)",
+        options: [.caseInsensitive]
+    )
+    private static let digitsOnlyRe = try! NSRegularExpression(pattern: "^\\d+$")
+    private static let booLabelRe = try! NSRegularExpression(pattern: "^X(\\d|X)$", options: [.caseInsensitive])
+    private static let feedPreviewHalfLifeMs: Double = 18 * 3_600_000
+    private static let forYouHalfLifeMs: Double = 24 * 3_600_000
+
+    /// Normalizes a feed topic/label string for consistent keys and deduplication.
+    public static func normalizeFeedLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let stripped = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        guard !stripped.isEmpty else { return "" }
+        return String(collapseSpaces(stripped).prefix(32))
+    }
+
+    public static func feedLabelKey(_ raw: String) -> String {
+        normalizeFeedLabel(raw).lowercased()
+    }
+
+    /// Comparable engagement score across PTT & Dcard, or `nil` when the source reports no engagement metrics.
+    public static func computeRawEngagement(_ feed: CardFeedSource?) -> Double? {
+        guard let feed else { return nil }
+        if feed.platform.lowercased() == "dcard" {
+            let hasLikes = feed.dcardLikeCount != nil
+            let hasComments = feed.dcardCommentCount != nil
+            let hasCollections = feed.dcardCollectionCount != nil
+            let hasImpressions = (feed.dcardImpressions ?? 0) >= 5_000
+            guard hasLikes || hasComments || hasCollections || hasImpressions else { return nil }
+            let likes = Double(max(0, feed.dcardLikeCount ?? 0))
+            let comments = Double(max(0, feed.dcardCommentCount ?? 0))
+            let collections = Double(max(0, feed.dcardCollectionCount ?? 0))
+            let impressionBonus: Double
+            if let imp = feed.dcardImpressions, imp >= 5_000 {
+                impressionBonus = min(95.0, max(0.0, log10(Double(imp) / 5_000.0) * 32.0))
+            } else {
+                impressionBonus = 0
+            }
+            return max(0.0, likes * 0.6 + comments * 0.9 + collections * 1.1 + impressionBonus)
+        }
+        let hasPush = feed.pttPushScore != nil
+        let hasComments = feed.pttCommentCount != nil
+        let label = (feed.pttPushLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasPush || hasComments || !label.isEmpty else { return nil }
+        var push = hasPush ? Double(feed.pttPushScore!) : 0.0
+        if !hasPush && !label.isEmpty {
+            if label == "爆" {
+                push = 100
+            } else if digitsOnlyRe.firstMatch(in: label, range: NSRange(label.startIndex..., in: label)) != nil,
+                      let n = Double(label) {
+                push = n
+            } else if booLabelRe.firstMatch(in: label, range: NSRange(label.startIndex..., in: label)) != nil {
+                if label.uppercased() == "XX" {
+                    push = -100
+                } else if let second = label.dropFirst().first, let digit = Int(String(second)) {
+                    push = Double(-digit * 10)
+                }
+            } else if !hasComments {
+                return nil
+            }
+        }
+        let comments = hasComments ? Double(max(0, feed.pttCommentCount!)) : max(0.0, push)
+        if push <= -10 { return push }
+        return max(0.0, push * 0.75 + comments * 0.45)
+    }
+
+    /// Time-decayed engagement velocity matching `src/domain/feedAdaptive.ts`.
+    public static func computePostVelocity(engagement: Double, ageMs: Double) -> Double {
+        guard engagement.isFinite, ageMs.isFinite else { return 0 }
+        let ageHours = max(0.0, ageMs) / 3_600_000.0
+        let denom = pow(ageHours + 2.0, 1.45)
+        if engagement < 0 { return engagement / denom }
+        return (engagement + 1.0) / denom
+    }
+
+    /// Deterministic zero-AI content kind inference (`"visual"`, `"deep-dive"`, `"opinion"`, or `nil`).
+    public static func inferDeterministicFeedKind(_ card: Card) -> String? {
+        guard let feed = card.feed else { return nil }
+        let text = Doc.plainText(card.content)
+        if !feed.images.isEmpty
+            || !Doc.photoIds(card.content).isEmpty
+            || !ShortMediaLink.extractFromCard(card, limit: 1).isEmpty
+            || youtubeUrlRe.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+            return "visual"
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).count >= 700 {
+            return "deep-dive"
+        }
+        if (feed.dcardCommentCount ?? feed.pttCommentCount ?? 0) >= 15
+            || discussionTitleRe.firstMatch(in: card.title, range: NSRange(card.title.startIndex..., in: card.title)) != nil {
+            return "opinion"
+        }
+        return nil
+    }
+
+    /// Fallback labels extracted from native Dcard `#topics` (normalized, deduplicated, capped at 6).
+    public static func inferDeterministicFeedLabels(_ card: Card) -> [String] {
+        guard let topics = card.feed?.dcardTopics, !topics.isEmpty else { return [] }
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in topics {
+            let label = normalizeFeedLabel(raw)
+            let key = label.lowercased()
+            guard !label.isEmpty, seen.insert(key).inserted else { continue }
+            out.append(label)
+            if out.count >= 6 { break }
+        }
+        return out
+    }
+
+    /// Merged AI + zero-AI deterministic signals used for scoring and ranking.
+    public static func effectiveFeedCardSignals(card: Card, ai: FeedCardAi?) -> (labels: [String], kind: String?, entities: [String]) {
+        let labels = (ai?.labels.isEmpty == false) ? ai!.labels : inferDeterministicFeedLabels(card)
+        let kind: String? = {
+            if let k = ai?.kind, !k.isEmpty { return k }
+            return inferDeterministicFeedKind(card)
+        }()
+        let entities = ai?.entities ?? []
+        return (labels, kind, entities)
+    }
+
+    public static func hasVisualFeedMedia(card: Card, ai: FeedCardAi? = nil) -> Bool {
+        if let feed = card.feed, !feed.images.isEmpty { return true }
+        if !Doc.photoIds(card.content).isEmpty { return true }
+        if !ShortMediaLink.extractFromCard(card, limit: 1).isEmpty { return true }
+        return ai?.kind == "visual"
+    }
+
+    /// Preview score for Feed Space sidebar top-post selection (`scoreFeedPreviewCard` in `src/domain/chatFolders.ts`).
+    public static func scoreFeedPreviewCard(_ card: Card, nowMs: Int64) -> Double {
+        let ageMs = Double(max(0, nowMs - card.createdAt))
+        var score = 28.0 * pow(0.5, ageMs / feedPreviewHalfLifeMs)
+        if (card.pinnedAt ?? 0) > 0 { score += 10.0 }
+        if let rawEng = computeRawEngagement(card.feed) {
+            let vel = computePostVelocity(engagement: rawEng, ageMs: ageMs)
+            score += min(26.0, log1p(max(0.0, vel)) * 7.0)
+        }
+        return score
+    }
+
+    /// Selects the sidebar preview card for a Feed Space (`pickTopFeedCard` in `src/domain/chatFolders.ts`):
+    /// excludes view-once, service notes, sensitive posts, and muted posts; prefers unread; uses `defaultMode == "latest"`
+    /// for newest-first or `rememberedTopId` / highest `scoreFeedPreviewCard` for For You.
+    public static func pickTopFeedPreviewCard(
+        cards: [Card],
+        vault: Vault,
+        vaultById: [String: Vault],
+        nowMs: Int64,
+        readFeedIds: Set<String> = [],
+        rememberedTopId: String? = nil
+    ) -> (card: Card?, onlySensitiveHidden: Bool) {
+        let settings = vault.chat?.feed
+        var nonSensitive: [Card] = []
+        var sawSensitive = false
+        for card in cards {
+            guard !card.viewOnce, !card.isService else { continue }
+            let homeSettings = vaultById[card.vaultId]?.chat?.feed
+            if isFeedCardSensitive(card.feed, settings: settings)
+                || (card.vaultId != vault.id && isFeedCardSensitive(card.feed, settings: homeSettings)) {
+                sawSensitive = true
+                continue
+            }
+            if let settings,
+               FeedDisplay.feedMuteReason(
+                   feed: card.feed,
+                   textHaystack: "\(card.title) \(String(Doc.plainText(card.content).prefix(240)))",
+                   settings: settings
+               ) != nil {
+                continue
+            }
+            nonSensitive.append(card)
+        }
+        guard !nonSensitive.isEmpty else {
+            return (nil, sawSensitive)
+        }
+        let unreadPool = readFeedIds.isEmpty ? nonSensitive : nonSensitive.filter { !readFeedIds.contains($0.id) }
+        let pool = unreadPool.isEmpty ? nonSensitive : unreadPool
+        if settings?.defaultMode == "latest" {
+            let newest = pool.max { a, b in
+                a.createdAt != b.createdAt ? a.createdAt < b.createdAt : a.id < b.id
+            }
+            return (newest, false)
+        }
+        if let rememberedTopId, let match = pool.first(where: { $0.id == rememberedTopId }) {
+            return (match, false)
+        }
+        let best = pool.max { a, b in
+            let sa = scoreFeedPreviewCard(a, nowMs: nowMs)
+            let sb = scoreFeedPreviewCard(b, nowMs: nowMs)
+            if sa != sb { return sa < sb }
+            return a.createdAt != b.createdAt ? a.createdAt < b.createdAt : a.id < b.id
+        }
+        return (best, false)
+    }
+
+    /// Zero-AI + optional taste/AI For You score (`scoreFeedCard` in `src/domain/feedDigest.ts`),
+    /// incorporating smooth Dcard impressions reach boost, deterministic kind, and Dcard `#topics` fallback labels.
+    public static func scoreForYouCard(
+        card: Card,
+        ai: FeedCardAi?,
+        profile: FeedTasteProfile?,
+        vote: Int,
+        nowMs: Int64
+    ) -> Double {
+        let ageMs = Double(max(0, nowMs - card.createdAt))
+        var score = 26.0 * pow(0.5, ageMs / forYouHalfLifeMs)
+        if (card.pinnedAt ?? 0) > 0 { score += 12.0 }
+        if let ai, ai.quality > 0 {
+            score += Double(ai.quality - 3) * 7.0
+        }
+        if let rawEng = computeRawEngagement(card.feed) {
+            let vel = computePostVelocity(engagement: rawEng, ageMs: ageMs)
+            if rawEng < 0 {
+                score += max(-12.0, vel * 3.0)
+            } else {
+                score += min(24.0, log1p(vel) * 6.5)
+            }
+        }
+        let signals = effectiveFeedCardSignals(card: card, ai: ai)
+        if let profile {
+            let srcKey = feedSourceKey(card.feed)
+            if !srcKey.isEmpty {
+                let expSrc = profile.sourceWeights?[srcKey] ?? 0
+                score += expSrc * 6.0
+                if let stat = profile.sourceStats?[srcKey], (stat.a + stat.b) > 0 {
+                    score += ((stat.a / (stat.a + stat.b)) - 0.5) * 14.0
+                }
+            }
+            if let kind = signals.kind {
+                score += (profile.kindWeights[kind] ?? 0) * 5.0
+                score += (profile.learnedKinds[kind] ?? 0) * 3.0
+            }
+            if !signals.labels.isEmpty {
+                var labelBoost = 0.0
+                for rawLabel in signals.labels {
+                    let key = feedLabelKey(rawLabel)
+                    let exp = profile.labelWeights[key] ?? profile.labelWeights[rawLabel] ?? 0
+                    let lrn = profile.learnedLabels[key] ?? profile.learnedLabels[rawLabel] ?? 0
+                    labelBoost += exp * 4.5 + lrn * 2.5
+                }
+                score += min(22.0, max(-18.0, labelBoost))
+            }
+            if let author = card.feed?.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
+                let authorKey = author.lowercased()
+                let exp = profile.authorWeights[authorKey] ?? profile.authorWeights[author] ?? 0
+                let lrn = profile.learnedAuthors[authorKey] ?? profile.learnedAuthors[author] ?? 0
+                score += exp * 5.0 + lrn * 3.0
+            }
+            let prompt = profile.interestPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prompt.isEmpty {
+                let haystack = ([card.title] + signals.labels + signals.entities).joined(separator: " ").lowercased()
+                let terms = prompt.lowercased().split { $0.isWhitespace || $0 == "," || $0 == "、" }.filter { $0.count >= 2 }
+                let matches = terms.filter { haystack.contains($0) }.count
+                if matches > 0 { score += min(16.0, Double(matches) * 5.0) }
+            }
+        }
+        if vote > 0 { score += 10.0 }
+        else if vote < 0 { score -= 24.0 }
+        return score
     }
 }

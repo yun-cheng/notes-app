@@ -11,7 +11,12 @@ struct BoardView: View {
     let board: String
 
     var body: some View {
-        let items = Stream.items(model.index, window.scoped(filter, in: model).with { $0.board = nil }, today: model.today, sharedInto: model.sharedInto)
+        let scopedFilter = window.scoped(filter, in: model).with { $0.board = nil }
+        let scopedFeedSettings = scopedFilter.vaultId.flatMap { model.vault($0)?.chat?.feed }
+        let items = Stream.items(model.index, scopedFilter, today: model.today, sharedInto: model.sharedInto).filter { item in
+            !FeedDigest.isFeedCardSensitive(item.card.feed, settings: model.vault(item.card.vaultId)?.chat?.feed)
+                && !FeedDigest.isFeedCardSensitive(item.card.feed, settings: scopedFeedSettings)
+        }
         let group = model.index.tagGroups.groups.first { $0.id == board }
         let columns = board == Board.state ? Board.stateColumns(items) : group.map { Board.columns(items, group: $0) } ?? []
         if columns.isEmpty {

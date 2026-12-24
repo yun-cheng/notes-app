@@ -16,6 +16,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
     override func tearDown() async throws {
         if let model, let server {
             FeedAutoSummarizeStore.shared.clear()
+            FeedInteractionsStore.shared.clear()
             await ShortMediaCache.shared.clear()
             await PttCommentThumbLoader.shared.clearCache()
             await NotesTestEnv.tearDown(model: model, server: server)
@@ -244,5 +245,94 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         switched.lang = "en"
         store.updatePrefs(accountId: accountId, profile: switched)
         XCTAssertNil(store.cachedCardAi(accountId: accountId, cardId: "card-feed-1", expectedLang: "zh-Hant"))
+    }
+
+    /// Verifies Wave B Like/Save interaction store hydration, optimistic rollback on failure,
+    /// cross-account isolation, lock purging, configuredSources decoding, and E2EE/PIN/view-only fail-closed gating.
+    func testFeedsWaveBLikeSaveInteractionsRollbackAndConfiguredSources() async throws {
+        let accountId = model.accountId
+        let api = model.api
+
+        server.withState { s in
+            s.feedVotes["card-1"] = 1
+            s.feedSaved["card-1"] = 1_760_000_000_000
+            s.feedConfiguredSources = [
+                FeedConfiguredSource(vaultId: "v-ptt", key: "ptt:stock"),
+                FeedConfiguredSource(vaultId: "v-dcard", key: "dcard:tech_job"),
+            ]
+        }
+
+        // Verify GET /api/feeds/digest returns configuredSources + saved + votes.
+        let digest = try await api.fetchFeedDigest(vaultId: "v-ptt", limit: 20)
+        XCTAssertEqual(digest.configuredSources, [
+            FeedConfiguredSource(vaultId: "v-ptt", key: "ptt:stock"),
+            FeedConfiguredSource(vaultId: "v-dcard", key: "dcard:tech_job"),
+        ])
+        XCTAssertEqual(digest.saved?["card-1"], 1_760_000_000_000)
+
+        let interactions = FeedInteractionsStore.shared
+        interactions.clear()
+        defer { interactions.clear() }
+
+        // 1. Hydrate from GET /api/feeds/digest.
+        await interactions.ensureHydrated(accountId: accountId, vaultId: "v-ptt", api: api, isCurrentAccount: { true })
+        XCTAssertEqual(interactions.vote(accountId: accountId, cardId: "card-1"), 1)
+        XCTAssertTrue(interactions.isSaved(accountId: accountId, cardId: "card-1"))
+        XCTAssertFalse(interactions.isSaved(accountId: "other-account", cardId: "card-1"))
+
+        // 2. Optimistic Save + confirmed persistence.
+        interactions.setSaved(accountId: accountId, cardId: "card-2", nextSaved: true, api: api, isCurrentAccount: { true })
+        XCTAssertTrue(interactions.isSaved(accountId: accountId, cardId: "card-2"))
+        try await NotesTestEnv.waitUntil { (self.server.snapshot().feedSaved["card-2"] ?? 0) > 0 }
+        XCTAssertTrue(interactions.isSaved(accountId: accountId, cardId: "card-2"))
+
+        // 3. Failure rolls back Save and Like to last confirmed state.
+        server.withState { $0.failNextFeedFeedback = true }
+        interactions.setSaved(accountId: accountId, cardId: "card-2", nextSaved: false, api: api, isCurrentAccount: { true })
+        XCTAssertFalse(interactions.isSaved(accountId: accountId, cardId: "card-2"))
+        try await NotesTestEnv.waitUntil { interactions.isSaved(accountId: accountId, cardId: "card-2") }
+
+        server.withState { $0.failNextFeedFeedback = true }
+        interactions.setVote(accountId: accountId, cardId: "card-1", nextVote: 0, api: api, isCurrentAccount: { true })
+        XCTAssertEqual(interactions.vote(accountId: accountId, cardId: "card-1"), 0)
+        try await NotesTestEnv.waitUntil { interactions.vote(accountId: accountId, cardId: "card-1") == 1 }
+
+        // 4. Locking vault purges interactions & remembered top post for that vault.
+        interactions.rememberTopFeedCard(accountId: accountId, vaultId: "v-ptt", cardId: "card-1")
+        XCTAssertEqual(interactions.topFeedCardIds(accountId: accountId)["v-ptt"], "card-1")
+        interactions.purgeLockedVaults(["v-ptt"]) { cid in cid == "card-1" ? "v-ptt" : "v-other" }
+        XCTAssertEqual(interactions.vote(accountId: accountId, cardId: "card-1"), 0)
+        XCTAssertFalse(interactions.isSaved(accountId: accountId, cardId: "card-1"))
+        XCTAssertNil(interactions.topFeedCardIds(accountId: accountId)["v-ptt"])
+        XCTAssertTrue(interactions.isSaved(accountId: accountId, cardId: "card-2"))
+
+        // 5. E2EE, PIN-locked, hidden, Cloud-AI-off, and view-only fail-closed gating.
+        let openVault = Vault(id: "v-open", name: "Feeds", owner_id: accountId, lock: .none, ai_access: .write, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1)
+        let encVault = Vault(id: "v-enc", name: "Secret", owner_id: accountId, lock: .pin, ai_access: .off, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, encryption: .object(["v": .int(1)]))
+        let pinVault = Vault(id: "v-pin", name: "PIN", owner_id: accountId, lock: .pin, ai_access: .write, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1)
+        let hiddenVault = Vault(id: "v-hid", name: "Hidden", owner_id: accountId, lock: .none, ai_access: .write, created_at: 1, pin: nil, hidden: true, role: .owner, members: 1)
+        let noAiVault = Vault(id: "v-noai", name: "NoAI", owner_id: accountId, lock: .none, ai_access: .write, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, cloud_translate: false)
+        let card = Card(
+            id: "c-live",
+            vaultId: "v-open",
+            updatedAt: 1,
+            deleted: false,
+            seq: 5,
+            payload: [
+                "type": .string("note"),
+                "title": .string("Hello"),
+                "content": Doc.empty,
+                "tags": .array([]),
+                "createdAt": .int(1),
+                "feed": CardFeedSource(platform: "ptt").json,
+            ]
+        )
+        XCTAssertTrue(FeedInteractionsStore.canInteract(card: card, vault: openVault, viewOnly: false, lockedVaults: []))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: openVault, viewOnly: true, lockedVaults: []))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: openVault, viewOnly: false, lockedVaults: ["v-open"]))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: encVault, viewOnly: false, lockedVaults: []))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: pinVault, viewOnly: false, lockedVaults: []))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: hiddenVault, viewOnly: false, lockedVaults: []))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: noAiVault, viewOnly: false, lockedVaults: []))
     }
 }

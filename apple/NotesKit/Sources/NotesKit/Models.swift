@@ -66,6 +66,19 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    private struct DynamicCodingKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+            self.intValue = nil
+        }
+        init?(intValue: Int) {
+            self.stringValue = String(intValue)
+            self.intValue = intValue
+        }
+    }
+
     public struct FeedSettings: Codable, Sendable, Hashable {
         /// Explicit marker for a dedicated read-only Feed Space (true only, omitted when false).
         public var enabled: Bool?
@@ -84,9 +97,21 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var dcardAutoSyncMinutes: Int?
         /// Dcard hot-post background prefetch limit (`0` or `30`; default 10 omitted).
         public var dcardHotPrefetchLimit: Int?
+        /// Canonical board/source keys marked as sensitive (hidden by default across streams, previews, search, and unread badges).
+        public var sensitiveSources: [String]?
+        /// Unknown JSON keys preserved across Codable round-trips so newer Web/server fields are never dropped.
+        public var extra: [String: JSONValue]
 
         public static let allowedDcardAutoSyncMinutes: Set<Int> = [0, 30, 60, 180]
         public static let allowedDcardHotPrefetchLimits: Set<Int> = [0, 10, 30]
+        public static let maxSensitiveSources = 50
+
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case enabled, defaultMode, retentionDays, mutedKeywords, mutedAuthors, calmMode
+            case dcardBoards, dcardPostsPerBoard, dcardAutoSyncMinutes, dcardHotPrefetchLimit, sensitiveSources
+        }
+
+        private static let knownKeyNames: Set<String> = Set(CodingKeys.allCases.map(\.stringValue))
 
         public init(
             enabled: Bool? = nil,
@@ -98,7 +123,9 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             dcardBoards: [String]? = nil,
             dcardPostsPerBoard: Int? = nil,
             dcardAutoSyncMinutes: Int? = nil,
-            dcardHotPrefetchLimit: Int? = nil
+            dcardHotPrefetchLimit: Int? = nil,
+            sensitiveSources: [String]? = nil,
+            extra: [String: JSONValue] = [:]
         ) {
             self.enabled = enabled == true ? true : nil
             let cleanMode = defaultMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -132,6 +159,73 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             } else {
                 self.dcardHotPrefetchLimit = nil
             }
+            if let sens = sensitiveSources {
+                let normalized = FeedDigest.normalizeSensitiveSources(sens)
+                self.sensitiveSources = normalized.isEmpty ? nil : normalized
+            } else {
+                self.sensitiveSources = nil
+            }
+            self.extra = extra.filter { !Self.knownKeyNames.contains($0.key) }
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+            let defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode)
+            let retentionDays = try c.decodeIfPresent(Int.self, forKey: .retentionDays)
+            let mutedKeywords = try c.decodeIfPresent([String].self, forKey: .mutedKeywords)
+            let mutedAuthors = try c.decodeIfPresent([String].self, forKey: .mutedAuthors)
+            let calmMode = try c.decodeIfPresent(Bool.self, forKey: .calmMode)
+            let dcardBoards = try c.decodeIfPresent([String].self, forKey: .dcardBoards)
+            let dcardPostsPerBoard = try c.decodeIfPresent(Int.self, forKey: .dcardPostsPerBoard)
+            let dcardAutoSyncMinutes = try c.decodeIfPresent(Int.self, forKey: .dcardAutoSyncMinutes)
+            let dcardHotPrefetchLimit = try c.decodeIfPresent(Int.self, forKey: .dcardHotPrefetchLimit)
+            let sensitiveSources = try c.decodeIfPresent([String].self, forKey: .sensitiveSources)
+            var extra: [String: JSONValue] = [:]
+            if let dyn = try? decoder.container(keyedBy: DynamicCodingKey.self) {
+                for key in dyn.allKeys where !Self.knownKeyNames.contains(key.stringValue) {
+                    if let val = try? dyn.decode(JSONValue.self, forKey: key) {
+                        extra[key.stringValue] = val
+                    }
+                }
+            }
+            self.init(
+                enabled: enabled,
+                defaultMode: defaultMode,
+                retentionDays: retentionDays,
+                mutedKeywords: mutedKeywords,
+                mutedAuthors: mutedAuthors,
+                calmMode: calmMode,
+                dcardBoards: dcardBoards,
+                dcardPostsPerBoard: dcardPostsPerBoard,
+                dcardAutoSyncMinutes: dcardAutoSyncMinutes,
+                dcardHotPrefetchLimit: dcardHotPrefetchLimit,
+                sensitiveSources: sensitiveSources,
+                extra: extra
+            )
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            if !extra.isEmpty {
+                var dyn = encoder.container(keyedBy: DynamicCodingKey.self)
+                for (k, v) in extra where !Self.knownKeyNames.contains(k) {
+                    if let key = DynamicCodingKey(stringValue: k) {
+                        try dyn.encode(v, forKey: key)
+                    }
+                }
+            }
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(enabled, forKey: .enabled)
+            try c.encodeIfPresent(defaultMode, forKey: .defaultMode)
+            try c.encodeIfPresent(retentionDays, forKey: .retentionDays)
+            try c.encodeIfPresent(mutedKeywords, forKey: .mutedKeywords)
+            try c.encodeIfPresent(mutedAuthors, forKey: .mutedAuthors)
+            try c.encodeIfPresent(calmMode, forKey: .calmMode)
+            try c.encodeIfPresent(dcardBoards, forKey: .dcardBoards)
+            try c.encodeIfPresent(dcardPostsPerBoard, forKey: .dcardPostsPerBoard)
+            try c.encodeIfPresent(dcardAutoSyncMinutes, forKey: .dcardAutoSyncMinutes)
+            try c.encodeIfPresent(dcardHotPrefetchLimit, forKey: .dcardHotPrefetchLimit)
+            try c.encodeIfPresent(sensitiveSources, forKey: .sensitiveSources)
         }
 
         private static func normalizeMutedList(_ raw: [String]?, stripAt: Bool) -> [String]? {
@@ -165,7 +259,9 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
                 dcardBoards: dcardBoards,
                 dcardPostsPerBoard: dcardPostsPerBoard,
                 dcardAutoSyncMinutes: dcardAutoSyncMinutes,
-                dcardHotPrefetchLimit: dcardHotPrefetchLimit
+                dcardHotPrefetchLimit: dcardHotPrefetchLimit,
+                sensitiveSources: sensitiveSources,
+                extra: extra
             )
             return f == FeedSettings() ? nil : f
         }
@@ -191,12 +287,23 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var telegram: TelegramMeta?
         /// Present when this space holds an imported WhatsApp chat.
         public var whatsapp: WhatsAppMeta?
-        /// Feed-Linked Space reader preferences (`calmMode`, retention, soft-mute mufflers).
+        /// Feed-Linked Space reader preferences (`calmMode`, retention, soft-mute mufflers, sensitive boards).
         public var feed: FeedSettings?
+        /// Unknown JSON keys preserved across Codable round-trips so newer Web/server fields are never dropped.
+        public var extra: [String: JSONValue]
+
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case description, icon, defaultLayout, onlyAdminsPost, onlyAdminsPin
+            case slowModeSeconds, autoDeleteSeconds, archiveDoneDays, sharePlaces
+            case telegram, whatsapp, feed
+        }
+
+        private static let knownKeyNames: Set<String> = Set(CodingKeys.allCases.map(\.stringValue))
 
         public init(
             description: String? = nil, icon: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
-            slowModeSeconds: Int? = nil, autoDeleteSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil, whatsapp: WhatsAppMeta? = nil, feed: FeedSettings? = nil
+            slowModeSeconds: Int? = nil, autoDeleteSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil, whatsapp: WhatsAppMeta? = nil, feed: FeedSettings? = nil,
+            extra: [String: JSONValue] = [:]
         ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
@@ -216,12 +323,66 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             self.telegram = telegram
             self.whatsapp = whatsapp
             self.feed = feed?.normalized
+            self.extra = extra.filter { !Self.knownKeyNames.contains($0.key) }
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let description = try c.decodeIfPresent(String.self, forKey: .description)
+            let icon = try c.decodeIfPresent(String.self, forKey: .icon)
+            let defaultLayout = try c.decodeIfPresent(String.self, forKey: .defaultLayout)
+            let onlyAdminsPost = try c.decodeIfPresent(Bool.self, forKey: .onlyAdminsPost)
+            let onlyAdminsPin = try c.decodeIfPresent(Bool.self, forKey: .onlyAdminsPin)
+            let slowModeSeconds = try c.decodeIfPresent(Int.self, forKey: .slowModeSeconds)
+            let autoDeleteSeconds = try c.decodeIfPresent(Int.self, forKey: .autoDeleteSeconds)
+            let archiveDoneDays = try c.decodeIfPresent(Int.self, forKey: .archiveDoneDays)
+            let sharePlaces = try c.decodeIfPresent(Bool.self, forKey: .sharePlaces)
+            let telegram = try c.decodeIfPresent(TelegramMeta.self, forKey: .telegram)
+            let whatsapp = try c.decodeIfPresent(WhatsAppMeta.self, forKey: .whatsapp)
+            let feed = try c.decodeIfPresent(FeedSettings.self, forKey: .feed)
+            var extra: [String: JSONValue] = [:]
+            if let dyn = try? decoder.container(keyedBy: DynamicCodingKey.self) {
+                for key in dyn.allKeys where !Self.knownKeyNames.contains(key.stringValue) {
+                    if let val = try? dyn.decode(JSONValue.self, forKey: key) {
+                        extra[key.stringValue] = val
+                    }
+                }
+            }
+            self.init(
+                description: description, icon: icon, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
+                slowModeSeconds: slowModeSeconds, autoDeleteSeconds: autoDeleteSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces,
+                telegram: telegram, whatsapp: whatsapp, feed: feed, extra: extra
+            )
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            if !extra.isEmpty {
+                var dyn = encoder.container(keyedBy: DynamicCodingKey.self)
+                for (k, v) in extra where !Self.knownKeyNames.contains(k) {
+                    if let key = DynamicCodingKey(stringValue: k) {
+                        try dyn.encode(v, forKey: key)
+                    }
+                }
+            }
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(description, forKey: .description)
+            try c.encodeIfPresent(icon, forKey: .icon)
+            try c.encodeIfPresent(defaultLayout, forKey: .defaultLayout)
+            try c.encodeIfPresent(onlyAdminsPost, forKey: .onlyAdminsPost)
+            try c.encodeIfPresent(onlyAdminsPin, forKey: .onlyAdminsPin)
+            try c.encodeIfPresent(slowModeSeconds, forKey: .slowModeSeconds)
+            try c.encodeIfPresent(autoDeleteSeconds, forKey: .autoDeleteSeconds)
+            try c.encodeIfPresent(archiveDoneDays, forKey: .archiveDoneDays)
+            try c.encodeIfPresent(sharePlaces, forKey: .sharePlaces)
+            try c.encodeIfPresent(telegram, forKey: .telegram)
+            try c.encodeIfPresent(whatsapp, forKey: .whatsapp)
+            try c.encodeIfPresent(feed, forKey: .feed)
         }
 
         public var normalized: ChatSettings? {
             let c = ChatSettings(
                 description: description, icon: icon, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
-                slowModeSeconds: slowModeSeconds, autoDeleteSeconds: autoDeleteSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram, whatsapp: whatsapp, feed: feed
+                slowModeSeconds: slowModeSeconds, autoDeleteSeconds: autoDeleteSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram, whatsapp: whatsapp, feed: feed, extra: extra
             )
             return c == ChatSettings() ? nil : c
         }

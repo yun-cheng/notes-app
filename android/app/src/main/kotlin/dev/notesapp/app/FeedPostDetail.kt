@@ -198,14 +198,26 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
     var menuOpen by remember(card.id) { mutableStateOf(false) }
     var lightboxUrl by remember(card.id) { mutableStateOf<String?>(null) }
 
-    // E2EE / withheld / view-only fail-closed guard for short-media server resolution & cloud AI summaries.
+    // E2EE / withheld / view-only / PIN / hidden fail-closed guard for short-media server resolution & cloud AI summaries.
     val allowShortMediaPreview = !model.viewOnly && vault != null && !vault.isEncrypted && !vault.isWithheld
-    val feedPostAiAllowed = allowShortMediaPreview &&
-        vault.allowsCloudTranslate &&
+    val allowAvatarProxy = !model.viewOnly && vault != null && vault.allowsOpenCloudAi
+    val feedPostAiAllowed = allowAvatarProxy &&
         !card.deleted &&
         !card.archived &&
         !card.template &&
         card.seq > 0L
+    val canInteract = FeedInteractionsStore.canInteractWithFeedCard(card, vault, model.viewOnly)
+    LaunchedEffect(card.id, model.accountId, canInteract) {
+        if (canInteract) {
+            FeedInteractionsStore.ensureHydrated(
+                accountId = model.accountId,
+                api = model.api,
+                vaultId = card.vaultId,
+                vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
+                isVaultAllowed = { vid -> model.vault(vid)?.allowsOpenCloudAi == true },
+            )
+        }
+    }
     var postSummaryHasSummary by remember(card.id) { mutableStateOf(false) }
     var postSummaryRunning by remember(card.id) { mutableStateOf(false) }
     var postSummaryTriggerSeq by remember(card.id) { mutableIntStateOf(0) }
@@ -336,6 +348,8 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                             avatarUrl = feed.dcardAuthorAvatar,
                             seed = feed.author ?: header.sourceLabel,
                             size = 40.dp,
+                            allowProxy = allowAvatarProxy,
+                            proxyOnError = allowAvatarProxy,
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             FlowRow(
@@ -352,7 +366,15 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                         fontWeight = FontWeight.Medium,
                                         color = Theme.accent,
                                         modifier = Modifier.clickable {
-                                            applyQuickFilterAndReturn(FeedQuickFilter(card.vaultId, FeedQuickFilter.Kind.SOURCE, header.sourceLabel, dest))
+                                            applyQuickFilterAndReturn(
+                                                FeedQuickFilter(
+                                                    vaultId = card.vaultId,
+                                                    kind = FeedQuickFilter.Kind.SOURCE,
+                                                    value = header.sourceLabel,
+                                                    label = dest,
+                                                    sourceKey = dev.notesapp.core.FeedDigest.feedSourceKey(feed).takeIf { it.isNotEmpty() },
+                                                ),
+                                            )
                                         },
                                     )
                                 }
@@ -400,14 +422,14 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     }
                 }
 
-                // Stats strip + manual "Summarize post" trigger
+                // Stats strip + interactive Like/Save + manual "Summarize post" trigger
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FeedStatsStrip(card = card, commentCount = commentCount)
+                    FeedStatsStrip(card = card, commentCount = commentCount, vault = vault, interactive = true)
                     if (feedPostAiAllowed && !postSummaryHasSummary) {
                         Row(
                             modifier = Modifier
@@ -1410,9 +1432,7 @@ fun DcardCommentsSection(
     val totalCount = maxOf(feed.dcardCommentCount ?: 0, allComments.size)
     val cloudAiAllowed = !model.viewOnly &&
         vault != null &&
-        !vault.isEncrypted &&
-        !vault.isWithheld &&
-        vault.allowsCloudTranslate &&
+        vault.allowsOpenCloudAi &&
         !card.deleted &&
         !card.archived &&
         !card.template &&

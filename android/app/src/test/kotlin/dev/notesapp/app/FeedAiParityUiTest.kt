@@ -211,9 +211,9 @@ class FeedAiParityUiTest {
             }
         }
 
-        // Wait for On open toggles to load (both PTT Soft_Job and Dcard 科技業 from dcardBoards)
+        // Wait for Per-board AI summary toggles to load (both PTT Soft_Job and Dcard 科技業 from dcardBoards)
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("On open:").fetchSemanticsNodes().size >= 2
+            composeRule.onAllNodesWithText("Post on open").fetchSemanticsNodes().size >= 2
         }
 
         // Toggle Post summary ON for PTT Soft_Job -> persists via PUT /api/feeds/taste
@@ -272,13 +272,13 @@ class FeedAiParityUiTest {
         }
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Auto-summarize post when opening a post").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Per-board AI summaries").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Auto-summarize post when opening a post").performScrollTo().performClick()
-        composeRule.onNodeWithText("Save algorithm preferences").performScrollTo().performClick()
+        composeRule.onNodeWithContentDescription("Auto-summarize post on open for PTT Stock").performScrollTo().performClick()
 
         NotesUiTestEnv.waitUntil { server.tasteRequests.size == 1 }
         assertTrue(server.feedTasteProfile.autoSummarizePosts)
+        assertEquals(listOf("ptt:stock"), server.feedTasteProfile.autoSummarizePostSources)
     }
 
     @Test
@@ -416,7 +416,7 @@ class FeedAiParityUiTest {
         }
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Auto-summarize post boards: All boards").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Per-board AI summaries").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(composeRule.onAllNodesWithText("PTT SecretBoard", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("PTT NoAiBoard", substring = true).fetchSemanticsNodes().isEmpty())

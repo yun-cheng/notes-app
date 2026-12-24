@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -36,11 +38,19 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Female
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.outlined.Male
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -97,6 +107,7 @@ data class FeedQuickFilter(
     val kind: Kind,
     val value: String,
     val label: String,
+    val sourceKey: String? = null,
 ) {
     enum class Kind { SOURCE, CATEGORY, TOPIC }
 
@@ -399,8 +410,9 @@ private val AVATAR_SEED_PALETTE_DARK = listOf(
 
 /**
  * Custom persona + gender-initial avatar matching Web's `FeedAvatar.tsx`:
- * - Renders verified HTTPS custom avatar image when present (falling back to initial on error).
+ * - Always renders the gender/seed-colored circle underlay behind the image until loaded (zero broken-image flash).
  * - Uses M (blue) / F (pink) gender tints when `gender` is `"M"` or `"F"`, else deterministic palette color.
+ * - E2EE-safe: image proxy fallback (`allowProxy` / `proxyOnError`) is opt-in and defaults to `false`.
  */
 @Composable
 fun FeedAvatar(
@@ -409,11 +421,27 @@ fun FeedAvatar(
     avatarUrl: String? = null,
     seed: String? = null,
     size: Dp = 36.dp,
+    allowProxy: Boolean = false,
+    proxyOnError: Boolean = false,
 ) {
     val model = LocalModel.current
     val safeAvatar = remember(avatarUrl) { DcardParser.sanitizeAvatarUrl(avatarUrl) }
-    val bmp by produceState<ImageBitmap?>(initialValue = safeAvatar?.let { FeedRemoteImages.cached("$it|160") }, key1 = safeAvatar) {
-        value = if (safeAvatar != null) FeedRemoteImages.load(safeAvatar, model.api, maxDim = 160) else null
+    val effectiveProxy = allowProxy && proxyOnError
+    val bmp by produceState<ImageBitmap?>(
+        initialValue = safeAvatar?.let { FeedRemoteImages.cached("$it|160") },
+        key1 = safeAvatar,
+        key2 = allowProxy,
+        key3 = effectiveProxy,
+    ) {
+        value = if (safeAvatar != null) {
+            FeedRemoteImages.load(
+                rawUrl = safeAvatar,
+                api = model.api,
+                proxyOnError = effectiveProxy,
+                allowProxy = allowProxy,
+                maxDim = 160,
+            )
+        } else null
     }
 
     val dark = Theme.dark
@@ -436,33 +464,300 @@ fun FeedAvatar(
         }
     }
 
-    val bitmap = bmp
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = name ?: "Author avatar",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .border(1.dp, border, CircleShape),
+    // Underlay stays mounted behind the photo so slow/broken remote avatars never flash a broken frame.
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, border, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = FeedDisplay.feedAvatarInitial(name),
+            color = fg,
+            fontSize = (size.value * 0.42f).sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
         )
-    } else {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(bg)
-                .border(1.dp, border, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = FeedDisplay.feedAvatarInitial(name),
-                color = fg,
-                fontSize = (size.value * 0.42f).sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
+        val bitmap = bmp
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = name ?: "Author avatar",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
             )
+        }
+    }
+}
+
+enum class FeedGenderFilter(val label: String) {
+    ALL("All"),
+    FEMALE("Female"),
+    MALE("Male"),
+    OTHER("Other"),
+}
+
+data class FeedBoardOption(
+    val sourceKey: String,
+    val label: String,
+    val sensitive: Boolean = false,
+)
+
+/**
+ * Compact Feed Space filter bar matching Web Wave B (#117 + #127):
+ * - `For You` / `Latest` mode toggle
+ * - Board/source dropdown (appends `" · Sensitive"` to sensitive boards)
+ * - Compact Gender filter icon chip (`All`/`F`/`M` icons, text only for `Other`)
+ * - `Saved` bookmark filter toggle (distinct from Save to Space)
+ * - `Sensitive` opt-in filter toggle (plain label without count; hidden when filtering directly into a sensitive board)
+ * - No redundant `AI Digest` button.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FeedSpaceFilterBar(
+    feedMode: String,
+    onModeChange: (String) -> Unit,
+    boards: List<FeedBoardOption>,
+    selectedSourceKey: String?,
+    onSelectSource: (String?) -> Unit,
+    showGenderFilter: Boolean,
+    genderFilter: FeedGenderFilter,
+    onGenderChange: (FeedGenderFilter) -> Unit,
+    showSavedChip: Boolean,
+    savedOnly: Boolean,
+    onToggleSaved: () -> Unit,
+    showSensitiveChip: Boolean,
+    showSensitive: Boolean,
+    onToggleSensitive: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var boardMenuOpen by remember { mutableStateOf(false) }
+    var genderMenuOpen by remember { mutableStateOf(false) }
+
+    FlowRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        // For You / Latest segmented toggle
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Theme.sunken)
+                .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                .padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val forYouActive = feedMode != "latest"
+            Text(
+                text = "For You",
+                fontSize = 12.sp,
+                fontWeight = if (forYouActive) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (forYouActive) Theme.accent else Theme.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (forYouActive) Theme.surface else Color.Transparent)
+                    .clickable { onModeChange("for-you") }
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            )
+            Text(
+                text = "Latest",
+                fontSize = 12.sp,
+                fontWeight = if (!forYouActive) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (!forYouActive) Theme.accent else Theme.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (!forYouActive) Theme.surface else Color.Transparent)
+                    .clickable { onModeChange("latest") }
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            )
+        }
+
+        // Board / source selector
+        if (boards.size >= 2 || selectedSourceKey != null || boards.any { it.sensitive }) {
+            val activeBoard = boards.firstOrNull { it.sourceKey == selectedSourceKey }
+            val boardLabel = activeBoard?.label ?: selectedSourceKey?.let { dev.notesapp.core.FeedDigest.formatSourceKeyLabel(it) } ?: "All boards"
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selectedSourceKey != null) Theme.accentSoft else Theme.sunken)
+                        .border(1.dp, if (selectedSourceKey != null) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                        .clickable { boardMenuOpen = true }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.FilterList,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = if (selectedSourceKey != null) Theme.accent else Theme.muted,
+                    )
+                    Text(
+                        text = boardLabel,
+                        fontSize = 12.sp,
+                        fontWeight = if (selectedSourceKey != null) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selectedSourceKey != null) Theme.accent else Theme.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                DropdownMenu(
+                    expanded = boardMenuOpen,
+                    onDismissRequest = { boardMenuOpen = false },
+                    containerColor = Theme.raised,
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "All boards",
+                                fontWeight = if (selectedSourceKey == null) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selectedSourceKey == null) Theme.accent else Theme.text,
+                            )
+                        },
+                        onClick = { boardMenuOpen = false; onSelectSource(null) },
+                    )
+                    for (b in boards) {
+                        val selected = b.sourceKey == selectedSourceKey
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (b.sensitive) "${b.label} · Sensitive" else b.label,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Theme.accent else Theme.text,
+                                )
+                            },
+                            onClick = { boardMenuOpen = false; onSelectSource(b.sourceKey) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact Gender filter icon chip (`All`/`F`/`M` icons, text only for `Other`)
+        if (showGenderFilter) {
+            val active = genderFilter != FeedGenderFilter.ALL
+            val desc = "Filter by author gender: ${genderFilter.label}"
+            Box {
+                Row(
+                    modifier = Modifier
+                        .semantics { contentDescription = desc }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (active) Theme.accentSoft else Theme.sunken)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                        .clickable { genderMenuOpen = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when (genderFilter) {
+                        FeedGenderFilter.FEMALE -> Icon(
+                            Icons.Outlined.Female,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = Color(0xFFD63B73),
+                        )
+                        FeedGenderFilter.MALE -> Icon(
+                            Icons.Outlined.Male,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = Color(0xFF1D6FD6),
+                        )
+                        FeedGenderFilter.ALL -> Icon(
+                            Icons.Outlined.PeopleOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = Theme.muted,
+                        )
+                        FeedGenderFilter.OTHER -> Text(
+                            text = "Other",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Theme.accent,
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = genderMenuOpen,
+                    onDismissRequest = { genderMenuOpen = false },
+                    containerColor = Theme.raised,
+                ) {
+                    for (opt in FeedGenderFilter.entries) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    opt.label,
+                                    fontWeight = if (genderFilter == opt) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (genderFilter == opt) Theme.accent else Theme.text,
+                                )
+                            },
+                            onClick = { genderMenuOpen = false; onGenderChange(opt) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Saved bookmark filter toggle
+        if (showSavedChip) {
+            Row(
+                modifier = Modifier
+                    .semantics { contentDescription = "Filter saved posts" }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (savedOnly) Theme.accentSoft else Theme.sunken)
+                    .border(1.dp, if (savedOnly) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Switch, onClick = onToggleSaved)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    if (savedOnly) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.5.dp),
+                    tint = if (savedOnly) Theme.accent else Theme.muted,
+                )
+                Text(
+                    text = "Saved",
+                    fontSize = 12.sp,
+                    fontWeight = if (savedOnly) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (savedOnly) Theme.accent else Theme.text,
+                )
+            }
+        }
+
+        // Sensitive opt-in filter toggle (plain "Sensitive" label, never shows hidden count)
+        if (showSensitiveChip) {
+            Row(
+                modifier = Modifier
+                    .semantics { contentDescription = "Toggle sensitive posts" }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (showSensitive) Theme.alert.copy(alpha = 0.14f) else Theme.sunken)
+                    .border(1.dp, if (showSensitive) Theme.alert.copy(alpha = 0.55f) else Theme.line, RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Switch, onClick = onToggleSensitive)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    if (showSensitive) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.5.dp),
+                    tint = if (showSensitive) Theme.alert else Theme.muted,
+                )
+                Text(
+                    text = "Sensitive",
+                    fontSize = 12.sp,
+                    fontWeight = if (showSensitive) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (showSensitive) Theme.alert else Theme.text,
+                )
+            }
         }
     }
 }
@@ -539,11 +834,15 @@ fun FeedPostCard(
     }
 
     var menuOpen by remember(card.id) { mutableStateOf(false) }
+    val homeVault = model.vault(card.vaultId)
     val canManage = model.canManage(card) && !card.deleted
     val canPin = model.canPin(card)
     val canMuteAuthor = !model.viewOnly && vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted &&
         !FeedDisplay.isGenericAnonymousAuthor(feed.author)
-    val allowImageProxy = !model.viewOnly && vault != null && !vault.isEncrypted && !vault.isWithheld
+    val allowImageProxy = !model.viewOnly && homeVault != null && homeVault.allowsOpenCloudAi && (vault == null || vault.allowsOpenCloudAi)
+    val allowAvatarProxy = allowImageProxy
+    val isSensitive = SpaceFeedSettings.isFeedCardSensitive(feed, vault?.chat?.feed) ||
+        (homeVault?.chat?.feed !== vault?.chat?.feed && SpaceFeedSettings.isFeedCardSensitive(feed, homeVault?.chat?.feed))
     val safeUrl = PttFeeds.safeHttpUrl(feed.url)
 
     val cardBg = if (isRead) Theme.surface.copy(alpha = 0.72f) else Theme.surface
@@ -575,6 +874,8 @@ fun FeedPostCard(
                     avatarUrl = feed.dcardAuthorAvatar,
                     seed = feed.author ?: header.sourceLabel,
                     size = 34.dp,
+                    allowProxy = allowAvatarProxy,
+                    proxyOnError = allowAvatarProxy,
                 )
                 if (!isRead && !calmMode) {
                     Box(
@@ -642,6 +943,18 @@ fun FeedPostCard(
                         }
                         if (relTime.label.isNotEmpty()) {
                             Text("· ${relTime.label}", fontSize = 12.sp, color = Theme.muted)
+                        }
+                        if (isSensitive) {
+                            Text(
+                                text = "Sensitive",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Theme.alert,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Theme.alert.copy(alpha = 0.12f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
                         }
                         if (card.pinnedAt != null) {
                             Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = Theme.accent)
@@ -831,28 +1144,41 @@ fun FeedPostCard(
                     }
                 }
 
-                // Footer stats row (PTT push + comments, or Dcard likes/comments/saved/紫爆 impressions)
-                FeedStatsStrip(card = card, commentCount = commentCount)
+                // Footer stats & interactive Like / Save row (synced across For You, Latest, and Detail)
+                FeedStatsStrip(card = card, commentCount = commentCount, vault = homeVault, interactive = true)
             }
         }
     }
 }
 
-/** Shared stats row for Feed cards & Post Detail headers (PTT push score / Dcard likes, comments, saved, 紫爆 impressions). */
+/** Shared stats & interactive Like / Save row for Feed cards & Post Detail headers. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FeedStatsStrip(
     card: Card,
     commentCount: Int?,
     modifier: Modifier = Modifier,
+    vault: Vault? = null,
+    interactive: Boolean = false,
 ) {
     val feed = card.feed ?: return
+    val model = LocalModel.current
+    val interactRev = FeedInteractionsStore.version
+    val canInteract = interactive && FeedInteractionsStore.canInteractWithFeedCard(card, vault, model.viewOnly)
+    val vote = remember(interactRev, model.accountId, card.id, canInteract) {
+        if (canInteract) FeedInteractionsStore.voteOf(model.accountId, card.id) else 0
+    }
+    val liked = vote == 1
+    val isSaved = remember(interactRev, model.accountId, card.id, canInteract) {
+        if (canInteract) FeedInteractionsStore.isSaved(model.accountId, card.id) else false
+    }
     val isPtt = feed.platform.equals("ptt", ignoreCase = true)
     val isDcard = feed.isDcardArticle
     val impressions = remember(feed.dcardImpressions, feed.dcardImpressionLabel) {
         DcardParser.formatImpressionsDisplay(feed.dcardImpressions, feed.dcardImpressionLabel)
     }
-    val hasAny = (isPtt && (!feed.pttPushLabel.isNullOrBlank() || (feed.pttPushScore ?: 0) != 0)) ||
+    val hasAny = canInteract ||
+        (isPtt && (!feed.pttPushLabel.isNullOrBlank() || (feed.pttPushScore ?: 0) != 0)) ||
         (commentCount != null && commentCount > 0) ||
         (isDcard && ((feed.dcardLikeCount ?: 0) > 0 || (feed.dcardCollectionCount ?: 0) > 0 || impressions != null))
     if (!hasAny) return
@@ -866,7 +1192,53 @@ fun FeedStatsStrip(
         if (isPtt) {
             PttPushBadge(feed.pttPushLabel, feed.pttPushScore)
         }
-        if (isDcard && (feed.dcardLikeCount ?: 0) > 0) {
+        if (canInteract) {
+            val baseLikeColor = if (isDcard && (feed.dcardLikeCount ?: 0) > 0) {
+                when (DcardParser.likeTone(feed.dcardLikeCount)) {
+                    PttPushTone.BOOM -> Theme.alert
+                    PttPushTone.HOT -> Color(0xFFD97706)
+                    PttPushTone.WARM -> Theme.accent
+                    else -> Theme.muted
+                }
+            } else Theme.muted
+            val likeTint = if (liked) Theme.alert else baseLikeColor
+            val likeLabel = if (isDcard && (feed.dcardLikeCount ?: 0) > 0) {
+                DcardParser.formatCountLabel(feed.dcardLikeCount)
+            } else if (liked) "Liked" else "Like"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .semantics { contentDescription = if (liked) "Unlike post" else "Like post" }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (liked) Theme.alert.copy(alpha = 0.12f) else Color.Transparent)
+                    .clickable(role = Role.Button) {
+                        val nextVote = if (liked) 0 else 1
+                        val accId = model.accountId
+                        val api = model.api
+                        val viewOnly = model.viewOnly
+                        model.scope.launch {
+                            if (model.accountId != accId) return@launch
+                            val res = FeedInteractionsStore.setVote(accId, card, vault, viewOnly, nextVote, api)
+                            if (res.isFailure && model.accountId == accId) model.say("Couldn't update like.")
+                        }
+                    }
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            ) {
+                Icon(
+                    if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.5.dp),
+                    tint = likeTint,
+                )
+                Text(
+                    likeLabel,
+                    fontSize = 12.sp,
+                    fontWeight = if (liked || (isDcard && (feed.dcardLikeCount ?: 0) > 0)) FontWeight.SemiBold else FontWeight.Medium,
+                    color = likeTint,
+                )
+            }
+        } else if (isDcard && (feed.dcardLikeCount ?: 0) > 0) {
             val likeColor = when (DcardParser.likeTone(feed.dcardLikeCount)) {
                 PttPushTone.BOOM -> Theme.alert
                 PttPushTone.HOT -> Color(0xFFD97706)
@@ -893,7 +1265,45 @@ fun FeedStatsStrip(
                 )
             }
         }
-        if (isDcard && (feed.dcardCollectionCount ?: 0) > 0) {
+        if (canInteract) {
+            val saveTint = if (isSaved) Theme.accent else Theme.muted
+            val saveLabel = if (isDcard && (feed.dcardCollectionCount ?: 0) > 0) {
+                DcardParser.formatCountLabel(feed.dcardCollectionCount)
+            } else if (isSaved) "Saved" else "Save"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .semantics { contentDescription = if (isSaved) "Remove bookmark" else "Bookmark post" }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isSaved) Theme.accentSoft else Color.Transparent)
+                    .clickable(role = Role.Button) {
+                        val nextSaved = !isSaved
+                        val accId = model.accountId
+                        val api = model.api
+                        val viewOnly = model.viewOnly
+                        model.scope.launch {
+                            if (model.accountId != accId) return@launch
+                            val res = FeedInteractionsStore.setSaved(accId, card, vault, viewOnly, nextSaved, api)
+                            if (res.isFailure && model.accountId == accId) model.say("Couldn't update bookmark.")
+                        }
+                    }
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            ) {
+                Icon(
+                    if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.5.dp),
+                    tint = saveTint,
+                )
+                Text(
+                    saveLabel,
+                    fontSize = 12.sp,
+                    fontWeight = if (isSaved) FontWeight.SemiBold else FontWeight.Medium,
+                    color = saveTint,
+                )
+            }
+        } else if (isDcard && (feed.dcardCollectionCount ?: 0) > 0) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Icon(Icons.Outlined.BookmarkBorder, "Saved", Modifier.size(14.dp), tint = Theme.muted)
                 Text(DcardParser.formatCountLabel(feed.dcardCollectionCount), fontSize = 12.sp, color = Theme.muted)

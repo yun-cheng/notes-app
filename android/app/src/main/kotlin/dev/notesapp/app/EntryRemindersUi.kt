@@ -968,7 +968,16 @@ fun RemindersPage(openDrawer: (() -> Unit)?) {
     }
     val visibleReminders = model.entryReminders.reminders.filter { r ->
         val v = model.vault(r.vaultId)
-        !(v != null && v.hidden && v.id in model.lockedVaults)
+        if (v != null && v.hidden && v.id in model.lockedVaults) return@filter false
+        val c = model.card(r.cardId)
+        if (c?.feed != null) {
+            val homeSettings = model.vault(c.vaultId)?.chat?.feed
+            if (
+                dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, homeSettings) ||
+                (v?.chat?.feed !== homeSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, v?.chat?.feed))
+            ) return@filter false
+        }
+        true
     }
 
     var editingSchedId by remember { mutableStateOf<String?>(null) }

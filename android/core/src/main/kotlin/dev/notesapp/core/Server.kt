@@ -1395,6 +1395,14 @@ class ServerApi(
         return json(FeedTasteResponse.serializer(), "/feeds/taste", "PUT", JsonObject(fields))
     }
 
+    suspend fun sendFeedFeedback(cardId: String, signal: String): FeedFeedbackResponse =
+        json(
+            FeedFeedbackResponse.serializer(),
+            "/feeds/feedback",
+            "POST",
+            jobj("cardId" to j(cardId), "signal" to j(signal)),
+        )
+
     suspend fun joinCall(callId: String, peerId: String, video: Boolean = false, muted: Boolean = false): CallSession =
         json(
             CallSessionResponse.serializer(),

@@ -176,8 +176,8 @@ fun CalendarPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     val narrow = openDrawer != null
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
-    val all = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, hits) {
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText, model.vaults) { model.searchFor(q).map { it.card.id }.toSet() }
+    val all = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, model.vaults, hits) {
         Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits })
     }
     val grid = DateKey.monthGrid(month, weekStart)
@@ -507,7 +507,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     var showDone by remember { mutableStateOf(false) }
     val inSpace = if (!filter.across) filter.vaultId else null
     val q = query.trim()
-    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText) { model.searchFor(q).map { it.card.id }.toSet() }
+    val hits = if (q.isEmpty()) null else remember(q, model.index, model.readySearch, model.photoVision, model.readyPhotoText, model.vaults) { model.searchFor(q).map { it.card.id }.toSet() }
     val start = from ?: DateKey.adding(-7, weekOf(model.today))
     val days = remember(start) { (0 until 56).map { DateKey.adding(it, start) } }
     val dayCells = remember(days) {
@@ -524,7 +524,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             )
         }
     }
-    val placed = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, hits, days) {
+    val placed = remember(model.index, filter, model.folderScope, model.today, model.sharedInto, model.vaults, hits, days) {
         Span.of(model.datedTodos(filter).filter { hits == null || it.id in hits }).mapNotNull { s -> s.place(days)?.let { Triple(s, it.first, it.second) } }
     }
     val doneCount = remember(placed) { placed.count { it.first.card.isDone } }

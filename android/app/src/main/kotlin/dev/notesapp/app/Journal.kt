@@ -256,10 +256,55 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val now = System.currentTimeMillis()
         rawBaseAll.filterNot { it.card.isExpired(vaultById[it.card.vaultId]?.chat, now) }
     }
+    val openVault = filter.vaultId?.let { model.vault(it) }
+    val openReadableVault = openVault?.takeIf { it.id !in model.lockedVaults && !it.isWithheld }
+    val openReadableId = openReadableVault?.id
+    val isFeedSpace = openReadableVault?.isFeedSpace == true && !filter.archived && !filter.template && !filter.reminder
+    val feedSettings = openReadableVault?.chat?.feed
+    val feedCalmMode = feedSettings?.calmMode == true
+    val feedInteractRev = FeedInteractionsStore.version
+
+    // Feed Space Wave B state: mode (`for-you`/`latest`), board filter, gender filter, Saved filter, Sensitive opt-in.
+    var feedMode by remember(openReadableId, feedSettings?.defaultMode) {
+        mutableStateOf(if (feedSettings?.defaultMode == "latest") "latest" else "for-you")
+    }
+    var selectedSourceKey by remember(openReadableId) { mutableStateOf<String?>(null) }
+    var genderFilter by remember(openReadableId) { mutableStateOf(FeedGenderFilter.ALL) }
+    var savedOnly by remember(openReadableId) { mutableStateOf(false) }
+    var showSensitive by remember(openReadableId) { mutableStateOf(false) }
+    // Feed Space quick filter (clickable breadcrumbs & Dcard #topic chips) + soft-mute peek set.
+    var activeFeedQuickFilter by remember(openReadableId) { mutableStateOf<FeedQuickFilter?>(null) }
+    var peekedMuffled by remember(openReadableId) { mutableStateOf<Set<String>>(emptySet()) }
+
+    val quickFilterSensitive = isFeedSpace &&
+        activeFeedQuickFilter?.kind == FeedQuickFilter.Kind.SOURCE &&
+        activeFeedQuickFilter?.sourceKey?.let {
+            dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(it, feedSettings)
+        } == true
+    val isSelectedSourceSensitive = isFeedSpace && (
+        (selectedSourceKey != null && dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(selectedSourceKey, feedSettings)) ||
+            quickFilterSensitive
+        )
+    val effectiveShowSensitive = showSensitive || isSelectedSourceSensitive
+    val hideSensitiveChip = isSelectedSourceSensitive
+
+    LaunchedEffect(openReadableId, model.accountId, isFeedSpace, model.viewOnly, openReadableVault?.allowsOpenCloudAi) {
+        val v = openReadableVault ?: return@LaunchedEffect
+        if (isFeedSpace && !model.viewOnly && v.allowsOpenCloudAi) {
+            FeedInteractionsStore.ensureHydrated(
+                accountId = model.accountId,
+                api = model.api,
+                vaultId = v.id,
+                vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
+                isVaultAllowed = { vid -> model.vault(vid)?.allowsOpenCloudAi == true },
+            )
+        }
+    }
+
     var searchHits by remember { mutableStateOf<Set<String>?>(null) }
-    LaunchedEffect(searching, query, model.index, model.readySearch, model.photoVision, model.readyPhotoText) {
+    LaunchedEffect(searching, query, model.index, model.readySearch, model.photoVision, model.readyPhotoText, model.vaults, isFeedSpace, effectiveShowSensitive) {
         searchHits = if (searching && query.isNotBlank()) {
-            model.searchAsync(query).mapTo(HashSet()) { it.card.id }
+            model.searchAsync(query, includeSensitiveFeed = isFeedSpace && effectiveShowSensitive).mapTo(HashSet()) { it.card.id }
         } else null
     }
     val activeHits = if (searching && query.isNotBlank()) searchHits else null
@@ -268,7 +313,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     }
     // Whether the stream reads like a chat, newest at the bottom.
     val chat = filter.sort == StreamFilter.Sort.Written || filter.sort == StreamFilter.Sort.Edited
-    val openVault = filter.vaultId?.let { model.vault(it) }
     val chatRoom = filter.sort == StreamFilter.Sort.Written && filter.board == null && openVault != null && openVault.isChatSpace && !openVault.isSavedMessages
     val oneOnOne = remember(openVault, model.shown, model.accountId) { openVault?.let { model.isOneOnOne(it) } == true }
     val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
@@ -288,16 +332,26 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var showRoomSettings by remember { mutableStateOf(false) }
     var pinnedIndex by remember(filter.vaultId) { mutableIntStateOf(0) }
     var showAllPinned by remember { mutableStateOf(false) }
-    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto, vaultById, expiryTick) {
+    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto, vaultById, expiryTick, isFeedSpace, effectiveShowSensitive, feedSettings) {
         val vid = filter.vaultId
         val now = System.currentTimeMillis()
         if (vid == null || vid in model.lockedVaults || filter.archived || filter.template || filter.board != null) emptyList()
         else model.shown.live
-            .filter { it.isEntry && !it.archived && !it.template && !it.viewOnce && !it.isExpired(vaultById[it.vaultId]?.chat, now) && it.pinnedAt != null && (it.vaultId == vid || model.sharedInto[it.id]?.contains(vid) == true) }
+            .filter {
+                val homeFeedSettings = vaultById[it.vaultId]?.chat?.feed
+                val sensitive = it.feed != null && (
+                    dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, feedSettings) ||
+                        (homeFeedSettings !== feedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(it.feed, homeFeedSettings))
+                    )
+                it.isEntry && !it.archived && !it.template && !it.viewOnce &&
+                    !it.isExpired(vaultById[it.vaultId]?.chat, now) &&
+                    !(sensitive && !(isFeedSpace && effectiveShowSensitive)) &&
+                    it.pinnedAt != null &&
+                    (it.vaultId == vid || model.sharedInto[it.id]?.contains(vid) == true)
+            }
             .sortedByDescending { it.pinnedAt ?: 0L }
     }
     LaunchedEffect(filter) { model.replyingTo = null }
-    val openReadableVault = openVault?.takeIf { it.id !in model.lockedVaults && !it.isWithheld }
     val isSharedOpen = openReadableVault != null && (openReadableVault.members ?: 1) > 1
     val isTgOpen = openReadableVault != null && openReadableVault.chat?.telegram != null && !openReadableVault.isSavedMessages
     var spacePresence by remember(openReadableVault?.id, isSharedOpen) { mutableStateOf<SpacePresenceResponse?>(null) }
@@ -346,30 +400,209 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             kotlinx.coroutines.delay(2_500L)
         }
     }
-    val openReadableId = openReadableVault?.id
-    val isFeedSpace = openReadableVault?.isFeedSpace == true
-    val feedCalmMode = openReadableVault?.chat?.feed?.calmMode == true
     val tgPresence = if (isTgOpen) openReadableId?.let { TelegramLiveService.presenceByVault[it] } else null
     val trackRead = openReadableVault != null && (
         (openReadableVault.members ?: 1) > 1 ||
             (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages) ||
             (isFeedSpace && !feedCalmMode)
         )
-    // Feed Space quick filter (clickable breadcrumbs & Dcard #topic chips) + soft-mute peek set.
-    var activeFeedQuickFilter by remember(openReadableId) { mutableStateOf<FeedQuickFilter?>(null) }
-    var peekedMuffled by remember(openReadableId) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(model.feedQuickFilter, openReadableId) {
         val pending = model.feedQuickFilter
         if (pending != null && isFeedSpace && openReadableId != null && pending.vaultId == openReadableId) {
-            activeFeedQuickFilter = pending
+            if (pending.kind == FeedQuickFilter.Kind.SOURCE && !pending.sourceKey.isNullOrBlank()) {
+                selectedSourceKey = pending.sourceKey
+                activeFeedQuickFilter = null
+            } else {
+                activeFeedQuickFilter = pending
+            }
             model.feedQuickFilter = null
         }
     }
     val unfilteredAll = all
-    if (isFeedSpace && activeFeedQuickFilter != null) {
-        val qf = activeFeedQuickFilter!!
-        all = remember(unfilteredAll, qf, openReadableVault?.name) {
-            unfilteredAll.filter { qf.matches(it.card, openReadableVault?.name) }
+    val feedCanInteract = isFeedSpace && !model.viewOnly && openReadableVault?.allowsOpenCloudAi == true
+    LaunchedEffect(openReadableId, feedCanInteract) {
+        if (!feedCanInteract) savedOnly = false
+    }
+    val feedSavedIds = remember(feedInteractRev, model.accountId, feedCanInteract) {
+        if (feedCanInteract) FeedInteractionsStore.savedIds(model.accountId) else emptySet()
+    }
+    val feedBoards = remember(isFeedSpace, unfilteredAll, feedSettings) {
+        if (!isFeedSpace) emptyList()
+        else {
+            val keys = LinkedHashSet<String>()
+            for (item in unfilteredAll) {
+                val k = dev.notesapp.core.FeedDigest.feedSourceKey(item.card.feed)
+                if (k.isNotEmpty()) keys.add(k)
+            }
+            for (alias in feedSettings?.dcardBoards.orEmpty()) {
+                dev.notesapp.core.DcardParser.normalizeDcardForumAlias(alias)?.let { keys.add("dcard:$it") }
+            }
+            for (s in feedSettings?.sensitiveSources.orEmpty()) {
+                val norm = dev.notesapp.core.FeedDigest.normalizeSourceKey(s)
+                if (norm.isNotEmpty()) keys.add(norm)
+            }
+            keys.map { k ->
+                FeedBoardOption(
+                    sourceKey = k,
+                    label = dev.notesapp.core.FeedDigest.formatSourceKeyLabel(k).ifBlank { k },
+                    sensitive = dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(k, feedSettings),
+                )
+            }.sortedBy { it.label.lowercase() }
+        }
+    }
+    val showGenderFilter = remember(isFeedSpace, genderFilter, feedSettings?.dcardBoards, unfilteredAll) {
+        isFeedSpace && (
+            genderFilter != FeedGenderFilter.ALL ||
+                !feedSettings?.dcardBoards.isNullOrEmpty() ||
+                unfilteredAll.any { it.card.feed?.platform.equals("dcard", ignoreCase = true) == true }
+            )
+    }
+    val hasSavedInSpace = remember(feedCanInteract, unfilteredAll, feedSavedIds, vaultById, model.viewOnly, effectiveShowSensitive, feedSettings) {
+        feedCanInteract && feedSavedIds.isNotEmpty() && unfilteredAll.any { item ->
+            val c = item.card
+            if (c.id !in feedSavedIds) return@any false
+            if (!FeedInteractionsStore.canInteractWithFeedCard(c, vaultById[c.vaultId], model.viewOnly)) return@any false
+            if (!effectiveShowSensitive && c.feed != null) {
+                val homeFeed = vaultById[c.vaultId]?.chat?.feed
+                val sensitive = dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, feedSettings) ||
+                    (homeFeed !== feedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, homeFeed))
+                if (sensitive) return@any false
+            }
+            true
+        }
+    }
+    val hasSensitiveBoards = isFeedSpace && !feedSettings?.sensitiveSources.isNullOrEmpty()
+    var sensitiveHiddenCount = 0
+    if (!isFeedSpace) {
+        // Hide sensitive feed posts across Archive, Tags, Reminders, Today, and non-feed spaces.
+        all = remember(unfilteredAll, vaultById, feedSettings) {
+            unfilteredAll.filterNot { item ->
+                val f = item.card.feed ?: return@filterNot false
+                val homeFeedSettings = vaultById[item.card.vaultId]?.chat?.feed
+                dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, homeFeedSettings) ||
+                    (feedSettings != null && feedSettings !== homeFeedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, feedSettings))
+            }
+        }
+    } else {
+        val filteredPair = remember(
+            unfilteredAll,
+            activeFeedQuickFilter,
+            selectedSourceKey,
+            genderFilter,
+            savedOnly,
+            feedSavedIds,
+            effectiveShowSensitive,
+            feedSettings,
+            vaultById,
+            openReadableVault?.name,
+        ) {
+            var hiddenSensitive = 0
+            val kept = ArrayList<StreamItem>(unfilteredAll.size)
+            for (item in unfilteredAll) {
+                val c = item.card
+                if (activeFeedQuickFilter != null && !activeFeedQuickFilter!!.matches(c, openReadableVault?.name)) continue
+                val selKey = selectedSourceKey
+                if (selKey != null) {
+                    val cardKey = dev.notesapp.core.FeedDigest.feedSourceKey(c.feed)
+                    val matchesSource = cardKey == selKey || (':' !in selKey && cardKey.startsWith("$selKey:"))
+                    if (!matchesSource) continue
+                }
+                if (genderFilter != FeedGenderFilter.ALL) {
+                    if (c.feed?.platform.equals("dcard", ignoreCase = true) != true) continue
+                    val g = c.feed?.dcardAuthorGender?.uppercase()
+                    val ok = when (genderFilter) {
+                        FeedGenderFilter.FEMALE -> g == "F"
+                        FeedGenderFilter.MALE -> g == "M"
+                        FeedGenderFilter.OTHER -> g != "F" && g != "M"
+                        FeedGenderFilter.ALL -> true
+                    }
+                    if (!ok) continue
+                }
+                if (savedOnly && c.id !in feedSavedIds) continue
+                val homeFeedSettings = vaultById[c.vaultId]?.chat?.feed
+                val isSensitive = dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, feedSettings) ||
+                    (homeFeedSettings !== feedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, homeFeedSettings))
+                if (isSensitive && !effectiveShowSensitive) {
+                    hiddenSensitive++
+                    continue
+                }
+                kept.add(item)
+            }
+            kept to hiddenSensitive
+        }
+        all = filteredPair.first
+        sensitiveHiddenCount = filteredPair.second
+
+        // Zero-AI + taste-aware For You ranking (frozen on the card-ID set & explicit settings saves so tapping Like never jumps cards mid-scroll).
+        if (feedMode != "latest" && filter.sort == StreamFilter.Sort.Newest && all.size > 1) {
+            val explicitProfileRev = FeedInteractionsStore.explicitProfileVersion
+            val rankCardIdsKey = remember(all) { all.map { it.card.id } }
+            val rankedIds = remember(openReadableId, model.accountId, rankCardIdsKey, explicitProfileRev) {
+                val now = System.currentTimeMillis()
+                val cardsOnly = all.map { it.card }
+                val baselines = dev.notesapp.core.FeedDigest.buildSourceVelocityBaselines(cardsOnly, now)
+                val rankProfile = FeedInteractionsStore.profileOf(model.accountId)
+                val aiById = FeedInteractionsStore.cardAiSnapshot(model.accountId)
+                val votes = FeedInteractionsStore.votesSnapshot(model.accountId)
+                val scoreById = HashMap<String, Int>(cardsOnly.size)
+                for (c in cardsOnly) {
+                    scoreById[c.id] = dev.notesapp.core.FeedDigest.scoreFeedCard(
+                        card = c,
+                        ai = aiById[c.id],
+                        profile = rankProfile,
+                        vote = votes[c.id] ?: 0,
+                        now = now,
+                        velocityBaselines = baselines,
+                    ).score
+                }
+                cardsOnly.sortedWith(
+                    compareByDescending<dev.notesapp.core.Card> { scoreById[it.id] ?: 0 }
+                        .thenByDescending { it.createdAt }
+                        .thenBy { it.id },
+                ).map { it.id }
+            }
+            val byId = remember(all) { all.associateBy { it.card.id } }
+            all = remember(rankedIds, byId) { rankedIds.mapNotNull { byId[it] } }
+        }
+    }
+    // Sync live #1 For You post to the Feed Space sidebar preview when unfiltered & non-sensitive.
+    val topForYouCandidateId = remember(
+        isFeedSpace,
+        feedMode,
+        filter.sort,
+        filter.isNarrowed,
+        searching,
+        selectedSourceKey,
+        activeFeedQuickFilter,
+        genderFilter,
+        savedOnly,
+        effectiveShowSensitive,
+        all,
+        model.readFeedIds,
+        feedSettings,
+    ) {
+        if (
+            !isFeedSpace ||
+            feedMode == "latest" ||
+            filter.sort != StreamFilter.Sort.Newest ||
+            filter.isNarrowed ||
+            searching ||
+            selectedSourceKey != null ||
+            activeFeedQuickFilter != null ||
+            genderFilter != FeedGenderFilter.ALL ||
+            savedOnly ||
+            effectiveShowSensitive
+        ) null
+        else {
+            val eligible = all.map { it.card }.filter { c ->
+                !c.viewOnce && !c.isService && dev.notesapp.core.FeedDisplay.feedMuteReason(c, feedSettings) == null
+            }
+            (eligible.firstOrNull { it.id !in model.readFeedIds } ?: eligible.firstOrNull())?.id
+        }
+    }
+    LaunchedEffect(openReadableId, model.accountId, topForYouCandidateId, isFeedSpace, feedMode) {
+        if (isFeedSpace && feedMode != "latest" && openReadableId != null && topForYouCandidateId != null) {
+            FeedInteractionsStore.rememberTopFeedCard(model.accountId, openReadableId, topForYouCandidateId)
         }
     }
     // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
@@ -390,7 +623,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             val isShared = (openReadableVault.members ?: 1) > 1
             unreadSnapKey = unreadScopeKey
             unreadSnapVisit++
-            unreadSnapDivider = VaultSeen.unreadDivider(unfilteredAll, prevSeen, isShared, model.accountId, openReadableVault)
+            unreadSnapDivider = VaultSeen.unreadDivider(unfilteredAll, prevSeen, isShared, model.accountId, openReadableVault, vaultById)
         }
     }
     val activeUnreadDivider = if (unreadScopeKey != null && unreadSnapKey == unreadScopeKey && unreadDismissed != unreadSnapVisit) {
@@ -592,6 +825,29 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val roomDesc = liveSharedVault?.chat?.description
         if (roomDesc != null && !filter.archived && !filter.template && !filter.reminder) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
+        }
+        if (isFeedSpace && locked == null) {
+            FeedSpaceFilterBar(
+                feedMode = feedMode,
+                onModeChange = { next ->
+                    feedMode = next
+                    if (filter.sort != StreamFilter.Sort.Newest) {
+                        setFilter(filter.copy(sort = StreamFilter.Sort.Newest))
+                    }
+                },
+                boards = feedBoards,
+                selectedSourceKey = selectedSourceKey,
+                onSelectSource = { selectedSourceKey = it },
+                showGenderFilter = showGenderFilter,
+                genderFilter = genderFilter,
+                onGenderChange = { genderFilter = it },
+                showSavedChip = hasSavedInSpace || savedOnly,
+                savedOnly = savedOnly,
+                onToggleSaved = { savedOnly = !savedOnly },
+                showSensitiveChip = !hideSensitiveChip && (hasSensitiveBoards || showSensitive || sensitiveHiddenCount > 0),
+                showSensitive = showSensitive,
+                onToggleSensitive = { showSensitive = !showSensitive },
+            )
         }
         val shownQuickFilter = if (isFeedSpace) activeFeedQuickFilter else null
         if (shownQuickFilter != null) {
@@ -1023,7 +1279,13 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                             liveCommentCount = model.liveFeedCommentCounts[item.card.id],
                                                             onOpen = { model.openFeedPost(item.card) },
                                                             onFilterSource = { src ->
-                                                                openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.SOURCE, src, src) }
+                                                                val srcKey = dev.notesapp.core.FeedDigest.feedSourceKey(item.card.feed)
+                                                                if (srcKey.isNotEmpty()) {
+                                                                    selectedSourceKey = srcKey
+                                                                    activeFeedQuickFilter = null
+                                                                } else {
+                                                                    openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.SOURCE, src, src) }
+                                                                }
                                                             },
                                                             onFilterCategory = { cat ->
                                                                 openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.CATEGORY, cat, cat) }
@@ -1104,7 +1366,28 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         }
                         if (!chat && all.size > visible.size) item(key = MORE_KEY) { TextButton(onClick = { shown += PAGE_SIZE }, Modifier.fillMaxWidth()) { Text("Show more entries") } }
                         if (!chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading more entries…") }
-                        if (all.isEmpty() && visibleScheduled.isEmpty() && model.loaded) item { EmptyJournal(filter, searching) }
+                        if (all.isEmpty() && visibleScheduled.isEmpty() && model.loaded) {
+                            item {
+                                if (isFeedSpace && !effectiveShowSensitive && !savedOnly && sensitiveHiddenCount > 0) {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            "$sensitiveHiddenCount post${if (sensitiveHiddenCount == 1) "" else "s"} from sensitive boards hidden",
+                                            color = Theme.muted,
+                                            fontSize = 14.sp,
+                                        )
+                                        androidx.compose.material3.OutlinedButton(onClick = { showSensitive = true }) {
+                                            Text("Show sensitive")
+                                        }
+                                    }
+                                } else {
+                                    EmptyJournal(filter, searching)
+                                }
+                            }
+                        }
                     }
                     val railDays = remember(all) { all.map { it.day } }
                     val railIds = remember(all) { all.map { it.card.id } }

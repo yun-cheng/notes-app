@@ -322,6 +322,9 @@ export function FeedPostAiSummary({
         </span>
       </div>
       <p className="feed-comments__summary-text">{ai.summary}</p>
+      {ai.detailSummary?.trim() && (
+        <p className="feed-post__summary-detail">{ai.detailSummary.trim()}</p>
+      )}
       {ai.labels.length > 0 && (
         <div className="feed-post__summary-labels" aria-label="AI topic labels">
           {ai.labels.slice(0, 4).map((lbl) => (

@@ -7958,15 +7958,111 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   border-color: var(--accent);
   color: var(--accent);
 }
-.newsroom-card__tldr {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.45;
-  padding: 8px 10px;
+.newsroom-card__tldr-wrap {
+  display: flex;
+  flex-direction: column;
   border-radius: 9px;
   background: color-mix(in srgb, var(--accent) 7%, var(--sunken));
   border-left: 3px solid var(--accent);
+  overflow: hidden;
+}
+.newsroom-card__tldr {
+  margin: 0;
+  width: 100%;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  padding: 8px 10px;
   color: var(--text);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.newsroom-card__tldr:hover {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+.newsroom-card__tldr:focus-visible {
+  outline-offset: -2px;
+}
+.newsroom-card__tldr-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+}
+.newsroom-card__tldr-wrap.is-open .newsroom-card__tldr-text {
+  display: block;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.newsroom-card__tldr-caret {
+  flex: none;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.newsroom-card__tldr-detail {
+  padding: 0 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.newsroom-card__tldr-detail-body {
+  margin: 7px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.newsroom-card__tldr-detail-empty {
+  margin-top: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.newsroom-card__tldr-more {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.newsroom-card__tldr-detail-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+.newsroom-card__tldr-open {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+.newsroom-card__tldr-open:hover {
+  text-decoration: underline;
+}
+.feed-post__summary-detail {
+  margin: 6px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 .newsroom-card__title {
   margin: 0;

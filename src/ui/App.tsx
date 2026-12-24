@@ -22,7 +22,9 @@ import { FilterPanel, useFilterPath, useJournalFilter } from './FilterPanel';
 import { NotHere } from './NotHere';
 import { SidebarAccount } from './AccountBadge';
 import { journalPath, type SheetState } from './paths';
-import { BackStack } from './backStack';
+import { BackStack, setSpaceCardVaultResolver } from './backStack';
+import { useFeedDigestWarmup } from './feedDigestCache';
+import { resetSpaceHistory } from './spaceHistory';
 import { isMac, MOD, ShortcutsDialog } from './Shortcuts';
 import { setSidebarHidden, toggleSidebar, useSidebarHidden } from './sidebarState';
 import { CrashScreen } from './CrashScreen';
@@ -123,9 +125,14 @@ function Layout() {
   useDriveAutoBackup();
   useEntryRemindersWatcher();
   useChatWaveWatchers();
+  useFeedDigestWarmup();
   useTabTitle();
   const toast = useToast();
-  const { locks } = useServices();
+  const { locks, latest } = useServices();
+  useEffect(() => {
+    setSpaceCardVaultResolver((cardId) => latest().index.byId.get(cardId)?.vaultId);
+    return () => setSpaceCardVaultResolver(undefined);
+  }, [latest]);
   const [commands, setCommands] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
   const sidebarHidden = useSidebarHidden();
@@ -310,6 +317,7 @@ function ToastAccountGuard() {
   useEffect(() => {
     if (prevId.current !== account.id) {
       prevId.current = account.id;
+      resetSpaceHistory();
       dismiss();
     }
   }, [account.id, dismiss]);

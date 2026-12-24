@@ -63,6 +63,7 @@ import {
 import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
 import { clearCachedFeedCardAiForVault, updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import { clearFeedDigestCacheForVault } from './feedDigestCache';
 import {
   clearDcardFetchLogViaExtension,
   configureDcardExtension,
@@ -1491,6 +1492,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     try {
       const res = await clearSpaceFeeds(targetVaultId, { keepPinned: clearKeepPinned });
       clearCachedFeedCardAiForVault(accountId, targetVaultId);
+      clearFeedDigestCacheForVault(accountId, targetVaultId);
       await engine.sync().catch(() => undefined);
       await loadFeeds();
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;

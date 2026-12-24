@@ -18,6 +18,9 @@ import { resetIncomingNotifyState } from '../ui/incomingTranslate';
 import { resetShortMediaCache } from '../ui/shortMediaStore';
 import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
+import { clearFeedDigestCache } from '../ui/feedDigestCache';
+import { resetFeedSpaceSession } from '../ui/feedSpaceSession';
+import { resetSpaceHistory } from '../ui/spaceHistory';
 import { forgetFolderScope, setFolderScopeAccount } from '../ui/folderScope';
 import { forgetPlaceChoices, setPlaceChoicesAccount } from '../ui/location';
 import { forgetBoardPrefs, setBoardPrefsAccount } from '../ui/pages/board';
@@ -190,6 +193,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
     // Once its notes are closed, which opening another account does.
     if (leaving) {
       clearFeedAutoSummarizePrefsCache(leaving);
+      clearFeedDigestCache(leaving);
+      resetFeedSpaceSession(leaving);
+      resetSpaceHistory();
       clearFeedReadState(leaving);
       clearFeedInteractions(leaving);
       clearCallAccountStorage(leaving);
@@ -221,6 +227,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // Once its notes are closed, which opening another account does.
       forgetFeaturesCache(account.id);
       clearFeedAutoSummarizePrefsCache(account.id);
+      clearFeedDigestCache(account.id);
+      resetFeedSpaceSession(account.id);
+      resetSpaceHistory();
       clearFeedReadState(account.id);
       clearFeedInteractions(account.id);
       clearCallAccountStorage(account.id);

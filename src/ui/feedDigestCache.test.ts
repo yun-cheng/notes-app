@@ -1,0 +1,194 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_FEED_TASTE_PROFILE, type FeedCardAi } from '../domain/feedDigest';
+import type { FeedDigestStateResponse } from '../sync/protocol';
+import {
+  clearFeedDigestCache,
+  clearFeedDigestCacheForVault,
+  FEED_DIGEST_FRESH_MS,
+  getFeedDigestCacheEntry,
+  isFeedDigestCacheFresh,
+  patchFeedDigestCacheEnrichments,
+  patchFeedDigestCacheProfile,
+  pruneIneligibleFeedDigestCache,
+  putFeedDigestCacheEntry,
+  seedFeedDigestCacheFromGlobal,
+} from './feedDigestCache';
+
+const mkAi = (cardId: string, vaultId: string, summary: string, lang = 'zh-Hant'): FeedCardAi => ({
+  cardId,
+  vaultId,
+  lang,
+  summary,
+  labels: ['Tech'],
+  clusterKey: '',
+  clusterTitle: '',
+  kind: 'news',
+  quality: 4,
+  entities: [],
+  updatedAt: 1_766_000_000_000,
+});
+
+const mkRes = (enrichments: FeedCardAi[], votes: Record<string, -1 | 0 | 1> = {}): FeedDigestStateResponse => ({
+  enrichments,
+  profile: { ...DEFAULT_FEED_TASTE_PROFILE, lang: 'zh-Hant' },
+  votes,
+  saved: {},
+  unenrichedCount: 0,
+  usage: { used: 0, limit: 100, remaining: 100, resetsAt: '2026-12-25T00:00:00Z' },
+  aiAvailable: true,
+  latestMorningBriefing: null,
+  embeddings: {},
+  discoveries: [],
+});
+
+describe('feedDigestCache', () => {
+  const storage = new Map<string, string>();
+
+  beforeEach(() => {
+    storage.clear();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => void storage.set(k, v),
+        removeItem: (k: string) => void storage.delete(k),
+      },
+      addEventListener: vi.fn(),
+    });
+    clearFeedDigestCache();
+  });
+
+  afterEach(() => {
+    clearFeedDigestCache();
+    vi.unstubAllGlobals();
+  });
+
+  it('stores per-space snapshots in RAM and localStorage, preserving rankingSnapshot across revalidations', () => {
+    const t0 = 1_766_500_000_000;
+    const ai1 = mkAi('c1', 'v-ptt', '台積電法說會重點整理');
+    putFeedDigestCacheEntry('acct-1', 'v-ptt', mkRes([ai1], { c1: 1 }), {
+      lang: 'zh-Hant',
+      persistable: true,
+      now: t0,
+    });
+
+    const hit = getFeedDigestCacheEntry('acct-1', 'v-ptt', 'zh-Hant');
+    expect(hit).not.toBeNull();
+    expect(hit?.enrichments.get('c1')?.summary).toBe('台積電法說會重點整理');
+    expect(isFeedDigestCacheFresh(hit, t0 + 5_000)).toBe(true);
+    expect(isFeedDigestCacheFresh(hit, t0 + FEED_DIGEST_FRESH_MS + 1)).toBe(false);
+
+    // Background revalidation preserves the frozen rankingSnapshot so order never jumps mid-scroll.
+    const ai2 = mkAi('c2', 'v-ptt', '新文章摘要');
+    putFeedDigestCacheEntry('acct-1', 'v-ptt', mkRes([ai1, ai2], { c1: 1, c2: 1 }), {
+      lang: 'zh-Hant',
+      persistable: true,
+      preserveRankingSnapshot: true,
+      now: t0 + 40_000,
+    });
+    const updated = getFeedDigestCacheEntry('acct-1', 'v-ptt', 'zh-Hant');
+    expect(updated?.enrichments.size).toBe(2);
+    expect(updated?.rankingSnapshot.now).toBe(t0);
+
+    // Account isolation: acct-2 cannot read acct-1's cache.
+    expect(getFeedDigestCacheEntry('acct-2', 'v-ptt', 'zh-Hant')).toBeNull();
+  });
+
+  it('never writes non-persistable (encrypted/PIN/hidden) spaces to localStorage', () => {
+    const aiSecret = mkAi('c-sec', 'v-secret', 'Secret summary');
+    putFeedDigestCacheEntry('acct-1', 'v-secret', mkRes([aiSecret]), {
+      lang: 'zh-Hant',
+      persistable: false,
+      now: 1_766_500_000_000,
+    });
+    expect(storage.size).toBe(0);
+    expect(getFeedDigestCacheEntry('acct-1', 'v-secret', 'zh-Hant')?.enrichments.get('c-sec')?.summary).toBe('Secret summary');
+  });
+
+  it('splits global digest responses across eligible open Feed Spaces and excludes ineligible spaces', () => {
+    const pttAi = mkAi('p1', 'v-ptt', 'PTT 摘要');
+    const dcardAi = mkAi('d1', 'v-dcard', 'Dcard 摘要');
+    const hiddenAi = mkAi('h1', 'v-hidden', 'Hidden summary');
+
+    seedFeedDigestCacheFromGlobal(
+      'acct-1',
+      mkRes([pttAi, dcardAi, hiddenAi], { p1: 1, d1: 1, h1: 1 }),
+      new Set(['v-ptt', 'v-dcard']),
+      'zh-Hant',
+      { now: 1_766_500_000_000 },
+    );
+
+    const pttHit = getFeedDigestCacheEntry('acct-1', 'v-ptt', 'zh-Hant');
+    const dcardHit = getFeedDigestCacheEntry('acct-1', 'v-dcard', 'zh-Hant');
+    const globalHit = getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant');
+    expect(pttHit?.enrichments.get('p1')?.summary).toBe('PTT 摘要');
+    expect(pttHit?.enrichments.has('d1')).toBe(false);
+    expect(dcardHit?.enrichments.get('d1')?.summary).toBe('Dcard 摘要');
+    expect(getFeedDigestCacheEntry('acct-1', 'v-hidden', 'zh-Hant')).toBeNull();
+    // Hidden/ineligible vault MUST NEVER leak into global `scopes.__all__` in RAM or localStorage!
+    expect(globalHit?.enrichments.has('h1')).toBe(false);
+    expect([...storage.values()].join('')).not.toContain('Hidden summary');
+    // Patching an ineligible vault's summary MUST NOT leak into `scopes.__all__` either!
+    patchFeedDigestCacheEnrichments('acct-1', [mkAi('h2', 'v-hidden', 'Secret PIN summary')], {
+      persistableVaultIds: new Set(['v-ptt', 'v-dcard']),
+    });
+    expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('h2')).toBe(false);
+    expect([...storage.values()].join('')).not.toContain('Secret PIN summary');
+    // Pruning when `v-dcard` becomes PIN-locked/no-AI immediately purges `v-dcard` from RAM and localStorage!
+    pruneIneligibleFeedDigestCache('acct-1', new Set(['v-ptt']));
+    expect(getFeedDigestCacheEntry('acct-1', 'v-dcard', 'zh-Hant')).toBeNull();
+    expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('d1')).toBe(false);
+    expect([...storage.values()].join('')).not.toContain('Dcard 摘要');
+    // Seeded entries paint immediately but still allow a direct space-scoped revalidation (discoveries/full 300 cap).
+    expect(isFeedDigestCacheFresh(pttHit, 1_766_500_000_000)).toBe(false);
+  });
+
+  it('patches enrichments/profile, invalidates on language switch, and clears per-vault or per-account', () => {
+    putFeedDigestCacheEntry('acct-1', 'v-ptt', mkRes([mkAi('c1', 'v-ptt', 'Old')]), {
+      lang: 'zh-Hant',
+      persistable: true,
+      now: 1_766_500_000_000,
+    });
+    patchFeedDigestCacheEnrichments('acct-1', [mkAi('c1', 'v-ptt', 'Updated')]);
+    expect(getFeedDigestCacheEntry('acct-1', 'v-ptt', 'zh-Hant')?.enrichments.get('c1')?.summary).toBe('Updated');
+
+    // Language switch invalidates cached summaries in the old language.
+    patchFeedDigestCacheProfile('acct-1', { ...DEFAULT_FEED_TASTE_PROFILE, lang: 'en' });
+    expect(getFeedDigestCacheEntry('acct-1', 'v-ptt', 'en')).toBeNull();
+
+    putFeedDigestCacheEntry('acct-1', 'v-ptt', mkRes([mkAi('c2', 'v-ptt', 'English summary', 'en')]), {
+      lang: 'en',
+      persistable: true,
+      now: 1_766_500_000_000,
+    });
+    clearFeedDigestCacheForVault('acct-1', 'v-ptt');
+    expect(getFeedDigestCacheEntry('acct-1', 'v-ptt', 'en')).toBeNull();
+
+    putFeedDigestCacheEntry('acct-1', 'v-dcard', mkRes([mkAi('d1', 'v-dcard', 'Dcard', 'en')]), {
+      lang: 'en',
+      persistable: true,
+      now: 1_766_500_000_000,
+    });
+    clearFeedDigestCache('acct-1');
+    expect(getFeedDigestCacheEntry('acct-1', 'v-dcard', 'en')).toBeNull();
+    expect(storage.size).toBe(0);
+  });
+
+  it('never evicts a visited space with summaries from localStorage when background warmup sees many empty Feed Spaces', () => {
+    const t0 = Date.now();
+    putFeedDigestCacheEntry('acct-1', 'v-active', mkRes([mkAi('c1', 'v-active', 'Active summary', 'en')]), {
+      lang: 'en',
+      persistable: true,
+      now: t0,
+    });
+    const manyVaults = new Set(['v-active', ...Array.from({ length: 20 }, (_, i) => `v-empty-${i}`)]);
+    seedFeedDigestCacheFromGlobal('acct-1', mkRes([]), manyVaults, 'en', { now: t0 + 1200 });
+
+    // Simulate a fresh page load (RAM cleared, hydrating strictly from localStorage).
+    const savedBlob = storage.get('notes.feedDigestCache.v1:acct-1');
+    clearFeedDigestCache('acct-1');
+    if (savedBlob) storage.set('notes.feedDigestCache.v1:acct-1', savedBlob);
+
+    const hydrated = getFeedDigestCacheEntry('acct-1', 'v-active', 'en');
+    expect(hydrated?.enrichments.get('c1')?.summary).toBe('Active summary');
+  });
+});

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { feedMuteReason, isFeedCardSensitive, isVaultAdmin } from '../domain/chatSettings';
+import { feedMuteReason, isFeedCardSensitive, isFeedSpace, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey, formatFeedSourceKeyLabel, normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
@@ -33,13 +33,13 @@ import {
   parseFeedTitle,
 } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
-import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
   askMyFeed,
   createSpaceFeed,
+  enrichFeedDigest,
   fetchFeedBriefing,
   fetchFeedDigestState,
   getRequestAccount,
@@ -56,6 +56,17 @@ import {
   subscribeFeedCardAiUpdates,
   updateFeedAutoSummarizePrefs,
 } from './feedAutoSummarizePrefs';
+import {
+  feedDigestScopeKey,
+  getFeedDigestCacheEntry,
+  isFeedDigestCacheFresh,
+  isVaultFeedCacheEligible,
+  patchFeedDigestCacheEnrichments,
+  patchFeedDigestCacheProfile,
+  putFeedDigestCacheEntry,
+  seedFeedDigestCacheFromGlobal,
+} from './feedDigestCache';
+import { STREAM_END } from './ScrollJump';
 import { useLiveFeedCommentCounts } from './feedCommentCounts';
 import {
   formatFeedCategoryFilterLabel,
@@ -71,6 +82,7 @@ import {
   captureFeedListScroll,
   consumePendingFeedScrollRestore,
   getRememberedFeedScroll,
+  hasPendingFeedScrollRestore,
   rememberFeedScroll,
   rememberFeedTopPost,
   restoreFeedListScroll,
@@ -259,6 +271,9 @@ export interface FeedNewsroomProps {
   refreshSeq?: number;
 }
 
+const NEWSROOM_PAGE_SIZE = 36;
+const EMPTY_EMBEDDINGS: ReadonlyMap<string, Int8Array> = new Map();
+
 export default function FeedNewsroom({
   cards,
   vaultId,
@@ -335,45 +350,74 @@ export default function FeedNewsroom({
     };
   }, []);
 
+  const initialVault = vaultId ? vaults.find((v) => v.id === vaultId) : undefined;
+  const initialCache = useMemo(
+    () => (initialVault && !isVaultFeedCacheEligible(initialVault) ? null : getFeedDigestCacheEntry(accountId, vaultId)),
+    // Initializer read only; subsequent vaultId/accountId transitions hydrate synchronously below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   const [selectedLabel, setSelectedLabel] = useState<string>('');
 
-  // Server digest state
-  const [loading, setLoading] = useState(true);
-  const [profileLoaded, setProfileLoaded] = useState(false);
+  // Server digest state — hydrated synchronously from per-space SWR cache when available (0ms first paint).
+  const [loading, setLoading] = useState(() => !initialCache);
+  const [profileLoaded, setProfileLoaded] = useState(() => !!initialCache);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [aiAvailable, setAiAvailable] = useState(true);
-  const [enrichments, setEnrichments] = useState<Map<string, FeedCardAi>>(() => new Map());
-  const [rawEmbeddings, setRawEmbeddings] = useState<Record<string, string>>({});
-  const [discoveries, setDiscoveries] = useState<FeedBoardDiscovery[]>([]);
+  const [aiAvailable, setAiAvailable] = useState(() => initialCache?.aiAvailable ?? true);
+  const [enrichments, setEnrichments] = useState<ReadonlyMap<string, FeedCardAi>>(
+    () => initialCache?.enrichments ?? new Map(),
+  );
+  const [embeddingsByCard, setEmbeddingsByCard] = useState<ReadonlyMap<string, Int8Array>>(
+    () => initialCache?.embeddingsByCard ?? EMPTY_EMBEDDINGS,
+  );
+  const [discoveries, setDiscoveries] = useState<readonly FeedBoardDiscovery[]>(
+    () => initialCache?.discoveries ?? [],
+  );
   const [dismissedDiscoveries, setDismissedDiscoveries] = useState<Set<string>>(() => new Set());
   const [followingBoard, setFollowingBoard] = useState<string | null>(null);
 
   // Live profile (used by Taste Check-In, etc.; votes & saved live in shared `feedInteractions` store)
-  const [profile, setProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
+  const [profile, setProfile] = useState<FeedTasteProfile>(
+    () => initialCache?.profile ?? DEFAULT_FEED_TASTE_PROFILE,
+  );
+  if (initialCache && loadedVaultKeyRef.current === null) {
+    profileRef.current = initialCache.profile;
+    lastConfirmedProfileRef.current = initialCache.profile;
+    loadedVaultKeyRef.current = feedDigestScopeKey(vaultId);
+  }
 
-  // Frozen ranking snapshot so opening a post or voting never jumps cards or shifts scores mid-scroll.
-  const [rankingProfile, setRankingProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
-  const [rankingVotes, setRankingVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
-  const [rankingNow, setRankingNow] = useState(() => Date.now());
+  // Frozen ranking snapshot so opening a post or switching spaces never jumps cards or shifts scores mid-scroll.
+  const [rankingProfile, setRankingProfile] = useState<FeedTasteProfile>(
+    () => initialCache?.rankingSnapshot.profile ?? DEFAULT_FEED_TASTE_PROFILE,
+  );
+  const [rankingVotes, setRankingVotes] = useState<ReadonlyMap<string, -1 | 0 | 1>>(
+    () => initialCache?.rankingSnapshot.votes ?? new Map(),
+  );
+  const [rankingNow, setRankingNow] = useState(() => initialCache?.rankingSnapshot.now ?? Date.now());
   const latestLiveRef = useRef({ profile, votes: sharedVotes });
   latestLiveRef.current = { profile, votes: sharedVotes };
-  useEffect(() => {
-    if (refreshSeq <= 0) return;
-    const nowMs = Date.now();
-    setRankingProfile(latestLiveRef.current.profile);
-    setRankingVotes(new Map(latestLiveRef.current.votes));
-    setRankingNow(nowMs);
-    setNowTick(nowMs);
-  }, [refreshSeq]);
+
+  // Windowed rendering count for smooth 60fps Space switches even with 500–1,000+ feed posts.
+  const [drawnCount, setDrawnCount] = useState(NEWSROOM_PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLButtonElement | null>(null);
+  const pendingScrollBottomRef = useRef(false);
+  const lastScopeKeyRef = useRef(`${accountId}::${feedDigestScopeKey(vaultId)}`);
+  const lastAccountIdRef = useRef(accountId);
+  const lastRefreshSeqRef = useRef(refreshSeq);
 
   const [savingCheckIn, setSavingCheckIn] = useState(false);
-  const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(null);
+  const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(
+    () => initialCache?.latestMorningBriefing ?? null,
+  );
   const [morningBannerDismissed, setMorningBannerDismissed] = useState(false);
   const storyListRef = useRef<HTMLDivElement | null>(null);
 
   // Card expansion & muffled peek state
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const [expandedWhy, setExpandedWhy] = useState<Set<string>>(() => new Set());
+  const [expandedSummaries, setExpandedSummaries] = useState<Set<string>>(() => new Set());
+  const [expandingDetailIds, setExpandingDetailIds] = useState<Set<string>>(() => new Set());
   const [peekedMuted, setPeekedMuted] = useState<Set<string>>(() => new Set());
 
   // Briefing & Trends state (honors `?window=24h` deep-links from Morning Briefing Web Push notifications).
@@ -405,16 +449,70 @@ export default function FeedNewsroom({
     prevCardCountRef.current = cards.length;
   }, [cards.length]);
 
-  useEffect(() => {
-    setSelectedLabel('');
+  // Synchronously swap to the target Space's cached digest snapshot before paint when switching Spaces
+  // so Space A's stale summaries never leak onto Space B and cached Spaces render at t=0ms with zero flash.
+  useLayoutEffect(() => {
+    const scopeKey = `${accountId}::${feedDigestScopeKey(vaultId)}`;
+    if (lastScopeKeyRef.current === scopeKey) return;
+    const accountChanged = lastAccountIdRef.current !== accountId;
+    lastScopeKeyRef.current = scopeKey;
+    lastAccountIdRef.current = accountId;
+    // Invalidate any in-flight `loadState` from the previous Space or Account before hydrating the new Space!
+    stateReqRef.current++;
+    profileSeqRef.current++;
     briefingReqRef.current++;
+    setSelectedLabel('');
+    setDrawnCount(NEWSROOM_PAGE_SIZE);
+    setExpandedClusters(new Set());
+    setExpandedWhy(new Set());
+    setExpandedSummaries(new Set());
+    setPeekedMuted(new Set());
+    if (accountChanged) setExpandingDetailIds(new Set());
     setBriefing(null);
     setBriefingError(null);
-    setDiscoveries([]);
-    setLatestMorningBriefing(null);
     setMorningBannerDismissed(false);
-    setRankingNow(Date.now());
-  }, [vaultId]);
+    setLoadError(null);
+
+    const targetVault = vaultId ? latest().vaults.find((v) => v.id === vaultId) : undefined;
+    const eligible = !targetVault || isVaultFeedCacheEligible(targetVault);
+    const hit = eligible ? getFeedDigestCacheEntry(accountId, vaultId) : null;
+    if (hit) {
+      profileRef.current = hit.profile;
+      lastConfirmedProfileRef.current = hit.profile;
+      loadedVaultKeyRef.current = feedDigestScopeKey(vaultId);
+      setEnrichments(hit.enrichments);
+      setEmbeddingsByCard(hit.embeddingsByCard);
+      setDiscoveries(hit.discoveries);
+      setProfile(hit.profile);
+      setRankingProfile(hit.rankingSnapshot.profile);
+      setRankingVotes(hit.rankingSnapshot.votes);
+      setRankingNow(hit.rankingSnapshot.now);
+      setLatestMorningBriefing(hit.latestMorningBriefing);
+      setAiAvailable(hit.aiAvailable);
+      setProfileLoaded(true);
+      setLoading(false);
+    } else {
+      loadedVaultKeyRef.current = null;
+      setEnrichments(new Map());
+      setEmbeddingsByCard(EMPTY_EMBEDDINGS);
+      setDiscoveries([]);
+      setLatestMorningBriefing(null);
+      setRankingVotes(new Map());
+      setRankingNow(Date.now());
+      if (accountChanged) {
+        profileRef.current = DEFAULT_FEED_TASTE_PROFILE;
+        lastConfirmedProfileRef.current = DEFAULT_FEED_TASTE_PROFILE;
+        setProfile(DEFAULT_FEED_TASTE_PROFILE);
+        setRankingProfile(DEFAULT_FEED_TASTE_PROFILE);
+        setProfileLoaded(false);
+      }
+      setLoading(true);
+    }
+  }, [accountId, vaultId, latest]);
+
+  useEffect(() => {
+    setDrawnCount(NEWSROOM_PAGE_SIZE);
+  }, [mode, selectedLabel, readFilter, readSort, refreshSeq]);
 
   const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
   const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
@@ -470,6 +568,7 @@ export default function FeedNewsroom({
     if (mode === 'stream') return;
     const onScroll = () => {
       if (document.querySelector('.feed-post-page')) return;
+      if (hasPendingFeedScrollRestore(accountId, feedScrollPath)) return;
       rememberFeedScroll(accountId, feedScrollPath, captureFeedListScroll(storyListRef.current));
     };
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -540,64 +639,130 @@ export default function FeedNewsroom({
       profileRef.current = p;
       setProfile(p);
       updateFeedAutoSummarizePrefs(accountId, p);
+      patchFeedDigestCacheProfile(accountId, p, {
+        rerankScopeKey: opts.rerank ? feedDigestScopeKey(vaultId) : undefined,
+      });
       if (opts.rerank) {
         setRankingProfile(p);
         setRankingNow(Date.now());
       }
     },
-    [accountId],
+    [accountId, vaultId],
   );
 
-  const loadState = useCallback(async () => {
-    const reqId = ++stateReqRef.current;
-    const profSeq = ++profileSeqRef.current;
-    const targetKey = vaultId ?? '__all__';
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
-      const res = await fetchFeedDigestState({ vaultId, limit: 300, lang: browserLang }, accountId);
-      if (!mountedRef.current || reqId !== stateReqRef.current) return;
-      const aiMap = new Map<string, FeedCardAi>();
-      for (const e of res.enrichments) aiMap.set(e.cardId, e);
-      const voteMap = new Map<string, -1 | 0 | 1>();
-      for (const [k, v] of Object.entries(res.votes)) voteMap.set(k, v);
-      hydrateFeedInteractions(accountId, res.votes, res.saved, {
-        scopeKey: vaultId ? `vault:${vaultId}` : 'all',
-        fullSavedScope: !vaultId,
-        fullVoteScope: !vaultId,
-      });
-      setEnrichments(aiMap);
-      setRawEmbeddings(res.embeddings ?? {});
-      setDiscoveries(res.discoveries ?? []);
-      if (profSeq === profileSeqRef.current) {
-        const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
-        profileRef.current = p;
-        lastConfirmedProfileRef.current = p;
-        setProfile(p);
-        updateFeedAutoSummarizePrefs(accountId, p);
-        setRankingProfile(p);
-        setRankingNow(Date.now());
-        setRankingVotes(new Map(voteMap));
+  const loadState = useCallback(
+    async (opts: { force?: boolean } = {}) => {
+      const targetAccountId = accountId;
+      const targetKey = feedDigestScopeKey(vaultId);
+      const reqId = ++stateReqRef.current;
+      const profSeq = ++profileSeqRef.current;
+      const targetVault = vaultId ? latest().vaults.find((v) => v.id === vaultId) : undefined;
+      const cacheEligible = !targetVault || isVaultFeedCacheEligible(targetVault);
+      const cached = cacheEligible ? getFeedDigestCacheEntry(targetAccountId, vaultId) : null;
+      if (!opts.force && isFeedDigestCacheFresh(cached)) {
+        loadedVaultKeyRef.current = targetKey;
+        setProfileLoaded(true);
+        setLoading(false);
+        return;
       }
-      const skipVaultIds = new Set(latest().vaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
-      putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
-      setProfileLoaded(true);
-      loadedVaultKeyRef.current = targetKey;
-      setAiAvailable(res.aiAvailable);
-      setLatestMorningBriefing(res.latestMorningBriefing ?? null);
-    } catch (err) {
-      if (mountedRef.current && reqId === stateReqRef.current) {
-        setLoadError(err instanceof Error ? err.message : 'Could not load AI feed digest.');
+
+      const hadCache = !!cached;
+      if (!hadCache) setLoading(true);
+      setLoadError(null);
+      try {
+        const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
+        const res = await fetchFeedDigestState({ vaultId, limit: 300, lang: browserLang }, targetAccountId);
+        if (!mountedRef.current || reqId !== stateReqRef.current) return;
+        if (targetAccountId !== 'local' && getRequestAccount() && getRequestAccount() !== targetAccountId) return;
+        const resolvedLang = res.profile.lang || browserLang;
+        const allVaults = latest().vaults;
+        const eligibleFeedIds = new Set(
+          allVaults.filter((v) => isFeedSpace(v) && isVaultFeedCacheEligible(v)).map((v) => v.id),
+        );
+        const persistable = vaultId
+          ? isVaultFeedCacheEligible(allVaults.find((v) => v.id === vaultId))
+          : eligibleFeedIds.size > 0;
+        const preserveRanking = !opts.force && hadCache;
+
+        const cacheEntry = !vaultId
+          ? (seedFeedDigestCacheFromGlobal(targetAccountId, res, eligibleFeedIds, resolvedLang, {
+              preserveRankingSnapshot: preserveRanking,
+            }),
+            getFeedDigestCacheEntry(targetAccountId, undefined, resolvedLang))
+          : putFeedDigestCacheEntry(targetAccountId, vaultId, res, {
+              lang: resolvedLang,
+              persistable,
+              preserveRankingSnapshot: preserveRanking,
+            });
+
+        const aiMap =
+          cacheEntry?.enrichments ??
+          (() => {
+            const m = new Map<string, FeedCardAi>();
+            for (const e of res.enrichments) m.set(e.cardId, e);
+            return m;
+          })();
+        const voteMap =
+          cacheEntry?.votes ??
+          (() => {
+            const m = new Map<string, -1 | 0 | 1>();
+            for (const [k, v] of Object.entries(res.votes)) m.set(k, v);
+            return m;
+          })();
+        hydrateFeedInteractions(accountId, res.votes, res.saved, {
+          scopeKey: vaultId ? `vault:${vaultId}` : 'all',
+          fullSavedScope: !vaultId,
+          fullVoteScope: !vaultId,
+        });
+        setEnrichments(aiMap);
+        setEmbeddingsByCard(cacheEntry?.embeddingsByCard ?? EMPTY_EMBEDDINGS);
+        setDiscoveries(res.discoveries ?? []);
+        if (profSeq === profileSeqRef.current) {
+          const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
+          profileRef.current = p;
+          lastConfirmedProfileRef.current = p;
+          setProfile(p);
+          updateFeedAutoSummarizePrefs(accountId, p);
+          if (!preserveRanking) {
+            setRankingProfile(cacheEntry?.rankingSnapshot.profile ?? p);
+            setRankingNow(cacheEntry?.rankingSnapshot.now ?? Date.now());
+            setRankingVotes(cacheEntry?.rankingSnapshot.votes ?? new Map(voteMap));
+          }
+        }
+        const skipVaultIds = new Set(allVaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
+        putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
+        setProfileLoaded(true);
+        loadedVaultKeyRef.current = targetKey;
+        setAiAvailable(res.aiAvailable);
+        setLatestMorningBriefing(res.latestMorningBriefing ?? null);
+      } catch (err) {
+        if (mountedRef.current && reqId === stateReqRef.current) {
+          // If we already rendered cached summaries, don't clobber the screen with a noisy offline banner unless explicitly forced.
+          if (!hadCache || opts.force) {
+            setLoadError(err instanceof Error ? err.message : 'Could not load AI feed digest.');
+          }
+        }
+      } finally {
+        if (mountedRef.current && reqId === stateReqRef.current) setLoading(false);
       }
-    } finally {
-      if (mountedRef.current && reqId === stateReqRef.current) setLoading(false);
-    }
-  }, [vaultId, accountId, latest, isVaultCloudAiAllowed]);
+    },
+    [vaultId, accountId, latest, isVaultCloudAiAllowed],
+  );
 
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useEffect(() => {
+    if (refreshSeq <= 0 || refreshSeq === lastRefreshSeqRef.current) return;
+    lastRefreshSeqRef.current = refreshSeq;
+    const nowMs = Date.now();
+    setRankingProfile(latestLiveRef.current.profile);
+    setRankingVotes(new Map(latestLiveRef.current.votes));
+    setRankingNow(nowMs);
+    setNowTick(nowMs);
+    void loadState({ force: true });
+  }, [refreshSeq, loadState]);
 
   // Background implicit signal batches update learned state silently without changing displayed scores or list order!
   useFeedSignalProfileUpdates((updatedProfile) => {
@@ -620,13 +785,17 @@ export default function FeedNewsroom({
   useEffect(() => {
     return subscribeFeedCardAiUpdates((updatedAccountId, items) => {
       if (!mountedRef.current || updatedAccountId !== accountId) return;
+      const persistableVaultIds = new Set(
+        latest().vaults.filter((v) => isVaultFeedCacheEligible(v)).map((v) => v.id),
+      );
+      patchFeedDigestCacheEnrichments(updatedAccountId, items, { persistableVaultIds });
       setEnrichments((cur) => {
         const next = new Map(cur);
         for (const item of items) next.set(item.cardId, item);
         return next;
       });
     });
-  }, [accountId]);
+  }, [accountId, latest]);
 
   const loadBriefing = useCallback(
     async (opts: { windowKey?: FeedBriefingWindow; label?: string; force?: boolean } = {}) => {
@@ -997,15 +1166,6 @@ export default function FeedNewsroom({
     [unmutedCards, enrichments, nowTick, briefingWindow],
   );
 
-  const embeddingsByCard = useMemo(() => {
-    const map = new Map<string, Int8Array>();
-    for (const [id, b64] of Object.entries(rawEmbeddings)) {
-      const vec = decodeEmbedding(b64);
-      if (vec) map.set(id, vec);
-    }
-    return map;
-  }, [rawEmbeddings]);
-
   const needsClusters = mode !== 'stream' && mode !== 'briefing';
   const highSignalOnly = mode === 'high-signal';
   const exploreMode = mode === 'explore';
@@ -1050,7 +1210,17 @@ export default function FeedNewsroom({
     readFeedTimes,
   ]);
 
-  const skipTrackKey = useMemo(() => clusters.map((c) => c.primary.card.id).join(','), [clusters]);
+  const savedAnchorCardId = getRememberedFeedScroll(accountId, feedScrollPath)?.anchorCardId;
+  const effectiveClusterCount = useMemo(() => {
+    let minCount = drawnCount;
+    if (savedAnchorCardId) {
+      const idx = clusters.findIndex((c) => c.primary.card.id === savedAnchorCardId);
+      if (idx >= 0) minCount = Math.max(minCount, idx + 12);
+    }
+    return Math.min(clusters.length, minCount);
+  }, [clusters, drawnCount, savedAnchorCardId]);
+  const visibleClusters = useMemo(() => clusters.slice(0, effectiveClusterCount), [clusters, effectiveClusterCount]);
+  const skipTrackKey = useMemo(() => visibleClusters.map((c) => c.primary.card.id).join(','), [visibleClusters]);
 
   // Publish the personalized #1 top post of an unfiltered For You feed space so the sidebar shows the exact top post.
   const topForYouCardId =
@@ -1102,6 +1272,61 @@ export default function FeedNewsroom({
     return out;
   }, [mode, clusters, readFilter, readSort, readFeedTimes]);
 
+  const effectiveVisualCount = useMemo(() => {
+    let minCount = drawnCount;
+    if (savedAnchorCardId) {
+      const idx = visualItems.findIndex((v) => v.card.id === savedAnchorCardId);
+      if (idx >= 0) minCount = Math.max(minCount, idx + 12);
+    }
+    return Math.min(visualItems.length, minCount);
+  }, [visualItems, drawnCount, savedAnchorCardId]);
+  const visibleVisualItems = useMemo(
+    () => visualItems.slice(0, effectiveVisualCount),
+    [visualItems, effectiveVisualCount],
+  );
+  const totalWindowedCount = mode === 'visual' ? visualItems.length : clusters.length;
+  const shownWindowedCount = mode === 'visual' ? effectiveVisualCount : effectiveClusterCount;
+  const hasMoreWindowed = (mode === 'for-you' || mode === 'high-signal' || mode === 'explore' || mode === 'visual') && shownWindowedCount < totalWindowedCount;
+
+  // Auto-expand windowed feed list seamlessly before the user reaches the bottom.
+  useEffect(() => {
+    if (!hasMoreWindowed) return;
+    const el = loadMoreRef.current;
+    if (!el || typeof IntersectionObserver !== 'function') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setDrawnCount((c) => c + NEWSROOM_PAGE_SIZE);
+        }
+      },
+      { rootMargin: '1200px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMoreWindowed, shownWindowedCount, mode]);
+
+  // Support ScrollJump jump-to-bottom on windowed Newsroom lists (scroll AFTER React commits expanded DOM).
+  const totalWindowedRef = useRef(totalWindowedCount);
+  totalWindowedRef.current = totalWindowedCount;
+  useEffect(() => {
+    if (mode === 'stream' || mode === 'briefing') return;
+    const onEnd = (e: Event) => {
+      const detail = (e as CustomEvent<'top' | 'bottom' | undefined>).detail;
+      if (detail === 'bottom') {
+        pendingScrollBottomRef.current = true;
+        setDrawnCount((c) => Math.max(c, totalWindowedRef.current));
+      }
+    };
+    window.addEventListener(STREAM_END, onEnd);
+    return () => window.removeEventListener(STREAM_END, onEnd);
+  }, [mode]);
+
+  useLayoutEffect(() => {
+    if (!pendingScrollBottomRef.current) return;
+    pendingScrollBottomRef.current = false;
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+  }, [shownWindowedCount]);
+
   const labelDisplayByKey = useMemo(() => {
     const map = new Map<string, string>();
     for (const t of trends) map.set(t.key, t.label);
@@ -1145,6 +1370,41 @@ export default function FeedNewsroom({
       onFeedOpenOriginal: trackable ? () => void handleSignal(card, 'open') : undefined,
       hideSelect: true,
     };
+  };
+
+  const handleExpandLegacyDetail = async (card: NoteCard | TodoCard) => {
+    if (!cloudAiAllowed || viewOnly || expandingDetailIds.has(card.id)) return;
+    const targetAccountId = accountId;
+    setExpandingDetailIds((cur) => {
+      const next = new Set(cur);
+      next.add(card.id);
+      return next;
+    });
+    try {
+      const res = await enrichFeedDigest(
+        { cardIds: [card.id], vaultId: card.vaultId, lang: effectiveLang, maxItems: 1, force: true },
+        targetAccountId,
+      );
+      if (!mountedRef.current || (targetAccountId !== 'local' && getRequestAccount() !== targetAccountId)) return;
+      if (res.enriched.length > 0) {
+        const skipVaultIds = new Set(latest().vaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
+        // `notify: true` updates both FeedNewsroom state and `feedDigestCache` via `subscribeFeedCardAiUpdates`.
+        putCachedFeedCardAiBatch(targetAccountId, res.enriched, { notify: true, skipVaultIds });
+      }
+    } catch (err) {
+      if (mountedRef.current && (targetAccountId === 'local' || !getRequestAccount() || getRequestAccount() === targetAccountId)) {
+        toast(err instanceof Error ? err.message : 'Could not load fuller summary.');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setExpandingDetailIds((cur) => {
+          if (!cur.has(card.id)) return cur;
+          const next = new Set(cur);
+          next.delete(card.id);
+          return next;
+        });
+      }
+    }
   };
 
   const renderCardActions = (item: RankedFeedItem) => {
@@ -1424,7 +1684,64 @@ export default function FeedNewsroom({
                   </div>
                 </div>
 
-                {ai?.summary && <p className="newsroom-card__tldr">{ai.summary}</p>}
+                {ai?.summary && (() => {
+                  const summaryOpen = expandedSummaries.has(card.id);
+                  const detailText = ai.detailSummary?.trim() || '';
+                  const loadingDetail = expandingDetailIds.has(card.id);
+                  return (
+                    <div className={`newsroom-card__tldr-wrap${summaryOpen ? ' is-open' : ''}`}>
+                      <button
+                        type="button"
+                        className="newsroom-card__tldr"
+                        aria-expanded={summaryOpen}
+                        title={summaryOpen ? 'Collapse AI summary' : 'Click to expand fuller AI summary'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (e.detail > 0 && selectedWordsIn(e.currentTarget, window.getSelection())) return;
+                          toggleSet(setExpandedSummaries, card.id);
+                        }}
+                      >
+                        <span className="newsroom-card__tldr-text">{ai.summary}</span>
+                        <span className="newsroom-card__tldr-caret" aria-hidden="true">
+                          <Icon name={summaryOpen ? 'up' : 'down'} size={13} />
+                        </span>
+                      </button>
+                      {summaryOpen && (
+                        <div
+                          className="newsroom-card__tldr-detail"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {detailText ? (
+                            <p className="newsroom-card__tldr-detail-body">{detailText}</p>
+                          ) : (
+                            <div className="newsroom-card__tldr-detail-empty">
+                              <span>Full breakdown not generated for this older summary yet.</span>
+                              {cloudAiAllowed && !viewOnly && (
+                                <button
+                                  type="button"
+                                  className="btn btn--quiet newsroom-card__tldr-more"
+                                  disabled={loadingDetail}
+                                  onClick={() => void handleExpandLegacyDetail(card)}
+                                >
+                                  {loadingDetail ? 'Generating…' : 'Generate fuller summary'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          <div className="newsroom-card__tldr-detail-foot">
+                            <button
+                              type="button"
+                              className="newsroom-card__tldr-open"
+                              onClick={() => handleOpenCard(card)}
+                            >
+                              Read full post →
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {displayTitle && (
                   <h3 className="newsroom-card__title">
                     <button
@@ -2145,7 +2462,7 @@ export default function FeedNewsroom({
                 </div>
               ) : (
                 <section className="newsroom-visual-grid" aria-label="Visual feed wall">
-                  {visualItems.map((item) => {
+                  {visibleVisualItems.map((item) => {
                     const { card, ai } = item;
                     const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName, title: card.title }) : null;
                     const srcKey = card.feed ? feedSourceKey(card.feed) : '';
@@ -2302,6 +2619,16 @@ export default function FeedNewsroom({
                     );
                   })}
                 </section>
+              )}
+              {mode === 'visual' && hasMoreWindowed && (
+                <button
+                  ref={loadMoreRef}
+                  type="button"
+                  className="btn btn--quiet stream__more"
+                  onClick={() => setDrawnCount((c) => c + NEWSROOM_PAGE_SIZE)}
+                >
+                  Show more posts ({totalWindowedCount - shownWindowedCount} more)
+                </button>
               )}
               {dcardTopicFooter}
             </div>
@@ -2500,7 +2827,7 @@ export default function FeedNewsroom({
                 </div>
               ) : (
                 <div ref={storyListRef} className="newsroom-story-list">
-                  {clusters.map((cluster: FeedStoryCluster) => {
+                  {visibleClusters.map((cluster: FeedStoryCluster) => {
                     const isOpen = expandedClusters.has(cluster.id);
                     const headlineSuffix = cluster.headline ? ` on “${cluster.headline.slice(0, 60)}”` : '';
                     return (
@@ -2586,6 +2913,16 @@ export default function FeedNewsroom({
                         </div>
                       );
                     })}
+                  {hasMoreWindowed && (
+                    <button
+                      ref={loadMoreRef}
+                      type="button"
+                      className="btn btn--quiet stream__more"
+                      onClick={() => setDrawnCount((c) => c + NEWSROOM_PAGE_SIZE)}
+                    >
+                      Show more posts ({totalWindowedCount - shownWindowedCount} more)
+                    </button>
+                  )}
                 </div>
               )}
               {dcardTopicFooter}

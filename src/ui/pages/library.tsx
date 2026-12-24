@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
-import { effectiveExpiresAt } from '../../domain/chatSettings';
+import { effectiveExpiresAt, isFeedCardSensitive } from '../../domain/chatSettings';
 import { displayTitle, isAudio, type FileInfo } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
@@ -48,11 +48,19 @@ export function useLibrary<T extends { id: string }>(days: (cards: readonly Card
   const found = useMemo(() => {
     const keep = entryMatcher(byItemDay ? { ...filter, when: undefined } : filter, today, sharedInto);
     const now = Date.now();
+    const filterVaultFeed = filter.vaultId ? vaultChats.get(filter.vaultId)?.feed : undefined;
     const all = days(
       index.live.filter((c) => {
         if ((c.type !== 'note' && c.type !== 'todo') || c.archived || c.template) return false;
         const exp = effectiveExpiresAt(c, vaultChats.get(c.vaultId));
         if (exp !== null && exp <= now) return false;
+        if (
+          c.feed &&
+          (isFeedCardSensitive(c.feed, vaultChats.get(c.vaultId)?.feed) ||
+            (filterVaultFeed ? isFeedCardSensitive(c.feed, filterVaultFeed) : false))
+        ) {
+          return false;
+        }
         return keep(c);
       }),
     );

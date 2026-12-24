@@ -14,8 +14,14 @@ interface CacheEntry {
   at: number;
 }
 
+interface InFlightAutoEntry {
+  promise: Promise<ShortMediaResolveResponse>;
+  waiters: number;
+  cancelQueued: () => boolean;
+}
+
 const resultCache = new Map<string, CacheEntry>();
-const inFlightAuto = new Map<string, Promise<ShortMediaResolveResponse>>();
+const inFlightAuto = new Map<string, InFlightAutoEntry>();
 const urlSeq = new Map<string, number>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
@@ -23,26 +29,54 @@ let cacheEpoch = 0;
 let activeAutoCount = 0;
 let lastAutoFinishedAt = 0;
 const pendingSpacingTimers = new Set<{ timer: ReturnType<typeof setTimeout>; cancel: () => void }>();
-const autoWaitQueue: Array<{ epoch: number; run: () => void; cancel: () => void }> = [];
+const autoWaitQueue: Array<{ epoch: number; run: () => void; cancel: (reason?: Error) => void }> = [];
 
-function runAutoQueued<T>(epoch: number, fn: () => Promise<T>): Promise<T> {
+function runAutoQueued<T>(
+  epoch: number,
+  fn: () => Promise<T>,
+  opts?: { onCancelHandle?: (cancel: () => boolean) => void },
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    let started = false;
+    let settled = false;
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     const start = () => {
+      if (settled) return;
       if (epoch !== cacheEpoch) {
-        reject(new Error('Account changed'));
+        finishReject(new Error('Account changed'));
         return;
       }
+      started = true;
       activeAutoCount++;
       const waitMs =
         lastAutoFinishedAt > 0 ? Math.max(0, AUTO_QUEUE_SPACING_MS - (Date.now() - lastAutoFinishedAt)) : 0;
       const runNow = () => {
         if (epoch !== cacheEpoch) {
           // Do NOT decrement `activeAutoCount` — `resetShortMediaCache()` already reset it for the new epoch.
-          reject(new Error('Account changed'));
+          finishReject(new Error('Account changed'));
           return;
         }
-        fn()
-          .then(resolve, reject)
+        let p: Promise<T>;
+        try {
+          p = fn();
+        } catch (err) {
+          p = Promise.reject(err);
+        }
+        p
+          .then(
+            (val) => {
+              settled = true;
+              resolve(val);
+            },
+            (err) => {
+              settled = true;
+              reject(err);
+            },
+          )
           .finally(() => {
             if (epoch !== cacheEpoch) return;
             lastAutoFinishedAt = Date.now();
@@ -64,15 +98,31 @@ function runAutoQueued<T>(epoch: number, fn: () => Promise<T>): Promise<T> {
             pendingSpacingTimers.delete(entry);
             runNow();
           }, waitMs),
-          cancel: () => reject(new Error('Account changed')),
+          cancel: () => finishReject(new Error('Account changed')),
         };
         pendingSpacingTimers.add(entry);
       } else {
         runNow();
       }
     };
-    if (activeAutoCount < MAX_AUTO_CONCURRENCY) start();
-    else autoWaitQueue.push({ epoch, run: start, cancel: () => reject(new Error('Account changed')) });
+    if (activeAutoCount < MAX_AUTO_CONCURRENCY) {
+      opts?.onCancelHandle?.(() => false);
+      start();
+    } else {
+      const queueItem = {
+        epoch,
+        run: start,
+        cancel: (reason?: Error) => finishReject(reason ?? new Error('Account changed')),
+      };
+      autoWaitQueue.push(queueItem);
+      opts?.onCancelHandle?.(() => {
+        if (started || settled) return false;
+        const idx = autoWaitQueue.indexOf(queueItem);
+        if (idx >= 0) autoWaitQueue.splice(idx, 1);
+        finishReject(new Error('Cancelled'));
+        return true;
+      });
+    }
   });
 }
 
@@ -170,9 +220,12 @@ export async function resolveShortMediaWithCache(opts: {
   force?: boolean;
   /** Serialize explicit-password broadcast unlocks through the paced queue to avoid concurrent host bursts. */
   queued?: boolean;
+  /** Optional abort signal so unmounted queued cards leave `autoWaitQueue` without starving newly opened posts. */
+  signal?: AbortSignal;
 }): Promise<ShortMediaResolveResponse> {
-  const { url, password, candidatePasswords, getCandidatePasswords, force, queued } = opts;
+  const { url, password, candidatePasswords, getCandidatePasswords, force, queued, signal } = opts;
   const epoch = cacheEpoch;
+  if (signal?.aborted) throw new Error('Cancelled');
   const pickCandidates = (): string[] | undefined => {
     const raw = getCandidatePasswords ? getCandidatePasswords() : candidatePasswords;
     return raw && raw.length ? [...raw] : undefined;
@@ -180,22 +233,48 @@ export async function resolveShortMediaWithCache(opts: {
   if (!password && !force) {
     const cached = getCachedShortMedia(url);
     if (cached) return cached;
-    const inflight = inFlightAuto.get(url);
-    if (inflight) return inflight;
-    const seq = nextUrlSeq(url);
-    const p = runAutoQueued(epoch, () => {
-      const liveCands = pickCandidates();
-      return resolveShortMedia({ url, ...(liveCands ? { candidatePasswords: liveCands } : {}) });
-    })
-      .then((res) => {
-        if (epoch === cacheEpoch && urlSeq.get(url) === seq) setCachedShortMedia(url, res);
-        return res;
-      })
-      .finally(() => {
-        if (inFlightAuto.get(url) === p) inFlightAuto.delete(url);
-      });
-    inFlightAuto.set(url, p);
-    return p;
+    let entry = inFlightAuto.get(url);
+    if (!entry) {
+      const seq = nextUrlSeq(url);
+      let cancelQueued: () => boolean = () => false;
+      const p = runAutoQueued(
+        epoch,
+        () => {
+          const liveCands = pickCandidates();
+          return resolveShortMedia({ url, ...(liveCands ? { candidatePasswords: liveCands } : {}) });
+        },
+        { onCancelHandle: (fn) => { cancelQueued = fn; } },
+      )
+        .then((res) => {
+          if (epoch === cacheEpoch && urlSeq.get(url) === seq) setCachedShortMedia(url, res);
+          return res;
+        })
+        .finally(() => {
+          if (inFlightAuto.get(url) === entry) inFlightAuto.delete(url);
+        });
+      entry = { promise: p, waiters: 0, cancelQueued };
+      inFlightAuto.set(url, entry);
+    }
+    entry.waiters++;
+    const activeEntry = entry;
+    let released = false;
+    const releaseWaiter = () => {
+      if (released) return;
+      released = true;
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      if (activeEntry.waiters === 0 && activeEntry.cancelQueued()) {
+        // Delete synchronously so a React <StrictMode> remount or same-tick entry transition never awaits the dead rejected entry.
+        if (inFlightAuto.get(url) === activeEntry) inFlightAuto.delete(url);
+      }
+    };
+    const onAbort = () => releaseWaiter();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await activeEntry.promise;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      releaseWaiter();
+    }
   }
   inFlightAuto.delete(url);
   const seq = nextUrlSeq(url);
@@ -206,7 +285,19 @@ export async function resolveShortMediaWithCache(opts: {
       ...(password ? { password } : liveCands ? { candidatePasswords: liveCands } : {}),
     });
   };
-  const res = queued ? await runAutoQueued(epoch, runRequest) : await runRequest();
+  let cancelQueued: () => boolean = () => false;
+  const onAbort = () => {
+    cancelQueued();
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  let res: ShortMediaResolveResponse;
+  try {
+    res = queued
+      ? await runAutoQueued(epoch, runRequest, { onCancelHandle: (fn) => { cancelQueued = fn; } })
+      : await runRequest();
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
   if (epoch === cacheEpoch) {
     const isLatest = urlSeq.get(url) === seq;
     const existing = getCachedShortMedia(url);

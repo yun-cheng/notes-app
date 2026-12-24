@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { displayPhotoId, locationMapUrl, mediaItems } from '../../domain/content';
+import { isFeedCardSensitive } from '../../domain/chatSettings';
 import { relativeDay } from '../../domain/dates';
 import { onEveryPage } from '../../domain/library';
 import type { PhotoDay, PhotoItem } from '../../domain/photos';
@@ -92,7 +93,18 @@ export function MapPage() {
     const keep = entryMatcher({ ...filter, when: undefined }, today, sharedInto);
     const hits = search.found;
     const range = filter.when ? whenRange(filter.when, today) : undefined;
-    const cards = index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c) && (!hits || hits.has(c.id)));
+    const filterVaultFeed = filter.vaultId ? vaultChats.get(filter.vaultId)?.feed : undefined;
+    const cards = index.live.filter((c) => {
+      if ((c.type !== 'note' && c.type !== 'todo') || c.archived || c.template) return false;
+      if (
+        c.feed &&
+        (isFeedCardSensitive(c.feed, vaultChats.get(c.vaultId)?.feed) ||
+          (filterVaultFeed ? isFeedCardSensitive(c.feed, filterVaultFeed) : false))
+      ) {
+        return false;
+      }
+      return keep(c) && (!hits || hits.has(c.id));
+    });
     return mapPoints(cards, show, placePoints, range, Date.now(), vaultChats);
     // The filter by what it says, not which object it is.
   }, [index, key, today, sharedInto, show, search.found, placePoints, vaultChats]);

@@ -136,12 +136,41 @@ export function normalizeSensitiveSources(rawList: readonly string[]): string[] 
   return out;
 }
 
-/** Toggles a canonical board/source key inside `sensitiveSources`. */
-export function toggleSensitiveSource(cur: readonly string[] | undefined, sourceKey: string): string[] {
+/**
+ * Toggles a canonical board/source key inside `sensitiveSources`.
+ * When unmarking a specific `platform:board` while bare `platform` (e.g. `dcard` or `ptt`) is marked sensitive,
+ * replaces the bare platform key with known sibling `platform:*` boards excluding `sourceKey` so users are never
+ * trapped by a hidden bare-platform rule.
+ */
+export function toggleSensitiveSource(
+  cur: readonly string[] | undefined,
+  sourceKey: string,
+  allKnownKeys?: readonly string[],
+): string[] {
   const key = normalizeSourceKey(sourceKey);
   if (!key) return normalizeSensitiveSources(cur ?? []);
   const list = normalizeSensitiveSources(cur ?? []);
-  return list.includes(key) ? list.filter((k) => k !== key) : normalizeSensitiveSources([...list, key]);
+  const sep = key.indexOf(':');
+  const barePlatform = sep > 0 ? key.slice(0, sep) : '';
+  const hasExact = list.includes(key);
+  const hasBare = !!barePlatform && list.includes(barePlatform);
+  if (hasExact || hasBare) {
+    const out: string[] = [];
+    for (const item of list) {
+      if (item === key) continue;
+      if (barePlatform && item === barePlatform) {
+        const prefix = `${barePlatform}:`;
+        for (const raw of allKnownKeys ?? []) {
+          const k = normalizeSourceKey(raw);
+          if (k && k.startsWith(prefix) && k !== key) out.push(k);
+        }
+        continue;
+      }
+      out.push(item);
+    }
+    return normalizeSensitiveSources(out);
+  }
+  return normalizeSensitiveSources([...list, key]);
 }
 
 /** Returns true when a canonical board/source key matches any sensitive entry (exact or bare-platform prefix like `dcard`). */

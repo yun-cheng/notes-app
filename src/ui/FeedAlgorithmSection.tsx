@@ -314,11 +314,13 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
       const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
       lastConfirmedProfileRef.current = p;
-      if (!mountedRef.current || seq !== profileSeqRef.current) return;
+      if (seq !== profileSeqRef.current) return;
       profileRef.current = p;
+      const acct = targetAccountId ?? accountId;
+      updateFeedAutoSummarizePrefs(acct, p);
+      patchFeedDigestCacheProfile(acct, p, { rerankAll: true });
+      if (!mountedRef.current) return;
       setProfile(p);
-      updateFeedAutoSummarizePrefs(accountId, p);
-      patchFeedDigestCacheProfile(accountId, p, { rerankAll: true });
     },
     [accountId],
   );
@@ -417,25 +419,20 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     [liveCards, scopedVaultIds],
   );
 
-  // Full cross-space source key inventory (internal only) so turning OFF a board from `"All boards"` (`[]`)
-  // keeps boards in other Feed Spaces enabled instead of collapsing to `false`.
-  const allUserSourceKeys = useMemo(() => {
-    const keys = new Set<string>([
-      ...Object.keys(profile.sourceWeights ?? {}),
-      ...Object.keys(profile.sourceStats ?? {}),
-      ...(profile.autoDigestSources ?? []),
-      ...(profile.autoSummarizePostSources ?? []),
-      ...(profile.autoSummarizeSources ?? []),
-    ]);
-    for (const sf of spaceFeeds) {
-      if (sf.kind === 'push' && sf.platform === 'dcard' && (currentVault?.chat?.feed?.dcardBoards?.length ?? 0) > 0) {
-        continue;
+  // Active open-space source keys (strictly filtered to `allOpenVaultIds` so locked/hidden/encrypted/members_need_pin/no-AI spaces never leak).
+  const openSpaceSourceKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (!vaultId || allOpenVaultIds.has(vaultId)) {
+      for (const sf of spaceFeeds) {
+        if (sf.kind === 'push' && sf.platform === 'dcard' && (currentVault?.chat?.feed?.dcardBoards?.length ?? 0) > 0) {
+          continue;
+        }
+        const k = spaceFeedSourceKey(sf);
+        if (k) keys.add(k);
       }
-      const k = spaceFeedSourceKey(sf);
-      if (k) keys.add(k);
     }
     for (const cs of configuredSources) {
-      if (cs.key) keys.add(cs.key);
+      if (cs.key && allOpenVaultIds.has(cs.vaultId)) keys.add(cs.key);
     }
     for (const v of vaults) {
       if (!allOpenVaultIds.has(v.id)) continue;
@@ -450,18 +447,26 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       if (k) keys.add(k);
     }
     return [...keys];
+  }, [vaultId, spaceFeeds, configuredSources, currentVault, vaults, allOpenVaultIds, liveCards]);
+
+  // Full cross-space source key inventory (internal only) so turning OFF a board from `"All boards"` (`[]`)
+  // keeps boards in other Feed Spaces enabled instead of collapsing to `false`.
+  // Active open-space boards come FIRST so historical `sourceWeights`/`sourceStats` never push active boards past caps.
+  const allUserSourceKeys = useMemo(() => {
+    const keys = new Set<string>(openSpaceSourceKeys);
+    for (const k of profile.autoDigestSources ?? []) keys.add(k);
+    for (const k of profile.autoSummarizePostSources ?? []) keys.add(k);
+    for (const k of profile.autoSummarizeSources ?? []) keys.add(k);
+    for (const k of Object.keys(profile.sourceWeights ?? {})) keys.add(k);
+    for (const k of Object.keys(profile.sourceStats ?? {})) keys.add(k);
+    return [...keys];
   }, [
-    profile.sourceWeights,
-    profile.sourceStats,
+    openSpaceSourceKeys,
     profile.autoDigestSources,
     profile.autoSummarizePostSources,
     profile.autoSummarizeSources,
-    spaceFeeds,
-    configuredSources,
-    currentVault,
-    vaults,
-    allOpenVaultIds,
-    liveCards,
+    profile.sourceWeights,
+    profile.sourceStats,
   ]);
 
   const knownLabels = useMemo(() => {
@@ -526,7 +531,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         if (k) keys.add(k);
       }
     } else {
-      for (const k of allUserSourceKeys) keys.add(k);
+      // Global `/settings/feeds`: strictly show boards from open, non-encrypted, Cloud-AI-enabled spaces
+      // (never raw `profile.sourceStats`/`sourceWeights` keys that could belong to locked/hidden/encrypted/no-AI spaces).
+      for (const k of openSpaceSourceKeys) keys.add(k);
     }
 
     const scores: Record<string, number> = {};
@@ -539,7 +546,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     }
     const items = [...keys].slice(0, 32).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
     return { knownSources: items, learnedSourceScores: scores };
-  }, [vaultId, spaceFeeds, configuredSources, currentVault, scopedVaultIds, scopedFeedCards, allUserSourceKeys, profile.sourceStats]);
+  }, [vaultId, spaceFeeds, configuredSources, currentVault, scopedVaultIds, scopedFeedCards, openSpaceSourceKeys, profile.sourceStats]);
 
   const readingPace = useMemo(
     () => computeAdaptiveReadingPace(profile.readingBudget ?? DEFAULT_FEED_READING_BUDGET),
@@ -598,11 +605,13 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           },
           targetAccountId,
         );
-        if (!mountedRef.current || (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId)) return;
-        if (seq === profileSeqRef.current) {
-          syncDraftsFromProfile(res.profile);
-          patchFeedDigestCacheProfile(accountId, res.profile, { rerankAll: true });
-        }
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
+        const confirmed: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
+        lastConfirmedProfileRef.current = confirmed;
+        updateFeedAutoSummarizePrefs(targetAccountId, confirmed);
+        patchFeedDigestCacheProfile(targetAccountId, confirmed, { rerankAll: true });
+        if (!mountedRef.current) return;
+        if (seq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
         toast('Algorithm preferences saved');
       } catch (err) {
         if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not save preferences.');
@@ -674,12 +683,13 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const toggleBoardAi = (sourceKey: string, boardLabel: string, kind: BoardAiKind, nextOn: boolean) => {
     if (!canMutate || !aiAvailable) return;
     const cur = profileRef.current;
+    const knownForKind = kind === 'comments' ? allUserSourceKeys.filter(sourceKeySupportsComments) : allUserSourceKeys;
     const toggle =
       kind === 'digest'
-        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, allUserSourceKeys, sourceKey, nextOn)
+        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, knownForKind, sourceKey, nextOn)
         : kind === 'post'
-          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, allUserSourceKeys, sourceKey, nextOn)
-          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, allUserSourceKeys, sourceKey, nextOn);
+          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, knownForKind, sourceKey, nextOn)
+          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, knownForKind, sourceKey, nextOn);
     const optimistic: FeedTasteProfile =
       kind === 'digest'
         ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
@@ -699,12 +709,13 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         ? knownSources.filter((s) => sourceKeySupportsComments(s.key)).map((s) => s.key)
         : knownSources.map((s) => s.key);
     if (!targets.length) return;
+    const knownForKind = kind === 'comments' ? allUserSourceKeys.filter(sourceKeySupportsComments) : allUserSourceKeys;
     const toggle =
       kind === 'digest'
-        ? toggleBatchAutoSummarize(cur.autoDigest, cur.autoDigestSources, allUserSourceKeys, targets, nextOn)
+        ? toggleBatchAutoSummarize(cur.autoDigest, cur.autoDigestSources, knownForKind, targets, nextOn)
         : kind === 'post'
-          ? toggleBatchAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, allUserSourceKeys, targets, nextOn)
-          : toggleBatchAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, allUserSourceKeys, targets, nextOn);
+          ? toggleBatchAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, knownForKind, targets, nextOn)
+          : toggleBatchAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, knownForKind, targets, nextOn);
     const optimistic: FeedTasteProfile =
       kind === 'digest'
         ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
@@ -956,7 +967,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           items={knownSources}
           explicit={profile.sourceWeights ?? {}}
           learned={learnedSourceScores}
-          disabled={!canMutate}
+          disabled={!canMutate || saving}
           onCycle={(key, label, nextVal) =>
             void adjustWeight(
               'sourceWeights',
@@ -971,7 +982,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           items={kindItems}
           explicit={profile.kindWeights}
           learned={profile.learnedKinds}
-          disabled={!canMutate}
+          disabled={!canMutate || saving}
           onCycle={(key, label, nextVal) =>
             void adjustWeight(
               'kindWeights',
@@ -987,7 +998,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           explicit={profile.labelWeights}
           learned={profile.learnedLabels}
           prefix="#"
-          disabled={!canMutate}
+          disabled={!canMutate || saving}
           onCycle={(_key, label, nextVal) =>
             void adjustWeight(
               'labelWeights',
@@ -1003,7 +1014,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           explicit={profile.authorWeights}
           learned={profile.learnedAuthors}
           prefix="@"
-          disabled={!canMutate}
+          disabled={!canMutate || saving}
           onCycle={(key, _label, nextVal) =>
             void adjustWeight(
               'authorWeights',

@@ -4,6 +4,7 @@ import {
   DCARD_HOT_PREFETCH_OPTIONS,
   DCARD_POSTS_PER_BOARD_OPTIONS,
   FEED_RETENTION_OPTIONS,
+  isFeedSourceKeySensitive,
   isVaultAdmin,
   normalizeFeedMuteList,
   normalizeSensitiveSources,
@@ -23,6 +24,7 @@ import { feedSourceKey, normalizeSourceKey } from '../domain/feedAdaptive';
 import {
   DEFAULT_FEED_TASTE_PROFILE,
   isSourceAutoSummarizeEnabled,
+  sourceKeySupportsComments,
   spaceFeedSourceKey,
   togglePerBoardAutoSummarize,
   type FeedTasteProfile,
@@ -200,6 +202,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const sensitiveSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingSensitiveSavesRef = useRef(0);
   const latestSensitiveRef = useRef<string[]>(normalizeSensitiveSources(vault.chat?.feed?.sensitiveSources ?? []));
+  const lastConfirmedSensitiveRef = useRef<string[]>(normalizeSensitiveSources(vault.chat?.feed?.sensitiveSources ?? []));
   const vaultRef = useRef(vault);
   vaultRef.current = vault;
   const [extStatus, setExtStatus] = useState<DcardExtensionStatus | null>(null);
@@ -318,9 +321,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
   useEffect(() => {
     pendingSensitiveSavesRef.current = 0;
+    setSensitiveSavingKeys({});
     const next = normalizeSensitiveSources(vaultRef.current.chat?.feed?.sensitiveSources ?? []);
     setSensitiveSources(next);
     latestSensitiveRef.current = next;
+    lastConfirmedSensitiveRef.current = next;
   }, [vault.id]);
 
   useEffect(() => {
@@ -328,6 +333,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const next = normalizeSensitiveSources(vaultRef.current.chat?.feed?.sensitiveSources ?? []);
     setSensitiveSources(next);
     latestSensitiveRef.current = next;
+    lastConfirmedSensitiveRef.current = next;
   }, [savedSensitiveSourcesJson]);
 
   useEffect(() => {
@@ -535,7 +541,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const latestVault = vaultRef.current.id === targetVaultId ? vaultRef.current : vault;
     const nextFeed: SpaceFeedSettings = {
       ...(latestVault.chat?.feed ?? {}),
-      ...(latestSensitiveRef.current.length ? { sensitiveSources: latestSensitiveRef.current } : { sensitiveSources: undefined }),
+      ...(lastConfirmedSensitiveRef.current.length ? { sensitiveSources: lastConfirmedSensitiveRef.current } : { sensitiveSources: undefined }),
       ...patch,
       enabled: true,
     };
@@ -547,33 +553,61 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     return saveVault(targetVaultId, { chat: nextChat });
   };
 
+  const getSpaceKnownSourceKeys = (): string[] => {
+    const keys = new Set<string>();
+    for (const f of feeds) {
+      if (f.kind === 'push' && f.platform === 'dcard' && (vaultRef.current.chat?.feed?.dcardBoards?.length ?? 0) > 0) continue;
+      const k = spaceFeedSourceKey(f);
+      if (k) keys.add(k);
+    }
+    for (const b of vaultRef.current.chat?.feed?.dcardBoards ?? []) {
+      const k = normalizeSourceKey(`dcard:${b}`);
+      if (k) keys.add(k);
+    }
+    for (const c of index.live) {
+      if (c.vaultId !== vaultRef.current.id || c.type === 'tag' || c.deleted || !c.feed) continue;
+      const k = feedSourceKey(c.feed);
+      if (k) keys.add(k);
+    }
+    return [...keys];
+  };
+
   const toggleSensitiveBoard = (sourceKey: string, label: string) => {
     const targetVaultId = vault.id;
     const norm = normalizeSourceKey(sourceKey);
     if (!norm) return;
-    const nextList = toggleSensitiveSource(latestSensitiveRef.current, norm);
-    const turnedOn = nextList.includes(norm);
-    latestSensitiveRef.current = nextList;
-    setSensitiveSources(nextList);
+    const knownKeys = getSpaceKnownSourceKeys();
+    const optimistic = toggleSensitiveSource(latestSensitiveRef.current, norm, knownKeys);
+    latestSensitiveRef.current = optimistic;
+    setSensitiveSources(optimistic);
     pendingSensitiveSavesRef.current += 1;
     setSensitiveSavingKeys((cur) => ({ ...cur, [norm]: (cur[norm] ?? 0) + 1 }));
     sensitiveSaveQueueRef.current = sensitiveSaveQueueRef.current
       .then(async () => {
+        if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+        // Recompute from `lastConfirmedSensitiveRef` at execution time so a failed earlier toggle is never persisted by a queued click.
+        const toPersist = toggleSensitiveSource(lastConfirmedSensitiveRef.current, norm, getSpaceKnownSourceKeys());
+        const turnedOn = isFeedSourceKeySensitive(norm, { sensitiveSources: toPersist });
         const ok = await saveDcardPrefsToVault(targetVaultId, {
-          sensitiveSources: nextList.length ? nextList : undefined,
+          sensitiveSources: toPersist.length ? toPersist : undefined,
         });
         if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
         if (ok) {
+          lastConfirmedSensitiveRef.current = toPersist;
+          if (pendingSensitiveSavesRef.current <= 1) {
+            latestSensitiveRef.current = toPersist;
+            setSensitiveSources(toPersist);
+          }
           toast(turnedOn ? `${label} marked as sensitive (hidden by default)` : `${label} unmarked as sensitive`);
-        } else {
-          const rollback = normalizeSensitiveSources(vaultRef.current.chat?.feed?.sensitiveSources ?? []);
+        } else if (pendingSensitiveSavesRef.current <= 1) {
+          const rollback = lastConfirmedSensitiveRef.current;
           latestSensitiveRef.current = rollback;
           setSensitiveSources(rollback);
         }
       })
       .finally(() => {
-        pendingSensitiveSavesRef.current = Math.max(0, pendingSensitiveSavesRef.current - 1);
         if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+        pendingSensitiveSavesRef.current = Math.max(0, pendingSensitiveSavesRef.current - 1);
         setSensitiveSavingKeys((cur) => {
           const rem = (cur[norm] ?? 1) - 1;
           if (rem <= 0) {
@@ -1136,18 +1170,18 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       if (k) set.add(k);
     }
     for (const cs of configuredAiSources) {
-      if (cs.key) set.add(cs.key);
+      if (cs.key && openVaultIds.has(cs.vaultId)) set.add(cs.key);
     }
     for (const c of index.live) {
       if (c.type === 'tag' || !c.feed || !openVaultIds.has(c.vaultId)) continue;
       const k = feedSourceKey(c.feed);
       if (k) set.add(k);
     }
-    for (const k of Object.keys(aiProfile?.sourceWeights ?? {})) set.add(k);
-    for (const k of Object.keys(aiProfile?.sourceStats ?? {})) set.add(k);
     for (const k of aiProfile?.autoDigestSources ?? []) set.add(k);
     for (const k of aiProfile?.autoSummarizePostSources ?? []) set.add(k);
     for (const k of aiProfile?.autoSummarizeSources ?? []) set.add(k);
+    for (const k of Object.keys(aiProfile?.sourceWeights ?? {})) set.add(k);
+    for (const k of Object.keys(aiProfile?.sourceStats ?? {})) set.add(k);
     return [...set];
   })();
 
@@ -1162,12 +1196,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const targetAccountId = accountId;
     const seq = ++aiSeqRef.current;
     const cur = aiProfileRef.current;
+    const knownForKind = kind === 'comments' ? allBoardSourceKeys.filter(sourceKeySupportsComments) : allBoardSourceKeys;
     const toggle =
       kind === 'digest'
-        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, allBoardSourceKeys, sourceKey, nextOn)
+        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, knownForKind, sourceKey, nextOn)
         : kind === 'post'
-          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, allBoardSourceKeys, sourceKey, nextOn)
-          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, allBoardSourceKeys, sourceKey, nextOn);
+          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, knownForKind, sourceKey, nextOn)
+          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, knownForKind, sourceKey, nextOn);
     const optimistic: FeedTasteProfile =
       kind === 'digest'
         ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
@@ -2124,7 +2159,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                       {feed.paused && <span className="feed-cfg__pill">Paused</span>}
                       {(() => {
                         const sk = spaceFeedSourceKey(feed);
-                        return sk && sensitiveSources.includes(sk) ? (
+                        return sk && isFeedSourceKeySensitive(sk, { sensitiveSources }) ? (
                           <span className="feed-sensitive-badge">Sensitive</span>
                         ) : null;
                       })()}
@@ -2146,7 +2181,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                     {!(feed.kind === 'push' && feed.platform === 'dcard' && (vault.chat?.feed?.dcardBoards?.length ?? 0) > 0) && (() => {
                       const sourceKey = spaceFeedSourceKey(feed);
                       if (!sourceKey) return null;
-                      const isSens = sensitiveSources.includes(sourceKey);
+                      const isSens = isFeedSourceKeySensitive(sourceKey, { sensitiveSources });
                       const showAi = aiAvailable && !!aiProfile;
                       const digestOn = showAi
                         ? isSourceAutoSummarizeEnabled(aiProfile.autoDigest, aiProfile.autoDigestSources, sourceKey)
@@ -2627,7 +2662,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                 {boardAliases.map((alias) => {
                   const sourceKey = `dcard:${alias.toLowerCase()}`;
                   const label = `Dcard ${dcardForumDisplayName(alias)}`;
-                  const isSens = sensitiveSources.includes(sourceKey);
+                  const isSens = isFeedSourceKeySensitive(sourceKey, { sensitiveSources });
                   const showAi = aiAvailable && !!aiProfile;
                   const digestOn = showAi
                     ? isSourceAutoSummarizeEnabled(aiProfile.autoDigest, aiProfile.autoDigestSources, sourceKey)

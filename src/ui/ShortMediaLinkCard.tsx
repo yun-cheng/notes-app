@@ -10,6 +10,7 @@ import {
   pingDcardExtension,
 } from './dcardExtensionBridge';
 import {
+  getCachedShortMedia,
   resolveShortMediaWithCache,
   useCachedShortMedia,
   useShortMediaGroup,
@@ -208,6 +209,7 @@ export function ShortMediaLinkCard({
 
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const autoAttemptedForRef = useRef<string | null>(null);
   const unreachableRetriedRef = useRef(false);
   const retryTimerRef = useRef<number | null>(null);
@@ -217,6 +219,8 @@ export function ShortMediaLinkCard({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
@@ -226,6 +230,8 @@ export function ShortMediaLinkCard({
 
   useEffect(() => {
     seqRef.current++;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     if (retryTimerRef.current !== null) {
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
@@ -261,12 +267,16 @@ export function ShortMediaLinkCard({
       if (trimmedPwd) triedSharedPwdsRef.current.add(trimmedPwd);
 
       const seq = ++seqRef.current;
+      abortControllerRef.current?.abort();
+      const ac = new AbortController();
+      abortControllerRef.current = ac;
       setLoading(true);
       setErrorMsg(null);
       setHidden(false);
       try {
         const res = await resolveShortMediaWithCache({
           url: link.canonicalUrl,
+          signal: ac.signal,
           ...(trimmedPwd
             ? { password: trimmedPwd, queued: Boolean(opts.fromGroupBroadcast) }
             : {
@@ -288,6 +298,11 @@ export function ShortMediaLinkCard({
           // Do not poison `triedSharedPwdsRef` on transient rate-limit/unreachable errors so a retry or broadcast succeeds.
           if (trimmedPwd) triedSharedPwdsRef.current.delete(trimmedPwd);
           setLocalResult(res);
+          // When a cached `password_required` result already exists, `cached ?? localResult` hides `localResult`;
+          // surface the transient timeout/rate-limit error explicitly below the password form.
+          if (getCachedShortMedia(link.canonicalUrl)) {
+            setErrorMsg(res.message || `${link.label} is temporarily unreachable — try again in a moment.`);
+          }
           // On auto-load or group broadcast, automatically retry once after a short backoff if myppt.cc briefly throttled.
           if ((!trimmedPwd || opts.fromGroupBroadcast) && !opts.force && !unreachableRetriedRef.current) {
             unreachableRetriedRef.current = true;
@@ -331,6 +346,7 @@ export function ShortMediaLinkCard({
       } catch (err) {
         if (!mountedRef.current || seq !== seqRef.current) return;
         if (trimmedPwd) triedSharedPwdsRef.current.delete(trimmedPwd);
+        if (err instanceof Error && (err.message === 'Cancelled' || err.message === 'Account changed')) return;
         setErrorMsg(err instanceof Error && err.message ? err.message : `Could not load ${link.label} right now.`);
       } finally {
         if (mountedRef.current && seq === seqRef.current) {

@@ -604,6 +604,7 @@ function JournalStream() {
   // keystroke in the search field that finds the same entries or a pick included.
   const filterKey = `${JSON.stringify(filter)}|${effectiveSort}`;
   const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
+  const showFeedNewsroom = !!filter.feeds || inFeedSpace;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const listed = useMemo(() => {
     if (scheduleView && remindedCardIds) {
@@ -622,13 +623,22 @@ function JournalStream() {
         if (seen.has(id)) continue;
         const c = index.byId.get(id);
         if (!c || c.type === 'tag' || c.deleted || !matchExtra(c)) continue;
+        if (
+          c.feed &&
+          (isFeedCardSensitive(c.feed, vaultChats.get(c.vaultId)?.feed) ||
+            (filter.vaultId && isFeedCardSensitive(c.feed, vaultChats.get(filter.vaultId)?.feed)))
+        ) {
+          continue;
+        }
         const at = c.createdAt;
         base.push({ card: c, day: toDateKey(new Date(at)), at });
       }
       return base;
     }
-    return streamItems(index, { ...filter, sort: effectiveSort }, today, sharedInto, vaultChats);
-  }, [index, filterKey, today, sharedInto, scheduleView, remindedCardIds, vaultChats]);
+    return streamItems(index, { ...filter, sort: effectiveSort }, today, sharedInto, vaultChats, undefined, {
+      includeSensitive: showFeedNewsroom,
+    });
+  }, [index, filterKey, today, sharedInto, scheduleView, remindedCardIds, vaultChats, showFeedNewsroom]);
   // A shared space's comings and goings, as lines among its entries, as a chat shows them: only in the whole space
   // in the order written, not narrowed or searched.
   const eventsShown = !!vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !isNarrowed(filter) && effectiveSort === 'written' && !filter.board && !found;
@@ -638,7 +648,6 @@ function JournalStream() {
   const board = useBoardKind(filter, all);
   // In the list, a stack's entries are in it; the board shows each on its own.
   const items = useMemo(() => (filter.board && !inFeedSpace ? all : foldStacks(all, stacksOf(index))), [all, filter.board, inFeedSpace, index]);
-  const showFeedNewsroom = !!filter.feeds || inFeedSpace;
   const feedTopicFilter = showFeedNewsroom ? parseFeedTopicParam(location.search) : '';
   const feedGenderFilter = showFeedNewsroom ? parseFeedGenderParam(location.search) : '';
   const clearFeedScopeFlag = Boolean((location.state as { clearFeedScope?: boolean } | null)?.clearFeedScope);
@@ -768,11 +777,11 @@ function JournalStream() {
     });
   }, [showFeedNewsroom, items, savedFeedMap, effectiveFeedShowSensitive, vaultById, inFeedSpace, vault?.chat?.feed]);
   const visiblePinnedEntries = useMemo(() => {
-    if (!inFeedSpace || effectiveFeedShowSensitive) return pinnedEntries;
+    if (effectiveFeedShowSensitive) return pinnedEntries;
     return pinnedEntries.filter(
       (c) =>
         !isFeedCardSensitive(c.feed, vaultById.get(c.vaultId)?.chat?.feed) &&
-        !isFeedCardSensitive(c.feed, vault?.chat?.feed),
+        !(inFeedSpace && isFeedCardSensitive(c.feed, vault?.chat?.feed)),
     );
   }, [inFeedSpace, effectiveFeedShowSensitive, pinnedEntries, vaultById, vault?.chat?.feed]);
 
@@ -821,6 +830,7 @@ function JournalStream() {
         ) {
           const matchesReadFilter =
             feedReadFilter === 'all' ||
+            (feedSavedOnly && feedReadFilter === 'unread') ||
             (feedReadFilter === 'unread'
               ? !(sessionReadSnapshot.has(c.id) && readFeedIds.has(c.id))
               : readFeedIds.has(c.id));
@@ -836,7 +846,7 @@ function JournalStream() {
       const isRead = readFeedIds.has(item.card.id);
       if (isRead) {
         readCount++;
-        if (sessionReadSnapshot.has(item.card.id)) hiddenReadCount++;
+        if (!feedSavedOnly && sessionReadSnapshot.has(item.card.id)) hiddenReadCount++;
       }
     }
     let out = preRead;
@@ -883,7 +893,7 @@ function JournalStream() {
         return b.card.createdAt - a.card.createdAt;
       });
     }
-    const pendingReadSweepCount = feedReadFilter === 'unread' ? Math.max(0, readCount - hiddenReadCount) : 0;
+    const pendingReadSweepCount = !feedSavedOnly && feedReadFilter === 'unread' ? Math.max(0, readCount - hiddenReadCount) : 0;
     return {
       feedFilteredItems: out,
       feedReadCount: readCount,
@@ -1098,6 +1108,7 @@ function JournalStream() {
     if (openReadableVaultId && isJournalDefaultSpace && location.pathname === '/journal' && !filter.archived && !filter.template) {
       const cleanParams = new URLSearchParams(location.search);
       cleanParams.delete('q');
+      cleanParams.delete('sensitive');
       const qs = cleanParams.toString();
       rememberSpaceViewPath(accountId, openReadableVaultId, qs ? `${location.pathname}?${qs}` : location.pathname);
     }
@@ -1922,7 +1933,7 @@ function JournalStream() {
                   onClearAllFilters={handleClearAllFeedFilters}
                   refreshSeq={feedRefreshSeq}
                   chronologicalView={
-                    visibleStreamItems.length === 0 && !effectiveFeedShowSensitive && !feedSavedOnly && feedSensitiveHiddenCount > 0 ? (
+                    visibleStreamItems.length === 0 && !effectiveFeedShowSensitive && feedSensitiveHiddenCount > 0 ? (
                       <>
                         <div className="newsroom-empty">
                           <p>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicFeedImageUrl } from './useFeedImageSrc';
+import type { Vault } from '../domain/types';
+import { canProxyFeedImageForVault, isPublicFeedImageUrl } from './useFeedImageSrc';
 
 describe('isPublicFeedImageUrl', () => {
   it('accepts public http and https image URLs', () => {
@@ -27,5 +28,32 @@ describe('isPublicFeedImageUrl', () => {
     expect(isPublicFeedImageUrl('https://[fc00::1]/a.jpg')).toBe(false);
     expect(isPublicFeedImageUrl('https://[fe80::1]/a.jpg')).toBe(false);
     expect(isPublicFeedImageUrl('https://[2001:db8::1]/a.jpg')).toBe(false);
+  });
+});
+
+describe('canProxyFeedImageForVault', () => {
+  const baseVault: Vault = {
+    id: 'v-open',
+    name: 'Open Feeds',
+    owner_id: 'u1',
+    lock: 'none',
+    pin: null,
+    hidden: false,
+    ai_access: 'off',
+    created_at: 1,
+    cloud_translate: true,
+  };
+
+  it('allows server image proxy only for open, unencrypted, non-withheld, Cloud-AI-enabled spaces', () => {
+    expect(canProxyFeedImageForVault(baseVault, false)).toBe(true);
+    expect(canProxyFeedImageForVault(undefined, false)).toBe(false);
+    expect(canProxyFeedImageForVault(baseVault, true)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, encryption: { version: 1, member: null } }, false)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, lock: 'pin' }, false)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, pin: { salt: 's', hash: 'h', iterations: 1 } }, false)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, hidden: true }, false)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, members_need_pin: true }, false)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, withheld: true }, false)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, cloud_translate: false }, false)).toBe(false);
   });
 });

@@ -118,5 +118,11 @@ describe('Feed Spaces', () => {
     expect(isFeedCardSensitive({ platform: 'dcard', dcardForum: 'sex' }, barePlatformSettings)).toBe(true);
     expect(isFeedCardSensitive({ platform: 'dcard', dcardForum: 'tech_job' }, barePlatformSettings)).toBe(true);
     expect(isFeedCardSensitive({ platform: 'ptt', pttBoard: 'Stock' }, barePlatformSettings)).toBe(false);
+
+    // Unmarking a specific board while bare platform is marked sensitive expands bare 'dcard' to remaining siblings.
+    expect(toggleSensitiveSource(['dcard'], 'dcard:tech_job', ['dcard:tech_job', 'dcard:stock', 'ptt:stock'])).toEqual([
+      'dcard:stock',
+    ]);
+    expect(toggleSensitiveSource(['dcard'], 'dcard:tech_job', ['dcard:tech_job'])).toEqual([]);
   });
 });

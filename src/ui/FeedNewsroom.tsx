@@ -14,6 +14,8 @@ import {
   feedLabelKey,
   groupAndRankFeedCards,
   hasVisualFeedMedia,
+  resolveFeedCardSummaryLang,
+  resolveFeedSpaceDefaultLang,
   type FeedBriefing,
   type FeedBriefingWindow,
   type FeedCardAi,
@@ -354,7 +356,12 @@ export default function FeedNewsroom({
 
   const initialVault = vaultId ? vaults.find((v) => v.id === vaultId) : undefined;
   const initialCache = useMemo(
-    () => (initialVault && !isVaultFeedCacheEligible(initialVault) ? null : getFeedDigestCacheEntry(accountId, vaultId)),
+    () =>
+      initialVault && !isVaultFeedCacheEligible(initialVault)
+        ? null
+        : getFeedDigestCacheEntry(accountId, vaultId, undefined, {
+            expectedSpaceSummaryLang: vaultId ? (initialVault?.chat?.feed?.summaryLang ?? '') : undefined,
+          }),
     // Initializer read only; subsequent vaultId/accountId transitions hydrate synchronously below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -477,7 +484,11 @@ export default function FeedNewsroom({
 
     const targetVault = vaultId ? latest().vaults.find((v) => v.id === vaultId) : undefined;
     const eligible = !targetVault || isVaultFeedCacheEligible(targetVault);
-    const hit = eligible ? getFeedDigestCacheEntry(accountId, vaultId) : null;
+    const hit = eligible
+      ? getFeedDigestCacheEntry(accountId, vaultId, undefined, {
+          expectedSpaceSummaryLang: vaultId ? (targetVault?.chat?.feed?.summaryLang ?? '') : undefined,
+        })
+      : null;
     if (hit) {
       profileRef.current = hit.profile;
       lastConfirmedProfileRef.current = hit.profile;
@@ -519,6 +530,16 @@ export default function FeedNewsroom({
   const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
   const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
   const currentSpaceName = currentVault?.name;
+  const currentSpaceSummaryLang = currentVault?.chat?.feed?.summaryLang ?? '';
+  const allSpacesSummaryLangSig = useMemo(
+    () =>
+      vaults
+        .filter((v) => isFeedSpace(v))
+        .map((v) => `${v.id}=${v.chat?.feed?.summaryLang ?? ''}`)
+        .sort()
+        .join('|'),
+    [vaults],
+  );
   const canManageCurrentFeedSpace = !!vaultId && isVaultAdmin(currentVault?.role);
   const isVaultCloudAiAllowed = useCallback(
     (v: (typeof vaults)[number] | undefined) =>
@@ -631,7 +652,20 @@ export default function FeedNewsroom({
   const unmutedCards = useMemo(() => cards.filter((c) => !muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
   const mutedCards = useMemo(() => cards.filter((c) => muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
 
-  const effectiveLang = profile.lang || defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
+  const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
+  const effectiveLang = useMemo(
+    () =>
+      resolveFeedSpaceDefaultLang({
+        spaceSummaryLang: vaultId ? currentSpaceSummaryLang : undefined,
+        profileLang: profile.lang,
+        browserLang,
+        platforms: vaultId ? cards.map((c) => c.feed?.platform) : undefined,
+      }),
+    [vaultId, currentSpaceSummaryLang, profile.lang, browserLang, cards],
+  );
+  const prevSpaceSummaryLangRef = useRef(
+    vaultId ? `${vaultId}::${currentSpaceSummaryLang}` : `__all__::${allSpacesSummaryLangSig}`,
+  );
 
   const applyServerProfile = useCallback(
     (raw: FeedTasteProfile, seq: number, opts: { rerank?: boolean } = {}) => {
@@ -672,7 +706,10 @@ export default function FeedNewsroom({
         return;
       }
       const cacheEligible = !targetVault || isVaultFeedCacheEligible(targetVault);
-      const cached = cacheEligible ? getFeedDigestCacheEntry(targetAccountId, vaultId) : null;
+      const expectedSpaceSummaryLang = vaultId ? (targetVault?.chat?.feed?.summaryLang ?? '') : undefined;
+      const cached = cacheEligible
+        ? getFeedDigestCacheEntry(targetAccountId, vaultId, undefined, { expectedSpaceSummaryLang })
+        : null;
       if (!opts.force && isFeedDigestCacheFresh(cached)) {
         loadedVaultKeyRef.current = targetKey;
         setProfileLoaded(true);
@@ -722,13 +759,23 @@ export default function FeedNewsroom({
           : eligibleFeedIds.size > 0;
         const preserveRanking = !opts.force && hadCache;
 
+        const spaceSummaryLangByVault = new Map<string, string>();
+        for (const v of allVaults) {
+          if (isFeedSpace(v) && v.chat?.feed?.summaryLang) {
+            spaceSummaryLangByVault.set(v.id, v.chat.feed.summaryLang);
+          }
+        }
+        const targetSpaceLang = vaultId ? (allVaults.find((v) => v.id === vaultId)?.chat?.feed?.summaryLang ?? '') : '';
+
         const cacheEntry = !vaultId
           ? (seedFeedDigestCacheFromGlobal(targetAccountId, res, eligibleFeedIds, resolvedLang, {
               preserveRankingSnapshot: preserveRanking,
+              spaceSummaryLangByVault,
             }),
             getFeedDigestCacheEntry(targetAccountId, undefined, resolvedLang))
           : putFeedDigestCacheEntry(targetAccountId, vaultId, res, {
               lang: resolvedLang,
+              spaceSummaryLang: targetSpaceLang,
               persistable,
               preserveRankingSnapshot: preserveRanking,
             });
@@ -785,6 +832,18 @@ export default function FeedNewsroom({
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useEffect(() => {
+    const scopePrefix = vaultId ? `${vaultId}::` : '__all__::';
+    const key = vaultId ? `${vaultId}::${currentSpaceSummaryLang}` : `__all__::${allSpacesSummaryLangSig}`;
+    const prev = prevSpaceSummaryLangRef.current;
+    prevSpaceSummaryLangRef.current = key;
+    if (prev === key) return;
+    // Reload summaries immediately when `summaryLang` changes on the active Space or (in All Feeds) any Feed Space.
+    if (prev.startsWith(scopePrefix)) {
+      void loadState({ force: true });
+    }
+  }, [vaultId, currentSpaceSummaryLang, allSpacesSummaryLangSig, loadState]);
 
   useEffect(() => {
     if (refreshSeq <= 0 || refreshSeq === lastRefreshSeqRef.current) return;
@@ -1414,8 +1473,17 @@ export default function FeedNewsroom({
       return next;
     });
     try {
+      const cardLang = resolveFeedCardSummaryLang({
+        spaceSummaryLang: latest().vaults.find((v) => v.id === card.vaultId)?.chat?.feed?.summaryLang,
+        profileLang: profileRef.current.lang,
+        browserLang: defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language),
+        platform: card.feed?.platform,
+        title: card.title,
+        text: plainText(card.content),
+        url: card.feed?.url,
+      });
       const res = await enrichFeedDigest(
-        { cardIds: [card.id], vaultId: card.vaultId, lang: effectiveLang, maxItems: 1, force: true },
+        { cardIds: [card.id], vaultId: card.vaultId, lang: cardLang, maxItems: 1, force: true },
         targetAccountId,
       );
       if (!mountedRef.current || (targetAccountId !== 'local' && getRequestAccount() !== targetAccountId)) return;
@@ -1761,15 +1829,6 @@ export default function FeedNewsroom({
                               )}
                             </div>
                           )}
-                          <div className="newsroom-card__tldr-detail-foot">
-                            <button
-                              type="button"
-                              className="newsroom-card__tldr-open"
-                              onClick={() => handleOpenCard(card)}
-                            >
-                              Read full post →
-                            </button>
-                          </div>
                         </div>
                       )}
                     </div>

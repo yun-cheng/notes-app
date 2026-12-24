@@ -286,13 +286,15 @@ export function useFeedReaderMenu(card: Entry, bodyRef: RefObject<HTMLElement | 
       if (targetEl?.closest('input, textarea, select, .clip-choice, [role="menu"]')) return;
       const isPointer = !!(e.clientX || e.clientY);
       const inBody = !!target && bodyEl.contains(target);
-      // Ignore right-clicks in the sticky header bar; allow keyboard triggers fired on `.feed-post-page` itself.
-      if (!inBody && (isPointer || target !== hostEl)) return;
+      const headerLink = !inBody ? (targetEl?.closest<HTMLAnchorElement>('.feed-post-page__head a[href]')?.href ?? null) : null;
+      // Ignore non-link right-clicks in the sticky header bar; allow external links in the sticky header
+      // (such as "Open original") and keyboard triggers fired on `.feed-post-page` itself.
+      if (!inBody && !headerLink && (isPointer || target !== hostEl)) return;
 
       const hitPhoto = inBody ? photoAt(target) : null;
       const hitVideo = inBody ? videoAt(target) : null;
-      const hitLink = inBody ? (targetEl?.closest<HTMLAnchorElement>('a[href]')?.href ?? null) : null;
-      const rawPicked = selectedWordsIn(bodyEl, window.getSelection());
+      const hitLink = inBody ? (targetEl?.closest<HTMLAnchorElement>('a[href]')?.href ?? null) : headerLink;
+      const rawPicked = headerLink ? null : selectedWordsIn(bodyEl, window.getSelection());
       // For pointer clicks, only treat a selection as active when clicking on/near the highlighted text so a stale
       // selection never hijacks unrelated links, external images/videos, blank space, or distant comments.
       const picked =

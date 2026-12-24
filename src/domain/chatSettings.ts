@@ -1,6 +1,7 @@
 import { MAX_DCARD_BOARDS, normalizeDcardBoardList } from './dcardParser';
 import { feedSourceKey, normalizeSourceKey } from './feedAdaptive';
 import { isGenericAnonymousAuthor } from './feedDisplay';
+import { canonicalFeedLang } from './translatePieces';
 import type { CardFeedSource } from './types';
 
 /** The layouts a space can open on by default (since 2026-12-06). */
@@ -84,6 +85,8 @@ export interface SpaceFeedSettings {
   dcardHotPrefetchLimit?: 0 | 10 | 30;
   /** Canonical source/board keys (e.g. `['dcard:sex', 'ptt:sex', 'rss:example.com']`) marked as sensitive (hidden by default until toggled on). */
   sensitiveSources?: string[];
+  /** Optional per-space AI summary language override (`'zh-Hant'`, `'en'`, `'auto'` to match each post's language, or omitted for account/platform default). */
+  summaryLang?: string;
 }
 
 export const DCARD_POSTS_PER_BOARD_OPTIONS = [
@@ -435,6 +438,15 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
       }
       const normalizedSensitive = normalizeSensitiveSources(f.sensitiveSources as string[]);
       if (normalizedSensitive.length) parsedFeed.sensitiveSources = normalizedSensitive;
+    }
+    if (f.summaryLang !== undefined && f.summaryLang !== null) {
+      if (typeof f.summaryLang !== 'string') return undefined;
+      const trimmed = f.summaryLang.trim();
+      if (trimmed) {
+        const canonical = canonicalFeedLang(trimmed);
+        if (!canonical) return undefined;
+        parsedFeed.summaryLang = canonical;
+      }
     }
     if (Object.keys(parsedFeed).length) out.feed = parsedFeed;
   }

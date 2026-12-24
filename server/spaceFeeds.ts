@@ -2958,6 +2958,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         cardTitle: string;
         canWrite: boolean;
         allowSharedCache: boolean;
+        spaceSummaryLang?: string;
       }
     | { ok: false; status: 400 | 403 | 404 | 409; error: string }
   > {
@@ -3027,6 +3028,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       typeof payload?.feed?.externalId === 'string' && payload.feed.externalId.trim()
         ? payload.feed.externalId.trim()
         : `ptt:${parsedArticle.board}:${parsedArticle.articleId}`;
+    const spaceSummaryLang = jsonColumn(row.chat_settings, parseVaultChatSettings)?.feed?.summaryLang;
     return {
       ok: true,
       cardId: row.id,
@@ -3036,6 +3038,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       cardTitle: typeof payload?.title === 'string' ? payload.title : '',
       canWrite: row.can_write === 1,
       allowSharedCache,
+      ...(spaceSummaryLang ? { spaceSummaryLang } : {}),
     };
   }
 
@@ -3284,6 +3287,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       trustedWebSource: fetched.data.source === 'web' && verifiedWebTitle.length > 0,
       force,
       lang,
+      spaceSummaryLang: auth.spaceSummaryLang,
       at,
     });
     if (!summary.ok) {
@@ -3377,6 +3381,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       !row.pin_hash &&
       row.member_hidden === 0;
 
+    const spaceSummaryLang = jsonColumn(row.chat_settings, parseVaultChatSettings)?.feed?.summaryLang;
     const summary = await summarizeDcardCommentsWithAi(c.env.DB, c.env.AI, userId, {
       cardId: row.id,
       forum: dcardForumDisplayName(feed.dcardForum, feed.dcardForumName) || 'Dcard',
@@ -3388,6 +3393,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       allowSharedCache,
       force,
       lang,
+      spaceSummaryLang,
       at,
     });
     if (!summary.ok) {

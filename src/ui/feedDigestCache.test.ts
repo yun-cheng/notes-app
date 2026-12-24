@@ -191,4 +191,37 @@ describe('feedDigestCache', () => {
     const hydrated = getFeedDigestCacheEntry('acct-1', 'v-active', 'en');
     expect(hydrated?.enrichments.get('c1')?.summary).toBe('Active summary');
   });
+
+  it('invalidates cached entries on clearing global profile.lang to Auto and rejects mismatched spaceSummaryLang', () => {
+    const t0 = Date.now();
+    const resInherit = {
+      ...mkRes([mkAi('c1', 'v-inherit', 'Old EN summary', 'en')]),
+      profile: { ...DEFAULT_FEED_TASTE_PROFILE, lang: 'en' },
+    };
+    const resPinned = {
+      ...mkRes([mkAi('c2', 'v-pinned', 'Pinned JA summary', 'ja')]),
+      profile: { ...DEFAULT_FEED_TASTE_PROFILE, lang: 'en' },
+    };
+    putFeedDigestCacheEntry('acct-1', 'v-inherit', resInherit, {
+      lang: 'en',
+      spaceSummaryLang: '',
+      persistable: true,
+      now: t0,
+    });
+    putFeedDigestCacheEntry('acct-1', 'v-pinned', resPinned, {
+      lang: 'en',
+      spaceSummaryLang: 'ja',
+      persistable: true,
+      now: t0,
+    });
+
+    // Rejects cached scope when expectedSpaceSummaryLang differs (e.g. cross-device update before reload).
+    expect(getFeedDigestCacheEntry('acct-1', 'v-pinned', undefined, { expectedSpaceSummaryLang: 'zh-Hant' })).toBeNull();
+    expect(getFeedDigestCacheEntry('acct-1', 'v-pinned', undefined, { expectedSpaceSummaryLang: 'ja' })?.enrichments.get('c2')?.summary).toBe('Pinned JA summary');
+
+    // Clearing global profile.lang ('en' -> '') invalidates inheriting scopes in RAM & localStorage while keeping pinned spaces!
+    patchFeedDigestCacheProfile('acct-1', { ...DEFAULT_FEED_TASTE_PROFILE, lang: '' });
+    expect(getFeedDigestCacheEntry('acct-1', 'v-inherit')).toBeNull();
+    expect(getFeedDigestCacheEntry('acct-1', 'v-pinned', undefined, { expectedSpaceSummaryLang: 'ja' })?.enrichments.get('c2')?.summary).toBe('Pinned JA summary');
+  });
 });

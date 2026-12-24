@@ -444,6 +444,19 @@ export function DcardComments({
     setReplyErrorByFloor({});
   }, [refreshSeq]);
 
+  const spaceSummaryLang = homeVault?.chat?.feed?.summaryLang ?? '';
+  const prevSpaceSummaryLangRef = useRef(spaceSummaryLang);
+  useEffect(() => {
+    if (prevSpaceSummaryLangRef.current === spaceSummaryLang) return;
+    prevSpaceSummaryLangRef.current = spaceSummaryLang;
+    summarySeqRef.current++;
+    summarizingRef.current = false;
+    setSummary(null);
+    setSummaryError(null);
+    setSummarizing(false);
+    autoSummarizedForRef.current = null;
+  }, [spaceSummaryLang]);
+
   const scrolledForRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!scrollIntoView || collapsed || scrolledForRef.current === card.id) return;

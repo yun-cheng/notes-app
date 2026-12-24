@@ -107,33 +107,137 @@ export function useJournalFilter(): StreamFilter {
   return pathname === '/journal' || pathname === '/history' ? within(parseFilter(params)) : {};
 }
 
-let liveBlockedServices: { accountId: string; latest: () => { vaults: readonly Vault[]; locked: ReadonlySet<string> } } | null = null;
+type BlockedSpaceServices = {
+  accountId: string;
+  latest: () => { vaults: readonly Vault[]; locked: ReadonlySet<string> };
+  subscribe: (listener: () => void) => () => void;
+};
+
+let liveBlockedServices: BlockedSpaceServices | null = null;
+let liveBlockedUnsub: (() => void) | null = null;
+let liveBlockedSubGen = 0;
 let liveBlockedRefs = 0;
 let spaceHistoryAccountId: string | null = null;
-let seenVaultsAccountId: string | null = null;
-const seenVaultIds = new Set<string>();
+let seenHiddenVaultsAccountId: string | null = null;
+let seenVaultsRef: readonly Vault[] | null = null;
+const seenHiddenVaultIds = new Set<string>();
 
-function recordSeenVaults(accountId: string, vaults: readonly Vault[]) {
-  if (seenVaultsAccountId !== accountId) {
-    seenVaultsAccountId = accountId;
-    seenVaultIds.clear();
+/** Resets module-level blocked-space tracker state for unit tests. */
+export function resetBlockedSpaceTracker(): void {
+  liveBlockedSubGen++;
+  liveBlockedUnsub?.();
+  liveBlockedUnsub = null;
+  liveBlockedServices = null;
+  liveBlockedRefs = 0;
+  spaceHistoryAccountId = null;
+  seenHiddenVaultsAccountId = null;
+  seenVaultsRef = null;
+  seenHiddenVaultIds.clear();
+  setBlockedSpaceChecker(null);
+}
+
+/** Tracks real persisted hidden vaults for the active account so deleted hidden vaults stay blocked in history. */
+export function updateSeenHiddenVaults(
+  seen: Set<string>,
+  vaults: readonly Pick<Vault, 'id' | 'hidden' | 'owner_id'>[],
+): void {
+  for (const v of vaults) {
+    if (v.owner_id === 'local') continue;
+    if (v.hidden) seen.add(v.id);
+    else seen.delete(v.id);
   }
-  for (const v of vaults) seenVaultIds.add(v.id);
+}
+
+/** Returns true when `spaceId` is a currently locked hidden vault or a previously-seen hidden vault that vanished. */
+export function isVaultSpaceBlocked(
+  spaceId: string,
+  vaults: readonly Pick<Vault, 'id' | 'hidden' | 'owner_id'>[],
+  locked: ReadonlySet<string>,
+  seenHiddenIds?: ReadonlySet<string>,
+): boolean {
+  for (const v of vaults) {
+    if (v.id === spaceId) {
+      return !!(v.hidden && locked.has(v.id));
+    }
+  }
+  return !!seenHiddenIds?.has(spaceId);
+}
+
+function recordSeenHiddenVaults(accountId: string, vaults: readonly Vault[]) {
+  if (seenHiddenVaultsAccountId !== accountId) {
+    seenHiddenVaultsAccountId = accountId;
+    seenHiddenVaultIds.clear();
+  }
+  updateSeenHiddenVaults(seenHiddenVaultIds, vaults);
+}
+
+function syncSeenHiddenVaultsFromServices(svc: BlockedSpaceServices) {
+  const { vaults } = svc.latest();
+  if (seenHiddenVaultsAccountId === svc.accountId && vaults === seenVaultsRef) return;
+  seenVaultsRef = vaults;
+  recordSeenHiddenVaults(svc.accountId, vaults);
 }
 
 function isSpaceBlockedLive(spaceId: string): boolean {
   const svc = liveBlockedServices;
   if (!svc) return false;
+  syncSeenHiddenVaultsFromServices(svc);
   const { vaults, locked } = svc.latest();
-  let found = false;
-  for (const v of vaults) {
-    if (seenVaultsAccountId === svc.accountId) seenVaultIds.add(v.id);
-    if (v.id === spaceId) {
-      found = true;
-      if (v.hidden && locked.has(v.id)) return true;
-    }
+  return isVaultSpaceBlocked(
+    spaceId,
+    vaults,
+    locked,
+    seenHiddenVaultsAccountId === svc.accountId ? seenHiddenVaultIds : undefined,
+  );
+}
+
+/**
+ * Maintains a single ref-counted store subscription for blocked-space checks so hidden vaults stay
+ * synchronized across initial sync, creation, un-hiding, and deletion even when `<FilterPanel>` is
+ * unmounted (e.g. collapsed desktop sidebar), with O(1) cost on card-only updates.
+ */
+export function registerBlockedSpaceServices(svc: BlockedSpaceServices): () => void {
+  liveBlockedRefs++;
+  if (spaceHistoryAccountId !== null && spaceHistoryAccountId !== svc.accountId) {
+    // Live in-tab account switch (e.g. `AuthContext.switchTo`): raise the account history floor and scrub
+    // previous-account Space metadata and hidden-vault memory before registering the new account's checker.
+    resetSpaceHistory();
+    seenHiddenVaultsAccountId = null;
+    seenHiddenVaultIds.clear();
   }
-  return !found && seenVaultsAccountId === svc.accountId && seenVaultIds.has(spaceId);
+  const changedSource =
+    !liveBlockedServices ||
+    liveBlockedServices.accountId !== svc.accountId ||
+    liveBlockedServices.subscribe !== svc.subscribe ||
+    liveBlockedServices.latest !== svc.latest;
+  spaceHistoryAccountId = svc.accountId;
+  if (changedSource) {
+    liveBlockedServices = svc;
+    liveBlockedUnsub?.();
+    const gen = ++liveBlockedSubGen;
+    seenVaultsRef = null;
+    syncSeenHiddenVaultsFromServices(svc);
+    liveBlockedUnsub = svc.subscribe(() => {
+      if (liveBlockedSubGen === gen && liveBlockedServices) syncSeenHiddenVaultsFromServices(liveBlockedServices);
+    });
+  }
+  setBlockedSpaceChecker(isSpaceBlockedLive);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    liveBlockedRefs = Math.max(0, liveBlockedRefs - 1);
+    if (liveBlockedRefs === 0) {
+      liveBlockedSubGen++;
+      liveBlockedUnsub?.();
+      liveBlockedUnsub = null;
+      liveBlockedServices = null;
+      seenVaultsRef = null;
+      // Keep `seenHiddenVaultIds` + `seenHiddenVaultsAccountId` across transient same-account `<Suspense>`
+      // unmounts so deleted hidden vaults stay blocked; they clear automatically on account switch.
+      setBlockedSpaceChecker(null);
+    }
+  };
 }
 
 /**
@@ -143,28 +247,8 @@ function isSpaceBlockedLive(spaceId: string): boolean {
 export function useFilterPath(): (filter: StreamFilter) => string {
   const { pathname } = useLocation();
   const [params] = useSearchParams();
-  const { accountId, latest } = useServices();
-  useEffect(() => {
-    liveBlockedRefs++;
-    if (spaceHistoryAccountId !== null && spaceHistoryAccountId !== accountId) {
-      // Live in-tab account switch (e.g. `AuthContext.switchTo`): raise the account history floor and scrub
-      // previous-account Space metadata before registering the new account's blocked-space checker.
-      resetSpaceHistory();
-    }
-    spaceHistoryAccountId = accountId;
-    liveBlockedServices = { accountId, latest };
-    recordSeenVaults(accountId, latest().vaults);
-    setBlockedSpaceChecker(isSpaceBlockedLive);
-    return () => {
-      liveBlockedRefs = Math.max(0, liveBlockedRefs - 1);
-      if (liveBlockedRefs === 0) {
-        liveBlockedServices = null;
-        seenVaultsAccountId = null;
-        seenVaultIds.clear();
-        setBlockedSpaceChecker(null);
-      }
-    };
-  }, [accountId, latest]);
+  const { accountId, latest, subscribe } = useServices();
+  useEffect(() => registerBlockedSpaceServices({ accountId, latest, subscribe }), [accountId, latest, subscribe]);
   if (isDatedPage(pathname)) {
     return (filter) => {
       const dated = datedFilter(filter);
@@ -1599,9 +1683,6 @@ export const FilterPanel = memo(function FilterPanel({
   useEffect(() => {
     lastActivity = null;
   }, [accountId]);
-  useEffect(() => {
-    recordSeenVaults(accountId, vaults);
-  }, [accountId, vaults]);
   const onJournal = pathname === '/journal';
   const onArchive = pathname === ARCHIVE_PATH;
   const onHistory = pathname === '/history';

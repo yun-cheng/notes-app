@@ -696,7 +696,45 @@
       { "name": "meee.com.tw rejects raster extension in /a/", "input": "https://meee.com.tw/a/pic123.png", "expected": null },
       { "name": "meee.com.tw rejects unknown prefix /x/", "input": "https://meee.com.tw/x/Demo123", "expected": null },
       { "name": "ppt.cc rejects nested path", "input": "https://ppt.cc/a/fAbC1x", "expected": null },
-      { "name": "rejects non-standard port on risu.io", "input": "https://risu.io:8443/Kw9zX", "expected": null }
+      { "name": "rejects non-standard port on risu.io", "input": "https://risu.io:8443/Kw9zX", "expected": null },
+      { "name": "drrop.cc /v/ share page", "input": "https://drrop.cc/v/AbCd123", "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "AbCd123", "canonicalUrl": "https://drrop.cc/v/AbCd123" } },
+      { "name": "drrop.cc /l/ uppercase with www and trailing punctuation", "input": "http://www.drrop.cc/L/XyZ_99。", "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "XyZ_99", "canonicalUrl": "https://drrop.cc/l/XyZ_99" } },
+      { "name": "drrop.cc /f/ file route", "input": "https://drrop.cc/f/File_42", "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "File_42", "canonicalUrl": "https://drrop.cc/f/File_42" } },
+      { "name": "drrop.cc single-segment share code", "input": "https://drrop.cc/Single99", "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "Single99", "canonicalUrl": "https://drrop.cc/Single99" } },
+      { "name": "oktw.cc standard share page", "input": "https://oktw.cc/OkDemo1", "expected": { "host": "oktw.cc", "label": "oktw.cc", "code": "OkDemo1", "canonicalUrl": "https://oktw.cc/OkDemo1" } },
+      { "name": "oktw.cc http www strips query and hash", "input": "http://www.oktw.cc/Ok_987?ref=1#top", "expected": { "host": "oktw.cc", "label": "oktw.cc", "code": "Ok_987", "canonicalUrl": "https://oktw.cc/Ok_987" } },
+      { "name": "drrop.cc rejects /d/ delete link", "input": "https://drrop.cc/d/SecretDelete123", "expected": null },
+      { "name": "drrop.cc rejects uppercase /D/ delete link", "input": "https://drrop.cc/D/SecretDelete123", "expected": null },
+      { "name": "drrop.cc rejects percent-encoded /%64/ delete link", "input": "https://drrop.cc/%64/SecretDelete123", "expected": null },
+      { "name": "drrop.cc rejects /v/ with ?action=delete", "input": "https://drrop.cc/v/AbCd123?action=delete", "expected": null },
+      { "name": "oktw.cc rejects /delete/ link", "input": "https://oktw.cc/delete/Secret1", "expected": null },
+      { "name": "oktw.cc rejects /manage/ link", "input": "https://oktw.cc/manage/Secret1", "expected": null },
+      { "name": "oktw.cc rejects ?del=1 query", "input": "https://oktw.cc/OkDemo1?del=1", "expected": null },
+      { "name": "rejects cross-scheme port https://drrop.cc:80", "input": "https://drrop.cc:80/v/AbCd123", "expected": null }
+    ],
+    "isDestructiveUrl": [
+      { "name": "drrop.cc /d/ self-serve delete link", "input": "https://drrop.cc/d/SecretDelete123", "expected": true },
+      { "name": "drrop.cc uppercase /D/ delete link with trailing slash", "input": "https://drrop.cc/D/SecretDelete123/", "expected": true },
+      { "name": "drrop.cc percent-encoded /%64/ delete link", "input": "https://drrop.cc/%64/SecretDelete123", "expected": true },
+      { "name": "drrop.cc trailing-dot hostname delete link", "input": "https://drrop.cc./d/SecretDelete123", "expected": true },
+      { "name": "drrop.cc subdomain delete link", "input": "https://api.drrop.cc/d/SecretDelete123", "expected": true },
+      { "name": "drrop.cc /delete/ path", "input": "https://drrop.cc/delete/AbCd123", "expected": true },
+      { "name": "drrop.cc /v/ with ?action=delete", "input": "https://drrop.cc/v/AbCd123?action=delete", "expected": true },
+      { "name": "oktw.cc /delete/ path", "input": "https://oktw.cc/delete/OkDemo1", "expected": true },
+      { "name": "oktw.cc /manage/ path", "input": "https://oktw.cc/manage/OkDemo1", "expected": true },
+      { "name": "oktw.cc /revoke/ path", "input": "https://oktw.cc/revoke/OkDemo1", "expected": true },
+      { "name": "oktw.cc ?del=1 query", "input": "https://oktw.cc/OkDemo1?del=1", "expected": true },
+      { "name": "lurl.cc /remove/ path", "input": "https://lurl.cc/remove/AbC123", "expected": true },
+      { "name": "myppt.cc /destroy/ path", "input": "https://myppt.cc/destroy/xYz99", "expected": true },
+      { "name": "ppt.cc ?mode=delete query", "input": "https://ppt.cc/fAbC1x?mode=delete", "expected": true },
+      { "name": "meee.com.tw /admin/ path", "input": "https://meee.com.tw/admin/Album99", "expected": true },
+      { "name": "duk.tw ?revoke=1 query", "input": "https://duk.tw/AbC987?revoke=1", "expected": true },
+      { "name": "risu.io /report/ path", "input": "https://risu.io/report/Kw9zX", "expected": true },
+      { "name": "normal drrop.cc /v/ share page is safe", "input": "https://drrop.cc/v/AbCd123", "expected": false },
+      { "name": "normal drrop.cc CDN image is safe", "input": "https://cdn.drrop.cc/uploads/photo.jpg", "expected": false },
+      { "name": "normal oktw.cc share page is safe", "input": "https://oktw.cc/OkDemo1", "expected": false },
+      { "name": "normal oktw.cc CDN image is safe", "input": "https://i.oktw.cc/photo.webp", "expected": false },
+      { "name": "unrelated domain /d/ path is not classified as short-media destructive", "input": "https://example.com/d/doc123", "expected": false }
     ],
     "isHostedUrl": [
       { "input": "https://lurl.cc/AbC123", "expected": true },
@@ -715,29 +753,35 @@
       { "input": "https://meee.com.tw/images/og.png", "expected": true },
       { "input": "https://meee.com.tw/XyZ987", "expected": false },
       { "input": "https://i.meee.com.tw/XyZ987.jpg", "expected": false },
+      { "input": "https://drrop.cc/v/AbCd123", "expected": true },
+      { "input": "https://drrop.cc/images/og.png", "expected": true },
+      { "input": "https://cdn.drrop.cc/images/photo.jpg", "expected": true },
+      { "input": "https://oktw.cc/OkDemo1", "expected": true },
+      { "input": "https://oktw.cc/assets/og.png", "expected": true },
+      { "input": "https://i.oktw.cc/photo.webp", "expected": true },
       { "input": "https://i.imgur.com/abc123.jpg", "expected": false }
     ],
     "extractFromDocs": [
       {
-        "name": "extracts all 6 hosts in order (extraTexts first), skips codeBlock & inline-only URLs, and deduplicates",
+        "name": "extracts all 8 hosts in order (extraTexts first), skips delete URLs, codeBlock & inline-only URLs, and deduplicates",
         "doc": {
           "type": "doc",
           "content": [
             {
               "type": "paragraph",
               "content": [
-                { "type": "text", "text": "合集 https://ppt.cc/fPpt01 https://duk.tw/Duk02 https://duk.tw/RawImg.webp https://meee.com.tw/SingleImg " },
+                { "type": "text", "text": "合集 https://ppt.cc/fPpt01 https://duk.tw/Duk02 https://duk.tw/RawImg.webp https://meee.com.tw/SingleImg https://drrop.cc/d/SkipDelete https://oktw.cc/delete/SkipOk " },
                 {
                   "type": "text",
                   "text": "影片",
                   "marks": [{ "type": "link", "attrs": { "href": "https://www.meee.com.tw/v/Vid03" } }]
                 },
-                { "type": "text", "text": " 與 https://risu.io/Risu04 和 https://myppt.cc/Myppt05" }
+                { "type": "text", "text": " 與 https://risu.io/Risu04 和 https://myppt.cc/Myppt05 還有 https://drrop.cc/v/Drrop07 及 https://oktw.cc/Oktw08" }
               ]
             },
             {
               "type": "codeBlock",
-              "content": [{ "type": "text", "text": "https://ppt.cc/fSkip01 https://duk.tw/Skip02 https://risu.io/Skip03" }]
+              "content": [{ "type": "text", "text": "https://ppt.cc/fSkip01 https://duk.tw/Skip02 https://risu.io/Skip03 https://drrop.cc/v/SkipDrrop https://oktw.cc/SkipOktw" }]
             },
             {
               "type": "image",
@@ -753,7 +797,9 @@
           "https://duk.tw/Duk02",
           "https://meee.com.tw/v/Vid03",
           "https://risu.io/Risu04",
-          "https://myppt.cc/Myppt05"
+          "https://myppt.cc/Myppt05",
+          "https://drrop.cc/v/Drrop07",
+          "https://oktw.cc/Oktw08"
         ]
       }
     ]

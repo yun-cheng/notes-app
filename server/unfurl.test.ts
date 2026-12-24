@@ -300,4 +300,85 @@ describe('fetching a pasted picture', () => {
     expect((await fetchImage(call, cookie, 'https://redir.example/img.jpg')).status).toBe(422);
     expect(fetched).toEqual(['https://redir.example/img.jpg']);
   });
+
+  it('hardens /unfurl, /clip-url, /fetch-image, and parsePreview against obfuscated delete URLs, share-page redirects, +xml polyglots, and O(N^2) meta DoS', async () => {
+    const fetched: string[] = [];
+    const webFetch = async (url: string) => {
+      fetched.push(url);
+      if (url === 'https://redir.example/to-share') {
+        return new Response(null, { status: 302, headers: { location: 'https://drrop.cc/v/OneTimeView' } });
+      }
+      if (url === 'https://redir.example/to-obf-del') {
+        return new Response(null, { status: 302, headers: { location: 'https://drrop.cc/%64/VictimTok%ZZ' } });
+      }
+      if (url === 'https://polyglot.example/pic.png') {
+        return new Response('<script xmlns="http://www.w3.org/1999/xhtml">alert(1)</script>', {
+          headers: { 'content-type': 'image/png+xml' },
+        });
+      }
+      if (url === 'https://good.example/pic.png') {
+        return new Response(png, { headers: { 'content-type': 'image/png; charset=binary' } });
+      }
+      throw new Error(`must never fetch ${url}`);
+    };
+    const { call, signIn } = setup({ webFetch });
+    const { cookie } = await signIn('ann');
+
+    // 1. Obfuscated delete URLs (malformed %ZZ, double-encoded, matrix params, encoded query, valueless flag) rejected before outbound fetch.
+    const obfDeletes = [
+      'https://drrop.cc/%64/tok%ZZ',
+      'https://drrop.cc/%2564/tok',
+      'https://drrop.cc/d;x=1/tok',
+      'https://drrop.cc/v/AbCd123?%61ction=delete',
+      'https://oktw.cc/OkDemo1?delete',
+      'https://oktw.cc/delete.php?id=1',
+    ];
+    for (const bad of obfDeletes) {
+      expect((await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: bad }) }, cookie)).status).toBe(200);
+      expect((await call('/api/clip-url', { method: 'POST', body: JSON.stringify({ url: bad }) }, cookie)).status).toBe(400);
+      expect((await fetchImage(call, cookie, bad)).status).toBe(400);
+    }
+    expect(fetched).toEqual([]);
+
+    // 2. /unfurl refuses 302 redirects into short-media share pages (e.g. burn-after-reading drrop.cc/v/...) or obfuscated delete URLs.
+    const rShare = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://redir.example/to-share' }) }, cookie);
+    expect(await rShare.json()).toEqual({ url: 'https://redir.example/to-share' });
+    const rDel = await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url: 'https://redir.example/to-obf-del' }) }, cookie);
+    expect(await rDel.json()).toEqual({ url: 'https://redir.example/to-obf-del' });
+    expect(fetched).toEqual(['https://redir.example/to-share', 'https://redir.example/to-obf-del']);
+
+    // 3. parsePreview strips destructive, share-page, and default-suppressed short-media og:image traps while keeping allowed CDN images.
+    expect(
+      parsePreview('<meta property="og:image" content="https://drrop.cc/d/VictimToken">', 'https://evil.example/').image,
+    ).toBeUndefined();
+    expect(
+      parsePreview('<meta property="og:image" content="https://drrop.cc/%64/Victim%ZZ">', 'https://evil.example/').image,
+    ).toBeUndefined();
+    expect(
+      parsePreview('<meta property="og:image" content="https://drrop.cc/v/OneTimeView">', 'https://evil.example/').image,
+    ).toBeUndefined();
+    expect(
+      parsePreview('<meta property="og:image" content="https://cdn.drrop.cc/uploads/safe.jpg">', 'https://evil.example/').image,
+    ).toBeUndefined();
+    expect(
+      parsePreview('<meta property="og:image" content="https://i.meee.com.tw/SafePic1.jpg">', 'https://evil.example/').image,
+    ).toBe('https://i.meee.com.tw/SafePic1.jpg');
+    expect(
+      parsePreview('<meta property="og:image" content="https://cdn.example.com/uploads/safe.jpg">', 'https://evil.example/').image,
+    ).toBe('https://cdn.example.com/uploads/safe.jpg');
+
+    // 4. /fetch-image rejects image/png+xml polyglots and emits sandbox CSP + canonical content-type for real images.
+    expect((await fetchImage(call, cookie, 'https://polyglot.example/pic.png')).status).toBe(422);
+    const okImg = await fetchImage(call, cookie, 'https://good.example/pic.png');
+    expect(okImg.status).toBe(200);
+    expect(okImg.headers.get('content-type')).toBe('image/png');
+    expect(okImg.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+
+    // 5. parsePreview handles 200 KB attribute-less <meta aaaa...> in linear time without quadratic backtracking.
+    const dosHtml = `<meta ${'a'.repeat(200_000)}><title>Fast</title>`;
+    const t0 = Date.now();
+    const parsed = parsePreview(dosHtml, 'https://example.com/');
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(parsed.title).toBe('Fast');
+  });
 });

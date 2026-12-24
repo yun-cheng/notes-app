@@ -165,6 +165,10 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .chip .filter-chip__clear:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 /* A filter not in use is a round icon (its tooltip names it); in use it names its choice, with an × to take it off. */
 .filter-chip.is-set .filter-chip__open { padding-left: 9px; }
+.filter-chip--icon .filter-chip__open { padding: 0 6px 0 8px; gap: 3px; }
+.filter-chip--icon.is-set .filter-chip__open { padding-left: 8px; }
+.filter-chip--icon .filter-chip__open > svg:first-child { opacity: 0.9; }
+.filter-chip--icon.is-set .filter-chip__open > svg:first-child { color: var(--accent); opacity: 1; }
 .filter-chip > .filter-chip__value:has(> svg) { display: inline-flex; align-items: center; gap: 5px; padding-left: 9px; }
 .filter-bar__clear { flex: none; padding: 4px 4px; color: var(--muted); font-size: 12.5px; text-decoration: none; white-space: nowrap; }
 .filter-bar__clear:hover { color: var(--text); text-decoration: underline; }
@@ -3277,7 +3281,20 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .photo-tile__fav svg,
 .filter-chip--fav.is-set svg,
 .icon-btn.is-fav svg { fill: currentColor; }
-button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px; border: 0; font: inherit; cursor: pointer; }
+button.filter-chip--toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+}
+button.filter-chip--toggle.is-set { font-weight: 500; }
 .icon-btn.is-fav { color: #d97706; }
 
 /* Non-destructive photo editor (since 2026-12-06): full-screen dark workspace over PhotoViewer. */
@@ -7675,11 +7692,6 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   align-items: center;
   gap: 6px;
 }
-.newsroom-digest-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
 .newsroom-body {
   display: flex;
   flex-direction: column;
@@ -8076,6 +8088,44 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   border-color: var(--alert);
   background: color-mix(in srgb, var(--alert) 10%, var(--surface));
   color: var(--alert);
+}
+.newsroom-act--like.is-active,
+.bubble__feed-action--like.is-active {
+  border-color: color-mix(in srgb, #e11d48 55%, var(--line));
+  background: color-mix(in srgb, #e11d48 11%, var(--surface));
+  color: #e11d48;
+}
+.newsroom-act--like.is-active svg,
+.bubble__feed-action--like.is-active svg,
+.feed-post-page__actions .btn--quiet.is-liked svg {
+  fill: currentColor;
+}
+.newsroom-act--save.is-active,
+.bubble__feed-action--save.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+}
+.newsroom-act--save.is-active svg,
+.bubble__feed-action--save.is-active svg,
+.feed-post-page__actions .btn--quiet.is-saved svg {
+  fill: currentColor;
+}
+:root[data-theme='dark'] .newsroom-act--like.is-active,
+:root[data-theme='dark'] .bubble__feed-action--like.is-active,
+:root[data-theme='dark'] .feed-post-page__actions .btn--quiet.is-liked {
+  color: #fb7185;
+  border-color: color-mix(in srgb, #fb7185 50%, var(--line));
+  background: color-mix(in srgb, #fb7185 14%, var(--surface));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .newsroom-act--like.is-active,
+  :root:not([data-theme='light']) .bubble__feed-action--like.is-active,
+  :root:not([data-theme='light']) .feed-post-page__actions .btn--quiet.is-liked {
+    color: #fb7185;
+    border-color: color-mix(in srgb, #fb7185 50%, var(--line));
+    background: color-mix(in srgb, #fb7185 14%, var(--surface));
+  }
 }
 .newsroom-related {
   padding: 0 18px 14px 66px;
@@ -10037,12 +10087,6 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .feed-filter-bar .filter-bar__end {
   gap: 6px;
 }
-.feed-filter-bar .newsroom-digest-btn {
-  min-height: 28px;
-  padding: 4px 10px;
-  font-size: 13px;
-  white-space: nowrap;
-}
 @media (max-width: 859px) {
   .feed-filter-bar {
     padding: 8px 0;
@@ -10268,6 +10312,10 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .feed-post-page__actions .btn--quiet.is-active {
   color: var(--accent);
   background: var(--accent-soft);
+}
+.feed-post-page__actions .btn--quiet.is-liked {
+  color: #e11d48;
+  background: color-mix(in srgb, #e11d48 11%, var(--surface));
 }
 .feed-post-page__original {
   margin-left: auto;
@@ -11408,16 +11456,34 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   border-color: light-dark(#f8c2d6, rgba(244, 114, 182, 0.34));
 }
 .feed-avatar--img {
+  position: relative;
   padding: 0;
   overflow: hidden;
   background: var(--sunken);
   border-color: var(--line);
 }
+.feed-avatar__fallback-underlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.feed-avatar__fallback-underlay > * {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
 .feed-avatar__img {
+  position: relative;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  opacity: 0;
+}
+.feed-avatar--img.is-loaded .feed-avatar__img {
+  opacity: 1;
 }
 
 /* Dcard purple viral (紫爆 >= 100萬次曝光) subtle accent */

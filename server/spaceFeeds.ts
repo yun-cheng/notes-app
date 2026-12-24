@@ -2203,6 +2203,7 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
              AND NOT EXISTS (SELECT 1 FROM comments cm WHERE cm.card_id = c.id)
              AND NOT EXISTS (SELECT 1 FROM entry_reminders er WHERE er.card_id = c.id)
              AND NOT EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = c.id)
+             AND NOT EXISTS (SELECT 1 FROM feed_feedback ff WHERE ff.card_id = c.id AND ff.saved = 1)
            ORDER BY c.updated_at ASC
            LIMIT ?`,
         )
@@ -2254,6 +2255,7 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
             `UPDATE cards
              SET deleted = 1, updated_at = ?, seq = (SELECT value FROM seq_counter WHERE id = 1) - ?
              WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+               AND NOT EXISTS (SELECT 1 FROM feed_feedback ff WHERE ff.card_id = cards.id AND ff.saved = 1)
              RETURNING id`,
           )
           .bind(now, offset, row.id, v.id, row.seq);
@@ -4146,7 +4148,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       .catch(() => null);
     const rawUrl = typeof body?.url === 'string' ? body.url.trim() : '';
     if (!parseShortMediaLink(rawUrl)) {
-      return c.json({ error: 'Only lurl.cc and myppt.cc links are supported.' }, 400);
+      return c.json({ error: 'Only lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, and meee.com.tw share links are supported.' }, 400);
     }
     let password: string | undefined;
     if (body?.password !== undefined && body.password !== null) {
@@ -4165,7 +4167,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       now: now(),
     });
     if (!result) {
-      return c.json({ error: 'Only lurl.cc and myppt.cc links are supported.' }, 400);
+      return c.json({ error: 'Only lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, and meee.com.tw share links are supported.' }, 400);
     }
     return c.json(result);
   });

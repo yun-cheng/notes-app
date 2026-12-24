@@ -76,6 +76,7 @@ const LARGE_TABLE_STATS: readonly [string, string, string][] = [
   ['card_moves', 'card_moves_vault_seq', '10000 20 1'],
   ['feed_feedback', 'sqlite_autoindex_feed_feedback_1', '40000 40 1'],
   ['feed_feedback', 'idx_feed_feedback_card', '40000 2'],
+  ['feed_feedback', 'idx_feed_feedback_user_saved', '2000 20 20 1'],
   ['reminders', 'reminders_due', '15000 25'],
 ];
 
@@ -259,8 +260,27 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
             AND NOT EXISTS (SELECT 1 FROM comments cm WHERE cm.card_id = c.id)
             AND NOT EXISTS (SELECT 1 FROM entry_reminders er WHERE er.card_id = c.id)
             AND NOT EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = c.id)
+            AND NOT EXISTS (SELECT 1 FROM feed_feedback ff WHERE ff.card_id = c.id AND ff.saved = 1)
           ORDER BY c.updated_at ASC LIMIT ?`,
     expectIndex: 'idx_entry_reminders_card_all',
+  },
+  {
+    source: 'server/feedDigest.ts:loadSavedFeedBookmarks',
+    name: 'GET /api/feeds/digest load user saved bookmarks',
+    sql: `SELECT ff.card_id, ff.saved_at
+          FROM feed_feedback ff
+          JOIN cards c ON c.id = ff.card_id
+          JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+          JOIN vaults v ON v.id = c.vault_id
+          LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+          WHERE ff.user_id = ? AND ff.saved = 1
+            AND c.deleted = 0
+            AND (c.expires_at IS NULL OR c.expires_at > ?)
+            AND v.encryption IS NULL AND v.cloud_translate = 1
+            AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+          ORDER BY ff.saved_at DESC
+          LIMIT ?`,
+    expectIndex: 'idx_feed_feedback_user_saved',
   },
   {
     source: 'server/spaceFeeds.ts:2142',

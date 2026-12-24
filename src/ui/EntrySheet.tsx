@@ -89,6 +89,13 @@ import {
   updateRememberedFeedPostScroll,
 } from './feedSpaceSession';
 import { useFeedDwellTracker } from './useFeedSignals';
+import {
+  canInteractWithFeedCard,
+  ensureFeedInteractionsHydrated,
+  setFeedCardSaved,
+  setFeedCardVote,
+  useFeedInteractions,
+} from './feedInteractions';
 
 /** A note or todo, in a sheet over the page it was opened from. */
 export function EntrySheet() {
@@ -393,6 +400,33 @@ function EntryDetail({
   const safeFeedUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
   const toast = useToast();
   const { pin } = useEntryActions();
+  const canInteractFeed = canInteractWithFeedCard(card, homeVault, viewOnly);
+  const { votes: feedVotes, saved: feedSavedMap } = useFeedInteractions(accountId);
+  const isFeedLiked = (feedVotes.get(card.id) ?? 0) === 1;
+  const isFeedSaved = feedSavedMap.has(card.id);
+  useEffect(() => {
+    if (canInteractFeed) ensureFeedInteractionsHydrated(accountId, card.vaultId);
+  }, [canInteractFeed, accountId, card.vaultId]);
+  const handleToggleFeedLike = async () => {
+    if (!canInteractFeed) return;
+    const nextVote: 0 | 1 = isFeedLiked ? 0 : 1;
+    try {
+      await setFeedCardVote(accountId, card.id, nextVote);
+      toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not update like.');
+    }
+  };
+  const handleToggleFeedSave = async () => {
+    if (!canInteractFeed) return;
+    const nextSaved = !isFeedSaved;
+    try {
+      await setFeedCardSaved(accountId, card.id, nextSaved);
+      toast(nextSaved ? 'Saved post' : 'Removed from saved');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not update saved post.');
+    }
+  };
   useFeedDwellTracker(
     card.id,
     !viewOnly &&
@@ -952,6 +986,7 @@ function EntryDetail({
                     seed={feedAvatarSeed}
                     gender={card.feed.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
                     avatarUrl={card.feed.platform === 'dcard' ? card.feed.dcardAuthorAvatar : undefined}
+                    proxyOnError={!!homeVault && !homeVault.encryption && vaultAllowsCloudTranslate(homeVault)}
                     className="feed-post__avatar"
                   />
                   <div className="feed-post-page__author-meta">
@@ -1112,6 +1147,30 @@ function EntryDetail({
               {isStack(card) && !onLaterPage && <StackList stack={card} />}
               <div className="feed-post-page__actions">
                 <div className="feed-post-page__actions-left">
+                  {canInteractFeed && (
+                    <button
+                      type="button"
+                      className={`btn btn--quiet feed-post-page__like${isFeedLiked ? ' is-active is-liked' : ''}`}
+                      aria-pressed={isFeedLiked}
+                      title={isFeedLiked ? 'Liked · boosts similar posts in For You' : 'Like · boosts similar posts in For You'}
+                      onClick={() => void handleToggleFeedLike()}
+                    >
+                      <Icon name="heart" size={14} />
+                      <span>{isFeedLiked ? 'Liked' : 'Like'}</span>
+                    </button>
+                  )}
+                  {canInteractFeed && (
+                    <button
+                      type="button"
+                      className={`btn btn--quiet feed-post-page__save${isFeedSaved ? ' is-active is-saved' : ''}`}
+                      aria-pressed={isFeedSaved}
+                      title={isFeedSaved ? 'Saved in your feed bookmarks' : 'Save to your feed bookmarks'}
+                      onClick={() => void handleToggleFeedSave()}
+                    >
+                      <Icon name="bookmark" size={14} />
+                      <span>{isFeedSaved ? 'Saved' : 'Save'}</span>
+                    </button>
+                  )}
                   {canRefetchFeedPost && (
                     <button
                       type="button"

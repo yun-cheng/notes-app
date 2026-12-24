@@ -12,6 +12,7 @@ import { forgetTelegramAccountStorage } from '../telegram/status';
 import { clearLiveFeedCommentCounts } from '../ui/feedCommentCounts';
 import { clearFeedMediaSaveState } from '../ui/feedMediaSave';
 import { clearFeedReadState, setFeedReadStateAccount } from '../ui/feedReadState';
+import { clearFeedInteractions } from '../ui/feedInteractions';
 import { clearFeedImageProxyCache } from '../ui/useFeedImageSrc';
 import { resetIncomingNotifyState } from '../ui/incomingTranslate';
 import { resetShortMediaCache } from '../ui/shortMediaStore';
@@ -108,6 +109,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearFeedImageProxyCache();
       clearLiveFeedCommentCounts();
       clearFeedMediaSaveState();
+      clearFeedInteractions();
       resetShortMediaCache();
       resetEntryReminders(nextId);
       resetViewOnceState();
@@ -189,6 +191,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     if (leaving) {
       clearFeedAutoSummarizePrefsCache(leaving);
       clearFeedReadState(leaving);
+      clearFeedInteractions(leaving);
       clearCallAccountStorage(leaving);
       forgetPhotoSignatures(leaving);
       forgetPhotoShapes(leaving);
@@ -219,6 +222,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       forgetFeaturesCache(account.id);
       clearFeedAutoSummarizePrefsCache(account.id);
       clearFeedReadState(account.id);
+      clearFeedInteractions(account.id);
       clearCallAccountStorage(account.id);
       forgetPhotoSignatures(account.id);
       resetIncomingNotifyState();

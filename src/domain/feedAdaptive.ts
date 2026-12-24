@@ -194,12 +194,19 @@ export function computeRawEngagement(feed: CardFeedSource | undefined | null): n
     const hasLikes = typeof feed.dcardLikeCount === 'number' && Number.isFinite(feed.dcardLikeCount);
     const hasComments = typeof feed.dcardCommentCount === 'number' && Number.isFinite(feed.dcardCommentCount);
     const hasCollections = typeof feed.dcardCollectionCount === 'number' && Number.isFinite(feed.dcardCollectionCount);
-    if (!hasLikes && !hasComments && !hasCollections) return null;
+    const hasImpressions =
+      typeof feed.dcardImpressions === 'number' && Number.isFinite(feed.dcardImpressions) && feed.dcardImpressions >= 5_000;
+    if (!hasLikes && !hasComments && !hasCollections && !hasImpressions) return null;
     const likes = hasLikes ? Math.max(0, feed.dcardLikeCount!) : 0;
     const comments = hasComments ? Math.max(0, feed.dcardCommentCount!) : 0;
     const collections = hasCollections ? Math.max(0, feed.dcardCollectionCount!) : 0;
+    // Smooth continuous log-scale reach contribution starting at 0 for 5k views (100k -> +42, 1M -> +74),
+    // so viral reach contributes without discontinuous cliffs or drowning out explicit likes/comments/saves.
+    const impressionBonus = hasImpressions
+      ? Math.min(95, Math.max(0, Math.log10(feed.dcardImpressions! / 5_000) * 32))
+      : 0;
     // Dcard likes are more abundant than PTT pushes; weight comments and bookmarks (收藏) higher for active/high-value signal.
-    return Math.max(0, likes * 0.6 + comments * 0.9 + collections * 1.1);
+    return Math.max(0, likes * 0.6 + comments * 0.9 + collections * 1.1 + impressionBonus);
   }
   const hasPush = typeof feed.pttPushScore === 'number' && Number.isFinite(feed.pttPushScore);
   const hasComments = typeof feed.pttCommentCount === 'number' && Number.isFinite(feed.pttCommentCount);

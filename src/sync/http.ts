@@ -1607,11 +1607,15 @@ export const saveFeedTasteProfile = (
     accountId,
   );
 
-export const sendFeedFeedback = (cardId: string, signal: FeedFeedbackSignal) =>
-  jsonApiRequest<FeedFeedbackResponse>('/feeds/feedback', {
-    method: 'POST',
-    body: JSON.stringify({ cardId, signal }),
-  });
+export const sendFeedFeedback = (cardId: string, signal: FeedFeedbackSignal, accountId?: string | null) =>
+  jsonApiRequest<FeedFeedbackResponse>(
+    '/feeds/feedback',
+    {
+      method: 'POST',
+      body: JSON.stringify({ cardId, signal }),
+    },
+    accountId,
+  );
 
 export const sendFeedFeedbackBatch = (
   events: { cardId: string; signal: FeedFeedbackSignal }[],

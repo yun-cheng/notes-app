@@ -1,4 +1,5 @@
 import { photoIds, plainText } from './content';
+import { extractShortMediaLinksFromDocs } from './shortMediaLink';
 import {
   buildSourceVelocityBaselines,
   computeAdaptiveReadingPace,
@@ -130,6 +131,8 @@ export type FeedFeedbackSignal =
   | 'vote_up'
   | 'vote_down'
   | 'vote_clear'
+  | 'save'
+  | 'unsave'
   | 'open'
   | 'dwell'
   | 'skip'
@@ -492,11 +495,69 @@ export function tzOffsetMinutesForZone(timeZone: string, utcMs: number): number 
   return 0;
 }
 
+const DISCUSSION_TITLE_RE = /^\[(?:問卦|請益|討論|閒聊|問題|求救|發問)\]|(?:請問|請益|怎麼選|求推薦|有沒有.+卦)/;
+const YOUTUBE_URL_RE = /(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)/i;
+
+/**
+ * Deterministic zero-AI content kind classifier for feed cards so visual posts (photos/videos/short-media/YouTube),
+ * deep dives, and discussions automatically train and benefit from `learnedKinds` even before AI Digest runs.
+ */
+export function inferDeterministicFeedKind(card: NoteCard | TodoCard): FeedContentKind | undefined {
+  if (!card.feed) return undefined;
+  const text = plainText(card.content);
+  const hasVisual =
+    (card.feed.images?.length ?? 0) > 0 ||
+    photoIds(card.content).length > 0 ||
+    extractShortMediaLinksFromDocs([card.content], 1, [card.title]).length > 0 ||
+    YOUTUBE_URL_RE.test(text);
+  if (hasVisual) return 'visual';
+  if (text.trim().length >= 700) return 'deep-dive';
+  const comments = card.feed.dcardCommentCount ?? card.feed.pttCommentCount ?? 0;
+  if (comments >= 15 || DISCUSSION_TITLE_RE.test(card.title || '')) return 'opinion';
+  return undefined;
+}
+
+/**
+ * Deterministic zero-AI label fallback: reuses native Dcard post `#topics` so topic taste learning
+ * and scoring work immediately without waiting for an LLM pass.
+ */
+export function inferDeterministicFeedLabels(card: NoteCard | TodoCard): string[] {
+  const topics = card.feed?.dcardTopics;
+  if (!Array.isArray(topics) || topics.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of topics) {
+    const label = normalizeFeedLabel(t);
+    const key = feedLabelKey(label);
+    if (!label || !key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+/** Merges optional AI enrichment with deterministic zero-AI fallback kind & native labels for learning/scoring. */
+export function effectiveFeedCardSignals(
+  card: NoteCard | TodoCard,
+  ai: Pick<FeedCardAi, 'labels' | 'kind'> & { entities?: readonly string[] } | null | undefined,
+): { labels: string[]; kind?: FeedContentKind; entities?: readonly string[] } {
+  const aiLabels = ai?.labels?.length ? ai.labels : [];
+  const labels = aiLabels.length ? aiLabels : inferDeterministicFeedLabels(card);
+  const kind = ai?.kind ?? inferDeterministicFeedKind(card);
+  return {
+    labels,
+    ...(kind ? { kind } : {}),
+    ...(ai?.entities?.length ? { entities: ai.entities } : {}),
+  };
+}
+
 /** Returns true when a feed card has visual media suitable for the Visual Wall mood. */
 export function hasVisualFeedMedia(card: NoteCard | TodoCard, ai?: FeedCardAi): boolean {
   if (!card.feed || card.deleted || card.archived || card.template) return false;
   if (card.feed.images && card.feed.images.length > 0) return true;
   if (photoIds(card.content).length > 0) return true;
+  if (extractShortMediaLinksFromDocs([card.content], 1, [card.title]).length > 0) return true;
   return ai?.kind === 'visual';
 }
 
@@ -661,8 +722,9 @@ export function scoreFeedCard(
   score += freshness;
   if (ageMs <= 6 * 3_600_000) reasons.push({ text: 'Fresh', delta: Math.round(freshness) });
 
-  // Content kind adjustment (explicit override + learned + gentle defaults only when unconfigured).
-  const kind = ai?.kind;
+  // Content kind adjustment (explicit override + learned + gentle defaults; falls back to zero-AI structural kind).
+  const inferredSignals = effectiveFeedCardSignals(card, ai);
+  const kind = inferredSignals.kind;
   if (kind) {
     const expKind = profile.kindWeights[kind] ?? 0;
     const lrnKind = profile.learnedKinds[kind] ?? 0;
@@ -674,13 +736,13 @@ export function scoreFeedCard(
     }
   }
 
-  // Label taste weights (explicit + learned), deduplicated by canonical label key.
-  if (ai?.labels.length) {
+  // Label taste weights (explicit + learned), using AI labels or native Dcard `#topics` fallback.
+  if (inferredSignals.labels.length) {
     let bestLabelDelta = 0;
     let bestLabelName = '';
     let labelSum = 0;
     const seenKeys = new Set<string>();
-    for (const lbl of ai.labels) {
+    for (const lbl of inferredSignals.labels) {
       const k = feedLabelKey(lbl);
       if (!k || seenKeys.has(k)) continue;
       seenKeys.add(k);
@@ -723,7 +785,7 @@ export function scoreFeedCard(
     const hay = [
       card.title,
       ai?.summary ?? '',
-      ...(ai?.labels ?? []),
+      ...inferredSignals.labels,
       ...(ai?.entities ?? []),
       card.feed?.author ?? '',
       plainText(card.content).slice(0, 400),
@@ -1154,6 +1216,8 @@ const SIGNAL_DELTA: Record<FeedFeedbackSignal, number> = {
   vote_up: VOTE_WEIGHT[1],
   vote_down: VOTE_WEIGHT['-1'],
   vote_clear: 0,
+  save: 0,
+  unsave: 0,
   pin: 0.35,
   save_photo: 0.3,
   todo: 0.35,
@@ -1170,7 +1234,7 @@ const SIGNAL_DELTA: Record<FeedFeedbackSignal, number> = {
  */
 export function applyTasteDelta(
   profile: FeedTasteProfile,
-  ai: Pick<FeedCardAi, 'labels' | 'kind'> & { entities?: readonly string[] } | null | undefined,
+  ai: { labels: readonly string[]; kind?: FeedContentKind; entities?: readonly string[] } | null | undefined,
   authorOrSource: string | undefined | null,
   delta: number,
   now: number,
@@ -1221,7 +1285,7 @@ export function applyTasteDelta(
 /** Pure taste update for a single signal (for vote reversals, prefer `applyTasteDelta` with net vote delta). */
 export function applyTasteSignal(
   profile: FeedTasteProfile,
-  ai: Pick<FeedCardAi, 'labels' | 'kind'> & { entities?: readonly string[] } | null | undefined,
+  ai: { labels: readonly string[]; kind?: FeedContentKind; entities?: readonly string[] } | null | undefined,
   authorOrSource: string | undefined | null,
   signal: FeedFeedbackSignal,
   now: number,

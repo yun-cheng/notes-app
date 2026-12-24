@@ -35,6 +35,13 @@ import { useLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { isFeedQuickCategoryActive, isFeedQuickSourceActive, isFeedQuickTopicActive, useFeedQuickFilter } from './feedQuickFilter';
 import { useIsFeedCardRead } from './feedReadState';
+import {
+  canInteractWithFeedCard,
+  ensureFeedInteractionsHydrated,
+  setFeedCardSaved,
+  setFeedCardVote,
+  useFeedInteractions,
+} from './feedInteractions';
 import { formatPttPushLabel, normalizePttImageUrl } from '../domain/pttParser';
 import { isShortMediaHostedUrl } from '../domain/shortMediaLink';
 import { reflowPttDoc } from '../domain/pttReflow';
@@ -819,10 +826,21 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const navigate = useNavigate();
   const location = useLocation();
   const trashed = useInTrash();
+  const viewOnly = useViewOnly();
+  const { accountId } = useServices();
+  const homeVault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const toast = useToast();
   const liveCommentCount = useLiveFeedCommentCount(card.id);
+  const { votes: feedVotes, saved: feedSavedMap } = useFeedInteractions(accountId);
   const feed = card.feed;
   if (!feed || trashed || card.deleted || card.seq <= 0) return null;
 
+  const canInteract = canInteractWithFeedCard(card, homeVault, viewOnly);
+  useEffect(() => {
+    if (canInteract) ensureFeedInteractionsHydrated(accountId, card.vaultId);
+  }, [canInteract, accountId, card.vaultId]);
+  const liked = (feedVotes.get(card.id) ?? 0) === 1;
+  const saved = feedSavedMap.has(card.id);
   const isPtt = isPttArticleCard(card);
   const isDcard = feed.platform === 'dcard';
   const effectiveCount = effectiveFeedCommentCount(feed, liveCommentCount);
@@ -836,19 +854,56 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
       (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '')
     : '';
   const pttHeatTone = pttHeatText ? pttPushTone(pttHeatText, feed.pttPushScore) : 'neutral';
-  if (!hasSourceComments && !dcardLikeLabel && !pttHeatText && !dcardSavedLabel && !dcardImp) return null;
+  if (!canInteract && !hasSourceComments && !dcardLikeLabel && !pttHeatText && !dcardSavedLabel && !dcardImp) return null;
+
+  const toggleLike = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const nextVote: 0 | 1 = liked ? 0 : 1;
+    void setFeedCardVote(accountId, card.id, nextVote)
+      .then(() => toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like'))
+      .catch((err) => toast(err instanceof Error ? err.message : 'Could not update like.'));
+  };
+  const toggleSave = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const nextSaved = !saved;
+    void setFeedCardSaved(accountId, card.id, nextSaved)
+      .then(() => toast(nextSaved ? 'Saved post' : 'Removed from saved'))
+      .catch((err) => toast(err instanceof Error ? err.message : 'Could not update saved post.'));
+  };
 
   return (
     <>
-      {dcardLikeLabel && (
-        <span
-          className="bubble__feed-stat"
-          aria-label={`Likes ${dcardLikeLabel}`}
-          title={`${feed.dcardLikeCount ?? 0} likes`}
+      {canInteract ? (
+        <button
+          type="button"
+          className={`bubble__feed-action bubble__feed-action--like${liked ? ' is-active' : ''}`}
+          aria-pressed={liked}
+          aria-label={liked ? (dcardLikeLabel ? `Unlike (${dcardLikeLabel})` : 'Unlike') : dcardLikeLabel ? `Like (${dcardLikeLabel})` : 'Like'}
+          title={
+            liked
+              ? 'Liked · boosts similar posts in For You (click to remove)'
+              : dcardLikeLabel
+                ? `${feed.dcardLikeCount ?? 0} likes · Like to boost similar posts`
+                : 'Like · boosts similar posts in For You'
+          }
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={toggleLike}
         >
-          <Icon name="heart" size={12} />
-          <span>{dcardLikeLabel}</span>
-        </span>
+          <Icon name="heart" size={13} />
+          {dcardLikeLabel && <span>{dcardLikeLabel}</span>}
+        </button>
+      ) : (
+        dcardLikeLabel && (
+          <span
+            className="bubble__feed-stat"
+            aria-label={`Likes ${dcardLikeLabel}`}
+            title={`${feed.dcardLikeCount ?? 0} likes`}
+          >
+            <Icon name="heart" size={12} />
+            <span>{dcardLikeLabel}</span>
+          </span>
+        )
       )}
       {pttHeatText && (
         <span
@@ -876,15 +931,37 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
           <span>{count !== null ? count : 'Comments'}</span>
         </button>
       )}
-      {dcardSavedLabel && (
-        <span
-          className="bubble__feed-stat"
-          aria-label={`Saved ${dcardSavedLabel}`}
-          title={`${feed.dcardCollectionCount ?? 0} saved`}
+      {canInteract ? (
+        <button
+          type="button"
+          className={`bubble__feed-action bubble__feed-action--save${saved ? ' is-active' : ''}`}
+          aria-pressed={saved}
+          aria-label={saved ? (dcardSavedLabel ? `Remove saved (${dcardSavedLabel})` : 'Remove saved') : dcardSavedLabel ? `Save (${dcardSavedLabel})` : 'Save'}
+          title={
+            saved
+              ? 'Saved in your feed bookmarks (click to remove)'
+              : dcardSavedLabel
+                ? `${feed.dcardCollectionCount ?? 0} saved · Save to your feed bookmarks`
+                : 'Save to your feed bookmarks'
+          }
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={toggleSave}
         >
-          <Icon name="bookmark" size={12} />
-          <span>{dcardSavedLabel}</span>
-        </span>
+          <Icon name="bookmark" size={13} />
+          {dcardSavedLabel && <span>{dcardSavedLabel}</span>}
+        </button>
+      ) : (
+        dcardSavedLabel && (
+          <span
+            className="bubble__feed-stat"
+            aria-label={`Saved ${dcardSavedLabel}`}
+            title={`${feed.dcardCollectionCount ?? 0} saved`}
+          >
+            <Icon name="bookmark" size={12} />
+            <span>{dcardSavedLabel}</span>
+          </span>
+        )
       )}
       {dcardImp && (
         <span

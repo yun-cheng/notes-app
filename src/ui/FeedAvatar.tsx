@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { sanitizeDcardAvatarUrl } from '../domain/dcardParser';
 import { feedAvatarInitial, isGenericAnonymousAuthor } from '../domain/feedDisplay';
 import { senderColor } from '../domain/senderColor';
@@ -28,21 +29,41 @@ function CustomAvatarImg({
   src,
   className,
   fallback,
+  proxyOnError = false,
 }: {
   src: string;
   className: string;
   fallback: React.ReactNode;
+  proxyOnError?: boolean;
 }) {
-  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  const { displaySrc, broken, onError } = useFeedImageSrc(src, { proxyOnError });
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const loaded = !!displaySrc && loadedSrc === displaySrc;
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (displaySrc && el && el.complete && el.naturalWidth > 0) {
+      setLoadedSrc(displaySrc);
+    }
+  }, [displaySrc]);
+
   if (broken || !displaySrc) return <>{fallback}</>;
   return (
-    <span className={`${className} feed-avatar--img`} data-has-custom-avatar="true" aria-hidden="true">
+    <span
+      className={`${className} feed-avatar--img${loaded ? ' is-loaded' : ''}`}
+      data-has-custom-avatar="true"
+      aria-hidden="true"
+    >
+      {!loaded && <span className="feed-avatar__fallback-underlay">{fallback}</span>}
       <img
+        ref={imgRef}
         src={displaySrc}
         alt=""
         loading="lazy"
         referrerPolicy="no-referrer"
         className="feed-avatar__img"
+        onLoad={() => setLoadedSrc(displaySrc)}
         onError={onError}
       />
     </span>
@@ -61,12 +82,15 @@ export function FeedAvatar({
   gender,
   avatarUrl,
   className,
+  proxyOnError = false,
 }: {
   name?: string | null;
   seed?: string | null;
   gender?: DcardGender | null;
   avatarUrl?: string | null;
   className: string;
+  /** Only enable `/api/fetch-image` fallback for non-encrypted, cloud-enabled spaces (never E2EE/private spaces). */
+  proxyOnError?: boolean;
 }) {
   const safeAvatar = sanitizeDcardAvatarUrl(avatarUrl);
   const initial = feedAvatarInitial(name);
@@ -91,7 +115,7 @@ export function FeedAvatar({
     );
 
   if (safeAvatar) {
-    return <CustomAvatarImg src={safeAvatar} className={className} fallback={fallback} />;
+    return <CustomAvatarImg src={safeAvatar} className={className} fallback={fallback} proxyOnError={proxyOnError} />;
   }
   return fallback;
 }

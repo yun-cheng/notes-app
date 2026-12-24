@@ -40,14 +40,13 @@ import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
   askMyFeed,
   createSpaceFeed,
-  enrichFeedDigest,
   fetchFeedBriefing,
   fetchFeedDigestState,
   getRequestAccount,
   saveFeedTasteProfile,
   sendFeedFeedback,
 } from '../sync/http';
-import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
+import type { FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { isDcardArticleCard } from './DcardComments';
@@ -79,6 +78,12 @@ import {
 } from './feedSpaceSession';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { FeedAvatar } from './FeedAvatar';
+import {
+  hydrateFeedInteractions,
+  setFeedCardSaved,
+  setFeedCardVote,
+  useFeedInteractions,
+} from './feedInteractions';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { isPttArticleCard } from './PttComments';
@@ -238,9 +243,13 @@ export interface FeedNewsroomProps {
   pinnedOnly?: boolean;
   hasPinned?: boolean;
   onPinnedOnlyChange?: (next: boolean) => void;
+  savedOnly?: boolean;
+  hasSaved?: boolean;
+  onSavedOnlyChange?: (next: boolean) => void;
   showSensitive?: boolean;
   hasSensitiveBoards?: boolean;
   sensitiveHiddenCount?: number;
+  hideSensitiveToggle?: boolean;
   onShowSensitiveChange?: (next: boolean) => void;
   streamSort?: FeedStreamSort;
   onStreamSortChange?: (next: FeedStreamSort) => void;
@@ -282,9 +291,13 @@ export default function FeedNewsroom({
   pinnedOnly = false,
   hasPinned = false,
   onPinnedOnlyChange,
+  savedOnly = false,
+  hasSaved = false,
+  onSavedOnlyChange,
   showSensitive = false,
   hasSensitiveBoards = false,
   sensitiveHiddenCount = 0,
+  hideSensitiveToggle = false,
   onShowSensitiveChange,
   streamSort = 'newest',
   onStreamSortChange,
@@ -300,6 +313,7 @@ export default function FeedNewsroom({
   const readFeedIds = useReadFeedIds();
   const readFeedTimes = useReadFeedTimes();
   const liveCommentCounts = useLiveFeedCommentCounts();
+  const { votes: sharedVotes, saved: sharedSaved } = useFeedInteractions(accountId);
   const quickFilter = useFeedQuickFilter();
   const toast = useToast();
 
@@ -307,11 +321,9 @@ export default function FeedNewsroom({
   const vaultIdRef = useRef(vaultId);
   vaultIdRef.current = vaultId;
   const stateReqRef = useRef(0);
-  const enrichSeqRef = useRef(0);
   const briefingReqRef = useRef(0);
   const askReqRef = useRef(0);
   const profileSeqRef = useRef(0);
-  const voteSeqByCardRef = useRef<Map<string, number>>(new Map());
   const weightQueueRef = useRef<Promise<void>>(Promise.resolve());
   const profileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const lastConfirmedProfileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
@@ -330,23 +342,21 @@ export default function FeedNewsroom({
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [aiAvailable, setAiAvailable] = useState(true);
-  const [usage, setUsage] = useState<FeedAiUsage | null>(null);
   const [enrichments, setEnrichments] = useState<Map<string, FeedCardAi>>(() => new Map());
   const [rawEmbeddings, setRawEmbeddings] = useState<Record<string, string>>({});
   const [discoveries, setDiscoveries] = useState<FeedBoardDiscovery[]>([]);
   const [dismissedDiscoveries, setDismissedDiscoveries] = useState<Set<string>>(() => new Set());
   const [followingBoard, setFollowingBoard] = useState<string | null>(null);
 
-  // Live profile & votes (used by Taste Check-In, button aria-pressed states, etc.)
+  // Live profile (used by Taste Check-In, etc.; votes & saved live in shared `feedInteractions` store)
   const [profile, setProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
-  const [votes, setVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
 
   // Frozen ranking snapshot so opening a post or voting never jumps cards or shifts scores mid-scroll.
   const [rankingProfile, setRankingProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const [rankingVotes, setRankingVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
   const [rankingNow, setRankingNow] = useState(() => Date.now());
-  const latestLiveRef = useRef({ profile, votes });
-  latestLiveRef.current = { profile, votes };
+  const latestLiveRef = useRef({ profile, votes: sharedVotes });
+  latestLiveRef.current = { profile, votes: sharedVotes };
   useEffect(() => {
     if (refreshSeq <= 0) return;
     const nowMs = Date.now();
@@ -356,7 +366,6 @@ export default function FeedNewsroom({
     setNowTick(nowMs);
   }, [refreshSeq]);
 
-  const [enriching, setEnriching] = useState(false);
   const [savingCheckIn, setSavingCheckIn] = useState(false);
   const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(null);
   const [morningBannerDismissed, setMorningBannerDismissed] = useState(false);
@@ -398,7 +407,6 @@ export default function FeedNewsroom({
 
   useEffect(() => {
     setSelectedLabel('');
-    enrichSeqRef.current++;
     briefingReqRef.current++;
     setBriefing(null);
     setBriefingError(null);
@@ -524,19 +532,6 @@ export default function FeedNewsroom({
 
   const effectiveLang = profile.lang || defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
 
-  // Derive visible unenriched IDs live from visible non-muted, cloud-AI-allowed cards + active digest language.
-  const visibleUnenrichedIds = useMemo(() => {
-    const out: string[] = [];
-    for (const c of unmutedCards) {
-      if (!c.feed) continue;
-      const v = vaultById.get(c.vaultId);
-      if (!isVaultCloudAiAllowed(v)) continue;
-      const e = enrichments.get(c.id);
-      if (!e || !sameLanguageCode(e.lang, effectiveLang)) out.push(c.id);
-    }
-    return out;
-  }, [unmutedCards, vaultById, isVaultCloudAiAllowed, enrichments, effectiveLang]);
-
   const applyServerProfile = useCallback(
     (raw: FeedTasteProfile, seq: number, opts: { rerank?: boolean } = {}) => {
       const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
@@ -567,6 +562,11 @@ export default function FeedNewsroom({
       for (const e of res.enrichments) aiMap.set(e.cardId, e);
       const voteMap = new Map<string, -1 | 0 | 1>();
       for (const [k, v] of Object.entries(res.votes)) voteMap.set(k, v);
+      hydrateFeedInteractions(accountId, res.votes, res.saved, {
+        scopeKey: vaultId ? `vault:${vaultId}` : 'all',
+        fullSavedScope: !vaultId,
+        fullVoteScope: !vaultId,
+      });
       setEnrichments(aiMap);
       setRawEmbeddings(res.embeddings ?? {});
       setDiscoveries(res.discoveries ?? []);
@@ -578,14 +578,12 @@ export default function FeedNewsroom({
         updateFeedAutoSummarizePrefs(accountId, p);
         setRankingProfile(p);
         setRankingNow(Date.now());
-        setVotes(voteMap);
         setRankingVotes(new Map(voteMap));
       }
       const skipVaultIds = new Set(latest().vaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
       putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
       setProfileLoaded(true);
       loadedVaultKeyRef.current = targetKey;
-      setUsage(res.usage);
       setAiAvailable(res.aiAvailable);
       setLatestMorningBriefing(res.latestMorningBriefing ?? null);
     } catch (err) {
@@ -598,7 +596,6 @@ export default function FeedNewsroom({
   }, [vaultId, accountId, latest, isVaultCloudAiAllowed]);
 
   useEffect(() => {
-    setEnriching(false);
     void loadState();
   }, [loadState]);
 
@@ -631,59 +628,6 @@ export default function FeedNewsroom({
     });
   }, [accountId]);
 
-  const handleEnrich = useCallback(async () => {
-    if (viewOnly || !cloudAiAllowed || enriching) return;
-    // Send up to 40 visible unenriched cards so shared public-URL cache hits hydrate at 0 quota while capping fresh LLM work to 10.
-    const targetIds = visibleUnenrichedIds.slice(0, 40);
-    const targetVaultId = vaultId;
-    const seq = ++enrichSeqRef.current;
-    setEnriching(true);
-    try {
-      const res = await enrichFeedDigest(
-        {
-          ...(targetIds.length > 0 ? { cardIds: targetIds } : {}),
-          vaultId: targetVaultId,
-          lang: effectiveLang,
-          maxItems: 10,
-        },
-        accountId,
-      );
-      if (!mountedRef.current || vaultIdRef.current !== targetVaultId || seq !== enrichSeqRef.current) return;
-      if (res.enriched.length > 0) {
-        setEnrichments((cur) => {
-          const next = new Map(cur);
-          for (const e of res.enriched) next.set(e.cardId, e);
-          return next;
-        });
-        const skipVaultIds = new Set(latest().vaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
-        putCachedFeedCardAiBatch(accountId, res.enriched, { skipVaultIds });
-        setNowTick(Date.now());
-      }
-      if (res.embeddings && Object.keys(res.embeddings).length > 0) {
-        setRawEmbeddings((cur) => ({ ...cur, ...res.embeddings }));
-      }
-      setUsage(res.usage);
-      const remaining = Math.max(0, visibleUnenrichedIds.length - res.enriched.length);
-      const cacheHits = res.cacheHits ?? 0;
-      const freshCount = res.freshCount ?? Math.max(0, res.enriched.length - cacheHits);
-      toast(
-        res.enriched.length > 0
-          ? cacheHits > 0 && freshCount === 0
-            ? `Loaded ${cacheHits} cached AI ${cacheHits === 1 ? 'digest' : 'digests'} (0 quota)${remaining > 0 ? ` · ${remaining} remaining` : ''}`
-            : cacheHits > 0
-              ? `AI digested ${res.enriched.length} posts (${cacheHits} cached · ${freshCount} new)${remaining > 0 ? ` · ${remaining} remaining` : ''}`
-              : `AI digested ${res.enriched.length} ${res.enriched.length === 1 ? 'post' : 'posts'}${remaining > 0 ? ` · ${remaining} remaining` : ''}`
-          : 'All visible feed posts are already digested',
-      );
-    } catch (err) {
-      if (mountedRef.current && vaultIdRef.current === targetVaultId && seq === enrichSeqRef.current) {
-        toast(err instanceof Error ? err.message : 'Could not run AI digest.');
-      }
-    } finally {
-      if (mountedRef.current && vaultIdRef.current === targetVaultId && seq === enrichSeqRef.current) setEnriching(false);
-    }
-  }, [viewOnly, cloudAiAllowed, enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast, accountId, latest, isVaultCloudAiAllowed]);
-
   const loadBriefing = useCallback(
     async (opts: { windowKey?: FeedBriefingWindow; label?: string; force?: boolean } = {}) => {
       if (viewOnly || !cloudAiAllowed) return;
@@ -706,7 +650,6 @@ export default function FeedNewsroom({
         if (win === '24h' && !lbl && !vaultId && res.briefing.cardCount > 0) {
           setLatestMorningBriefing(res.briefing);
         }
-        setUsage(res.usage);
       } catch (err) {
         if (mountedRef.current && reqId === briefingReqRef.current) {
           setBriefingError(err instanceof Error ? err.message : 'Could not load AI briefing.');
@@ -905,46 +848,44 @@ export default function FeedNewsroom({
       markFeedCardEngaged(card.id);
     }
     const isVote = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
-    const prevVote = votes.get(card.id) ?? 0;
     const seq = ++profileSeqRef.current;
-    let voteSeq = 0;
     if (isVote) {
-      voteSeq = (voteSeqByCardRef.current.get(card.id) ?? 0) + 1;
-      voteSeqByCardRef.current.set(card.id, voteSeq);
       const nextVote: -1 | 0 | 1 = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
-      setVotes((cur) => {
-        const next = new Map(cur);
-        if (nextVote === 0) next.delete(card.id);
-        else next.set(card.id, nextVote);
-        return next;
-      });
+      try {
+        const res = await setFeedCardVote(accountId, card.id, nextVote);
+        if (!mountedRef.current) return;
+        // Keep current list order & scores frozen while browsing; new preferences take effect on next visit.
+        applyServerProfile(res.profile, seq, { rerank: false });
+        if (signal === 'vote_up') toast('Liked · boosts similar topics & author');
+        else if (signal === 'vote_down') toast('Dialed down similar topics & author');
+      } catch (err) {
+        if (mountedRef.current) {
+          toast(err instanceof Error ? err.message : 'Could not save feedback.');
+        }
+      }
+      return;
     }
     try {
-      const res = await sendFeedFeedback(card.id, signal);
+      const res = await sendFeedFeedback(card.id, signal, accountId);
       if (!mountedRef.current) return;
-      // Keep current list order & scores frozen while browsing; new preferences take effect on next visit.
       applyServerProfile(res.profile, seq, { rerank: false });
-      if (isVote && voteSeqByCardRef.current.get(card.id) === voteSeq) {
-        setVotes((cur) => {
-          const next = new Map(cur);
-          if (res.vote === 0) next.delete(card.id);
-          else next.set(card.id, res.vote);
-          return next;
-        });
+    } catch {
+      // Non-vote signals fail silently.
+    }
+  };
+
+  const handleToggleSave = async (card: NoteCard | TodoCard) => {
+    if (!canTrackCardSignals(card)) return;
+    markFeedCardEngaged(card.id);
+    const nextSaved = !sharedSaved.has(card.id);
+    try {
+      await setFeedCardSaved(accountId, card.id, nextSaved);
+      if (mountedRef.current) {
+        toast(nextSaved ? 'Saved post' : 'Removed from saved');
       }
-      if (signal === 'vote_up') toast('Boosted similar topics & author');
-      else if (signal === 'vote_down') toast('Dialed down similar topics & author');
     } catch (err) {
-      if (mountedRef.current && isVote) {
-        if (voteSeqByCardRef.current.get(card.id) === voteSeq) {
-          setVotes((cur) => {
-            const next = new Map(cur);
-            if (prevVote === 0) next.delete(card.id);
-            else next.set(card.id, prevVote);
-            return next;
-          });
-        }
-        toast(err instanceof Error ? err.message : 'Could not save feedback.');
+      if (mountedRef.current) {
+        toast(err instanceof Error ? err.message : 'Could not update saved post.');
       }
     }
   };
@@ -1041,7 +982,6 @@ export default function FeedNewsroom({
       });
       if (!mountedRef.current || reqId !== askReqRef.current) return;
       setAskResult({ answer: res.answer, citations: res.citations, cardCount: res.cardCount });
-      setUsage(res.usage);
     } catch (err) {
       if (mountedRef.current && reqId === askReqRef.current) {
         setAskError(err instanceof Error ? err.message : 'Could not answer that question.');
@@ -1194,7 +1134,7 @@ export default function FeedNewsroom({
   };
 
   const cardMenuExtras = (card: NoteCard | TodoCard): MenuExtras => {
-    const vote = votes.get(card.id) ?? 0;
+    const vote = sharedVotes.get(card.id) ?? 0;
     const trackable = canTrackCardSignals(card);
     return {
       open: () => handleOpenCard(card),
@@ -1209,6 +1149,9 @@ export default function FeedNewsroom({
 
   const renderCardActions = (item: RankedFeedItem) => {
     const { card } = item;
+    const trackable = canTrackCardSignals(card);
+    const liked = (sharedVotes.get(card.id) ?? 0) === 1;
+    const saved = sharedSaved.has(card.id);
     const effectiveCount = effectiveFeedCommentCount(card.feed, liveCommentCounts.get(card.id));
     const hasExternalComments = isPttArticleCard(card) || (isDcardArticleCard(card) && effectiveCount > 0);
     const dcardLikes = isDcardArticleCard(card) ? formatDcardLikeLabel(card.feed?.dcardLikeCount) : '';
@@ -1217,40 +1160,89 @@ export default function FeedNewsroom({
       ? formatDcardImpressionsDisplay(card.feed?.dcardImpressions, card.feed?.dcardImpressionLabel)
       : null;
 
-    if (!hasExternalComments && !dcardLikes && !dcardSaved && !dcardImp) return null;
+    if (!trackable && !hasExternalComments && !dcardLikes && !dcardSaved && !dcardImp) return null;
 
     return (
       <div className="newsroom-card__actions">
-        {dcardLikes && (
-          <span
-            className="bubble__feed-stat"
-            aria-label={`Likes ${dcardLikes}`}
-            title={`${card.feed?.dcardLikeCount ?? 0} likes`}
+        {trackable ? (
+          <button
+            type="button"
+            className={`newsroom-act newsroom-act--like${liked ? ' is-active' : ''}`}
+            aria-pressed={liked}
+            aria-label={liked ? (dcardLikes ? `Unlike (${dcardLikes})` : 'Unlike') : dcardLikes ? `Like (${dcardLikes})` : 'Like'}
+            title={
+              liked
+                ? 'Liked · boosts similar posts in For You (click to remove)'
+                : dcardLikes
+                  ? `${card.feed?.dcardLikeCount ?? 0} likes · Like to boost similar posts`
+                  : 'Like · boosts similar posts in For You'
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleSignal(card, liked ? 'vote_clear' : 'vote_up');
+            }}
           >
-            <Icon name="heart" size={12} />
-            <span>{dcardLikes}</span>
-          </span>
+            <Icon name="heart" size={13} />
+            {dcardLikes && <span>{dcardLikes}</span>}
+          </button>
+        ) : (
+          dcardLikes && (
+            <span
+              className="bubble__feed-stat"
+              aria-label={`Likes ${dcardLikes}`}
+              title={`${card.feed?.dcardLikeCount ?? 0} likes`}
+            >
+              <Icon name="heart" size={12} />
+              <span>{dcardLikes}</span>
+            </span>
+          )
         )}
         {hasExternalComments && (
           <button
             type="button"
             className="newsroom-act"
             aria-label={effectiveCount > 0 ? `Comments (${effectiveCount})` : 'Comments'}
-            onClick={() => handleOpenComments(card)}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpenComments(card);
+            }}
           >
             <Icon name="comment" size={13} />
             <span>{effectiveCount > 0 ? `${effectiveCount}` : 'Comments'}</span>
           </button>
         )}
-        {dcardSaved && (
-          <span
-            className="bubble__feed-stat"
-            aria-label={`Saved ${dcardSaved}`}
-            title={`${card.feed?.dcardCollectionCount ?? 0} saved`}
+        {trackable ? (
+          <button
+            type="button"
+            className={`newsroom-act newsroom-act--save${saved ? ' is-active' : ''}`}
+            aria-pressed={saved}
+            aria-label={saved ? (dcardSaved ? `Remove saved (${dcardSaved})` : 'Remove saved') : dcardSaved ? `Save (${dcardSaved})` : 'Save'}
+            title={
+              saved
+                ? 'Saved in your feed bookmarks (click to remove)'
+                : dcardSaved
+                  ? `${card.feed?.dcardCollectionCount ?? 0} saved · Save to your feed bookmarks`
+                  : 'Save to your feed bookmarks'
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleToggleSave(card);
+            }}
           >
-            <Icon name="bookmark" size={12} />
-            <span>{dcardSaved}</span>
-          </span>
+            <Icon name="bookmark" size={13} />
+            {dcardSaved && <span>{dcardSaved}</span>}
+          </button>
+        ) : (
+          dcardSaved && (
+            <span
+              className="bubble__feed-stat"
+              aria-label={`Saved ${dcardSaved}`}
+              title={`${card.feed?.dcardCollectionCount ?? 0} saved`}
+            >
+              <Icon name="bookmark" size={12} />
+              <span>{dcardSaved}</span>
+            </span>
+          )
         )}
         {dcardImp && (
           <span
@@ -1308,6 +1300,7 @@ export default function FeedNewsroom({
                   seed={avatarSeed}
                   gender={card.feed?.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
                   avatarUrl={card.feed?.platform === 'dcard' ? card.feed.dcardAuthorAvatar : undefined}
+                  proxyOnError={isVaultCloudAiAllowed(vaultById.get(card.vaultId))}
                   className="feed-post__avatar"
                 />
                 {hasThreadBelow && <span className="feed-post__thread-line" />}
@@ -1561,7 +1554,6 @@ export default function FeedNewsroom({
     );
   };
 
-  const visibleUnenrichedCount = visibleUnenrichedIds.length;
   const showMutedStubs = mode === 'for-you' && !selectedLabel && mutedCards.length > 0;
 
   const activeSourceLabel = useMemo(() => {
@@ -1594,7 +1586,8 @@ export default function FeedNewsroom({
     (!!onTimeRangeChange && timeRange !== 'all') ||
     !!selectedLabel ||
     (!!onPinnedOnlyChange && pinnedOnly) ||
-    (!!onShowSensitiveChange && showSensitive);
+    (!!onSavedOnlyChange && savedOnly) ||
+    (!!onShowSensitiveChange && showSensitive && !hideSensitiveToggle);
 
   const readPickItems = (): PickItem[] => [
     { key: 'unread', label: 'Unread', checked: readFilter === 'unread', onPick: () => onReadFilterChange?.('unread') },
@@ -1700,6 +1693,14 @@ export default function FeedNewsroom({
     GENDER_OPTIONS.map((opt) => ({
       key: opt.key || 'all',
       label: opt.label,
+      icon:
+        opt.key === 'M'
+          ? 'genderMale'
+          : opt.key === 'F'
+            ? 'genderFemale'
+            : opt.key === 'other'
+              ? 'gender'
+              : undefined,
       checked: genderFilter === opt.key,
       onPick: () => onGenderFilterChange?.(opt.key),
     }));
@@ -1717,6 +1718,7 @@ export default function FeedNewsroom({
     if (readFilter !== 'unread' && onReadFilterChange) onReadFilterChange('unread');
     if (timeRange !== 'all' && onTimeRangeChange) onTimeRangeChange('all');
     if (pinnedOnly && onPinnedOnlyChange) onPinnedOnlyChange(false);
+    if (savedOnly && onSavedOnlyChange) onSavedOnlyChange(false);
     if (showSensitive && onShowSensitiveChange) onShowSensitiveChange(false);
   };
 
@@ -1747,6 +1749,8 @@ export default function FeedNewsroom({
             name="Gender"
             label="Filter by author gender"
             title="Author gender"
+            chipIcon={genderFilter === 'M' ? 'genderMale' : genderFilter === 'F' ? 'genderFemale' : 'gender'}
+            compactChip={genderFilter !== 'other'}
             value={activeGenderLabel}
             items={genderPickItems}
           />
@@ -1809,7 +1813,19 @@ export default function FeedNewsroom({
             Pinned
           </button>
         )}
-        {onShowSensitiveChange && (hasSensitiveBoards || showSensitive || sensitiveHiddenCount > 0) && (
+        {onSavedOnlyChange && (hasSaved || savedOnly) && (
+          <button
+            type="button"
+            className={`chip filter-chip filter-chip--toggle${savedOnly ? ' is-set' : ''}`}
+            aria-pressed={savedOnly}
+            title={savedOnly ? 'Showing your saved feed posts — click to show all' : 'Show your saved feed posts'}
+            onClick={() => onSavedOnlyChange(!savedOnly)}
+          >
+            <Icon name="bookmark" size={12} />
+            <span>Saved</span>
+          </button>
+        )}
+        {!hideSensitiveToggle && onShowSensitiveChange && (hasSensitiveBoards || showSensitive || sensitiveHiddenCount > 0) && (
           <button
             type="button"
             className={`chip filter-chip filter-chip--toggle${showSensitive ? ' is-set' : ''}`}
@@ -1821,7 +1837,7 @@ export default function FeedNewsroom({
             }
             onClick={() => onShowSensitiveChange(!showSensitive)}
           >
-            {!showSensitive && sensitiveHiddenCount > 0 ? `Sensitive (${sensitiveHiddenCount})` : 'Sensitive'}
+            Sensitive
           </button>
         )}
         {hasActiveFilter && (
@@ -1853,28 +1869,6 @@ export default function FeedNewsroom({
               items={sortPickItems}
             />
           )
-        )}
-        {!viewOnly && cloudAiAllowed && (
-          <button
-            type="button"
-            className="btn btn--quiet newsroom-digest-btn"
-            disabled={enriching || loading || unmutedCards.length === 0}
-            title={
-              usage
-                ? `AI Digest calls today: ${usage.used}/${usage.limit}${profile.autoDigest ? ' · Auto-digest on' : ''}`
-                : 'Label, summarize, and group unread posts with Gemma 4'
-            }
-            onClick={() => void handleEnrich()}
-          >
-            <Icon name="sparkle" size={13} />
-            <span>
-              {enriching
-                ? 'Digesting…'
-                : visibleUnenrichedCount > 0
-                  ? `AI Digest (${visibleUnenrichedCount})`
-                  : 'AI Digest'}
-            </span>
-          </button>
         )}
       </div>
     </div>
@@ -2476,7 +2470,7 @@ export default function FeedNewsroom({
                                 ? 'No feed posts yet. Add or sync a feed source in this space’s settings to start reading.'
                                 : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds.'
                               : mode === 'high-signal'
-                                ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
+                                ? 'No high-signal (4–5/5) posts yet. Enable Auto-digest in Space Settings to score incoming posts, or switch to For You.'
                                 : mode === 'explore'
                                   ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
                                   : selectedLabel
@@ -2568,7 +2562,7 @@ export default function FeedNewsroom({
                           ai: enrichments.get(card.id),
                           score: 0,
                           reasons: [],
-                          vote: votes.get(card.id) ?? 0,
+                          vote: sharedVotes.get(card.id) ?? 0,
                         };
                         return (
                           <article key={`muted:${card.id}`} className="newsroom-card">

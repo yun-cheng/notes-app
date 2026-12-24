@@ -720,6 +720,8 @@ export interface FeedDigestStateResponse {
   enrichments: FeedCardAi[];
   profile: FeedTasteProfile;
   votes: Record<string, -1 | 0 | 1>;
+  /** Per-user bookmarked/saved feed posts (`cardId -> savedAt` epoch ms). */
+  saved?: Record<string, number>;
   unenrichedCount: number;
   usage: FeedAiUsage;
   aiAvailable: boolean;
@@ -749,6 +751,7 @@ export interface FeedTasteResponse {
 export interface FeedFeedbackResponse {
   profile: FeedTasteProfile;
   vote: -1 | 0 | 1;
+  saved?: boolean;
 }
 
 export interface FeedFeedbackBatchResponse {

@@ -1024,6 +1024,8 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       textContent: string;
       childNodes: DomNode[];
       children: DomNode[];
+      firstElementChild: DomNode | null;
+      nextElementSibling: DomNode | null;
       parentElement: DomNode | null;
       getAttribute: (name: string) => string | null;
       hasAttribute: (name: string) => boolean;
@@ -1038,6 +1040,8 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       textContent: value,
       childNodes: [],
       children: [],
+      firstElementChild: null,
+      nextElementSibling: null,
       parentElement: null,
       getAttribute: () => null,
       hasAttribute: () => false,
@@ -1074,6 +1078,8 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         textContent: childNodes.map((n) => n.textContent).join(''),
         childNodes,
         children,
+        firstElementChild: children[0] ?? null,
+        nextElementSibling: null,
         parentElement: null,
         getAttribute: (name) => attrs[name] ?? null,
         hasAttribute: (name) => name in attrs,
@@ -1104,6 +1110,9 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         },
       };
       for (const c of childNodes) c.parentElement = el;
+      for (let i = 0; i < children.length; i++) {
+        children[i].nextElementSibling = children[i + 1] ?? null;
+      }
       return el;
     };
 
@@ -1192,5 +1201,67 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       'https://www.dcard.tw/f/talk/p/262900114',
     );
     expect(protectedItems[0]?.text).toBe(longProse);
+
+    // 3. Board list <article> with NO <header> and NO /@ link: meta row sits as a sibling div above <h2>.
+    const avatarUrl = 'https://megapx-assets.dcard.tw/images/persona-board-avatar-01/full.jpeg';
+    const postThumbUrl = 'https://megapx-assets.dcard.tw/images/post-photo-thumb-02/full.jpeg';
+    const boardCard = makeNode('article', {}, [
+      makeNode('div', { class: 'meta-row' }, [
+        makeNode('img', { src: avatarUrl, width: '20', height: '20', alt: '' }),
+        makeNode('span', {}, [makeText('科技業')]),
+        makeNode('span', {}, [makeText('工程師小王')]),
+      ]),
+      makeNode('h2', {}, [
+        makeNode('a', { href: '/f/tech_job/p/262900201' }, [makeText('看板列表頭貼測試文章')]),
+      ]),
+      makeNode('p', {}, [makeText('分享一個關於面試的心得')]),
+      makeNode('a', { href: '/f/tech_job/p/262900201' }, [
+        makeNode('img', { src: postThumbUrl, width: '180', height: '180', alt: '' }),
+      ]),
+    ]);
+    const listDoc = {
+      body: makeNode('body', {}, [boardCard]),
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel.includes('article') ? [boardCard] : []),
+    };
+    const listItems = ext.extractDcardPosts(listDoc, 'https://www.dcard.tw/f/tech_job');
+    expect(listItems).toHaveLength(1);
+    expect(listItems[0]?.dcardAuthorAvatar).toBe(avatarUrl);
+    // Custom persona avatar must NOT leak into post attachment images, while post photo stays.
+    expect(listItems[0]?.images).toEqual([postThumbUrl]);
+
+    // 4. Hydrated __NEXT_DATA__ persona lookup map keyed by personaUid attaches avatar to board posts.
+    const nextAvatarUrl = 'https://megapx-assets.dcard.tw/images/persona-hydrated-03/full.jpeg';
+    const nextPersonaPayload = {
+      props: {
+        pageProps: {
+          personas: {
+            dev_alice: { uid: 'dev_alice', avatar: nextAvatarUrl },
+          },
+          posts: [
+            {
+              id: 262900202,
+              title: 'Hydrated persona avatar post',
+              excerpt: 'Testing __NEXT_DATA__ persona map',
+              forumAlias: 'tech_job',
+              personaUid: 'dev_alice',
+              withNickname: true,
+              school: 'Alice',
+              likeCount: 42,
+            },
+          ],
+        },
+      },
+    };
+    const nextDoc = {
+      body: makeNode('body', {}, []),
+      getElementById: (id: string) => (id === '__NEXT_DATA__' ? { textContent: JSON.stringify(nextPersonaPayload) } : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const hydratedItems = ext.extractDcardPosts(nextDoc, 'https://www.dcard.tw/f/tech_job');
+    expect(hydratedItems).toHaveLength(1);
+    expect(hydratedItems[0]?.dcardAuthorAvatar).toBe(nextAvatarUrl);
   });
 });

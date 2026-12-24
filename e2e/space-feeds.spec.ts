@@ -321,8 +321,17 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(page.locator('.newsroom-card', { hasText: spoilerCaption })).toHaveCount(0);
     await expect(page.locator('.bubble--muffled', { hasText: 'Muted (spoilers)' }).first()).toBeVisible();
 
-    // Run AI Digest -> verifies labels, 1-line TL;DR, Story Cluster grouping & expand, and Why-ranked breakdown!
-    await page.getByRole('button', { name: /AI Digest/ }).click();
+    // Verify the redundant `AI Digest` button is removed from the filter bar (AI enrichment runs via board/post settings & background auto-digest).
+    await expect(page.getByRole('button', { name: /AI Digest/ })).toHaveCount(0);
+    // Trigger server enrichment (as background auto-digest does) and reload -> verifies labels, 1-line TL;DR, Story Cluster grouping & expand, and Why-ranked breakdown!
+    await page.evaluate(async () => {
+      await fetch('/api/feeds/digest/enrich', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ maxItems: 10 }),
+      });
+    });
+    await page.reload();
     await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('.newsroom-cluster-tag', { hasText: 'Story cluster' }).first()).toBeVisible();
     await expect(page.locator('.newsroom-label-pill', { hasText: '#Travel' }).first()).toBeVisible();
@@ -345,7 +354,6 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     // Return to /journal?feeds=1 -> trigger genuine D1 learned preference (>= 0.75) on `@natgeo` via context menu More like this + Pin + Open -> verifies Taste Check-In card & Apply all!
     await page.goto('/journal?feeds=1');
     await expect(page.locator('.newsroom-card').first()).toBeVisible({ timeout: 15_000 });
-    await page.getByRole('button', { name: /AI Digest/ }).click();
     await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible({ timeout: 10_000 });
     const moreTakesBtn = page.getByRole('button', { name: /Show 1 more take/ }).first();
     if (await moreTakesBtn.isVisible().catch(() => false)) {
@@ -4979,6 +4987,205 @@ test('Dcard post-first then comments two-phase loading and multi-link myppt.cc a
       await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
       await assertLayoutInvariants(page, 'Post-first comments loaded Mobile 390px Dark');
       await page.screenshot({ path: `${visualDir}/09-post-first-comments-loaded-mobile-dark.png` });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on sensitive board, compact Gender icon, Like & Save bookmarks synced across views', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  const marker = `uxls-${Date.now().toString(36)}`;
+  const visualDir = process.env.CAPTURE_VISUAL_DIR || '';
+  let vaultId = '';
+
+  await signInDemo(page, 'demo');
+
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await page.route('https://megapx-assets.dcard.tw/images/demo-board-avatar-01/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: tinyPng }),
+  );
+
+  try {
+    const setup = await page.evaluate(async (m) => {
+      const vRes = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `Dcard UX ${m}`,
+          chat: {
+            kind: 'feed',
+            feed: {
+              enabled: true,
+              defaultMode: 'for-you',
+              sensitiveSources: ['dcard:relationship'],
+            },
+          },
+        }),
+      });
+      if (!vRes.ok) throw new Error(`Create vault failed: ${vRes.status}`);
+      const vault = (await vRes.json()) as { id: string };
+      await fetch(`/api/vaults/${encodeURIComponent(vault.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cloud_translate: true }),
+      });
+
+      const fRes = await fetch(`/api/vaults/${encodeURIComponent(vault.id)}/feeds`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Push' }),
+      });
+      if (!fRes.ok) throw new Error(`Create push feed failed: ${fRes.status}`);
+      const feed = (await fRes.json()) as { token: string };
+      const now = Date.now();
+      const pRes = await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${feed.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:288800101',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              author: '工程師小王',
+              dcardAuthorGender: 'M',
+              dcardAuthorAvatar: 'https://megapx-assets.dcard.tw/images/demo-board-avatar-01/full.jpeg',
+              title: `Tech Like Save Post ${m}`,
+              text: '分享刷題與系統設計準備筆記',
+              url: 'https://www.dcard.tw/f/tech_job/p/288800101',
+              dcardLikeCount: 88,
+              dcardCommentCount: 16,
+              dcardCollectionCount: 24,
+              dcardImpressions: 120_000,
+              dcardImpressionLabel: '12萬+次曝光',
+              dcardTopics: ['面試', '科技業'],
+              publishedAt: now - 30 * 60_000,
+            },
+            {
+              externalId: 'dcard:288800102',
+              platform: 'dcard',
+              dcardForum: 'relationship',
+              dcardForumName: '感情',
+              author: '匿名',
+              dcardAuthorGender: 'F',
+              title: `Sensitive Direct Board Post ${m}`,
+              text: '感情版測試文章內容',
+              url: 'https://www.dcard.tw/f/relationship/p/288800102',
+              dcardLikeCount: 55,
+              dcardCommentCount: 12,
+              publishedAt: now - 15 * 60_000,
+            },
+          ],
+        }),
+      });
+      if (!pRes.ok) throw new Error(`Push failed: ${pRes.status}`);
+      return { vaultId: vault.id };
+    }, marker);
+    vaultId = setup.vaultId;
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const main = page.locator('main.main');
+    const chipsBar = page.locator('.filter-bar__chips');
+    await expect(main.getByText(`Tech Like Save Post ${marker}`)).toBeVisible({ timeout: 15_000 });
+    await expect(main.getByText(`Sensitive Direct Board Post ${marker}`)).toHaveCount(0);
+
+    await expect(page.getByRole('button', { name: /AI Digest/ })).toHaveCount(0);
+
+    const sensBtn = chipsBar.getByRole('button', { name: 'Sensitive', exact: true });
+    await expect(sensBtn).toBeVisible();
+    await expect(sensBtn).toHaveText('Sensitive');
+    const readBtn = chipsBar.getByRole('button', { name: /^Read status/ });
+    const [sensBox, readBox] = await Promise.all([sensBtn.boundingBox(), readBtn.boundingBox()]);
+    expect(sensBox && readBox).toBeTruthy();
+    expect(Math.abs(sensBox!.height - readBox!.height)).toBeLessThanOrEqual(2);
+
+    const genderBtn = chipsBar.getByRole('button', { name: /^Filter by author gender/ });
+    await expect(genderBtn).toBeVisible();
+    await expect(genderBtn).toHaveText('');
+    const genderBox = await genderBtn.boundingBox();
+    expect(genderBox!.width).toBeLessThan(56);
+
+    if (visualDir) {
+      await assertLayoutInvariants(page, 'Feed UX Polish Desktop Light');
+      await page.screenshot({ path: `${visualDir}/10-feed-ux-polish-desktop-light.png` });
+    }
+
+    // Selecting the sensitive board (`感情 · Sensitive`) directly hides `Sensitive` chip and shows its posts immediately!
+    await pickMenu(page, /^Filter by source/, /感情/);
+    await expect(chipsBar.getByRole('button', { name: 'Sensitive', exact: true })).toHaveCount(0);
+    await expect(main.getByText(`Sensitive Direct Board Post ${marker}`)).toBeVisible({ timeout: 10_000 });
+    await chipsBar.getByRole('button', { name: 'Clear all' }).click();
+    await expect(main.getByText(`Sensitive Direct Board Post ${marker}`)).toHaveCount(0);
+    await expect(sensBtn).toBeVisible();
+
+    // Like (heart) & Save (bookmark) on the feed card -> verify filled active states, sync into Post Detail (`EntrySheet`),
+    // persistence across reload, and `Saved` filter chip showing saved posts even after being marked read!
+    const techCard = main.locator('.newsroom-card', { hasText: `Tech Like Save Post ${marker}` }).first();
+    const cardLikeBtn = techCard.getByRole('button', { name: /^Like\b/ });
+    const cardSaveBtn = techCard.getByRole('button', { name: /^Save\b/ });
+    await expect(cardLikeBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(cardSaveBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await cardLikeBtn.click();
+    await expect(techCard.getByRole('button', { name: /^Unlike\b/ })).toHaveAttribute('aria-pressed', 'true');
+    await cardSaveBtn.click();
+    await expect(techCard.getByRole('button', { name: /^Remove saved\b/ })).toHaveAttribute('aria-pressed', 'true');
+
+    const savedFilterBtn = chipsBar.getByRole('button', { name: 'Saved', exact: true });
+    await expect(savedFilterBtn).toBeVisible();
+
+    if (visualDir) {
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await assertLayoutInvariants(page, 'Feed Liked & Saved Desktop Dark', { expectDark: true });
+      await page.screenshot({ path: `${visualDir}/11-feed-liked-saved-desktop-dark.png` });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    }
+
+    await techCard.getByText(`Tech Like Save Post ${marker}`).click();
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(postPage.getByRole('button', { name: 'Liked', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(postPage.getByRole('button', { name: 'Saved', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(postPage.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
+
+    if (visualDir) {
+      await page.setViewportSize({ width: 768, height: 900 });
+      await assertLayoutInvariants(page, 'Feed Post Liked & Saved 768px Light');
+      await page.screenshot({ path: `${visualDir}/12-feed-post-liked-saved-768-light.png` });
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(chipsBar.getByRole('button', { name: 'Saved', exact: true })).toBeVisible({ timeout: 15_000 });
+    await chipsBar.getByRole('button', { name: 'Saved', exact: true }).click();
+    expect(new URL(page.url()).searchParams.get('saved')).toBe('1');
+    const savedCard = main.locator('.newsroom-card', { hasText: `Tech Like Save Post ${marker}` }).first();
+    await expect(savedCard).toBeVisible({ timeout: 10_000 });
+    await expect(savedCard.getByRole('button', { name: /^Unlike\b/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(savedCard.getByRole('button', { name: /^Remove saved\b/ })).toHaveAttribute('aria-pressed', 'true');
+
+    if (visualDir) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await assertLayoutInvariants(page, 'Feed Saved Filter Mobile 390px Dark', { expectDark: true });
+      await page.screenshot({ path: `${visualDir}/13-feed-saved-mobile-390-dark.png` });
       await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
       await page.setViewportSize({ width: 1280, height: 800 });
     }

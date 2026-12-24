@@ -612,6 +612,8 @@ export function PickMenu({
   tint = '',
   value,
   icon,
+  chipIcon,
+  compactChip = false,
   items,
   empty = '',
 }: {
@@ -627,6 +629,10 @@ export function PickMenu({
   value: string | undefined;
   /** For how the list is shown rather than a filter: the button's icon (see above). */
   icon?: IconName;
+  /** Optional leading icon inside a standard filter chip (e.g., compact gender icon chip). */
+  chipIcon?: IconName;
+  /** When true alongside `chipIcon`, hides the chip text label to save filter-bar width while keeping full `aria-label` and `title`. */
+  compactChip?: boolean;
   items: () => PickItem[];
   empty?: string;
 }) {
@@ -789,7 +795,14 @@ export function PickMenu({
     else popover.toggle(e);
   };
   return (
-    <span ref={popover.root} className={icon ? 'filter-display' : `chip filter-chip${value ? ` is-set${tint}` : ''}`}>
+    <span
+      ref={popover.root}
+      className={
+        icon
+          ? 'filter-display'
+          : `chip filter-chip${chipIcon && compactChip ? ' filter-chip--icon' : ''}${value ? ` is-set${tint}` : ''}`
+      }
+    >
       {icon ? (
         <button type="button" className="btn btn--quiet filter-display__open" aria-haspopup="menu" aria-expanded={shown} aria-label={`${label}: ${value}`} title={`${label}: ${value}`} onClick={open}>
           <Icon name={icon} size={15} />
@@ -806,7 +819,8 @@ export function PickMenu({
           onClick={open}
           title={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`}
         >
-          <span className="filter-chip__value">{value ?? name}</span>
+          {chipIcon && <Icon name={chipIcon} size={14} />}
+          {!(chipIcon && compactChip) && <span className="filter-chip__value">{value ?? name}</span>}
           <Icon name="down" size={11} />
         </button>
       )}

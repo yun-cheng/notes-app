@@ -173,6 +173,7 @@ import {
   useDcardVerification,
 } from '../dcardExtensionBridge';
 import { useToast } from '../Toast';
+import { useFeedInteractions } from '../feedInteractions';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
 import {
   formatTelegramStatus,
@@ -316,6 +317,7 @@ function parseFeedUrlFilters(search: string): {
   readSort: 'read-time' | 'rank';
   time: 'all' | '24h' | '3d' | '7d';
   pinned: boolean;
+  saved: boolean;
   sensitive: boolean;
   streamSort: 'newest' | 'hot' | 'oldest';
 } {
@@ -329,6 +331,7 @@ function parseFeedUrlFilters(search: string): {
   const rawTime = p.get('time');
   const time = rawTime === '24h' || rawTime === '3d' || rawTime === '7d' ? rawTime : 'all';
   const pinned = p.get('pinned') === '1';
+  const saved = p.get('saved') === '1';
   const sensitive = p.get('sensitive') === '1';
   const rawSort = p.get('fsort');
   const streamSort = rawSort === 'hot' || rawSort === 'oldest' ? rawSort : 'newest';
@@ -339,6 +342,7 @@ function parseFeedUrlFilters(search: string): {
     readSort,
     time,
     pinned,
+    saved,
     sensitive,
     streamSort,
   };
@@ -398,8 +402,10 @@ function JournalStream() {
   const feedReadSort = urlFeedFilters.readSort;
   const feedTimeRange = urlFeedFilters.time;
   const feedPinnedOnly = urlFeedFilters.pinned;
+  const feedSavedOnly = urlFeedFilters.saved;
   const feedShowSensitive = urlFeedFilters.sensitive;
   const feedStreamSort = urlFeedFilters.streamSort;
+  const { saved: savedFeedMap } = useFeedInteractions(accountId);
 
   const readLiveSearch = useCallback(
     () => (typeof window !== 'undefined' && window.location.pathname === location.pathname ? window.location.search : location.search),
@@ -440,6 +446,10 @@ function JournalStream() {
   );
   const setFeedPinnedOnly = useCallback(
     (next: boolean) => updateFeedQueryParams({ pinned: next ? '1' : null }),
+    [updateFeedQueryParams],
+  );
+  const setFeedSavedOnly = useCallback(
+    (next: boolean) => updateFeedQueryParams({ saved: next ? '1' : null }),
     [updateFeedQueryParams],
   );
   const setFeedShowSensitive = useCallback(
@@ -738,14 +748,33 @@ function JournalStream() {
     if (inFeedSpace) return (vault?.chat?.feed?.sensitiveSources?.length ?? 0) > 0;
     return vaults.some((v) => !v.withheld && !locked.has(v.id) && isFeedSpace(v) && (v.chat?.feed?.sensitiveSources?.length ?? 0) > 0);
   }, [showFeedNewsroom, inFeedSpace, vault?.chat?.feed?.sensitiveSources, vaults, locked]);
+  const isSelectedSourceSensitive = useMemo(() => {
+    if (!inFeedSpace || !feedSourceFilter) return false;
+    return isFeedSourceKeySensitive(feedSourceFilter, vault?.chat?.feed);
+  }, [inFeedSpace, feedSourceFilter, vault?.chat?.feed]);
+  const effectiveFeedShowSensitive = feedShowSensitive || isSelectedSourceSensitive;
+  const hasSavedFeeds = useMemo(() => {
+    if (!showFeedNewsroom || savedFeedMap.size === 0) return false;
+    return items.some((item) => {
+      if (!savedFeedMap.has(item.card.id)) return false;
+      if (
+        !effectiveFeedShowSensitive &&
+        (isFeedCardSensitive(item.card.feed, vaultById.get(item.card.vaultId)?.chat?.feed) ||
+          (inFeedSpace && isFeedCardSensitive(item.card.feed, vault?.chat?.feed)))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [showFeedNewsroom, items, savedFeedMap, effectiveFeedShowSensitive, vaultById, inFeedSpace, vault?.chat?.feed]);
   const visiblePinnedEntries = useMemo(() => {
-    if (!inFeedSpace || feedShowSensitive) return pinnedEntries;
+    if (!inFeedSpace || effectiveFeedShowSensitive) return pinnedEntries;
     return pinnedEntries.filter(
       (c) =>
         !isFeedCardSensitive(c.feed, vaultById.get(c.vaultId)?.chat?.feed) &&
         !isFeedCardSensitive(c.feed, vault?.chat?.feed),
     );
-  }, [inFeedSpace, feedShowSensitive, pinnedEntries, vaultById, vault?.chat?.feed]);
+  }, [inFeedSpace, effectiveFeedShowSensitive, pinnedEntries, vaultById, vault?.chat?.feed]);
 
   const { feedFilteredItems, feedReadCount, feedReadHiddenCount, feedPendingReadSweepCount, feedSensitiveHiddenCount } = useMemo(() => {
     if (!showFeedNewsroom) {
@@ -768,8 +797,9 @@ function JournalStream() {
     let sensitiveHidden = 0;
     let preRead = items;
     if (
-      !feedShowSensitive ||
+      !effectiveFeedShowSensitive ||
       (inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) ||
+      feedSavedOnly ||
       feedCategoryFilter ||
       feedTopicFilter ||
       feedGenderFilter
@@ -783,8 +813,9 @@ function JournalStream() {
         if (feedGenderFilter && !matchesFeedGenderFilter(feedGenderFilter, c)) return false;
         if (cutoff > 0 && c.createdAt < cutoff) return false;
         if (inFeedSpace && feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
+        if (feedSavedOnly && !savedFeedMap.has(c.id)) return false;
         if (
-          !feedShowSensitive &&
+          !effectiveFeedShowSensitive &&
           (isFeedCardSensitive(c.feed, vaultById.get(c.vaultId)?.chat?.feed) ||
             (inFeedSpace && isFeedCardSensitive(c.feed, vault?.chat?.feed)))
         ) {
@@ -809,7 +840,9 @@ function JournalStream() {
       }
     }
     let out = preRead;
-    if (feedReadFilter === 'unread' && hiddenReadCount > 0) {
+    // When viewing Saved posts, bypass only the default 'unread' auto-hide so saved read posts stay visible,
+    // while still honoring an explicit 'read' selection.
+    if (!feedSavedOnly && feedReadFilter === 'unread' && hiddenReadCount > 0) {
       // Only hide posts already read BEFORE the current session/refresh (and still read now) so reading never yanks a post mid-scroll,
       // while marking a post unread immediately brings it back.
       out = preRead.filter((item) => !(sessionReadSnapshot.has(item.card.id) && readFeedIds.has(item.card.id)));
@@ -868,7 +901,9 @@ function JournalStream() {
     feedGenderFilter,
     feedTimeRange,
     feedPinnedOnly,
-    feedShowSensitive,
+    feedSavedOnly,
+    savedFeedMap,
+    effectiveFeedShowSensitive,
     vaultById,
     vault?.chat?.feed,
     feedReadFilter,
@@ -1523,6 +1558,7 @@ function JournalStream() {
   );
   const feedSpaceNarrowed =
     (inFeedSpace && (!!feedSourceFilter || feedTimeRange !== 'all' || feedPinnedOnly)) ||
+    feedSavedOnly ||
     !!feedCategoryFilter ||
     !!feedTopicFilter ||
     !!feedGenderFilter ||
@@ -1550,7 +1586,7 @@ function JournalStream() {
       });
       const cur = new URLSearchParams(readLiveSearch());
       const nextUrl = new URL(nextPath, 'http://local');
-      for (const keep of ['mode', 'window', 'topic', 'gender', 'read', 'rsort', 'time', 'pinned', 'sensitive', 'fsort']) {
+      for (const keep of ['mode', 'window', 'topic', 'gender', 'read', 'rsort', 'time', 'pinned', 'saved', 'sensitive', 'fsort']) {
         const v = cur.get(keep);
         if (v) nextUrl.searchParams.set(keep, v);
       }
@@ -1615,6 +1651,7 @@ function JournalStream() {
         rsort: null,
         time: null,
         pinned: null,
+        saved: null,
         sensitive: null,
       });
       return;
@@ -1872,16 +1909,20 @@ function JournalStream() {
                   pinnedOnly={inFeedSpace ? feedPinnedOnly : undefined}
                   hasPinned={inFeedSpace ? visiblePinnedEntries.length > 0 : undefined}
                   onPinnedOnlyChange={inFeedSpace ? setFeedPinnedOnly : undefined}
-                  showSensitive={feedShowSensitive}
+                  savedOnly={feedSavedOnly}
+                  hasSaved={hasSavedFeeds}
+                  onSavedOnlyChange={setFeedSavedOnly}
+                  showSensitive={effectiveFeedShowSensitive}
                   hasSensitiveBoards={hasSensitiveBoards}
                   sensitiveHiddenCount={feedSensitiveHiddenCount}
+                  hideSensitiveToggle={isSelectedSourceSensitive}
                   onShowSensitiveChange={setFeedShowSensitive}
                   streamSort={inFeedSpace ? feedStreamSort : undefined}
                   onStreamSortChange={inFeedSpace ? setFeedStreamSort : undefined}
                   onClearAllFilters={handleClearAllFeedFilters}
                   refreshSeq={feedRefreshSeq}
                   chronologicalView={
-                    visibleStreamItems.length === 0 && !feedShowSensitive && feedSensitiveHiddenCount > 0 ? (
+                    visibleStreamItems.length === 0 && !effectiveFeedShowSensitive && !feedSavedOnly && feedSensitiveHiddenCount > 0 ? (
                       <>
                         <div className="newsroom-empty">
                           <p>

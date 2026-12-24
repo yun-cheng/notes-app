@@ -62,8 +62,30 @@ const RASTER_CT_RE = /^image\/(jpeg|png|gif|webp|avif|bmp|heic|heif)\b/i;
 const VIDEO_CT_RE = /^video\/(mp4|webm|quicktime|ogg)\b/i;
 const DIRECT_VIDEO_URL_RE = /\.(?:mp4|webm|m3u8|mov)(?:$|[?#])/i;
 
+const MAX_COOKIE_HEADER_BYTES = 4096;
+const MAX_FORM_FIELDS = 32;
+const MAX_FORM_FIELD_NAME = 128;
+const MAX_FORM_FIELD_VALUE = 2048;
+const MAX_FORM_TOTAL_CHARS = 16_384;
+const FORBIDDEN_FORM_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+const COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
+const COOKIE_VALUE_RE = /^(?:"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]{0,1024}"|[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]{0,1024})$/;
+const ALLOWED_SHORT_MEDIA_HOSTS = new Set<ShortMediaHost>([
+  'lurl.cc',
+  'myppt.cc',
+  'ppt.cc',
+  'duk.tw',
+  'risu.io',
+  'meee.com.tw',
+]);
+
+/** Defensive runtime allowlist check (guards against prototype property lookups like `constructor` / `__proto__`). */
+export function isAllowedShortMediaHost(host: unknown): host is ShortMediaHost {
+  return typeof host === 'string' && ALLOWED_SHORT_MEDIA_HOSTS.has(host as ShortMediaHost);
+}
+
 const CHALLENGE_HTML_RE =
-  /(?:id=["'](?:challenge-running|challenge-stage|cf-challenge-running|cf-wrapper|challenge-form|turnstile-wrapper)["']|class=["'][^"']*(?:cf-browser-verification|cf-turnstile|g-recaptcha|h-captcha)[^"']*["']|challenges\.cloudflare\.com|\/cdn-cgi\/challenge-platform\/[^"']*orchestrate)/i;
+  /(?:id=["'](?:challenge-running|challenge-stage|cf-challenge-running|cf-wrapper|challenge-form|turnstile-wrapper)["']|class=["'][^"'<>]{0,256}(?:cf-browser-verification|cf-turnstile|g-recaptcha|h-captcha)[^"'<>]{0,256}["']|challenges\.cloudflare\.com|\/cdn-cgi\/challenge-platform\/[^"'\s<>]{0,128}orchestrate)/i;
 
 const CHALLENGE_TITLE_RE =
   /^\s*(?:Just a moment|Attention Required|One more step|請稍候|请稍候|確認您是人類|确认您是人类)/i;
@@ -89,7 +111,7 @@ const DIRECT_RASTER_HREF_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)(?:$|[
 
 const LAZY_PLACEHOLDER_ATTR_RE = /(?:^|[\s_-])(?:spinner|loading|placeholder)(?:[\s_-]|$)/i;
 
-const SVG_OR_ICO_RE = /\.(?:svg|ico)(?:$|[?#])/i;
+const SVG_OR_ICO_PATH_RE = /\.(?:svgz?|ico)$/i;
 
 const AUTH_FORM_ACTION_RE = /\/(?:login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i;
 const ACCOUNT_FIELD_RE = /(?:email|e-mail|username|user_name|userid|account|帳號|信箱)/i;
@@ -104,11 +126,12 @@ const NON_TEXT_INPUT_TYPES = new Set([
   'reset',
 ]);
 
-/** Strictly requires HTTPS and the exact allowlisted short-media host (or its subdomain). */
+/** Strictly requires HTTPS (default port only) and the exact allowlisted short-media host (or its subdomain). */
 function isSameShortMediaFamily(urlStr: string, host: ShortMediaHost): boolean {
+  if (!isAllowedShortMediaHost(host)) return false;
   try {
     const u = new URL(urlStr);
-    if (u.protocol !== 'https:') return false;
+    if (u.protocol !== 'https:' || u.port) return false;
     const h = u.hostname.toLowerCase();
     return h === host || h.endsWith(`.${host}`);
   } catch {
@@ -120,7 +143,7 @@ function isSameShortMediaFamily(urlStr: string, host: ShortMediaHost): boolean {
 export function allowlistedShortMediaReferer(imageUrl: string): string | null {
   try {
     const u = new URL(imageUrl);
-    if (u.protocol !== 'https:') return null;
+    if (u.protocol !== 'https:' || u.port) return null;
     const h = u.hostname.toLowerCase();
     if (h === 'lurl.cc' || h.endsWith('.lurl.cc')) return 'https://lurl.cc/';
     if (h === 'myppt.cc' || h.endsWith('.myppt.cc')) return 'https://myppt.cc/';
@@ -275,14 +298,22 @@ function collectSetCookies(res: Response, jar: Map<string, string>) {
     if (eq <= 0) continue;
     const name = first.slice(0, eq).trim();
     const val = first.slice(eq + 1).trim();
-    if (!name || /[\r\n;]/.test(name) || /[\r\n;]/.test(val)) continue;
+    if (!COOKIE_NAME_RE.test(name) || !COOKIE_VALUE_RE.test(val)) continue;
     if (jar.size < 24 || jar.has(name)) jar.set(name, val);
   }
 }
 
 function serializeCookieHeader(jar: ReadonlyMap<string, string>): string {
   const parts: string[] = [];
-  for (const [k, v] of jar.entries()) parts.push(`${k}=${v}`);
+  let total = 0;
+  for (const [k, v] of jar.entries()) {
+    if (!COOKIE_NAME_RE.test(k) || !COOKIE_VALUE_RE.test(v)) continue;
+    const pair = `${k}=${v}`;
+    const nextTotal = total + (parts.length > 0 ? 2 : 0) + pair.length;
+    if (nextTotal > MAX_COOKIE_HEADER_BYTES) break;
+    parts.push(pair);
+    total = nextTotal;
+  }
   return parts.join('; ');
 }
 
@@ -313,10 +344,12 @@ async function fetchAllowlistedStep(
   let method: 'GET' | 'POST' = opts.method ?? 'GET';
   let body = opts.body;
   let contentType = opts.contentType;
+  let leftHostFamily = false;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!isPublicWebUrl(current)) return null;
-    const sameFamily = isSameShortMediaFamily(current, hostFamily);
+    const sameFamily = !leftHostFamily && isSameShortMediaFamily(current, hostFamily);
+    if (!sameFamily) leftHostFamily = true;
     // Never send POST requests off the allowlisted HTTPS short-media host family.
     if (!sameFamily && method !== 'GET') return null;
 
@@ -372,8 +405,9 @@ async function fetchAllowlistedStep(
         nextContentType = undefined;
       }
 
-      const nextSameFamily = isSameShortMediaFamily(nextUrl, hostFamily);
+      const nextSameFamily = !leftHostFamily && isSameShortMediaFamily(nextUrl, hostFamily);
       if (!nextSameFamily) {
+        leftHostFamily = true;
         // Never forward POST (including 307/308) or HTTPS→HTTP downgrades off-origin,
         // and only follow off-origin GET redirects that target a public HTTPS raster image or video path.
         if (nextMethod !== 'GET') return null;
@@ -496,10 +530,10 @@ function parseAgeVerifyForm(html: string, pageUrl: string, hostFamily: ShortMedi
     const formAttrs = parseTagAttrs(fm.openAttrs);
     if (isHiddenByAttrs(formAttrs)) continue;
     const rawAction = (formAttrs.get('action') ?? '').trim();
-    const formText = `${fm.openAttrs} ${decodeEntities(fm.inner.replace(/<[^>]+>/g, ' '))}`;
+    const formText = `${fm.openAttrs} ${decodeEntities(fm.inner.replace(/<[^<>]+>/g, ' '))}`;
     if (!AGE_GATE_HINT_RE.test(formText)) continue;
     if (/<textarea\b/i.test(fm.inner)) continue;
-    const inputs = [...fm.inner.matchAll(/<input\b[^>]*>/gi)].map((m) => parseTagAttrs(m[0]));
+    const inputs = [...fm.inner.matchAll(/<input\b[^<>]*>/gi)].map((m) => parseTagAttrs(m[0]));
     if (inputs.some((a) => isEditablePasswordCandidate(a))) continue;
     // Reject any form that accepts free-text/email/account input (e.g. report/contact/login forms mentioning "adult").
     const hasEditableTextOrAccount = inputs.some((a) => {
@@ -523,19 +557,30 @@ function parseAgeVerifyForm(html: string, pageUrl: string, hostFamily: ShortMedi
     }
     const rawMethod = (formAttrs.get('method') ?? 'POST').trim().toUpperCase();
     const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
-    const fields: Record<string, string> = {};
+    const fields: Record<string, string> = Object.create(null);
+    let fieldCount = 0;
+    let totalChars = 0;
     for (const inp of inputs) {
+      if (fieldCount >= MAX_FORM_FIELDS) break;
       const type = (inp.get('type') ?? '').toLowerCase();
       const name = (inp.get('name') ?? '').trim();
-      if (!name) continue;
+      if (!name || name.length > MAX_FORM_FIELD_NAME || FORBIDDEN_FORM_KEYS.has(name)) continue;
       if (HONEYPOT_FIELD_RE.test(`${name} ${inp.get('id') ?? ''}`)) continue;
+      let val: string | null = null;
       if (type === 'hidden') {
-        fields[name] = inp.get('value') ?? '';
+        val = inp.get('value') ?? '';
       } else if (type === 'submit' || type === 'checkbox' || type === 'radio') {
-        const val = (inp.get('value') ?? '').trim() || '1';
-        if (AGE_GATE_NEGATIVE_VALUE_RE.test(val)) continue;
-        if (!(name in fields)) fields[name] = val;
+        const candidateVal = (inp.get('value') ?? '').trim() || '1';
+        if (AGE_GATE_NEGATIVE_VALUE_RE.test(candidateVal)) continue;
+        if (!Object.hasOwn(fields, name)) val = candidateVal;
       }
+      if (val === null || val.length > MAX_FORM_FIELD_VALUE) continue;
+      const prevLen = Object.hasOwn(fields, name) ? fields[name].length : 0;
+      const delta = Object.hasOwn(fields, name) ? val.length - prevLen : name.length + val.length;
+      if (totalChars + delta > MAX_FORM_TOTAL_CHARS) continue;
+      if (!Object.hasOwn(fields, name)) fieldCount++;
+      fields[name] = val;
+      totalChars += delta;
     }
     return { actionUrl, method, fields };
   }
@@ -550,7 +595,7 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
   for (const fm of forms) {
     const formAttrs = parseTagAttrs(fm.openAttrs);
     if (isHiddenByAttrs(formAttrs)) continue;
-    const inputs = [...fm.inner.matchAll(/<input\b[^>]*>/gi)].map((m) => parseTagAttrs(m[0]));
+    const inputs = [...fm.inner.matchAll(/<input\b[^<>]*>/gi)].map((m) => parseTagAttrs(m[0]));
     const pwdInput =
       inputs.find(
         (a) =>
@@ -588,16 +633,30 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
     }
     const rawMethod = (formAttrs.get('method') ?? 'POST').trim().toUpperCase();
     const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
-    const passwordFieldName = (pwdInput.get('name') || pwdInput.get('id') || 'password').trim() || 'password';
-    const hiddenFields: Record<string, string> = {};
+    const rawPwdField = (pwdInput.get('name') || pwdInput.get('id') || 'password').trim();
+    const passwordFieldName =
+      rawPwdField && rawPwdField.length <= MAX_FORM_FIELD_NAME && !FORBIDDEN_FORM_KEYS.has(rawPwdField)
+        ? rawPwdField
+        : 'password';
+    const hiddenFields: Record<string, string> = Object.create(null);
+    let fieldCount = 0;
+    let totalChars = 0;
     for (const inp of inputs) {
+      if (fieldCount >= MAX_FORM_FIELDS) break;
       const type = (inp.get('type') ?? '').toLowerCase();
       const name = (inp.get('name') ?? '').trim();
-      if (!name || name === passwordFieldName) continue;
+      if (!name || name === passwordFieldName || name.length > MAX_FORM_FIELD_NAME || FORBIDDEN_FORM_KEYS.has(name)) continue;
       // Never populate honeypot trap fields (e.g. `#myppt_fuck` on myppt.cc).
       if (HONEYPOT_FIELD_RE.test(`${name} ${inp.get('id') ?? ''}`)) continue;
       if (type === 'hidden' || type === 'submit') {
-        hiddenFields[name] = inp.get('value') ?? '';
+        const val = inp.get('value') ?? '';
+        if (val.length > MAX_FORM_FIELD_VALUE) continue;
+        const prevLen = Object.hasOwn(hiddenFields, name) ? hiddenFields[name].length : 0;
+        const delta = Object.hasOwn(hiddenFields, name) ? val.length - prevLen : name.length + val.length;
+        if (totalChars + delta > MAX_FORM_TOTAL_CHARS) continue;
+        if (!Object.hasOwn(hiddenFields, name)) fieldCount++;
+        hiddenFields[name] = val;
+        totalChars += delta;
       }
     }
     return {
@@ -612,15 +671,19 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
 
   // Fallback for JS-driven lock pages with a bare editable password `<input>` strictly outside any `<form>`.
   const withoutForms = stripPairedTagBlocks(cleaned, ['form']);
-  for (const m of withoutForms.matchAll(/<input\b[^>]*>/gi)) {
+  for (const m of withoutForms.matchAll(/<input\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     if (isEditablePasswordCandidate(attrs)) {
-      const passwordFieldName = (attrs.get('name') || attrs.get('id') || 'password').trim() || 'password';
+      const rawPwdField = (attrs.get('name') || attrs.get('id') || 'password').trim();
+      const passwordFieldName =
+        rawPwdField && rawPwdField.length <= MAX_FORM_FIELD_NAME && !FORBIDDEN_FORM_KEYS.has(rawPwdField)
+          ? rawPwdField
+          : 'password';
       return {
         actionUrl: pageUrl,
         method: 'POST',
         passwordFieldName,
-        hiddenFields: {},
+        hiddenFields: Object.create(null),
         hasExplicitForm: false,
         hasExplicitAction: false,
       };
@@ -824,7 +887,7 @@ function stripHiddenElements(html: string): string {
 /** Extracts visible plain text (excluding comments, scripts, styles, hidden elements, and tags) for heuristic matching. */
 function extractVisibleText(html: string): string {
   const cleanHtml = stripHiddenElements(stripNonVisibleHtml(html));
-  return decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+  return decodeEntities(cleanHtml.replace(/<[^<>]+>/g, ' ')).replace(/\s+/g, ' ');
 }
 
 /** Extracts a visible 4-digit `MMDD` upload-date hint (e.g. `2026-12-21` -> `1221`) from the page text, if present. */
@@ -842,7 +905,7 @@ export function extractUploadDateMmdd(html: string): string | null {
   for (const sp of extractPairedTagBlocks(cleanHtml, 'span', 256)) {
     const cls = (parseTagAttrs(sp.openAttrs).get('class') ?? '').toLowerCase();
     if (!cls.includes('login_span')) continue;
-    const spText = decodeEntities(sp.inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+    const spText = decodeEntities(sp.inner.replace(/<[^<>]+>/g, ' ')).replace(/\s+/g, ' ');
     const full = spText.match(/(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/);
     if (full) {
       const mmdd = validate(full[1], full[2]);
@@ -855,7 +918,7 @@ export function extractUploadDateMmdd(html: string): string | null {
     }
   }
 
-  const text = decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+  const text = decodeEntities(cleanHtml.replace(/<[^<>]+>/g, ' ')).replace(/\s+/g, ' ');
 
   // Priority 1: explicitly labeled upload date/time (e.g. `上傳時間：2026-12-21 14:20` or `上傳日期 12/21` or `12月21日`).
   const labeled = text.match(
@@ -921,7 +984,7 @@ export function extractShortMediaPageMeta(html: string): ShortMediaPageMeta {
   const cleanHtml = stripNonVisibleHtml(html);
   const title = cleanPageTitle(cleanHtml);
   let description: string | undefined;
-  for (const m of cleanHtml.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const m of cleanHtml.matchAll(/<meta\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     const key = (attrs.get('property') ?? attrs.get('name') ?? '').toLowerCase();
     if (key === 'description' || key === 'og:description' || key === 'twitter:description') {
@@ -933,7 +996,7 @@ export function extractShortMediaPageMeta(html: string): ShortMediaPageMeta {
     }
   }
 
-  const text = decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+  const text = decodeEntities(cleanHtml.replace(/<[^<>]+>/g, ' ')).replace(/\s+/g, ' ');
 
   let uploadDate: string | undefined;
   const labeledDate = text.match(
@@ -980,6 +1043,15 @@ function hasDirectVideoPathname(rawHref: string, pageUrl: string): boolean {
   }
 }
 
+function hasDirectRasterPathname(rawHref: string, pageUrl: string): boolean {
+  try {
+    const u = new URL(rawHref, pageUrl);
+    return DIRECT_RASTER_HREF_RE.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function normalizeCandidateVideoUrl(
   raw: string | undefined,
   pageUrl: string,
@@ -1006,15 +1078,16 @@ function normalizeCandidateImageUrl(raw: string | undefined, pageUrl: string): s
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
-  let resolved: string;
+  let parsed: URL;
   try {
-    resolved = new URL(trimmed, pageUrl).href;
+    parsed = new URL(trimmed, pageUrl);
   } catch {
     return null;
   }
-  if (!resolved.startsWith('https://') && !resolved.startsWith('http://')) return null;
+  const resolved = parsed.href;
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (!isPublicWebUrl(resolved)) return null;
-  if (SVG_OR_ICO_RE.test(resolved) || NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
+  if (SVG_OR_ICO_PATH_RE.test(parsed.pathname) || NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
   return resolved;
 }
 
@@ -1071,7 +1144,7 @@ function stripNonImageAnchorBlocks(html: string, pageUrl: string): string {
     const innerHtml = html.slice(openEnd + 1, closeStart);
     let wrapsUploadedPhoto = false;
     if (innerHtml.includes('<img') || innerHtml.includes('<IMG')) {
-      for (const m of innerHtml.matchAll(/<img\b[^>]*>/gi)) {
+      for (const m of innerHtml.matchAll(/<img\b[^<>]*>/gi)) {
         const imgAttrs = parseTagAttrs(m[0]);
         const rawSrc = imgAttrs.get('data-original') || imgAttrs.get('data-src') || imgAttrs.get('data-lazy-src') || imgAttrs.get('src');
         const norm = normalizeCandidateImageUrl(rawSrc, pageUrl);
@@ -1085,7 +1158,7 @@ function stripNonImageAnchorBlocks(html: string, pageUrl: string): string {
       !href ||
       href.startsWith('#') ||
       /^javascript:/i.test(href) ||
-      DIRECT_RASTER_HREF_RE.test(href) ||
+      hasDirectRasterPathname(href, pageUrl) ||
       hasDirectVideoPathname(href, pageUrl) ||
       wrapsUploadedPhoto;
     if (keepAnchor) {
@@ -1138,14 +1211,14 @@ export function extractShortMediaFromHtml(
   };
 
   // Real `lurl.cc` and `myppt.cc` unlocked pages emit the uploaded photo/video in `<link rel="preload" as="image|video" href="...">` in `<head>`.
-  for (const m of withoutScripts.matchAll(/<link\b[^>]*>/gi)) {
+  for (const m of withoutScripts.matchAll(/<link\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     const rel = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/);
     if (!rel.includes('preload')) continue;
     const asType = (attrs.get('as') ?? '').toLowerCase();
     const href = attrs.get('href');
     if (!href) continue;
-    if (asType === 'image' || (!asType && DIRECT_RASTER_HREF_RE.test(href))) {
+    if (asType === 'image' || (!asType && hasDirectRasterPathname(href, pageUrl))) {
       const norm = normalizeCandidateImageUrl(href, pageUrl);
       if (norm && !seen.has(norm)) {
         seen.add(norm);
@@ -1158,7 +1231,7 @@ export function extractShortMediaFromHtml(
     }
   }
 
-  for (const m of bodyContent.matchAll(/<img\b[^>]*>/gi)) {
+  for (const m of bodyContent.matchAll(/<img\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     const clsId = `${attrs.get('class') ?? ''} ${attrs.get('id') ?? ''} ${attrs.get('alt') ?? ''} ${attrs.get('title') ?? ''}`;
     const lazySrc = attrs.get('data-original') || attrs.get('data-src') || attrs.get('data-lazy-src');
@@ -1178,10 +1251,10 @@ export function extractShortMediaFromHtml(
 
   // Also check direct raster image `<a href="...jpg|png|webp">` download links on unlocked pages.
   if (rawImages.length === 0) {
-    for (const m of bodyContent.matchAll(/<a\b[^>]*>/gi)) {
+    for (const m of bodyContent.matchAll(/<a\b[^<>]*>/gi)) {
       const attrs = parseTagAttrs(m[0]);
       const href = attrs.get('href');
-      if (href && DIRECT_RASTER_HREF_RE.test(href)) {
+      if (href && hasDirectRasterPathname(href, pageUrl)) {
         add(href);
       }
     }
@@ -1199,7 +1272,7 @@ export function extractShortMediaFromHtml(
   };
   let poster: string | undefined;
   for (const pv of preloadVideos) addVideo(pv, false);
-  for (const m of mainHtml.matchAll(/<video\b[^>]*>/gi)) {
+  for (const m of mainHtml.matchAll(/<video\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     if (attrs.get('src')) addVideo(attrs.get('src'));
     if (attrs.get('data-src')) addVideo(attrs.get('data-src'));
@@ -1208,16 +1281,16 @@ export function extractShortMediaFromHtml(
       if (p && p.startsWith('https://')) poster = p;
     }
   }
-  for (const m of mainHtml.matchAll(/<source\b[^>]*>/gi)) {
+  for (const m of mainHtml.matchAll(/<source\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     const type = (attrs.get('type') ?? '').toLowerCase();
     const src = attrs.get('src') || attrs.get('data-src');
-    if (src && (type.startsWith('video/') || DIRECT_VIDEO_URL_RE.test(src))) {
+    if (src && (type.startsWith('video/') || hasDirectVideoPathname(src, pageUrl))) {
       addVideo(src, !type.startsWith('video/'));
     }
   }
   let hasVideoAnchorLink = false;
-  for (const m of bodyContent.matchAll(/<a\b[^>]*>/gi)) {
+  for (const m of bodyContent.matchAll(/<a\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     const href = attrs.get('href');
     if (href && hasDirectVideoPathname(href, pageUrl)) {
@@ -1248,7 +1321,7 @@ export function extractShortMediaFromHtml(
     videos.length > 0 ||
     hasVideoAnchorLink ||
     /<video\b/i.test(mainHtml) ||
-    /<source\b[^>]*type=["']video\//i.test(mainHtml);
+    /<source\b[^<>]*type=["']video\//i.test(mainHtml);
 
   const hasPreloadMedia = preloadImages.length > 0 || preloadVideos.length > 0;
   const meta = extractShortMediaPageMeta(html);
@@ -1270,11 +1343,22 @@ function isChallengeResponse(step: FetchStepResult): boolean {
   return !!rawTitle && CHALLENGE_TITLE_RE.test(rawTitle);
 }
 
-/** Validates an explicit or candidate password string (1–32 printable chars, no control chars). */
+/** Validates an explicit or candidate password string (1–32 printable well-formed UTF-16 chars, no control chars). */
 export function sanitizeShortMediaPassword(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!cleaned || cleaned.length > MAX_PASSWORD_CHARS) return null;
+  // Reject unpaired UTF-16 surrogates so `encodeURIComponent` never throws `URIError`.
+  for (let i = 0; i < cleaned.length; i++) {
+    const c = cleaned.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < cleaned.length ? cleaned.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return null;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return null;
+    }
+  }
   return cleaned;
 }
 
@@ -1291,8 +1375,10 @@ export async function resolveShortMediaLink(
     now?: number;
   } = {},
 ): Promise<ShortMediaResolveResult | null> {
-  const parsed: ParsedShortMediaLink | null = parseShortMediaLink(rawUrl);
-  if (!parsed) return null;
+  const trimmedRaw = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!isPublicWebUrl(trimmedRaw)) return null;
+  const parsed: ParsedShortMediaLink | null = parseShortMediaLink(trimmedRaw);
+  if (!parsed || !isAllowedShortMediaHost(parsed.host)) return null;
 
   // Seed public age-confirmation cookies used by `lurl.cc`, `myppt.cc`, and similar Taiwan hosts
   // so 18+ confirmation modals (`#Modal_over18years` / `age_sync`) do not block the password form or unlocked image.
@@ -1412,7 +1498,16 @@ export async function resolveShortMediaLink(
               signal: sharedDeadline,
             });
           }
-          if (afterAge && !isChallengeResponse(afterAge) && afterAge.status < 400) {
+          if (afterAge && isChallengeResponse(afterAge)) {
+            return {
+              status: 'external_only',
+              url: parsed.canonicalUrl,
+              host: parsed.host,
+              reason: 'challenge',
+              message: `${parsed.label} requires browser verification — open it directly.`,
+            };
+          }
+          if (afterAge && afterAge.status < 400) {
             for (const [k, v] of ageJar.entries()) jar.set(k, v);
             initial = afterAge;
             if (initial.isRasterImage) {
@@ -1605,7 +1700,7 @@ export async function resolveShortMediaLink(
       media.hasPreloadMedia === true && media.images.some((u) => UPLOADED_MEDIA_HINT_RE.test(u));
     const hasNewUploadedImage =
       newlyAppearedImages.length > 0 &&
-      (newlyAppearedImages.some((u) => UPLOADED_MEDIA_HINT_RE.test(u) || DIRECT_RASTER_HREF_RE.test(u)) || !stillLocked);
+      (newlyAppearedImages.some((u) => UPLOADED_MEDIA_HINT_RE.test(u) || hasDirectRasterPathname(u, step.url)) || !stillLocked);
     const unlockedByMedia =
       !isWrongPwd &&
       ((!stillLocked && (media.images.length > 0 || media.videos.length > 0)) ||

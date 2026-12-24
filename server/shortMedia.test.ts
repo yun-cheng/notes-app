@@ -5,6 +5,7 @@ import {
   extractUploadDateMmdd,
   parsePasswordForm,
   resolveShortMediaLink,
+  sanitizeShortMediaPassword,
 } from './shortMedia';
 import type { WebFetch } from './unfurl';
 
@@ -794,5 +795,141 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       unlockedWith: '1224',
       images: ['https://img.ppt.cc/uploads/unlocked-ppt.jpg'],
     });
+  });
+
+  it('hardens against redirect bounce-back, cookie injection/bloat, prototype hosts, form caps, query-string image traps, cross-scheme ports, lone surrogates, and ReDoS', async () => {
+    // 1. Prototype host bypasses fail closed.
+    const neverFetch: WebFetch = async () => {
+      throw new Error('should not fetch');
+    };
+    expect(await resolveShortMediaLink('https://constructor/abc123', neverFetch)).toBeNull();
+    expect(await resolveShortMediaLink('https://__proto__/abc123', neverFetch)).toBeNull();
+    expect(await resolveShortMediaLink('https://toString/abc123', neverFetch)).toBeNull();
+
+    // 2. Cross-scheme ports rejected on referer allowlist and resolver.
+    expect(allowlistedShortMediaReferer('https://img.lurl.cc:80/a.jpg')).toBeNull();
+    expect(allowlistedShortMediaReferer('https://img.lurl.cc:443/a.jpg')).toBe('https://lurl.cc/');
+    expect(await resolveShortMediaLink('https://lurl.cc:80/Abc123', neverFetch)).toBeNull();
+
+    // 3. Lone UTF-16 surrogates rejected by sanitizeShortMediaPassword (never throws URIError).
+    expect(sanitizeShortMediaPassword('\uD800')).toBeNull();
+    expect(sanitizeShortMediaPassword('12\uDC0034')).toBeNull();
+    expect(sanitizeShortMediaPassword('12\uD83D\uDE0034')).toBe('12\uD83D\uDE0034');
+
+    // 4. Off-origin redirect bounce-back never regains sameFamily privileges (cookies, referer, HTML parsing).
+    const seenHops: Array<{ url: string; cookie: string | null }> = [];
+    const bounceFetch: WebFetch = async (url, init) => {
+      const hdrs = new Headers(init?.headers);
+      seenHops.push({ url: String(url), cookie: hdrs.get('cookie') });
+      if (url === 'https://lurl.cc/Bounce1') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://evil.example/bounce.jpg' },
+        });
+      }
+      if (url === 'https://evil.example/bounce.jpg') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://lurl.cc/secret.jpg' },
+        });
+      }
+      return htmlRes('<html><body><img src="https://img.lurl.cc/leaked.jpg" /></body></html>');
+    };
+    const bounceRes = await resolveShortMediaLink('https://lurl.cc/Bounce1', bounceFetch);
+    expect(bounceRes).toMatchObject({ status: 'external_only', reason: 'unreachable' });
+    expect(seenHops).toHaveLength(3);
+    expect(seenHops[1].cookie).toBeNull();
+    expect(seenHops[2].cookie).toBeNull();
+
+    // 5. Malformed Set-Cookie characters are ignored and total Cookie header stays <= 4096 bytes.
+    let secondCookieHeader = '';
+    const cookieBloatFetch: WebFetch = async (_url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const hdrs = new Headers(init?.headers);
+      if (method === 'GET' && !hdrs.get('cookie')?.includes('psc_')) {
+        const resHeaders = new Headers({ 'content-type': 'text/html; charset=utf-8' });
+        resHeaders.append('set-cookie', 'bad name=123; Path=/');
+        resHeaders.append('set-cookie', 'badval=abc def; Path=/');
+        for (let i = 0; i < 10; i++) {
+          resHeaders.append('set-cookie', `c${i}=${'a'.repeat(900)}; Path=/`);
+        }
+        return new Response('<html><body><form method="POST" action="/CookieCap1"><input type="password" name="pwd" /></form></body></html>', {
+          status: 200,
+          headers: resHeaders,
+        });
+      }
+      secondCookieHeader = hdrs.get('cookie') ?? '';
+      return htmlRes('<html><body>密碼錯誤<form method="POST" action="/CookieCap1"><input type="password" name="pwd" /></form></body></html>');
+    };
+    await resolveShortMediaLink('https://lurl.cc/CookieCap1', cookieBloatFetch, { password: '9999' });
+    expect(secondCookieHeader.length).toBeLessThanOrEqual(4096);
+    expect(secondCookieHeader).not.toContain('bad name');
+    expect(secondCookieHeader).not.toContain('badval');
+
+    // 6. Form field count/size caps and prototype key rejection.
+    const manyHidden = [
+      `<input type="hidden" name="__proto__" value="polluted" />`,
+      `<input type="hidden" name="constructor" value="polluted" />`,
+      `<input type="hidden" name="huge" value="${'x'.repeat(3000)}" />`,
+      ...Array.from({ length: 50 }, (_, i) => `<input type="hidden" name="f${i}" value="v${i}" />`),
+    ].join('');
+    const parsedForm = parsePasswordForm(
+      `<html><body><form method="POST" action="/Cap1">${manyHidden}<input type="password" name="pwd" /></form></body></html>`,
+      'https://lurl.cc/Cap1',
+      'lurl.cc',
+    );
+    expect(parsedForm).not.toBeNull();
+    expect(Object.keys(parsedForm!.hiddenFields).length).toBeLessThanOrEqual(32);
+    expect(Object.hasOwn(parsedForm!.hiddenFields, '__proto__')).toBe(false);
+    expect(Object.hasOwn(parsedForm!.hiddenFields, 'constructor')).toBe(false);
+    expect(Object.hasOwn(parsedForm!.hiddenFields, 'huge')).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // 7. Query-string `.jpg` traps and `.svgz` pathnames are rejected.
+    const trapHtml = `
+      <html>
+        <head>
+          <link rel="preload" href="https://tracker.example/pixel?file=fake.jpg" />
+        </head>
+        <body>
+          <a href="https://tracker.example/click?next=fake.png">Click</a>
+          <img src="https://img.lurl.cc/uploads/vector.svgz?v=1" />
+          <img src="https://img.lurl.cc/uploads/icon.ico?v=2" />
+        </body>
+      </html>
+    `;
+    const trapExtracted = extractShortMediaFromHtml(trapHtml, 'https://lurl.cc/TrapImg');
+    expect(trapExtracted.images).toEqual([]);
+
+    // 8. Age-verify POST returning Cloudflare challenge surfaces `reason: 'challenge'`.
+    let ageStep = 0;
+    const ageChallengeFetch: WebFetch = async () => {
+      ageStep++;
+      if (ageStep === 1) {
+        return htmlRes(
+          '<html><body><form method="POST" action="/AgeChal"><p>請問您是否年滿 18 歲？</p><input type="hidden" name="over18" value="1" /><button type="submit">年滿 18 歲</button></form></body></html>',
+        );
+      }
+      return htmlRes('<html><head><title>Just a moment...</title></head><body><div id="challenge-running"></div></body></html>', { status: 403 });
+    };
+    expect(await resolveShortMediaLink('https://lurl.cc/AgeChal', ageChallengeFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'challenge',
+    });
+
+    // 9. Adversarial unclosed HTML tags & challenge strings finish in linear time (no polynomial ReDoS).
+    const evilHtml =
+      '<input '.repeat(4000) +
+      '<meta '.repeat(4000) +
+      '<img '.repeat(4000) +
+      '<div class="' +
+      'x'.repeat(20_000) +
+      '/cdn-cgi/challenge-platform/' +
+      'y'.repeat(20_000);
+    const t0 = Date.now();
+    parsePasswordForm(evilHtml, 'https://lurl.cc/Redos1', 'lurl.cc');
+    extractShortMediaFromHtml(evilHtml, 'https://lurl.cc/Redos1');
+    extractUploadDateMmdd(evilHtml);
+    expect(Date.now() - t0).toBeLessThan(500);
   });
 });

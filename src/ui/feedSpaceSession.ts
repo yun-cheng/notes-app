@@ -104,6 +104,17 @@ export function clearRememberedFeedScroll(accountId: string, viewPath: string): 
   rememberedScrolls.delete(scrollKey(accountId, viewPath));
 }
 
+/** Marks a feed scroll restore as pending without firing yet (prevents browser `popstate` scroll-to-0 from clobbering the saved scroll). */
+export function markFeedScrollRestorePending(accountId: string, viewPath: string): void {
+  if (!accountId || !viewPath) return;
+  setLru(pendingRestores, scrollKey(accountId, viewPath), ++restoreSeq, MAX_REMEMBERED_SCROLLS);
+}
+
+export function hasPendingFeedScrollRestore(accountId: string, viewPath: string): boolean {
+  if (!accountId || !viewPath) return false;
+  return pendingRestores.has(scrollKey(accountId, viewPath));
+}
+
 /** Signals the mounted feed view at `viewPath` to re-apply its saved scroll position immediately (e.g. when closing a restored post). */
 export function requestFeedScrollRestore(accountId: string, viewPath: string): void {
   if (!accountId || !viewPath) return;
@@ -297,6 +308,13 @@ export function restoreFeedListScroll(scroll: SavedFeedScroll, root?: HTMLElemen
   if (typeof ResizeObserver !== 'function') return () => {};
 
   let stopped = false;
+  let rafId = 0;
+  if (typeof window.requestAnimationFrame === 'function') {
+    rafId = window.requestAnimationFrame(() => {
+      rafId = 0;
+      if (!stopped) align();
+    });
+  }
   const watch = new ResizeObserver(() => {
     if (stopped) return;
     align();
@@ -305,6 +323,10 @@ export function restoreFeedListScroll(scroll: SavedFeedScroll, root?: HTMLElemen
   function stop() {
     if (stopped) return;
     stopped = true;
+    if (rafId && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     if (activeRestoreStop === stop) activeRestoreStop = null;
     watch.disconnect();
     window.clearTimeout(timer);

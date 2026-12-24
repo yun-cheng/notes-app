@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useBackToClose } from './backStack';
+import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
+import { isSpacesHomeLocation, switchToSpace } from './spaceHistory';
 import { displayTitle } from '../domain/content';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { useLocation, useNavigate } from 'react-router';
@@ -21,7 +22,7 @@ import type { RailSpacingChoice } from '../domain/rail';
 import { CONTAINS_ICON, useFilterPath, useJournalFilter } from './FilterPanel';
 import { Icon, type IconName } from './Icon';
 import { ARCHIVE_PATH, cardPath, entryPath, FILES_PATH, historyPath, journalPath, libraryPath, LINKS_PATH, MAP_PATH, photosPath, sheetState, spacePath, TRASH_PATH } from './paths';
-import { getRememberedFeedPost, isVaultJournalPath, makeRestoredFeedPostState } from './feedSpaceSession';
+import { getRememberedFeedPost, isVaultJournalPath } from './feedSpaceSession';
 import { MOD, REDO_KEYS } from './Shortcuts';
 import { useToast } from './Toast';
 import { useSaveEntries } from './useSaveEntry';
@@ -162,6 +163,7 @@ export function usePaletteCommands({ onShortcuts, enabled = true }: { onShortcut
         icon: isLocked && display.showLockIcon ? 'lock' : undefined,
         keywords: 'space vault private unlock',
         run: () => {
+          const pushFromMobileHome = !wide && isSpacesHomeLocation(location);
           if (!isLocked && isFeedSpace(vault) && actionsRef.current.current.vaultId !== vault.id) {
             const saved = getRememberedFeedPost(accountId, vault.id);
             const savedCard = saved ? index.byId.get(saved.cardId) : undefined;
@@ -177,13 +179,25 @@ export function usePaletteCommands({ onShortcuts, enabled = true }: { onShortcut
               savedCard.vaultId === vault.id &&
               (!savedIsSensitive || savedAllowsSensitive)
             ) {
-              void actionsRef.current.navigate(entryPath(saved.cardId), {
-                state: makeRestoredFeedPostState(saved.backgroundPath),
+              switchToSpace(actionsRef.current.navigate, {
+                targetSpaceId: vault.id,
+                to: entryPath(saved.cardId),
+                restorePost: { cardId: saved.cardId, backgroundPath: saved.backgroundPath },
+                pushFromMobileHome,
+                dismissOverlays: dismissOverlaysHere,
+                afterOverlayClose: afterClosing,
               });
               return;
             }
           }
-          void actionsRef.current.navigate(isLocked ? journalPath({ vaultId: vault.id }) : spacePath(vault, actionsRef.current.current.sort));
+          const to = isLocked ? journalPath({ vaultId: vault.id }) : spacePath(vault, actionsRef.current.current.sort);
+          switchToSpace(actionsRef.current.navigate, {
+            targetSpaceId: vault.id,
+            to,
+            pushFromMobileHome,
+            dismissOverlays: dismissOverlaysHere,
+            afterOverlayClose: afterClosing,
+          });
         },
       });
     }

@@ -5296,3 +5296,304 @@ test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on s
     }
   }
 });
+
+test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, progressive 1-line -> fuller AI summary, and 36-card windowed rendering', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  await signInDemo(page);
+  const marker = Math.random().toString(36).slice(2, 8);
+  let vaultA = '';
+  let vaultB = '';
+
+  try {
+    // 1. Create two Feed Spaces: Space A (45 PTT posts -> tests windowed 36-card rendering + AI summary cache) and Space B (Dcard).
+    const setup = await page.evaluate(async (m) => {
+      const mkVault = async (name: string) => {
+        const r = await fetch('/api/vaults', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, chat: { feed: { enabled: true, defaultMode: 'for-you' } } }),
+        });
+        if (!r.ok) throw new Error(`POST /api/vaults failed: ${r.status}`);
+        return ((await r.json()) as { id: string }).id;
+      };
+      const vA = await mkVault(`NavCache PTT ${m}`);
+      const vB = await mkVault(`NavCache Dcard ${m}`);
+
+      const mkPush = async (vid: string, platform: 'ptt' | 'dcard', title: string) => {
+        const r = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform, title }),
+        });
+        if (!r.ok) throw new Error(`create push failed: ${r.status}`);
+        return ((await r.json()) as { token: string }).token;
+      };
+      const tokA = await mkPush(vA, 'ptt', 'PTT Push');
+      const tokB = await mkPush(vB, 'dcard', 'Dcard Push');
+
+      const now = Date.now();
+      const itemsA1 = Array.from({ length: 25 }, (_, i) => ({
+        externalId: `nav-ptt-${m}-${i}`,
+        platform: 'ptt',
+        pttBoard: 'Stock',
+        author: `pttuser${i}`,
+        title: `[新聞] SpaceA PTT Post ${i} ${m}`,
+        text: `Detailed PTT market analysis post #${i} ${m} with enough body text for summary testing.`,
+        url: `https://www.ptt.cc/bbs/Stock/M.${1766500000 + i}.A.${String(i).padStart(3, '0')}.html`,
+        publishedAt: now - i * 60_000,
+        pttPushScore: 80 - i,
+        pttPushLabel: String(80 - i),
+        pttCommentCount: 20,
+      }));
+      const itemsA2 = Array.from({ length: 20 }, (_, j) => {
+        const i = 25 + j;
+        return {
+          externalId: `nav-ptt-${m}-${i}`,
+          platform: 'ptt',
+          pttBoard: 'Stock',
+          author: `pttuser${i}`,
+          title: `[新聞] SpaceA PTT Post ${i} ${m}`,
+          text: `Detailed PTT market analysis post #${i} ${m} with enough body text for summary testing.`,
+          url: `https://www.ptt.cc/bbs/Stock/M.${1766500000 + i}.A.${String(i).padStart(3, '0')}.html`,
+          publishedAt: now - i * 60_000,
+          pttPushScore: 80 - i,
+          pttPushLabel: String(80 - i),
+          pttCommentCount: 15,
+        };
+      });
+      const pushA1 = await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tokA}` },
+        body: JSON.stringify({ items: itemsA1 }),
+      });
+      if (!pushA1.ok) throw new Error(`pushA1 failed: ${pushA1.status}`);
+      const cardIdsA1 = ((await pushA1.json()) as { cardIds: string[] }).cardIds;
+      const cardA0 = cardIdsA1[0]!;
+      const cardA1 = cardIdsA1[1]!;
+      const pushA2 = await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tokA}` },
+        body: JSON.stringify({ items: itemsA2 }),
+      });
+      if (!pushA2.ok) throw new Error(`pushA2 failed: ${pushA2.status}`);
+
+      const pushB = await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tokB}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: `nav-dc-${m}-0`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              author: '科技業匿名',
+              title: `SpaceB Dcard Post 0 ${m}`,
+              text: `Space B Dcard engineering post body ${m}.`,
+              url: `https://www.dcard.tw/f/tech_job/p/260999001`,
+              publishedAt: now - 30_000,
+              dcardLikeCount: 42,
+              dcardCommentCount: 9,
+            },
+          ],
+        }),
+      });
+      if (!pushB.ok) throw new Error(`pushB failed: ${pushB.status}`);
+      return { vA, vB, cardA0, cardA1 };
+    }, marker);
+
+    vaultA = setup.vA;
+    vaultB = setup.vB;
+    const summaryText = `即時快取摘要：SpaceA 外商面試重點 ${marker}`;
+    const summaryTextUnread = `未讀貼文快取摘要：SpaceA 台積電法說重點 ${marker}`;
+    const detailText = `• 第一點：系統設計聚焦高併發排程與分片策略\n• 第二點：整體薪資結構包含底薪與股票分紅 ${marker}`;
+    let digestHitsA = 0;
+    let delayDigestMs = 0;
+
+    await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ comments: [], summary: null, pushScore: 80, totalComments: 0, fetchedAt: Date.now() }),
+      });
+    });
+
+    await page.route(/\/api\/feeds\/digest(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url());
+      const reqVault = url.searchParams.get('vaultId');
+      if (reqVault === vaultA) digestHitsA++;
+      if (delayDigestMs > 0 && reqVault === vaultA) {
+        await new Promise((r) => setTimeout(r, delayDigestMs));
+      }
+      const upstream = await route.fetch();
+      const json = (await upstream.json()) as {
+        enrichments: Array<Record<string, unknown>>;
+        [k: string]: unknown;
+      };
+      if (!reqVault || reqVault === vaultA) {
+        json.enrichments = [
+          ...json.enrichments.filter((e) => e.cardId !== setup.cardA0 && e.cardId !== setup.cardA1),
+          {
+            cardId: setup.cardA0,
+            vaultId: vaultA,
+            lang: 'en',
+            summary: summaryText,
+            detailSummary: detailText,
+            labels: ['半導體'],
+            clusterKey: '',
+            clusterTitle: '',
+            kind: 'news',
+            quality: 5,
+            entities: [],
+            updatedAt: Date.now(),
+          },
+          {
+            cardId: setup.cardA1,
+            vaultId: vaultA,
+            lang: 'en',
+            summary: summaryTextUnread,
+            detailSummary: detailText,
+            labels: ['半導體'],
+            clusterKey: '',
+            clusterTitle: '',
+            kind: 'news',
+            quality: 5,
+            entities: [],
+            updatedAt: Date.now(),
+          },
+        ];
+      }
+      await route.fulfill({ response: upstream, json });
+    });
+
+    // Replace current document so sidebar & Dexie sync both new spaces cleanly without leaving signInDemo as a separate prior document.
+    await page.evaluate((u) => window.location.replace(u), `/journal?vault=${encodeURIComponent(vaultA)}`);
+    await page.waitForLoadState('domcontentloaded');
+    const main = page.locator('main.main');
+    const tldrBtn = main.locator('.newsroom-card__tldr', { hasText: summaryText }).first();
+    await expect(tldrBtn).toBeVisible({ timeout: 15_000 });
+    await expect(tldrBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(main.getByText('第一點：系統設計聚焦高併發排程與分片策略')).toHaveCount(0);
+
+    // 2. Progressive AI summary UX:
+    //    Step 1: see 1-line summary -> Step 2: click 1-line summary -> expands inline fuller summary WITHOUT opening the post!
+    await tldrBtn.click();
+    await expect(tldrBtn).toHaveAttribute('aria-expanded', 'true');
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toHaveCount(0);
+    await expect(main.getByText('第一點：系統設計聚焦高併發排程與分片策略')).toBeVisible();
+    await expect(main.getByText(`第二點：整體薪資結構包含底薪與股票分紅 ${marker}`)).toBeVisible();
+
+    // Verify windowed rendering: only 36 cards mount initially out of 45 posts, with `Show more posts` button!
+    await expect(main.locator('.newsroom-card')).toHaveCount(36);
+    const showMoreBtn = main.getByRole('button', { name: /Show more posts \(9 more\)/ });
+    await expect(showMoreBtn).toBeAttached();
+    // Clicking (or scrolling to) the load-more footer expands the remaining 9 cards via button/IntersectionObserver.
+    await showMoreBtn.evaluate((el) => (el as HTMLButtonElement).click());
+    await expect(main.locator('.newsroom-card')).toHaveCount(45);
+    await assertLayoutInvariants(page, 'Feed Windowed Render & Expandable Summary Desktop Light');
+
+    const hitsAfterFirstLoadA = digestHitsA;
+    expect(hitsAfterFirstLoadA).toBeGreaterThanOrEqual(1);
+
+    // Step 3: click `Read full post →` inside the expanded summary -> opens post page showing BOTH 1-line & fuller summary!
+    await main.getByRole('button', { name: 'Read full post →' }).first().click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(page).toHaveURL(new RegExp(`/journal/${setup.cardA0}$`));
+    const postSummaryBox = postPage.getByRole('region', { name: 'AI post summary' });
+    await expect(postSummaryBox).toContainText(summaryText);
+    await expect(postSummaryBox).toContainText('第一點：系統設計聚焦高併發排程與分片策略');
+
+    // 3. Space-scoped Back/Forward history isolation:
+    //    While Post A0 is open in Space A -> click Space B in desktop sidebar -> Space A & Post A0 are unwound to idx=0,
+    //    and browser Back & Forward MUST stay strictly in Space B!
+    const sidebar = page.locator('aside.sidebar');
+    await sidebar.getByRole('link', { name: new RegExp(`NavCache Dcard ${marker}`) }).click();
+    await expect(page).toHaveURL(new RegExp(`vault=${vaultB}`));
+    await expect(main.getByText(`SpaceB Dcard Post 0 ${marker}`)).toBeVisible({ timeout: 15_000 });
+    // Space A & Post A0 were completely unwound to idx=0 (no in-app Back entry exists behind Space B!).
+    await expect
+      .poll(() => page.evaluate(() => (window.history.state as { idx?: number } | null)?.idx ?? 0))
+      .toBe(0);
+
+    // Browser Forward from Space B MUST NOT jump into Space A's stale Post A0 (idx=1 from previous epoch)!
+    await page.goForward().catch(() => undefined);
+    await page.waitForTimeout(300);
+    expect(page.url()).toContain(`vault=${vaultB}`);
+    await expect(postPage).toHaveCount(0);
+
+    // Non-zero rootIdx boundary guard: Space B (idx=0) -> Global Settings (idx=1) -> sidebar switch to Space A (rootIdx=1)
+    // -> browser Back from Space A MUST bounce back to Space A and NEVER leak into Space B at idx=0!
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await sidebar.getByRole('link', { name: new RegExp(`NavCache PTT ${marker}`) }).click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(page).toHaveURL(new RegExp(`/journal/${setup.cardA0}$`));
+    // First Back from restored Post A0 returns to Space A's feed list (rootIdx=1), NEVER Space B!
+    await page.goBack();
+    await expect(postPage).toHaveCount(0);
+    expect(page.url()).toContain(`vault=${vaultA}`);
+    // Second Back from Space A's root (idx=1 -> idx=0 Space B) MUST be blocked and stay on Space A!
+    await page.goBack().catch(() => undefined);
+    await page.waitForTimeout(300);
+    expect(page.url()).toContain(`vault=${vaultA}`);
+    await expect(postPage).toHaveCount(0);
+    await expect(main.getByText(summaryTextUnread)).toBeVisible({ timeout: 5_000 });
+    // Fresh SWR cache served Space A with ZERO redundant `/api/feeds/digest?vaultId=<vaultA>` requests!
+    expect(digestHitsA).toBe(hitsAfterFirstLoadA);
+
+    // Within Space B: switch back to Space B -> open Post B0 -> browser Back returns to Space B feed -> browser Forward returns to Post B0!
+    await sidebar.getByRole('link', { name: new RegExp(`NavCache Dcard ${marker}`) }).click();
+    await expect(page).toHaveURL(new RegExp(`vault=${vaultB}`));
+    await main.getByText(`SpaceB Dcard Post 0 ${marker}`).first().click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await page.goBack();
+    await expect(postPage).toHaveCount(0);
+    expect(page.url()).toContain(`vault=${vaultB}`);
+    await page.goForward();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+
+    // Switch back to Space A, then verify Space A -> Global Settings -> browser Back -> Post A2 -> browser Back NEVER traps in Post A2!
+    await sidebar.getByRole('link', { name: new RegExp(`NavCache PTT ${marker}`) }).click();
+    await expect(page).toHaveURL(new RegExp(`vault=${vaultA}`));
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await page.goBack();
+    expect(page.url()).toContain(`vault=${vaultA}`);
+    await main.getByText(`SpaceA PTT Post 2 ${marker}`).first().click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await page.goBack();
+    await expect(postPage).toHaveCount(0);
+    expect(page.url()).toContain(`vault=${vaultA}`);
+
+    // 4. Fresh reload onto Space A while `/api/feeds/digest` is delayed 4s -> persisted localStorage cache renders
+    //    the AI summary immediately BEFORE the delayed network response arrives!
+    delayDigestMs = 4000;
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultA)}`);
+    await expect(main.getByText(summaryTextUnread)).toBeVisible({ timeout: 2500 });
+    delayDigestMs = 0;
+
+    // Verify 390px Dark mobile layout invariants on the windowed feed list with expanded summary.
+    await main.locator('.newsroom-card__tldr', { hasText: summaryTextUnread }).first().click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Feed Windowed Expandable Summary Mobile 390px Dark', { expectDark: true });
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    guard.assertClean();
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    for (const vid of [vaultA, vaultB]) {
+      if (vid) {
+        await page
+          .evaluate(async (id) => {
+            await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          }, vid)
+          .catch(() => undefined);
+      }
+    }
+  }
+});

@@ -29,6 +29,7 @@ import { fetchFeedDigestState, getRequestAccount, listSpaceFeeds, saveFeedTasteP
 import type { FeedAiUsage } from '../sync/protocol';
 import { Section } from './components';
 import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import { patchFeedDigestCacheProfile } from './feedDigestCache';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
 import { resetFeedSignalsSession } from './useFeedSignals';
@@ -317,6 +318,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       profileRef.current = p;
       setProfile(p);
       updateFeedAutoSummarizePrefs(accountId, p);
+      patchFeedDigestCacheProfile(accountId, p, { rerankAll: true });
     },
     [accountId],
   );
@@ -597,7 +599,10 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           targetAccountId,
         );
         if (!mountedRef.current || (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId)) return;
-        if (seq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
+        if (seq === profileSeqRef.current) {
+          syncDraftsFromProfile(res.profile);
+          patchFeedDigestCacheProfile(accountId, res.profile, { rerankAll: true });
+        }
         toast('Algorithm preferences saved');
       } catch (err) {
         if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not save preferences.');

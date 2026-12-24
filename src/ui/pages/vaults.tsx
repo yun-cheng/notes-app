@@ -4,6 +4,7 @@ import { AiAccessField, useVaultSaver } from '../AiAccessField';
 import { useEndAiSessionOnLock } from '../AiSession';
 import { count as plural } from '../../domain/plural';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { clearFeedDigestCacheForVault } from '../feedDigestCache';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, AUTO_DELETE_OPTIONS, FEED_DEFAULT_MODE_OPTIONS, formatDuration, isFeedSpace, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
@@ -311,6 +312,7 @@ function writeFlag(key: string) {
 
 function VaultSettings({ vault }: { vault: Vault }) {
   const { repo } = useCards();
+  const { accountId } = useServices();
   const save = useVaultSaver();
   const toast = useToast();
   const [pin, setPin] = useState('');
@@ -687,12 +689,13 @@ function VaultSettings({ vault }: { vault: Vault }) {
                 : 'Off for this space. Only on-device translation is used, and translations kept on the server are deleted.'
             }
             checked={vault.cloud_translate !== false}
-            onChange={(on) =>
+            onChange={(on) => {
+              if (!on) clearFeedDigestCacheForVault(accountId, vault.id);
               void change(
                 { cloud_translate: on },
                 on ? 'Cloud translation turned on' : 'Cloud translation turned off (on-device only)',
-              )
-            }
+              );
+            }}
           />
           <SettingToggle
             label={PHOTO_OCR_LABEL}

@@ -53,6 +53,7 @@ import { useEscapeToClose } from './useEscapeToClose';
 import { composing } from './composing';
 import { usePopover } from './usePopover';
 import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
+import { currentHistoryIdx, getActiveSpaceHistory, hasPendingSpaceSwitch } from './spaceHistory';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { refetchFeedCard } from '../sync/http';
@@ -83,6 +84,7 @@ import {
   clearRememberedFeedPost,
   getRememberedFeedPost,
   isVaultJournalPath,
+  markFeedScrollRestorePending,
   rememberFeedPost,
   rememberFeedScroll,
   requestFeedScrollRestore,
@@ -120,9 +122,11 @@ export function EntrySheet() {
       : '/journal';
 
   const closingRef = useRef(false);
+  const deferScrollRestoreOnUnmountRef = useRef(false);
   const cancelCloseRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     closingRef.current = false;
+    deferScrollRestoreOnUnmountRef.current = false;
     return () => {
       cancelCloseRef.current?.();
       cancelCloseRef.current = null;
@@ -148,10 +152,23 @@ export function EntrySheet() {
     dismissOverlaysHere();
     cancelCloseRef.current = afterClosing(() => {
       cancelCloseRef.current = null;
-      const historyIdx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+      const historyIdx = currentHistoryIdx();
+      const spaceRootIdx = getActiveSpaceHistory().rootIdx;
+      const willUseHistoryBack =
+        (!!state?.restoredFromSpaceSwitch && !!state?.background && historyIdx > spaceRootIdx) ||
+        (!!state?.background && historyIdx > spaceRootIdx);
+      if (isSpaceFeedView && willUseHistoryBack) {
+        // Guard saved scroll BEFORE `navigate(-1)` triggers native browser `popstate` scroll-to-0.
+        markFeedScrollRestorePending(accountId, bgPath);
+        deferScrollRestoreOnUnmountRef.current = true;
+      }
       if (state?.restoredFromSpaceSwitch && state?.background) {
-        void navigate(bgPath, { replace: true });
-      } else if (state?.background && historyIdx > 0) {
+        if (historyIdx > spaceRootIdx) {
+          void navigate(-1);
+        } else {
+          void navigate(bgPath, { replace: true });
+        }
+      } else if (state?.background && historyIdx > spaceRootIdx) {
         void navigate(-1);
       } else if (state?.background) {
         void navigate(bgPath, { replace: true });
@@ -160,7 +177,7 @@ export function EntrySheet() {
       } else {
         void navigate('/journal', { replace: true });
       }
-      if (isSpaceFeedView) {
+      if (isSpaceFeedView && !willUseHistoryBack) {
         requestFeedScrollRestore(accountId, bgPath);
       }
     });
@@ -241,6 +258,49 @@ export function EntrySheet() {
       el.focus({ preventScroll: true });
     }
   }, [id, isFeedPage, entry?.id, entry?.vaultId, accountId, bgPath, state?.feedComments, state?.restoredFromSpaceSwitch]);
+
+  useEffect(() => {
+    if (!isFeedPage || !entry) return;
+    const vaultId = entry.vaultId;
+    if (!isVaultJournalPath(bgPath, vaultId)) return;
+    // If the user leaves this post via browser Back straight to its Space feed list (`bgPath`),
+    // clear the remembered post and restore the feed's scroll position (matching the in-app Back button).
+    // Running this on unmount avoids DOM `popstate` listener ordering races where `<BrowserRouter useTransitions={false}>`
+    // synchronously unmounts `EntrySheet` before a bubble-phase `popstate` listener can fire.
+    // Switching to another Space or non-feed route lands on a different URL (`landed !== bgPath`), so the
+    // remembered post stays preserved; StrictMode dev cleanup also sees `/journal/:id !== bgPath`.
+    return () => {
+      if (deferScrollRestoreOnUnmountRef.current) {
+        deferScrollRestoreOnUnmountRef.current = false;
+        const fire = () => requestFeedScrollRestore(accountId, bgPath);
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(fire);
+        } else {
+          fire();
+        }
+        return;
+      }
+      if (closingRef.current || hasPendingSpaceSwitch()) return;
+      const landed = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (landed !== bgPath) return;
+      const remembered = getRememberedFeedPost(accountId, vaultId);
+      if (remembered && (remembered.feedScrollY > 0 || remembered.anchorCardId)) {
+        rememberFeedScroll(accountId, bgPath, {
+          scrollY: remembered.feedScrollY,
+          anchorCardId: remembered.anchorCardId,
+          anchorTop: remembered.anchorTop,
+        });
+      }
+      clearRememberedFeedPost(accountId, vaultId);
+      markFeedScrollRestorePending(accountId, bgPath);
+      const fire = () => requestFeedScrollRestore(accountId, bgPath);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(fire);
+      } else {
+        fire();
+      }
+    };
+  }, [isFeedPage, entry?.id, entry?.vaultId, accountId, bgPath]);
 
   useEffect(() => {
     if (!isFeedPage || !entry) return;

@@ -1486,7 +1486,7 @@ async function syncPttBoardFeed(
   now: number,
   maxArticlesPerPoll = MAX_PTT_ARTICLES_PER_POLL,
   allowLookback = true,
-): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number }> {
+): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number; cardIds?: string[] }> {
   const fetched = await fetchFeedDocument(
     pttBoard.fetchUrl,
     fetcher,
@@ -1718,6 +1718,7 @@ async function syncPttBoardFeed(
     feed: updated,
     imported: result.imported,
     skipped: existingIds.size + result.skipped,
+    cardIds: result.cardIds,
   };
 }
 
@@ -1735,7 +1736,7 @@ export async function syncSpaceFeed(
     maxPttArticlesPerPoll?: number;
     allowPttLookback?: boolean;
   } = {},
-): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number; duplicateUrl?: string }> {
+): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number; cardIds?: string[]; duplicateUrl?: string }> {
   if (feed.kind !== 'rss' || !feed.url) {
     return { feed, imported: 0, skipped: 0 };
   }
@@ -2000,6 +2001,7 @@ export async function syncSpaceFeed(
     feed: updated,
     imported: result.imported,
     skipped: result.skipped,
+    cardIds: result.cardIds,
   };
 }
 
@@ -3465,6 +3467,16 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       await c.env.DB.prepare(`DELETE FROM space_feeds WHERE id = ?`).bind(id).run();
       return c.json({ error: 'That feed URL is already connected to this space' }, 409);
     }
+    if (synced.imported > 0 && synced.cardIds?.length && c.env.AI) {
+      const work = autoDigestVaultCards(c.env.DB, c.env.AI, vaultId, synced.cardIds, at).catch((err) =>
+        console.error('Background feed auto-digest failed', err),
+      );
+      try {
+        c.executionCtx.waitUntil(work);
+      } catch {
+        await work;
+      }
+    }
     return c.json<CreateSpaceFeedResponse>(
       {
         feed: toFeedItem(synced.feed),
@@ -3709,9 +3721,20 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       await c.env.DB.prepare(`UPDATE space_feeds SET user_id = ? WHERE id = ?`).bind(userId, feedId).run();
     }
 
-    const synced = await syncSpaceFeed(c.env.DB, activeFeed, webFetch, now(), {
+    const syncAt = now();
+    const synced = await syncSpaceFeed(c.env.DB, activeFeed, webFetch, syncAt, {
       ignoreConditional: true,
     });
+    if (synced.imported > 0 && synced.cardIds?.length && c.env.AI) {
+      const work = autoDigestVaultCards(c.env.DB, c.env.AI, vaultId, synced.cardIds, syncAt).catch((err) =>
+        console.error('Background feed auto-digest failed', err),
+      );
+      try {
+        c.executionCtx.waitUntil(work);
+      } catch {
+        await work;
+      }
+    }
     return c.json<SyncSpaceFeedResponse>({
       feed: toFeedItem(synced.feed),
       imported: synced.imported,

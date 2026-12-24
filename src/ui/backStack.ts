@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate, useNavigationType, type Location, type NavigateFunction } from 'react-router';
 import { parseFilter } from '../domain/stream';
+import { hasPendingSpaceSwitch, interceptSpacePop, syncSpaceHistoryOnCommit, syncSpaceHistoryOnPop } from './spaceHistory';
 
 /**
  * Back closes the top thing first, as a phone's apps do: a menu, a dialog or sheet, picking entries, a page's search,
@@ -26,6 +27,68 @@ let handledPop: { landedKey: string; poppedMark: string } | null = null;
 let settleScheduled = false;
 let pendingAfterClose: (() => void)[] = [];
 let waitingPopstate = false;
+let spaceCardVaultResolver: ((cardId: string) => string | undefined) | undefined;
+let suppressedSpacePop = false;
+let earlyPopGuardInstalled = false;
+let backStackMounted = false;
+
+function onWindowPop(e: PopStateEvent) {
+  if (!backStackMounted) return;
+  if (hasPendingSpaceSwitch()) {
+    const outcome = interceptSpacePop({
+      getCardVaultId: spaceCardVaultResolver,
+      isOverlayUnwinding: unwinding || markedNow(),
+      navigate: navigateTo,
+    });
+    if (outcome !== 'allowed') {
+      suppressedSpacePop = true;
+      e.stopImmediatePropagation?.();
+    } else {
+      suppressedSpacePop = false;
+    }
+    return;
+  }
+  if (pendingMarkKey !== null && !markedNow()) {
+    // Snapshot the popped mark & landed key BEFORE handleUnmarkedPop(), which may call mark() again
+    // for a nested overlay still on `stack`.
+    const poppedMark = pendingMarkKey;
+    pendingMarkKey = null;
+    handledPop = { landedKey: historyKey() ?? '__pop__', poppedMark };
+    suppressedSpacePop = false;
+    handleUnmarkedPop();
+    return;
+  }
+  if (!hasStackHere() || unwinding) {
+    const outcome = interceptSpacePop({
+      getCardVaultId: spaceCardVaultResolver,
+      isOverlayUnwinding: unwinding || markedNow(),
+      navigate: navigateTo,
+    });
+    if (outcome !== 'allowed') {
+      suppressedSpacePop = true;
+      e.stopImmediatePropagation?.();
+    } else {
+      suppressedSpacePop = false;
+    }
+  }
+}
+
+/**
+ * Registers the single capture-phase `popstate` guard BEFORE `<BrowserRouter>` mounts in `main.tsx`.
+ * On `window` (`AT_TARGET`), listeners run in registration order, so registering before React Router
+ * guarantees Space boundary checks and Space-switch unwinds intercept `popstate` before React Router
+ * can mount a forbidden route or overwrite `active` space history.
+ */
+export function installEarlyBackStackPopGuard(): void {
+  if (earlyPopGuardInstalled || typeof window === 'undefined') return;
+  earlyPopGuardInstalled = true;
+  window.addEventListener('popstate', onWindowPop, true);
+}
+
+/** Registers a cardId -> vaultId lookup so BackStack can identify which Space owns `/journal/:id` routes. */
+export function setSpaceCardVaultResolver(fn: ((cardId: string) => string | undefined) | undefined): void {
+  spaceCardVaultResolver = fn;
+}
 
 /** Whether a step in the history is only something opened over the page, not a step to anywhere. */
 export const marked = (location: Pick<Location, 'state'>) => !!(location.state as Record<string, unknown> | null)?.[MARK];
@@ -182,22 +245,16 @@ export function BackStack() {
   navigateTo = navigate;
   const last = useRef<Location | null>(null);
   useEffect(() => {
-    // React Router wraps history updates in `startTransition` and memoizes LocationContext by
-    // (pathname, search, hash, state, key, navigationType). If an overlay pushes a marked entry and
-    // Back pops it before that transition commits — especially when navigationType was already POP —
-    // Router can coalesce PUSH+POP into identical memo deps and never re-render BackStack. Catch that
-    // fast bounce directly on popstate so Back always closes the overlay.
-    const onPop = () => {
-      if (pendingMarkKey === null || markedNow()) return;
-      // Snapshot the popped mark & landed key BEFORE handleUnmarkedPop(), which may call mark() again
-      // for a nested overlay still on `stack`.
-      const poppedMark = pendingMarkKey;
-      pendingMarkKey = null;
-      handledPop = { landedKey: historyKey() ?? '__pop__', poppedMark };
-      handleUnmarkedPop();
+    backStackMounted = true;
+    if (!earlyPopGuardInstalled) {
+      window.addEventListener('popstate', onWindowPop, true);
+    }
+    return () => {
+      backStackMounted = false;
+      if (!earlyPopGuardInstalled) {
+        window.removeEventListener('popstate', onWindowPop, true);
+      }
     };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
   }, []);
   useEffect(() => {
     const was = last.current;
@@ -212,11 +269,17 @@ export function BackStack() {
         const state = location.state;
         void navigate('/journal', { replace: true });
         void navigate(to, { state });
+      } else {
+        syncSpaceHistoryOnCommit(location, spaceCardVaultResolver);
       }
       return;
     }
     const on = marked(location);
     if (type === 'POP') {
+      if (suppressedSpacePop) {
+        suppressedSpacePop = false;
+        return;
+      }
       // Deduplicate a POP that `onPop` already handled synchronously (e.g. PUSH -> POP navigationType
       // change, multi-step Back jump, or a late passive k1 effect followed by k0).
       if (handledPop && !on && (handledPop.landedKey === location.key || handledPop.landedKey === '__pop__')) {
@@ -229,11 +292,13 @@ export function BackStack() {
       if (was.key === location.key) return;
       if (!on) {
         handleUnmarkedPop();
+        syncSpaceHistoryOnPop(location, spaceCardVaultResolver);
       } else if (!hasStackHere()) {
         // A marked entry left behind by a pick that went somewhere: passed over.
         void navigate(-1);
       }
     } else {
+      suppressedSpacePop = false;
       // Preserve `handledPop` only if this PUSH is the stale late passive effect of the mark `onPop`
       // just popped; any newer navigation clears it so a later slow Back to the same key still works.
       const isStalePoppedMark = !!handledPop && on && (location.key === handledPop.poppedMark || handledPop.poppedMark === '__marked__');
@@ -242,6 +307,9 @@ export function BackStack() {
       // unmarked route), never clobbering a newer pendingMarkKey created by a re-mark in `onPop`.
       if (pendingMarkKey !== null && (!on || pendingMarkKey === location.key || pendingMarkKey === '__marked__')) {
         pendingMarkKey = null;
+      }
+      if (!on) {
+        syncSpaceHistoryOnCommit(location, spaceCardVaultResolver);
       }
       if (was.key === location.key) return;
       unwinding = false;

@@ -476,6 +476,21 @@ export async function pushRecords(
           db
             .prepare(`DELETE FROM card_versions WHERE card_id = ? AND NOT (payload GLOB 'e1:*') AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
             .bind(r.id, r.id),
+          db
+            .prepare(`DELETE FROM feed_feedback WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+            .bind(r.id, r.id),
+        );
+      } else {
+        // Drop orphaned votes/bookmarks belonging to users who cannot access the destination space.
+        statements.push(
+          db
+            .prepare(
+              `DELETE FROM feed_feedback
+               WHERE card_id = ?
+                 AND user_id NOT IN (SELECT user_id FROM vault_access WHERE vault_id = ?)
+                 AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+            )
+            .bind(r.id, r.vault_id, r.id),
         );
       }
       if (noTranslate.has(r.vault_id)) {

@@ -2566,4 +2566,306 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(noAiCreate.status).toBe(201);
     expect(aiEnrichCalls).toBe(1);
   });
+
+  it('enforces sensitiveSources across push auto-digest, admin briefing invalidation, cached briefing re-check, TOCTOU, cron SQL, and feedback/bookmark edges', async () => {
+    const start = Date.UTC(2026, 11, 24, 10, 0, 0);
+    let enrichAiCalls = 0;
+    let onBriefingModelCall: (() => Promise<void>) | null = null;
+    const ai = {
+      run: async (_model: string, input: Record<string, unknown>) => {
+        const messages = (input.messages ?? []) as Array<{ role: string; content: string }>;
+        const schemaName = (input.response_format as { json_schema?: { name?: string } } | undefined)?.json_schema?.name;
+        if (schemaName === 'feed_trend_briefing') {
+          if (onBriefingModelCall) {
+            const hook = onBriefingModelCall;
+            onBriefingModelCall = null;
+            await hook();
+          }
+          const parsedInput = JSON.parse(messages[1].content) as { posts: Array<{ id: string }> };
+          const citedId = parsedInput.posts[0]?.id ?? '';
+          return {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    headline: 'Daily Brief',
+                    summary: 'Summary of posts',
+                    highlights: [{ title: 'Top item', summary: 'Details', cardIds: citedId ? [citedId] : [], labels: ['Tech'] }],
+                    contrarian: '',
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        enrichAiCalls++;
+        const parsedInput = JSON.parse(messages[1].content) as { posts: Array<{ id: string }> };
+        return {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: parsedInput.posts.map((p) => ({
+                    id: p.id,
+                    labels: ['Tech'],
+                    summary: 'Auto summary',
+                    clusterKey: 'tech-news',
+                    clusterTitle: 'Tech News',
+                    kind: 'news',
+                    quality: 4,
+                    entities: ['TSMC'],
+                  })),
+                }),
+              },
+            },
+          ],
+        };
+      },
+    };
+
+    const { signIn, call, db } = setup({ startAt: start, ai });
+    const owner = await signIn('owner-sens');
+    const admin = await signIn('admin-sens');
+
+    const spaceRes = await call(
+      '/api/vaults',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Shared Feed Space',
+          chat: { kind: 'feed', feed: { enabled: true, sensitiveSources: ['dcard:sex'] } },
+        }),
+      },
+      owner.cookie,
+    );
+    const space = (await spaceRes.json()) as { id: string };
+    await call(`/api/vaults/${space.id}`, { method: 'PATCH', body: JSON.stringify({ cloud_translate: true }) }, owner.cookie);
+    await db
+      .prepare(`INSERT INTO vault_members (vault_id, user_id, role, is_admin) VALUES (?, ?, 'editor', 1)`)
+      .bind(space.id, admin.user.id)
+      .run();
+
+    // Enable auto-digest for owner (all boards).
+    await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ lang: 'en', autoDigest: true, autoDigestSources: [] }) },
+      owner.cookie,
+    );
+
+    const bridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard' }) },
+        owner.cookie,
+      )
+    ).json()) as { token: string };
+
+    // 1. Push a sensitive-board post (`dcard:sex`) -> background autoDigestVaultCards MUST skip it (0 AI calls!).
+    const sensPush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:260111001',
+              platform: 'dcard',
+              dcardForum: 'sex',
+              title: 'Sensitive Post',
+              text: 'Adult topic body',
+              url: 'https://www.dcard.tw/f/sex/p/260111001',
+              publishedAt: start - 1000,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const sensCardId = sensPush.cardIds[0]!;
+    expect(enrichAiCalls).toBe(0);
+
+    // Cron auto-digest Step 1 SQL pre-filter also skips owner because only sensitive cards are unenriched.
+    const cronOutcome = await runScheduledFeedAi({ DB: db, AI: ai }, start + 60_000);
+    expect(cronOutcome.autoDigestedCards).toBe(0);
+    expect(enrichAiCalls).toBe(0);
+
+    // Explicit interactive click on the sensitive card (`POST /feeds/digest/enrich` with cardIds) STILL works on demand.
+    const explicitRes = await call(
+      '/api/feeds/digest/enrich',
+      { method: 'POST', body: JSON.stringify({ vaultId: space.id, cardIds: [sensCardId], lang: 'en' }) },
+      owner.cookie,
+    );
+    expect(explicitRes.status).toBe(200);
+    expect(enrichAiCalls).toBe(1);
+
+    // 2. Push a non-sensitive card (`dcard:tech_job`), generate a 24h briefing, then verify:
+    //    (a) non-owner admin marking `dcard:tech_job` sensitive purges `feed_briefings` for vault members.
+    const safePush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:260111002',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              title: 'Tech Job Story',
+              text: 'Engineering interview notes',
+              url: 'https://www.dcard.tw/f/tech_job/p/260111002',
+              publishedAt: start - 500,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const safeCardId = safePush.cardIds[0]!;
+
+    const briefRes = await call(
+      '/api/feeds/briefing',
+      { method: 'POST', body: JSON.stringify({ window: '24h', lang: 'en' }) },
+      owner.cookie,
+    );
+    expect(briefRes.status).toBe(200);
+    const beforeAdminPatch = await db
+      .prepare(`SELECT COUNT(*) AS n FROM feed_briefings WHERE user_id = ?`)
+      .bind(owner.user.id)
+      .first<{ n: number }>();
+    expect(beforeAdminPatch?.n).toBe(1);
+
+    const adminPatch = await call(
+      `/api/vaults/${space.id}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          chat: { kind: 'feed', feed: { enabled: true, sensitiveSources: ['dcard:sex', 'dcard:tech_job'] } },
+        }),
+      },
+      admin.cookie,
+    );
+    expect(adminPatch.status).toBe(200);
+    const afterAdminPatch = await db
+      .prepare(`SELECT COUNT(*) AS n FROM feed_briefings WHERE user_id = ?`)
+      .bind(owner.user.id)
+      .first<{ n: number }>();
+    expect(afterAdminPatch?.n).toBe(0);
+
+    // (b) Even if a stale cached briefing row citing `safeCardId` exists in DB, GET /feeds/digest MUST NOT serve it once sensitive!
+    const morningScopeKey = JSON.stringify(['24h', 'all', 'all', 'en']);
+    await db
+      .prepare(
+        `INSERT INTO feed_briefings (user_id, scope_key, window_key, label, lang, fingerprint, headline, summary, highlights, contrarian, card_count, generated_at)
+         VALUES (?, ?, '24h', '', 'en', 'fp', 'Leaked Sensitive Brief', 'Summary', ?, '', 1, ?)`,
+      )
+      .bind(owner.user.id, morningScopeKey, JSON.stringify([{ title: 'Hit', summary: 'S', cardIds: [safeCardId] }]), start)
+      .run();
+    // Insert one visible non-sensitive card so GET /feeds/digest enters the briefing validation branch.
+    const visiblePush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:260111003',
+              platform: 'dcard',
+              dcardForum: 'stock',
+              title: 'Stock Market Update',
+              text: 'Public stock summary',
+              url: 'https://www.dcard.tw/f/stock/p/260111003',
+              publishedAt: start - 100,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const visibleCardId = visiblePush.cardIds[0]!;
+
+    const digestAfterSens = (await (await call('/api/feeds/digest', {}, owner.cookie)).json()) as FeedDigestStateResponse;
+    expect(digestAfterSens.latestMorningBriefing).toBeNull();
+
+    // (c) Post-LLM TOCTOU: if `dcard:stock` becomes sensitive mid-briefing LLM call, briefing is rejected (404) and never persisted.
+    await db.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(owner.user.id).run();
+    onBriefingModelCall = async () => {
+      await call(
+        `/api/vaults/${space.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            chat: { kind: 'feed', feed: { enabled: true, sensitiveSources: ['dcard:sex', 'dcard:tech_job', 'dcard:stock'] } },
+          }),
+        },
+        owner.cookie,
+      );
+    };
+    const toctouRes = await call(
+      '/api/feeds/briefing',
+      { method: 'POST', body: JSON.stringify({ window: '24h', lang: 'en', force: true }) },
+      owner.cookie,
+    );
+    expect(toctouRes.status).toBe(404);
+    const toctouRows = await db
+      .prepare(`SELECT COUNT(*) AS n FROM feed_briefings WHERE user_id = ?`)
+      .bind(owner.user.id)
+      .first<{ n: number }>();
+    expect(toctouRows?.n).toBe(0);
+
+    // 3. Bookmarks/votes exclude archived and autoDeleteSeconds-expired cards, and locked vaultId does not hydrate feedback.
+    await call(
+      `/api/vaults/${space.id}`,
+      { method: 'PATCH', body: JSON.stringify({ chat: { kind: 'feed', feed: { enabled: true, sensitiveSources: [] } } }) },
+      owner.cookie,
+    );
+    const saveVisible = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId: visibleCardId, signal: 'save' }) },
+      owner.cookie,
+    );
+    expect(saveVisible.status).toBe(200);
+    expect(await saveVisible.json()).toMatchObject({ saved: true, vote: 0 });
+    const likeVisible = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId: visibleCardId, signal: 'vote_up' }) },
+      owner.cookie,
+    );
+    expect(likeVisible.status).toBe(200);
+    expect(await likeVisible.json()).toMatchObject({ saved: true, vote: 1 });
+
+    // Archive card -> loadSavedFeedBookmarks & loadRecentFeedVotes exclude it.
+    const rawCard = (await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(visibleCardId).first<{ payload: string }>())!;
+    const archivedPayload = JSON.stringify({ ...JSON.parse(rawCard.payload), archived: true });
+    await db.prepare(`UPDATE cards SET payload = ? WHERE id = ?`).bind(archivedPayload, visibleCardId).run();
+    const digestArchived = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(space.id)}`, {}, owner.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(digestArchived.saved?.[visibleCardId]).toBeUndefined();
+    expect(digestArchived.votes[visibleCardId]).toBeUndefined();
+
+    // Unarchive, then set space-level `autoDeleteSeconds: 60` on a card created 2 hours ago (with `expires_at IS NULL`).
+    const oldPayload = JSON.stringify({ ...JSON.parse(rawCard.payload), createdAt: start - 7_200_000, archived: false });
+    await db.prepare(`UPDATE cards SET payload = ?, expires_at = NULL WHERE id = ?`).bind(oldPayload, visibleCardId).run();
+    await call(
+      `/api/vaults/${space.id}`,
+      { method: 'PATCH', body: JSON.stringify({ chat: { kind: 'feed', autoDeleteSeconds: 60, feed: { enabled: true } } }) },
+      owner.cookie,
+    );
+    const digestAutoDel = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(space.id)}`, {}, owner.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(digestAutoDel.saved?.[visibleCardId]).toBeUndefined();
+    expect(digestAutoDel.votes[visibleCardId]).toBeUndefined();
+
+    // Remove autoDeleteSeconds and lock the space -> GET /feeds/digest?vaultId=<locked> must not hydrate votes/saved.
+    await db.prepare(`UPDATE cards SET payload = ? WHERE id = ?`).bind(rawCard.payload, visibleCardId).run();
+    await call(
+      `/api/vaults/${space.id}`,
+      { method: 'PATCH', body: JSON.stringify({ chat: { kind: 'feed', feed: { enabled: true } } }) },
+      owner.cookie,
+    );
+    await db.prepare(`UPDATE vaults SET lock = 'pin' WHERE id = ?`).bind(space.id).run();
+    const digestLocked = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(space.id)}`, {}, owner.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(digestLocked.saved?.[visibleCardId]).toBeUndefined();
+    expect(digestLocked.votes[visibleCardId]).toBeUndefined();
+  });
 });

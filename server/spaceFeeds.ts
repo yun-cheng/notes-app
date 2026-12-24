@@ -59,7 +59,7 @@ import {
 import { docHasPttStyle, docHasUserEdits, hasPttAnsiCodes, parsePttAnsiText } from '../src/domain/pttStyle';
 import { isShortMediaHostedUrl, parseShortMediaLink } from '../src/domain/shortMediaLink';
 import type { CardFeedSource, CardRecord, DcardComment, DcardGender, DcardQuotedPost, DcardSubComment, FeedPlatform, NoteCard } from '../src/domain/types';
-import { resolveShortMediaLink, sanitizeShortMediaPassword } from './shortMedia';
+import { isAllowedShortMediaHost, resolveShortMediaLink, sanitizeShortMediaPassword } from './shortMedia';
 import {
   MAX_PAYLOAD_BYTES,
   PUSH_LIMIT,
@@ -1153,8 +1153,83 @@ async function refreshExistingDcardCardMetrics(
   now: number,
 ): Promise<{ updated: number; cardIds: string[] }> {
   if (!updates.length) return { updated: 0, cardIds: [] };
+  const maxOpt = (a: number | undefined, b: number | undefined) =>
+    a === undefined ? b : b === undefined ? a : Math.max(a, b);
   const byExtId = new Map<string, DcardMetricUpdate>();
-  for (const u of updates) byExtId.set(u.externalId, u);
+  for (const u of updates) {
+    const prev = byExtId.get(u.externalId);
+    if (!prev) {
+      byExtId.set(u.externalId, u);
+      continue;
+    }
+    const prevAuthor = prev.author?.trim() || '';
+    const nextAuthor = u.author?.trim() || '';
+    const mergedAuthor =
+      nextAuthor && !isGenericAnonymousAuthor(nextAuthor)
+        ? nextAuthor
+        : prevAuthor || nextAuthor || undefined;
+    const prevUrlForum = prev.url ? parseDcardPostUrl(prev.url)?.forum : undefined;
+    const nextUrlForum = u.url ? parseDcardPostUrl(u.url)?.forum : undefined;
+    const mergedUrl = nextUrlForum ? u.url : prevUrlForum ? prev.url : (u.url || prev.url);
+    const mergedMarkdown =
+      (u.markdown?.trim().length ?? 0) > (prev.markdown?.trim().length ?? 0) ? u.markdown : (prev.markdown || u.markdown);
+    const mergedImages = (() => {
+      const combined = [...(prev.images ?? []), ...(u.images ?? [])];
+      if (!combined.length) return undefined;
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const img of combined) {
+        const key = feedImageDedupeKey(img) || img;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(img);
+        if (out.length >= 6) break;
+      }
+      return out;
+    })();
+    const mergedTopics = (() => {
+      const combined = [...(prev.dcardTopics ?? []), ...(u.dcardTopics ?? [])];
+      return combined.length ? [...new Set(combined)].slice(0, 8) : undefined;
+    })();
+    const mergedQuoted = (() => {
+      const combined = [...(prev.dcardQuotedPosts ?? []), ...(u.dcardQuotedPosts ?? [])];
+      if (!combined.length) return undefined;
+      const qMap = new Map<string, DcardQuotedPost>();
+      for (const q of combined) qMap.set(q.postId, { ...(qMap.get(q.postId) ?? {}), ...q });
+      return [...qMap.values()].slice(0, 3);
+    })();
+    const mergedComments =
+      prev.dcardComments?.length && u.dcardComments?.length
+        ? mergeDcardCommentsByFloor(prev.dcardComments, u.dcardComments)
+        : u.dcardComments?.length
+          ? u.dcardComments
+          : prev.dcardComments;
+    const prevImpLabel = parseDcardImpressions(prev.dcardImpressionLabel) ?? 0;
+    const nextImpLabel = parseDcardImpressions(u.dcardImpressionLabel) ?? 0;
+    byExtId.set(u.externalId, {
+      externalId: u.externalId,
+      author: mergedAuthor,
+      url: mergedUrl,
+      markdown: mergedMarkdown,
+      images: mergedImages,
+      dcardForum: u.dcardForum || prev.dcardForum,
+      dcardForumName: u.dcardForumName || prev.dcardForumName,
+      dcardLikeCount: maxOpt(prev.dcardLikeCount, u.dcardLikeCount),
+      dcardCommentCount: maxOpt(prev.dcardCommentCount, u.dcardCommentCount),
+      dcardCollectionCount: maxOpt(prev.dcardCollectionCount, u.dcardCollectionCount),
+      dcardImpressions: maxOpt(prev.dcardImpressions, u.dcardImpressions),
+      dcardImpressionLabel:
+        nextImpLabel >= prevImpLabel && u.dcardImpressionLabel
+          ? u.dcardImpressionLabel
+          : (prev.dcardImpressionLabel || u.dcardImpressionLabel),
+      dcardAuthorGender: u.dcardAuthorGender || prev.dcardAuthorGender,
+      dcardAuthorAvatar: u.dcardAuthorAvatar || prev.dcardAuthorAvatar,
+      dcardTopics: mergedTopics,
+      dcardQuotedPosts: mergedQuoted,
+      dcardComments: mergedComments,
+      dcardDetailSyncedAt: maxOpt(prev.dcardDetailSyncedAt, u.dcardDetailSyncedAt),
+    });
+  }
   const extIds = [...byExtId.keys()];
 
   const { results: rows } = await db
@@ -1934,10 +2009,24 @@ export async function syncSpaceFeed(
   const resolvedTitle =
     (shouldUseParsedTitle && parsed.title ? parsed.title.slice(0, MAX_TITLE_CHARS) : activeFeed.title) || urlHost;
 
+  const rssHubDcardForum =
+    activeFeed.platform === 'dcard' && activeFeed.url
+      ? parseDcardRssHubForum(activeFeed.url, resolvedTitle)
+      : null;
+
   const result = await ingestFeedItems(
     db,
     { ...activeFeed, title: resolvedTitle },
-    newest.map((item) => ({ item })),
+    newest.map((item) => ({
+      item:
+        rssHubDcardForum && !item.dcardForum
+          ? {
+              ...item,
+              dcardForum: rssHubDcardForum,
+              dcardForumName: item.dcardForumName || dcardForumDisplayName(rssHubDcardForum),
+            }
+          : item,
+    })),
     now,
   );
 
@@ -2205,7 +2294,11 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
              AND NOT EXISTS (SELECT 1 FROM comments cm WHERE cm.card_id = c.id)
              AND NOT EXISTS (SELECT 1 FROM entry_reminders er WHERE er.card_id = c.id)
              AND NOT EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = c.id)
-             AND NOT EXISTS (SELECT 1 FROM feed_feedback ff WHERE ff.card_id = c.id AND ff.saved = 1)
+             AND NOT EXISTS (
+               SELECT 1 FROM feed_feedback ff
+               JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ff.user_id
+               WHERE ff.card_id = c.id AND ff.saved = 1
+             )
            ORDER BY c.updated_at ASC
            LIMIT ?`,
         )
@@ -2257,7 +2350,11 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
             `UPDATE cards
              SET deleted = 1, updated_at = ?, seq = (SELECT value FROM seq_counter WHERE id = 1) - ?
              WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
-               AND NOT EXISTS (SELECT 1 FROM feed_feedback ff WHERE ff.card_id = cards.id AND ff.saved = 1)
+               AND NOT EXISTS (
+                 SELECT 1 FROM feed_feedback ff
+                 JOIN vault_access va ON va.vault_id = cards.vault_id AND va.user_id = ff.user_id
+                 WHERE ff.card_id = cards.id AND ff.saved = 1
+               )
              RETURNING id`,
           )
           .bind(now, offset, row.id, v.id, row.seq);
@@ -2377,7 +2474,9 @@ function normalizePushedItem(
     }
   }
 
-  if (!title && !markdown && !images.length && !url) return null;
+  const isCommentsOnly = o.commentsOnly === true;
+  const hasRawDcardComments = Array.isArray(o.dcardComments) && o.dcardComments.length > 0;
+  if (!title && !markdown && !images.length && !url && !(isCommentsOnly && hasRawDcardComments)) return null;
   const platform = isFeedPlatform(o.platform) ? o.platform : undefined;
   const parsedPttUrl = url ? parsePttArticleUrl(url) : null;
   const parsedDcardUrl = url ? parseDcardPostUrl(url) : null;
@@ -2415,6 +2514,7 @@ function normalizePushedItem(
   const dcardTopics = sanitizeDcardTopics(o.dcardTopics);
   const dcardQuotedPosts = sanitizeDcardQuotedPosts(o.dcardQuotedPosts);
   const dcardComments = sanitizeDcardComments(o.dcardComments);
+  if (!title && !markdown && !images.length && !url && dcardComments.length === 0) return null;
   const rawDcardCommentCount =
     typeof o.dcardCommentCount === 'number' && Number.isFinite(o.dcardCommentCount) && o.dcardCommentCount >= 0
       ? Math.min(100_000, Math.round(o.dcardCommentCount))
@@ -2643,8 +2743,9 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
           };
     const rejectedSet = new Set(result.rejectedExternalIds);
 
-    // Upsert fresh BBS 推文 snapshots for both new and existing PTT articles.
+    // Upsert fresh BBS 推文 snapshots for both new and existing PTT articles (never for commentsOnly Dcard updates).
     const snapshots = normalized
+      .filter((n) => !n.commentsOnly)
       .map((n) => n.pttSnapshot)
       .filter((s): s is PttSnapshotInput => !!s && !rejectedSet.has(s.externalId));
     if (snapshots.length > 0) {
@@ -2678,47 +2779,67 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
         : { updated: 0, cardIds: [] as string[] };
 
     const dcardMetricUpdates: DcardMetricUpdate[] = normalized
-      .filter(
-        (n) =>
-          (n.commentsOnly || existingSet.has(n.item.externalId)) &&
-          (n.platform === 'dcard' || feed.platform === 'dcard') &&
-          !rejectedSet.has(n.item.externalId) &&
-          (n.item.dcardLikeCount !== undefined ||
-            n.item.dcardCommentCount !== undefined ||
-            n.item.dcardCollectionCount !== undefined ||
-            n.item.dcardImpressions !== undefined ||
-            !!n.item.dcardImpressionLabel ||
-            !!n.item.dcardAuthorGender ||
-            !!n.item.dcardAuthorAvatar ||
-            (n.item.dcardTopics && n.item.dcardTopics.length > 0) ||
-            (n.item.dcardQuotedPosts && n.item.dcardQuotedPosts.length > 0) ||
+      .filter((n) => {
+        if ((n.platform !== 'dcard' && feed.platform !== 'dcard') || rejectedSet.has(n.item.externalId)) return false;
+        if (n.commentsOnly) {
+          return (
             (n.item.dcardComments && n.item.dcardComments.length > 0) ||
+            n.item.dcardCommentCount !== undefined ||
             (typeof n.item.dcardDetailSyncedAt === 'number' && n.item.dcardDetailSyncedAt > 0) ||
-            (!!n.item.author && !isGenericAnonymousAuthor(n.item.author)) ||
-            !!n.item.dcardForum ||
-            !!n.item.markdown ||
-            n.item.images.length > 0),
-      )
-      .map((n) => ({
-        externalId: n.item.externalId,
-        author: n.item.author,
-        url: n.item.url,
-        markdown: n.item.markdown,
-        images: n.item.images,
-        dcardForum: n.item.dcardForum,
-        dcardForumName: n.item.dcardForumName,
-        dcardLikeCount: n.item.dcardLikeCount,
-        dcardCommentCount: n.item.dcardCommentCount,
-        dcardCollectionCount: n.item.dcardCollectionCount,
-        dcardImpressions: n.item.dcardImpressions,
-        dcardImpressionLabel: n.item.dcardImpressionLabel,
-        dcardAuthorGender: n.item.dcardAuthorGender,
-        dcardAuthorAvatar: n.item.dcardAuthorAvatar,
-        dcardTopics: n.item.dcardTopics,
-        dcardQuotedPosts: n.item.dcardQuotedPosts,
-        dcardComments: n.item.dcardComments,
-        dcardDetailSyncedAt: n.item.dcardDetailSyncedAt,
-      }));
+            !!n.item.dcardForum
+          );
+        }
+        if (!existingSet.has(n.item.externalId)) return false;
+        return (
+          n.item.dcardLikeCount !== undefined ||
+          n.item.dcardCommentCount !== undefined ||
+          n.item.dcardCollectionCount !== undefined ||
+          n.item.dcardImpressions !== undefined ||
+          !!n.item.dcardImpressionLabel ||
+          !!n.item.dcardAuthorGender ||
+          !!n.item.dcardAuthorAvatar ||
+          (n.item.dcardTopics && n.item.dcardTopics.length > 0) ||
+          (n.item.dcardQuotedPosts && n.item.dcardQuotedPosts.length > 0) ||
+          (n.item.dcardComments && n.item.dcardComments.length > 0) ||
+          (typeof n.item.dcardDetailSyncedAt === 'number' && n.item.dcardDetailSyncedAt > 0) ||
+          (!!n.item.author && !isGenericAnonymousAuthor(n.item.author)) ||
+          !!n.item.dcardForum ||
+          !!n.item.markdown ||
+          n.item.images.length > 0
+        );
+      })
+      .map((n) =>
+        n.commentsOnly
+          ? {
+              externalId: n.item.externalId,
+              url: n.item.url,
+              dcardForum: n.item.dcardForum,
+              dcardForumName: n.item.dcardForumName,
+              dcardCommentCount: n.item.dcardCommentCount,
+              dcardComments: n.item.dcardComments,
+              dcardDetailSyncedAt: n.item.dcardDetailSyncedAt,
+            }
+          : {
+              externalId: n.item.externalId,
+              author: n.item.author,
+              url: n.item.url,
+              markdown: n.item.markdown,
+              images: n.item.images,
+              dcardForum: n.item.dcardForum,
+              dcardForumName: n.item.dcardForumName,
+              dcardLikeCount: n.item.dcardLikeCount,
+              dcardCommentCount: n.item.dcardCommentCount,
+              dcardCollectionCount: n.item.dcardCollectionCount,
+              dcardImpressions: n.item.dcardImpressions,
+              dcardImpressionLabel: n.item.dcardImpressionLabel,
+              dcardAuthorGender: n.item.dcardAuthorGender,
+              dcardAuthorAvatar: n.item.dcardAuthorAvatar,
+              dcardTopics: n.item.dcardTopics,
+              dcardQuotedPosts: n.item.dcardQuotedPosts,
+              dcardComments: n.item.dcardComments,
+              dcardDetailSyncedAt: n.item.dcardDetailSyncedAt,
+            },
+      );
     const dcardRefreshed =
       dcardMetricUpdates.length > 0
         ? await refreshExistingDcardCardMetrics(c.env.DB, feed.vault_id, dcardMetricUpdates, at).catch(() => ({
@@ -4170,7 +4291,8 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       .json<{ url?: unknown; password?: unknown; candidatePasswords?: unknown }>()
       .catch(() => null);
     const rawUrl = typeof body?.url === 'string' ? body.url.trim() : '';
-    if (!parseShortMediaLink(rawUrl)) {
+    const parsedShort = isPublicWebUrl(rawUrl) ? parseShortMediaLink(rawUrl) : null;
+    if (!parsedShort || !isAllowedShortMediaHost(parsedShort.host)) {
       return c.json({ error: 'Only lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, and meee.com.tw share links are supported.' }, 400);
     }
     let password: string | undefined;

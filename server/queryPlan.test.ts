@@ -585,6 +585,63 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
     forbidTempSort: true,
     expectIndex: 'card_versions_card',
   },
+  // ── feed_feedback bookmarks & lifecycle cleanup (0076_feed_bookmarks) ──────
+  {
+    source: 'server/feedDigest.ts:loadSavedFeedBookmarks',
+    name: 'loadSavedFeedBookmarks ordered by saved_at via partial index',
+    sql: `SELECT ff.card_id, ff.saved_at, c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
+          FROM feed_feedback ff
+          JOIN cards c ON c.id = ff.card_id
+          JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+          JOIN vaults v ON v.id = c.vault_id
+          LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+          WHERE ff.user_id = ? AND ff.saved = 1
+            AND c.deleted = 0
+            AND (c.expires_at IS NULL OR c.expires_at > ?)
+            AND substr(c.payload, 1, 1) = '{'
+            AND json_valid(c.payload)
+            AND json_type(c.payload, '$.feed') = 'object'
+            AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
+            AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
+            AND v.encryption IS NULL AND v.cloud_translate = 1
+            AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+          ORDER BY ff.saved_at DESC
+          LIMIT ?`,
+    forbidTempSort: true,
+    expectIndex: 'idx_feed_feedback_user_saved',
+  },
+  {
+    source: 'server/spaceFeeds.ts:pruneExpiredFeedCards',
+    name: 'pruneExpiredFeedCards active-member bookmark guard',
+    sql: `SELECT c.id, c.seq, c.payload, c.updated_at
+          FROM cards c
+          WHERE c.vault_id = ? AND c.deleted = 0
+            AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND json_type(c.payload, '$.feed') = 'object'
+            AND c.updated_at < ?
+            AND NOT EXISTS (
+              SELECT 1 FROM feed_feedback ff
+              JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ff.user_id
+              WHERE ff.card_id = c.id AND ff.saved = 1
+            )
+          ORDER BY c.updated_at ASC
+          LIMIT ?`,
+    expectIndex: 'idx_feed_feedback_card',
+  },
+  {
+    source: 'server/members.ts:deleteMember',
+    name: 'delete departed member feed_feedback rows for vault',
+    sql: `DELETE FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT id FROM cards WHERE vault_id = ?)`,
+    expectIndex: 'sqlite_autoindex_feed_feedback_1',
+  },
+  {
+    source: 'server/sync.ts:cardMove',
+    name: 'delete unauthorized feed_feedback rows on cross-vault card move',
+    sql: `DELETE FROM feed_feedback
+          WHERE card_id = ?
+            AND user_id NOT IN (SELECT user_id FROM vault_access WHERE vault_id = ?)
+            AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = (SELECT value FROM seq_counter WHERE id = 1) - 0)`,
+    expectIndex: 'idx_feed_feedback_card',
+  },
 ];
 
 describe('D1 EXPLAIN QUERY PLAN guardrails', () => {

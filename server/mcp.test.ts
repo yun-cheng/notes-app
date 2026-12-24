@@ -2193,5 +2193,56 @@ describe('MCP server', () => {
       .prepare(`SELECT COUNT(*) AS n FROM feed_briefings WHERE user_id = ?`)
       .get(ann.user.id) as { n: number };
     expect(briefingsLeft.n).toBe(0);
+
+    // get_feed_digest excludes posts from sources marked sensitive in `vault.chat.feed.sensitiveSources`.
+    const sensitiveVault = (await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'Sensitive Feed',
+            chat: { kind: 'feed', feed: { enabled: true, sensitiveSources: ['dcard:sex'] } },
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+    await call(`/api/vaults/${sensitiveVault.id}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'read', cloud_translate: true }) }, ann.cookie);
+    db.raw
+      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 999995, ?), (?, ?, ?, 0, 999996, ?)`)
+      .run(
+        'sens-dcard-1',
+        sensitiveVault.id,
+        now,
+        JSON.stringify({
+          id: 'sens-dcard-1',
+          type: 'note',
+          title: 'Sensitive Adult Post Secret',
+          content: { type: 'doc', content: [] },
+          tags: [],
+          createdAt: now,
+          updatedAt: now,
+          feed: { platform: 'dcard', dcardForum: 'sex', source: '西斯', url: 'https://www.dcard.tw/f/sex/p/260000111' },
+        }),
+        'safe-dcard-1',
+        sensitiveVault.id,
+        now,
+        JSON.stringify({
+          id: 'safe-dcard-1',
+          type: 'note',
+          title: 'Safe Tech Job Post',
+          content: { type: 'doc', content: [] },
+          tags: [],
+          createdAt: now,
+          updatedAt: now,
+          feed: { platform: 'dcard', dcardForum: 'tech_job', source: '科技業', url: 'https://www.dcard.tw/f/tech_job/p/260000222' },
+        }),
+      );
+    clearMcpScopeCache();
+    const sensDigest = await annTool('get_feed_digest', { vault: sensitiveVault.id });
+    expect(sensDigest.error).toBe(false);
+    expect(sensDigest.text).toContain('Safe Tech Job Post');
+    expect(sensDigest.text).not.toContain('Sensitive Adult Post Secret');
   });
 });

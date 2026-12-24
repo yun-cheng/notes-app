@@ -1,4 +1,4 @@
-import { isVaultAdmin, parseVaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
+import { isFeedCardSensitive, isVaultAdmin, parseVaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
 import { jsonColumn } from './db';
 import { plainText } from '../src/domain/content';
 import {
@@ -462,10 +462,17 @@ export const FEED_TOOLS: Tool[] = [
 
       const feedCards: (NoteCard | TodoCard)[] = [];
       for (const row of cardRows) {
-        const parsed = parseVisibleCardRow(row, at, jsonColumn(row.chat_settings, parseVaultChatSettings));
+        const chat = jsonColumn(row.chat_settings, parseVaultChatSettings);
+        const parsed = parseVisibleCardRow(row, at, chat);
         if (!parsed) continue;
         const { card } = parsed;
-        if ((card.type === 'note' || card.type === 'todo') && card.feed && !card.archived && !card.template) {
+        if (
+          (card.type === 'note' || card.type === 'todo') &&
+          card.feed &&
+          !card.archived &&
+          !card.template &&
+          !isFeedCardSensitive(card.feed, chat?.feed)
+        ) {
           feedCards.push(card);
         }
       }

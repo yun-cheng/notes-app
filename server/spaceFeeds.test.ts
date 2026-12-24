@@ -2102,4 +2102,189 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(twoPhaseLogs.logs[0]).toMatchObject({ kind: 'comments', target: 'Post First Story', count: 2 });
     expect(twoPhaseLogs.logs[1]).toMatchObject({ kind: 'post', target: 'Post First Story' });
   });
+
+  it('hardens resolve-short-media prototype hosts, commentsOnly scope/dedup/minimal payloads, RSSHub Dcard forum backfill, and active-member bookmark pruning', async () => {
+    const start = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const rssHubXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"><channel>
+        <title>Dcard 西斯</title>
+        <item>
+          <title>Bare Link Post</title>
+          <link>https://www.dcard.tw/p/260888001</link>
+          <guid>https://www.dcard.tw/p/260888001</guid>
+          <description>Content from RSSHub with bare /p/ link</description>
+          <pubDate>Thu, 24 Dec 2026 11:00:00 GMT</pubDate>
+        </item>
+      </channel></rss>`;
+    const { signIn, call, db } = setup({
+      startAt: start,
+      webFetch: async (url) => {
+        if (url.includes('rsshub.example/dcard/forum/sex/popular')) {
+          return new Response(rssHubXml, { status: 200, headers: { 'content-type': 'application/rss+xml; charset=utf-8' } });
+        }
+        return new Response('Not found', { status: 404 });
+      },
+    });
+    const ann = await signIn('ann-harden-sf');
+    const bob = await signIn('bob-harden-sf');
+    const charlie = await signIn('charlie-harden-sf');
+
+    // 1. Prototype-property host names rejected with HTTP 400 on /api/feeds/resolve-short-media.
+    for (const badUrl of ['https://constructor/abc123', 'https://__proto__/abc123', 'https://toString/abc123']) {
+      const r = await call('/api/feeds/resolve-short-media', { method: 'POST', body: JSON.stringify({ url: badUrl }) }, ann.cookie);
+      expect(r.status).toBe(400);
+    }
+
+    const space = (await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'Harden Space',
+            chat: { kind: 'feed', feed: { enabled: true, retentionDays: 7 } },
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+    await call(`/api/vaults/${space.id}`, { method: 'PATCH', body: JSON.stringify({ cloud_translate: true }) }, ann.cookie);
+    await db
+      .prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'viewer')`)
+      .bind(space.id, bob.user.id)
+      .run();
+
+    // 2. Dcard RSSHub feed with bare `/p/<id>` link backfills `dcardForum: 'sex'` on ingest.
+    const rssCreate = await call(
+      `/api/vaults/${space.id}/feeds`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'rss',
+          platform: 'dcard',
+          url: 'https://rsshub.example/dcard/forum/sex/popular',
+          title: 'Dcard Sex',
+          syncNow: true,
+        }),
+      },
+      ann.cookie,
+    );
+    expect(rssCreate.status).toBe(201);
+    const rssCard = await db
+      .prepare(`SELECT payload FROM cards WHERE vault_id = ? AND deleted = 0 LIMIT 1`)
+      .bind(space.id)
+      .first<{ payload: string }>();
+    expect(rssCard).toBeTruthy();
+    expect(JSON.parse(rssCard!.payload).feed.dcardForum).toBe('sex');
+
+    // 3. Two-phase Dcard push hardening:
+    const dcardBridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Push' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+
+    const p1 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${dcardBridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:260888002',
+              platform: 'dcard',
+              title: 'Original Short Post',
+              text: 'Original body text.',
+              url: 'https://www.dcard.tw/f/tech_job/p/260888002',
+              dcardForum: 'tech_job',
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const dcardCardId = p1.cardIds[0]!;
+
+    // (a) commentsOnly: true must NOT overwrite post markdown/images, must NOT write orphan ptt_comments_snapshots,
+    //     accepts minimal payload without url/title, and merges duplicate externalIds in the same batch!
+    const p2Res = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dcardBridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'dcard:260888002',
+            platform: 'dcard',
+            commentsOnly: true,
+            text: 'FORGED BODY OVERWRITE ATTEMPT THAT IS MUCH LONGER THAN THE ORIGINAL POST BODY TEXT TO TRIGGER EXCERPT UPGRADE',
+            images: ['https://evil.example/injected.jpg'],
+            dcardComments: [{ floor: 1, author: '台大', content: 'First floor' }],
+            dcardCommentCount: 2,
+          },
+          {
+            externalId: 'dcard:260888002',
+            platform: 'dcard',
+            commentsOnly: true,
+            dcardComments: [{ floor: 2, author: '清大', content: 'Second floor' }],
+            dcardCommentCount: 2,
+          },
+          {
+            externalId: 'ptt:Stock:M.1766100001.A.999',
+            platform: 'ptt',
+            commentsOnly: true,
+            url: 'https://www.ptt.cc/bbs/Stock/M.1766100001.A.999.html',
+            pttComments: [{ tag: '推', userId: 'tester', content: 'orphan', time: '12/24 12:00' }],
+          },
+        ],
+      }),
+    });
+    expect(p2Res.status).toBe(200);
+    const updatedCard = JSON.parse(
+      (await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(dcardCardId).first<{ payload: string }>())!.payload,
+    ) as { content: { content?: Array<{ content?: Array<{ text?: string }> }> }; feed: { images?: string[]; dcardComments?: Array<{ floor: number }> } };
+    expect(JSON.stringify(updatedCard.content)).toContain('Original body text.');
+    expect(JSON.stringify(updatedCard.content)).not.toContain('FORGED BODY OVERWRITE');
+    expect(updatedCard.feed.images ?? []).not.toContain('https://evil.example/injected.jpg');
+    expect((updatedCard.feed.dcardComments ?? []).map((c) => c.floor)).toEqual([1, 2]);
+    const orphanSnaps = await db.prepare(`SELECT COUNT(*) AS n FROM ptt_comments_snapshots`).first<{ n: number }>();
+    expect(orphanSnaps?.n).toBe(0);
+
+    // 4. Auto-prune bookmark guard ignores kicked/departed member bookmarks & member removal purges feed_feedback.
+    const oldTs = start - 10 * 86_400_000;
+    const oldPayload = JSON.stringify({
+      ...JSON.parse((await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(dcardCardId).first<{ payload: string }>())!.payload),
+      createdAt: oldTs,
+    });
+    await db.prepare(`UPDATE cards SET updated_at = ?, payload = ? WHERE id = ?`).bind(oldTs, oldPayload, dcardCardId).run();
+
+    // Bob (viewer) bookmarks the card -> while Bob is an active member, prune skips it!
+    const bobSave = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId: dcardCardId, signal: 'save' }) },
+      bob.cookie,
+    );
+    expect(bobSave.status).toBe(200);
+    expect(await pruneExpiredFeedCards(db, start)).toBe(0);
+
+    // Also test stale orphan bookmark (e.g., if user lost vault_access without row deletion) is ignored by prune!
+    await db
+      .prepare(`INSERT INTO feed_feedback (user_id, card_id, vote, saved, saved_at, signals, updated_at) VALUES (?, ?, 0, 1, ?, '[]', ?)`)
+      .bind(charlie.user.id, dcardCardId, start, start)
+      .run();
+
+    // Kick Bob -> Bob's feed_feedback is cleaned up AND ghost-user's non-member bookmark cannot block auto-prune!
+    const kickRes = await call(`/api/vaults/${space.id}/members/${bob.user.id}`, { method: 'DELETE' }, ann.cookie);
+    expect(kickRes.status).toBe(200);
+    const bobFbLeft = await db
+      .prepare(`SELECT COUNT(*) AS n FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      .bind(bob.user.id, dcardCardId)
+      .first<{ n: number }>();
+    expect(bobFbLeft?.n).toBe(0);
+
+    const prunedAfterKick = await pruneExpiredFeedCards(db, start);
+    expect(prunedAfterKick).toBe(1);
+    const cardAfterPrune = await db.prepare(`SELECT deleted FROM cards WHERE id = ?`).bind(dcardCardId).first<{ deleted: number }>();
+    expect(cardAfterPrune?.deleted).toBe(1);
+  });
 });

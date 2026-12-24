@@ -15,8 +15,11 @@ import {
   FEED_KIND_LABELS,
   feedAuthorKey,
   feedLabelKey,
-  sanitizeSourceKeyList,
+  isSourceAutoSummarizeEnabled,
+  sourceKeySupportsComments,
   spaceFeedSourceKey,
+  toggleBatchAutoSummarize,
+  togglePerBoardAutoSummarize,
   type FeedCardAi,
   type FeedContentKind,
   type FeedTasteProfile,
@@ -99,59 +102,144 @@ function WeightChipGroup({
   );
 }
 
-function BoardScopeChips({
-  groupLabel,
+type BoardAiKind = 'digest' | 'post' | 'comments';
+
+function PerBoardAiList({
   items,
-  selected,
+  profile,
+  scopedToSpace,
   disabled,
-  onChange,
+  savingKeys,
+  onToggleBoard,
+  onToggleAll,
 }: {
-  groupLabel: string;
   items: readonly { key: string; label: string }[];
-  selected: readonly string[];
+  profile: FeedTasteProfile;
+  scopedToSpace: boolean;
   disabled: boolean;
-  onChange: (next: string[]) => void;
+  savingKeys: Record<string, number>;
+  onToggleBoard: (key: string, label: string, kind: BoardAiKind, nextOn: boolean) => void;
+  onToggleAll: (kind: BoardAiKind, nextOn: boolean) => void;
 }) {
-  if (!items.length) return null;
-  const allSelected = selected.length === 0;
-  const toggleKey = (key: string) => {
-    if (selected.includes(key)) {
-      onChange(selected.filter((k) => k !== key));
-    } else {
-      onChange([...selected, key]);
-    }
-  };
+  if (!items.length) {
+    return (
+      <p className="prose-note">
+        {scopedToSpace
+          ? 'Add boards in Sources & sync to configure per-board AI summaries for this space.'
+          : 'Add boards in a Feed Space’s Sources & sync settings to configure per-board AI summaries.'}
+      </p>
+    );
+  }
+
+  const commentItems = items.filter((item) => sourceKeySupportsComments(item.key));
+  const allDigestOn = items.every((item) => isSourceAutoSummarizeEnabled(profile.autoDigest, profile.autoDigestSources, item.key));
+  const allPostOn = items.every((item) =>
+    isSourceAutoSummarizeEnabled(profile.autoSummarizePosts, profile.autoSummarizePostSources, item.key),
+  );
+  const allCommentsOn =
+    commentItems.length > 0 &&
+    commentItems.every((item) =>
+      isSourceAutoSummarizeEnabled(profile.autoSummarizeComments, profile.autoSummarizeSources, item.key),
+    );
+  const batchBusy = !!savingKeys['__all__:digest'] || !!savingKeys['__all__:post'] || !!savingKeys['__all__:comments'];
+
   return (
-    <div className="newsroom-taste__board-scope" role="group" aria-label={groupLabel}>
-      <span className="prose-note">
-        {allSelected ? 'Applies to all boards & sources (click boards to limit):' : `Selected (${selected.length}):`}
-      </span>
-      <div className="newsroom-weight-chips">
-        <button
-          type="button"
-          disabled={disabled}
-          aria-pressed={allSelected}
-          className={`newsroom-weight-chip${allSelected ? ' is-boost' : ''}`}
-          onClick={() => onChange([])}
-        >
-          All boards
-        </button>
-        {items.map(({ key, label }) => {
-          const on = selected.includes(key);
-          return (
+    <div className="newsroom-board-ai" role="region" aria-label="Per-board AI summaries">
+      <p className="prose-note newsroom-board-ai__hint">
+        <strong>Auto-digest</strong> runs in the background (pauses at 20 calls left) · <strong>Post on open</strong>{' '}
+        (120+ chars) · <strong>Comments on open</strong> (5+ comments) · Shared cache uses 0 quota.
+      </p>
+      {items.length >= 2 && (
+        <div className="newsroom-board-ai__all" role="group" aria-label="Toggle AI summaries for all boards shown">
+          <span className="newsroom-board-ai__all-label">
+            {scopedToSpace ? `All in this space (${items.length})` : `All boards (${items.length})`}
+          </span>
+          <div className="feed-cfg__ai-row">
             <button
-              key={key}
               type="button"
-              disabled={disabled}
-              aria-pressed={on}
-              className={`newsroom-weight-chip${on ? ' is-boost' : ''}`}
-              onClick={() => toggleKey(key)}
+              aria-pressed={allDigestOn}
+              aria-label={`Background auto-digest for all ${scopedToSpace ? 'boards in this space' : 'boards'}`}
+              disabled={disabled || batchBusy}
+              className={`feed-cfg__ai-pill${allDigestOn ? ' is-active' : ''}`}
+              onClick={() => onToggleAll('digest', !allDigestOn)}
             >
-              {label}
+              Auto-digest
             </button>
+            <button
+              type="button"
+              aria-pressed={allPostOn}
+              aria-label={`Auto-summarize post on open for all ${scopedToSpace ? 'boards in this space' : 'boards'}`}
+              disabled={disabled || batchBusy}
+              className={`feed-cfg__ai-pill${allPostOn ? ' is-active' : ''}`}
+              onClick={() => onToggleAll('post', !allPostOn)}
+            >
+              Post on open
+            </button>
+            {commentItems.length > 0 && (
+              <button
+                type="button"
+                aria-pressed={allCommentsOn}
+                aria-label={`Auto-summarize comments on open for all ${scopedToSpace ? 'boards in this space' : 'boards'}`}
+                disabled={disabled || batchBusy}
+                className={`feed-cfg__ai-pill${allCommentsOn ? ' is-active' : ''}`}
+                onClick={() => onToggleAll('comments', !allCommentsOn)}
+              >
+                Comments on open
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      <ul className="feed-cfg__dcard-ai-list">
+        {items.map(({ key, label }) => {
+          const digestOn = isSourceAutoSummarizeEnabled(profile.autoDigest, profile.autoDigestSources, key);
+          const postOn = isSourceAutoSummarizeEnabled(profile.autoSummarizePosts, profile.autoSummarizePostSources, key);
+          const commentsOn = isSourceAutoSummarizeEnabled(profile.autoSummarizeComments, profile.autoSummarizeSources, key);
+          const supportsComments = sourceKeySupportsComments(key);
+          return (
+            <li key={key} className="feed-cfg__dcard-ai-row newsroom-board-ai__row">
+              <span className="feed-cfg__dcard-ai-name">{label}</span>
+              <div className="feed-cfg__ai-row" role="group" aria-label={`AI summaries for ${label}`}>
+                <button
+                  type="button"
+                  aria-pressed={digestOn}
+                  aria-label={`Background auto-digest for ${label}`}
+                  title="Auto-digest new posts in the background (pauses at 20 calls remaining; shared cache = 0 quota)"
+                  disabled={disabled || batchBusy || !!savingKeys[`${key}:digest`]}
+                  className={`feed-cfg__ai-pill${digestOn ? ' is-active' : ''}`}
+                  onClick={() => onToggleBoard(key, label, 'digest', !digestOn)}
+                >
+                  Auto-digest
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={postOn}
+                  aria-label={`Auto-summarize post on open for ${label}`}
+                  title="Auto-summarize the post when you click inside (120+ chars; shared cache = 0 quota)"
+                  disabled={disabled || batchBusy || !!savingKeys[`${key}:post`]}
+                  className={`feed-cfg__ai-pill${postOn ? ' is-active' : ''}`}
+                  onClick={() => onToggleBoard(key, label, 'post', !postOn)}
+                >
+                  Post on open
+                </button>
+                {supportsComments && (
+                  <button
+                    type="button"
+                    aria-pressed={commentsOn}
+                    aria-label={`Auto-summarize comments on open for ${label}`}
+                    title="Auto-summarize comments when you click inside (5+ comments; shared cache = 0 quota)"
+                    disabled={disabled || batchBusy || !!savingKeys[`${key}:comments`]}
+                    className={`feed-cfg__ai-pill${commentsOn ? ' is-active' : ''}`}
+                    onClick={() => onToggleBoard(key, label, 'comments', !commentsOn)}
+                  >
+                    Comments on open
+                  </button>
+                )}
+              </div>
+            </li>
           );
         })}
-      </div>
+      </ul>
     </div>
   );
 }
@@ -168,6 +256,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const vaults = useCardsSelect((v) => v.vaults);
   const currentVault = useMemo(() => (vaultId ? vaults.find((v) => v.id === vaultId) : undefined), [vaults, vaultId]);
   const [spaceFeeds, setSpaceFeeds] = useState<SpaceFeedItem[]>([]);
+  const [configuredSources, setConfiguredSources] = useState<Array<{ vaultId: string; key: string }>>([]);
 
   const mountedRef = useRef(true);
   const loadReqRef = useRef(0);
@@ -193,15 +282,10 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const [promptDraft, setPromptDraft] = useState('');
   const [langDraft, setLangDraft] = useState('');
   const [serendipityDraft, setSerendipityDraft] = useState(0.15);
-  const [autoDigestDraft, setAutoDigestDraft] = useState(false);
-  const [autoDigestSourcesDraft, setAutoDigestSourcesDraft] = useState<string[]>([]);
-  const [autoSummarizePostsDraft, setAutoSummarizePostsDraft] = useState(false);
-  const [autoSummarizePostSourcesDraft, setAutoSummarizePostSourcesDraft] = useState<string[]>([]);
-  const [autoSummarizeDraft, setAutoSummarizeDraft] = useState(false);
-  const [autoSummarizeSourcesDraft, setAutoSummarizeSourcesDraft] = useState<string[]>([]);
   const [morningHourDraft, setMorningHourDraft] = useState('');
   const [morningPushDraft, setMorningPushDraft] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [aiSavingKeys, setAiSavingKeys] = useState<Record<string, number>>({});
 
   const syncDraftsFromProfile = useCallback(
     (raw: FeedTasteProfile) => {
@@ -212,12 +296,6 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       setPromptDraft(p.interestPrompt);
       setLangDraft(p.lang);
       setSerendipityDraft(p.serendipity);
-      setAutoDigestDraft(Boolean(p.autoDigest));
-      setAutoDigestSourcesDraft(sanitizeSourceKeyList(p.autoDigestSources));
-      setAutoSummarizePostsDraft(Boolean(p.autoSummarizePosts));
-      setAutoSummarizePostSourcesDraft(sanitizeSourceKeyList(p.autoSummarizePostSources));
-      setAutoSummarizeDraft(Boolean(p.autoSummarizeComments));
-      setAutoSummarizeSourcesDraft(sanitizeSourceKeyList(p.autoSummarizeSources));
       setMorningHourDraft(p.morningBriefingHour != null ? String(p.morningBriefingHour) : '');
       setMorningPushDraft(Boolean(p.morningBriefingPush));
       updateFeedAutoSummarizePrefs(accountId, p);
@@ -225,13 +303,23 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     [accountId],
   );
 
-  const applyServerProfile = useCallback((raw: FeedTasteProfile, seq: number) => {
-    const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
-    lastConfirmedProfileRef.current = p;
-    if (!mountedRef.current || seq !== profileSeqRef.current) return;
-    profileRef.current = p;
-    setProfile(p);
-  }, []);
+  useEffect(() => {
+    setAiSavingKeys({});
+    setConfiguredSources([]);
+  }, [accountId]);
+
+  const applyServerProfile = useCallback(
+    (raw: FeedTasteProfile, seq: number, targetAccountId?: string) => {
+      if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
+      const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
+      lastConfirmedProfileRef.current = p;
+      if (!mountedRef.current || seq !== profileSeqRef.current) return;
+      profileRef.current = p;
+      setProfile(p);
+      updateFeedAutoSummarizePrefs(accountId, p);
+    },
+    [accountId],
+  );
 
   const load = useCallback(async () => {
     const reqId = ++loadReqRef.current;
@@ -245,6 +333,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       setEnrichments(res.enrichments);
       setUsage(res.usage);
       setAiAvailable(res.aiAvailable);
+      setConfiguredSources(res.configuredSources ?? []);
       if (profSeq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
       setProfileLoaded(true);
     } catch (err) {
@@ -254,14 +343,14 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     } finally {
       if (mountedRef.current && reqId === loadReqRef.current) setLoading(false);
     }
-  }, [vaultId, syncDraftsFromProfile]);
+  }, [vaultId, accountId, syncDraftsFromProfile]);
 
   useEffect(() => {
     if (viewOnly) return;
     void load();
   }, [load, viewOnly]);
 
-  // Also load configured RSS/PTT feeds for this space so newly subscribed boards appear even before syncing cards.
+  // Load configured RSS/PTT feeds for this space so newly subscribed boards appear even before syncing cards.
   useEffect(() => {
     if (viewOnly || !vaultId || !currentVault || currentVault.encryption || currentVault.withheld || !isVaultAdmin(currentVault.role)) {
       setSpaceFeeds([]);
@@ -278,21 +367,41 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     return () => {
       cancelled = true;
     };
-  }, [viewOnly, vaultId, currentVault?.id, currentVault?.encryption, currentVault?.withheld, currentVault?.role]);
+  }, [viewOnly, vaultId, accountId, currentVault?.id, currentVault?.encryption, currentVault?.withheld, currentVault?.role]);
 
   const canMutate = !viewOnly && profileLoaded && !loadError && !loading;
+  const spaceCloudAiAllowed =
+    !vaultId ||
+    (!!currentVault &&
+      !currentVault.encryption &&
+      currentVault.lock !== 'pin' &&
+      !currentVault.pin &&
+      !currentVault.hidden &&
+      !currentVault.members_need_pin &&
+      !currentVault.withheld &&
+      vaultAllowsCloudTranslate(currentVault));
 
-  const allowedVaultIds = useMemo(() => {
+  // All open, non-encrypted, Cloud-AI-enabled vaults across the user's account (used for global /settings/feeds
+  // AND for safely expanding "All boards" `[]` without wiping other Spaces' settings).
+  const allOpenVaultIds = useMemo(() => {
     const ids = new Set<string>();
-    const relevant = vaultId ? (currentVault ? [currentVault] : []) : vaults;
-    for (const v of relevant) {
-      if (v.encryption || v.lock === 'pin' || v.pin || v.hidden || v.members_need_pin || v.withheld || !vaultAllowsCloudTranslate(v)) continue;
+    for (const v of vaults) {
+      if (v.encryption || v.lock === 'pin' || v.pin || v.hidden || v.members_need_pin || v.withheld || !vaultAllowsCloudTranslate(v)) {
+        continue;
+      }
       ids.add(v.id);
     }
     return ids;
-  }, [vaults, vaultId, currentVault]);
+  }, [vaults]);
 
-  const feedCards = useMemo(
+  // Scoped vault IDs for DISPLAY: when `vaultId` is set, strictly THIS Space only (even if Cloud AI is off, so zero-AI board
+  // ranking weights still work, while never bleeding Dcard or other Spaces' boards into a PTT Space).
+  const scopedVaultIds = useMemo(() => {
+    if (!vaultId) return allOpenVaultIds;
+    return currentVault && !currentVault.encryption && !currentVault.withheld ? new Set([vaultId]) : new Set<string>();
+  }, [vaultId, currentVault, allOpenVaultIds]);
+
+  const scopedFeedCards = useMemo(
     () =>
       liveCards.filter(
         (c) =>
@@ -301,61 +410,123 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           !c.archived &&
           !c.template &&
           !!c.feed &&
-          allowedVaultIds.has(c.vaultId),
+          scopedVaultIds.has(c.vaultId),
       ),
-    [liveCards, allowedVaultIds],
+    [liveCards, scopedVaultIds],
   );
 
-  const knownLabels = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const e of enrichments) {
-      for (const lbl of e.labels) {
-        const k = feedLabelKey(lbl);
-        if (k && !map.has(k)) map.set(k, lbl);
-      }
-    }
-    for (const k of [...Object.keys(profile.labelWeights), ...Object.keys(profile.learnedLabels)]) {
-      if (!map.has(k)) map.set(k, k);
-    }
-    return [...map.entries()].slice(0, 24).map(([key, label]) => ({ key, label }));
-  }, [enrichments, profile.labelWeights, profile.learnedLabels]);
-
-  const knownAuthors = useMemo(() => {
-    const set = new Set<string>([...Object.keys(profile.authorWeights), ...Object.keys(profile.learnedAuthors)]);
-    return [...set].slice(0, 16).map((key) => ({ key, label: key }));
-  }, [profile.authorWeights, profile.learnedAuthors]);
-
-  const { knownSources, learnedSourceScores } = useMemo(() => {
-    const now = Date.now();
+  // Full cross-space source key inventory (internal only) so turning OFF a board from `"All boards"` (`[]`)
+  // keeps boards in other Feed Spaces enabled instead of collapsing to `false`.
+  const allUserSourceKeys = useMemo(() => {
     const keys = new Set<string>([
       ...Object.keys(profile.sourceWeights ?? {}),
       ...Object.keys(profile.sourceStats ?? {}),
       ...(profile.autoDigestSources ?? []),
       ...(profile.autoSummarizePostSources ?? []),
       ...(profile.autoSummarizeSources ?? []),
-      ...autoDigestSourcesDraft,
-      ...autoSummarizePostSourcesDraft,
-      ...autoSummarizeSourcesDraft,
     ]);
     for (const sf of spaceFeeds) {
-      // Dcard push bridges expand into individual configured `dcard:<board>` keys below.
-      if (sf.kind === 'push' && sf.platform === 'dcard') continue;
+      if (sf.kind === 'push' && sf.platform === 'dcard' && (currentVault?.chat?.feed?.dcardBoards?.length ?? 0) > 0) {
+        continue;
+      }
       const k = spaceFeedSourceKey(sf);
       if (k) keys.add(k);
     }
-    const relevantVaults = vaultId ? (currentVault ? [currentVault] : []) : vaults;
-    for (const v of relevantVaults) {
-      if (!allowedVaultIds.has(v.id)) continue;
+    for (const cs of configuredSources) {
+      if (cs.key) keys.add(cs.key);
+    }
+    for (const v of vaults) {
+      if (!allOpenVaultIds.has(v.id)) continue;
       for (const alias of v.chat?.feed?.dcardBoards ?? []) {
         const norm = normalizeSourceKey(`dcard:${alias}`);
         if (norm) keys.add(norm);
       }
     }
-    for (const c of feedCards) {
-      if (c.type === 'tag') continue;
+    for (const c of liveCards) {
+      if (c.type === 'tag' || c.deleted || c.archived || c.template || !c.feed || !allOpenVaultIds.has(c.vaultId)) continue;
       const k = feedSourceKey(c.feed);
       if (k) keys.add(k);
     }
+    return [...keys];
+  }, [
+    profile.sourceWeights,
+    profile.sourceStats,
+    profile.autoDigestSources,
+    profile.autoSummarizePostSources,
+    profile.autoSummarizeSources,
+    spaceFeeds,
+    configuredSources,
+    currentVault,
+    vaults,
+    allOpenVaultIds,
+    liveCards,
+  ]);
+
+  const knownLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const e of enrichments) {
+      if (vaultId && e.vaultId !== vaultId) continue;
+      for (const lbl of e.labels) {
+        const k = feedLabelKey(lbl);
+        if (k && !map.has(k)) map.set(k, lbl);
+      }
+    }
+    if (!vaultId) {
+      for (const k of [...Object.keys(profile.labelWeights), ...Object.keys(profile.learnedLabels)]) {
+        if (!map.has(k)) map.set(k, k);
+      }
+    }
+    return [...map.entries()].slice(0, 24).map(([key, label]) => ({ key, label }));
+  }, [enrichments, vaultId, profile.labelWeights, profile.learnedLabels]);
+
+  const knownAuthors = useMemo(() => {
+    const set = new Set<string>();
+    if (vaultId) {
+      for (const c of scopedFeedCards) {
+        if (c.type === 'tag') continue;
+        const k = feedAuthorKey(c.feed?.author || '');
+        if (k && (profile.authorWeights[k] || profile.learnedAuthors[k])) set.add(k);
+      }
+    } else {
+      for (const k of [...Object.keys(profile.authorWeights), ...Object.keys(profile.learnedAuthors)]) {
+        set.add(k);
+      }
+    }
+    return [...set].slice(0, 16).map((key) => ({ key, label: key }));
+  }, [vaultId, scopedFeedCards, profile.authorWeights, profile.learnedAuthors]);
+
+  // Visible boards/sources: strictly THIS Space when `vaultId` is set (zero cross-space Dcard/PTT bleed),
+  // or all open Feed Spaces on global `/settings/feeds`.
+  const { knownSources, learnedSourceScores } = useMemo(() => {
+    const now = Date.now();
+    const keys = new Set<string>();
+    if (vaultId) {
+      for (const sf of spaceFeeds) {
+        // Dcard push bridges expand into individual configured `dcard:<board>` keys below.
+        if (sf.kind === 'push' && sf.platform === 'dcard' && (currentVault?.chat?.feed?.dcardBoards?.length ?? 0) > 0) {
+          continue;
+        }
+        const k = spaceFeedSourceKey(sf);
+        if (k) keys.add(k);
+      }
+      for (const cs of configuredSources) {
+        if (cs.vaultId === vaultId && cs.key) keys.add(cs.key);
+      }
+      if (currentVault && scopedVaultIds.has(currentVault.id)) {
+        for (const alias of currentVault.chat?.feed?.dcardBoards ?? []) {
+          const norm = normalizeSourceKey(`dcard:${alias}`);
+          if (norm) keys.add(norm);
+        }
+      }
+      for (const c of scopedFeedCards) {
+        if (c.type === 'tag') continue;
+        const k = feedSourceKey(c.feed);
+        if (k) keys.add(k);
+      }
+    } else {
+      for (const k of allUserSourceKeys) keys.add(k);
+    }
+
     const scores: Record<string, number> = {};
     for (const [k, stat] of Object.entries(profile.sourceStats ?? {})) {
       const { a, b } = decayedSourceStat(stat, now);
@@ -366,22 +537,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     }
     const items = [...keys].slice(0, 32).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
     return { knownSources: items, learnedSourceScores: scores };
-  }, [
-    profile.sourceWeights,
-    profile.sourceStats,
-    profile.autoDigestSources,
-    profile.autoSummarizePostSources,
-    profile.autoSummarizeSources,
-    autoDigestSourcesDraft,
-    autoSummarizePostSourcesDraft,
-    autoSummarizeSourcesDraft,
-    spaceFeeds,
-    vaultId,
-    currentVault,
-    vaults,
-    allowedVaultIds,
-    feedCards,
-  ]);
+  }, [vaultId, spaceFeeds, configuredSources, currentVault, scopedVaultIds, scopedFeedCards, allUserSourceKeys, profile.sourceStats]);
 
   const readingPace = useMemo(
     () => computeAdaptiveReadingPace(profile.readingBudget ?? DEFAULT_FEED_READING_BUDGET),
@@ -404,45 +560,158 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     return base;
   }, [langDraft]);
 
-  const handleSave = async (e: FormEvent) => {
+  const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const handleSave = (e: FormEvent) => {
     e.preventDefault();
     if (saving || !canMutate) return;
+    const targetAccountId = accountId;
     const seq = ++profileSeqRef.current;
+    const parsedHour = morningHourDraft === '' ? null : Number(morningHourDraft);
+    const tzOffsetMinutes = Math.round(-new Date().getTimezoneOffset());
+    const tz = browserTimeZone();
+    const promptSnap = promptDraft;
+    const langSnap = langDraft;
+    const serendipitySnap = serendipityDraft;
+    const morningPushSnap = morningPushDraft;
+    const includeBriefing = aiAvailable && spaceCloudAiAllowed;
     setSaving(true);
-    try {
-      const parsedHour = morningHourDraft === '' ? null : Number(morningHourDraft);
-      const tzOffsetMinutes = Math.round(-new Date().getTimezoneOffset());
-      const tz = browserTimeZone();
-      const res = await saveFeedTasteProfile({
-        interestPrompt: promptDraft,
-        lang: langDraft,
-        serendipity: serendipityDraft,
-        ...(aiAvailable
-          ? {
-              autoDigest: autoDigestDraft,
-              autoDigestSources: autoDigestSourcesDraft,
-              autoSummarizePosts: autoSummarizePostsDraft,
-              autoSummarizePostSources: autoSummarizePostSourcesDraft,
-              autoSummarizeComments: autoSummarizeDraft,
-              autoSummarizeSources: autoSummarizeSourcesDraft,
-              morningBriefingHour: parsedHour,
-              tzOffsetMinutes,
-              ...(tz ? { timeZone: tz } : {}),
-              morningBriefingPush: parsedHour !== null ? morningPushDraft : false,
-            }
-          : {}),
-      });
-      if (!mountedRef.current) return;
-      if (seq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
-      toast('Algorithm preferences saved');
-    } catch (err) {
-      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not save preferences.');
-    } finally {
-      if (mountedRef.current) setSaving(false);
-    }
+
+    const run = async () => {
+      try {
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
+        const res = await saveFeedTasteProfile(
+          {
+            interestPrompt: promptSnap,
+            lang: langSnap,
+            serendipity: serendipitySnap,
+            ...(includeBriefing
+              ? {
+                  morningBriefingHour: parsedHour,
+                  tzOffsetMinutes,
+                  ...(tz ? { timeZone: tz } : {}),
+                  morningBriefingPush: parsedHour !== null ? morningPushSnap : false,
+                }
+              : {}),
+          },
+          targetAccountId,
+        );
+        if (!mountedRef.current || (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId)) return;
+        if (seq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
+        toast('Algorithm preferences saved');
+      } catch (err) {
+        if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not save preferences.');
+      } finally {
+        if (mountedRef.current) setSaving(false);
+      }
+    };
+    const queued = mutationQueueRef.current.then(run, run);
+    mutationQueueRef.current = queued;
   };
 
-  const weightQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const persistAiBoardPatch = (
+    savingTag: string,
+    optimistic: FeedTasteProfile,
+    toastLabel: string,
+  ): Promise<void> => {
+    const targetAccountId = accountId;
+    const seq = ++profileSeqRef.current;
+    profileRef.current = optimistic;
+    setProfile(optimistic);
+    updateFeedAutoSummarizePrefs(targetAccountId, optimistic);
+    setAiSavingKeys((prev) => ({ ...prev, [savingTag]: (prev[savingTag] ?? 0) + 1 }));
+
+    const run = async () => {
+      try {
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
+        const latest = profileRef.current;
+        const res = await saveFeedTasteProfile(
+          {
+            autoDigest: Boolean(latest.autoDigest),
+            autoDigestSources: latest.autoDigestSources ?? [],
+            autoSummarizePosts: Boolean(latest.autoSummarizePosts),
+            autoSummarizePostSources: latest.autoSummarizePostSources ?? [],
+            autoSummarizeComments: Boolean(latest.autoSummarizeComments),
+            autoSummarizeSources: latest.autoSummarizeSources ?? [],
+          },
+          targetAccountId,
+        );
+        applyServerProfile(res.profile, seq, targetAccountId);
+        if (mountedRef.current && seq === profileSeqRef.current) toast(toastLabel);
+      } catch (err) {
+        if (seq === profileSeqRef.current) {
+          const confirmed = lastConfirmedProfileRef.current;
+          profileRef.current = confirmed;
+          if (targetAccountId && getRequestAccount() === targetAccountId) {
+            updateFeedAutoSummarizePrefs(targetAccountId, confirmed);
+          }
+          if (mountedRef.current) setProfile(confirmed);
+        }
+        if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not update AI board setting.');
+      } finally {
+        if (mountedRef.current) {
+          setAiSavingKeys((prev) => {
+            const nextCount = (prev[savingTag] ?? 1) - 1;
+            if (nextCount <= 0) {
+              const { [savingTag]: _drop, ...rest } = prev;
+              return rest;
+            }
+            return { ...prev, [savingTag]: nextCount };
+          });
+        }
+      }
+    };
+    const queued = mutationQueueRef.current.then(run, run);
+    mutationQueueRef.current = queued;
+    return queued;
+  };
+
+  const toggleBoardAi = (sourceKey: string, boardLabel: string, kind: BoardAiKind, nextOn: boolean) => {
+    if (!canMutate || !aiAvailable) return;
+    const cur = profileRef.current;
+    const toggle =
+      kind === 'digest'
+        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, allUserSourceKeys, sourceKey, nextOn)
+        : kind === 'post'
+          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, allUserSourceKeys, sourceKey, nextOn)
+          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, allUserSourceKeys, sourceKey, nextOn);
+    const optimistic: FeedTasteProfile =
+      kind === 'digest'
+        ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
+        : kind === 'post'
+          ? { ...cur, autoSummarizePosts: toggle.enabled, autoSummarizePostSources: toggle.sources }
+          : { ...cur, autoSummarizeComments: toggle.enabled, autoSummarizeSources: toggle.sources };
+    const kindLabel =
+      kind === 'digest' ? 'background auto-digest' : kind === 'post' ? 'post summary on open' : 'comments summary on open';
+    void persistAiBoardPatch(`${sourceKey}:${kind}`, optimistic, `${nextOn ? 'Enabled' : 'Disabled'} ${kindLabel} for ${boardLabel}`);
+  };
+
+  const toggleAllVisibleBoardsAi = (kind: BoardAiKind, nextOn: boolean) => {
+    if (!canMutate || !aiAvailable || knownSources.length === 0) return;
+    const cur = profileRef.current;
+    const targets =
+      kind === 'comments'
+        ? knownSources.filter((s) => sourceKeySupportsComments(s.key)).map((s) => s.key)
+        : knownSources.map((s) => s.key);
+    if (!targets.length) return;
+    const toggle =
+      kind === 'digest'
+        ? toggleBatchAutoSummarize(cur.autoDigest, cur.autoDigestSources, allUserSourceKeys, targets, nextOn)
+        : kind === 'post'
+          ? toggleBatchAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, allUserSourceKeys, targets, nextOn)
+          : toggleBatchAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, allUserSourceKeys, targets, nextOn);
+    const optimistic: FeedTasteProfile =
+      kind === 'digest'
+        ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
+        : kind === 'post'
+          ? { ...cur, autoSummarizePosts: toggle.enabled, autoSummarizePostSources: toggle.sources }
+          : { ...cur, autoSummarizeComments: toggle.enabled, autoSummarizeSources: toggle.sources };
+    const kindLabel =
+      kind === 'digest' ? 'background auto-digest' : kind === 'post' ? 'post summary on open' : 'comments summary on open';
+    const scopeLabel = vaultId ? 'all boards in this space' : 'all boards';
+    void persistAiBoardPatch(`__all__:${kind}`, optimistic, `${nextOn ? 'Enabled' : 'Disabled'} ${kindLabel} for ${scopeLabel}`);
+  };
+
   const adjustWeight = (
     bucket: 'labelWeights' | 'authorWeights' | 'kindWeights' | 'sourceWeights',
     rawKey: string,
@@ -476,7 +745,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       const latestBucketMap = { ...(profileRef.current[bucket] ?? {}) };
       try {
         const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap }, targetAccountId);
-        applyServerProfile(res.profile, seq);
+        applyServerProfile(res.profile, seq, targetAccountId);
         if (mountedRef.current) toast(toastLabel);
       } catch (err) {
         if (seq === profileSeqRef.current) {
@@ -487,27 +756,34 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not update weight.');
       }
     };
-    const queued = weightQueueRef.current.then(run, run);
-    weightQueueRef.current = queued;
+    const queued = mutationQueueRef.current.then(run, run);
+    mutationQueueRef.current = queued;
     return queued;
   };
 
-  const handleResetLearned = async () => {
+  const handleResetLearned = () => {
     if (!canMutate || saving) return;
+    const targetAccountId = accountId;
     const seq = ++profileSeqRef.current;
     setSaving(true);
-    try {
-      const res = await saveFeedTasteProfile({ resetLearned: true });
-      if (mountedRef.current) {
-        resetFeedSignalsSession();
-        applyServerProfile(res.profile, seq);
-        toast('Cleared learned reading signals');
+    const run = async () => {
+      try {
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
+        const res = await saveFeedTasteProfile({ resetLearned: true }, targetAccountId);
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
+        if (mountedRef.current) {
+          resetFeedSignalsSession();
+          applyServerProfile(res.profile, seq, targetAccountId);
+          toast('Cleared learned reading signals');
+        }
+      } catch (err) {
+        if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not reset signals.');
+      } finally {
+        if (mountedRef.current) setSaving(false);
       }
-    } catch (err) {
-      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not reset signals.');
-    } finally {
-      if (mountedRef.current) setSaving(false);
-    }
+    };
+    const queued = mutationQueueRef.current.then(run, run);
+    mutationQueueRef.current = queued;
   };
 
   if (viewOnly) {
@@ -524,7 +800,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       <div id="feed-algorithm" className="newsroom-taste newsroom-taste--settings">
         <div className="newsroom-taste__head">
           <p className="prose-note">
-            Applies across your Feed Spaces. Tell your For You feed what you want more or less of; pins, opens, and votes also tune ranking automatically.
+            {vaultId
+              ? 'Boards shown below belong to this space only. Interest prompt, language, and ranking weights apply across your Feed Spaces.'
+              : 'Applies across all your Feed Spaces. Tell your For You feed what you want more or less of; pins, opens, and votes also tune ranking automatically.'}
           </p>
           {usage && (
             <span className="newsroom-quota" title={`Resets at ${usage.resetsAt}`}>
@@ -541,6 +819,31 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
             </button>
           </div>
         )}
+
+        {aiAvailable && spaceCloudAiAllowed ? (
+          <div className="newsroom-taste__automation">
+            <span className="newsroom-taste__sub">
+              {vaultId ? 'Per-board AI summaries (this space)' : 'Per-board AI summaries'}
+            </span>
+            <PerBoardAiList
+              items={knownSources}
+              profile={profile}
+              scopedToSpace={!!vaultId}
+              disabled={!canMutate || saving}
+              savingKeys={aiSavingKeys}
+              onToggleBoard={toggleBoardAi}
+              onToggleAll={toggleAllVisibleBoardsAi}
+            />
+          </div>
+        ) : aiAvailable && vaultId && currentVault ? (
+          <p className="prose-note">
+            {currentVault.encryption
+              ? 'End-to-end encrypted spaces do not use Cloud AI summaries.'
+              : currentVault.lock === 'pin' || currentVault.pin || currentVault.hidden || currentVault.members_need_pin || currentVault.withheld
+                ? 'PIN-locked and hidden spaces do not use Cloud AI summaries.'
+                : 'Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries for this space.'}
+          </p>
+        ) : null}
 
         <form className="newsroom-taste__form" onSubmit={(e) => void handleSave(e)}>
           <label className="feed-cfg__mute-field">
@@ -581,115 +884,40 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
             </label>
           </div>
 
-          {aiAvailable && (
-            <div className="newsroom-taste__automation">
-              <span className="newsroom-taste__sub">Hands-free automation</span>
-              <label className="newsroom-toggle-row">
-                <input
-                  type="checkbox"
-                  aria-label="Background AI auto-digest"
+          {aiAvailable && spaceCloudAiAllowed && (
+            <div className="newsroom-taste__row">
+              <label className="feed-cfg__mute-field">
+                <span>Scheduled Morning Briefing (local time)</span>
+                <select
+                  aria-label="Morning briefing hour"
                   disabled={!canMutate || saving}
-                  checked={autoDigestDraft}
-                  onChange={(e) => setAutoDigestDraft(e.target.checked)}
-                />
-                <span>
-                  Auto-digest new feed posts in the background{' '}
-                  <small className="prose-note">(reuses shared public cache for 0 quota; pauses at 20 calls remaining)</small>
-                </span>
-              </label>
-
-              {autoDigestDraft && (
-                <BoardScopeChips
-                  groupLabel="Auto-digest boards"
-                  items={knownSources}
-                  selected={autoDigestSourcesDraft}
-                  disabled={!canMutate || saving}
-                  onChange={setAutoDigestSourcesDraft}
-                />
-              )}
-
-              <label className="newsroom-toggle-row">
-                <input
-                  type="checkbox"
-                  aria-label="Auto-summarize post on open"
-                  disabled={!canMutate || saving}
-                  checked={autoSummarizePostsDraft}
-                  onChange={(e) => setAutoSummarizePostsDraft(e.target.checked)}
-                />
-                <span>
-                  Auto-summarize post when opening a post{' '}
-                  <small className="prose-note">(120+ chars · reuses shared cache for 0 quota when available)</small>
-                </span>
-              </label>
-
-              {autoSummarizePostsDraft && (
-                <BoardScopeChips
-                  groupLabel="Auto-summarize post boards"
-                  items={knownSources}
-                  selected={autoSummarizePostSourcesDraft}
-                  disabled={!canMutate || saving}
-                  onChange={setAutoSummarizePostSourcesDraft}
-                />
-              )}
-
-              <label className="newsroom-toggle-row">
-                <input
-                  type="checkbox"
-                  aria-label="Auto-summarize comments on open"
-                  disabled={!canMutate || saving}
-                  checked={autoSummarizeDraft}
-                  onChange={(e) => setAutoSummarizeDraft(e.target.checked)}
-                />
-                <span>
-                  Auto-summarize comments when opening a post{' '}
-                  <small className="prose-note">(5+ comments · reuses shared cache for 0 quota when available)</small>
-                </span>
-              </label>
-
-              {autoSummarizeDraft && (
-                <BoardScopeChips
-                  groupLabel="Auto-summarize comment boards"
-                  items={knownSources}
-                  selected={autoSummarizeSourcesDraft}
-                  disabled={!canMutate || saving}
-                  onChange={setAutoSummarizeSourcesDraft}
-                />
-              )}
-
-              <div className="newsroom-taste__row">
-                <label className="feed-cfg__mute-field">
-                  <span>Scheduled Morning Briefing (local time)</span>
-                  <select
-                    aria-label="Morning briefing hour"
-                    disabled={!canMutate || saving}
-                    value={morningHourDraft}
-                    onChange={(e) => {
-                      setMorningHourDraft(e.target.value);
-                      if (e.target.value === '') setMorningPushDraft(false);
-                    }}
-                  >
-                    <option value="">Off</option>
-                    {BRIEFING_HOURS.map((h) => (
-                      <option key={h.value} value={h.value}>
-                        Daily at {h.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label
-                  className={`newsroom-toggle-row newsroom-toggle-row--inline${morningHourDraft === '' ? ' is-disabled' : ''}`}
+                  value={morningHourDraft}
+                  onChange={(e) => {
+                    setMorningHourDraft(e.target.value);
+                    if (e.target.value === '') setMorningPushDraft(false);
+                  }}
                 >
-                  <input
-                    type="checkbox"
-                    aria-label="Morning briefing push notification"
-                    disabled={!canMutate || saving || morningHourDraft === ''}
-                    checked={morningHourDraft !== '' && morningPushDraft}
-                    onChange={(e) => setMorningPushDraft(e.target.checked)}
-                  />
-                  <span>Send push notification when ready</span>
-                </label>
-              </div>
+                  <option value="">Off</option>
+                  {BRIEFING_HOURS.map((h) => (
+                    <option key={h.value} value={h.value}>
+                      Daily at {h.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label
+                className={`newsroom-toggle-row newsroom-toggle-row--inline${morningHourDraft === '' ? ' is-disabled' : ''}`}
+              >
+                <input
+                  type="checkbox"
+                  aria-label="Morning briefing push notification"
+                  disabled={!canMutate || saving || morningHourDraft === ''}
+                  checked={morningHourDraft !== '' && morningPushDraft}
+                  onChange={(e) => setMorningPushDraft(e.target.checked)}
+                />
+                <span>Send push notification when ready</span>
+              </label>
             </div>
           )}
 
@@ -719,7 +947,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         )}
 
         <WeightChipGroup
-          title="Boards & sources (click to cycle Boost / Normal / Less)"
+          title={vaultId ? 'Boards in this space (click to cycle Boost / Normal / Less)' : 'Boards & sources (click to cycle Boost / Normal / Less)'}
           items={knownSources}
           explicit={profile.sourceWeights ?? {}}
           learned={learnedSourceScores}

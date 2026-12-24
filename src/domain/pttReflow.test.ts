@@ -245,7 +245,7 @@ describe('pttReflow', () => {
     );
   });
 
-  it('reflows PTT excerpts in feedPreviewExcerpt while leaving non-PTT excerpts untouched', () => {
+  it('preserves original line breaks in feedPreviewExcerpt by default (no comma line-concatenation in feed list) and still supports explicit reflowPtt', () => {
     const doc: JSONNode = {
       type: 'doc',
       content: [
@@ -264,12 +264,16 @@ describe('pttReflow', () => {
       ],
     };
 
+    // Feed list previews keep original line breaks across all platforms (including PTT).
     expect(feedPreviewExcerpt(doc, undefined, 360, { platform: 'ptt' })).toBe(
-      '今天去面試一間位於竹科的 IC 設計公司，主管人非常好，聊了大概一個半小時，主要是針對系統架構跟之前做過的專案深入討論。\n第二段短結論。',
+      '今天去面試一間位於竹科的 IC 設計公司，主管人非常好，聊了大概一個半小時，\n主要是針對系統架構跟之前做過的專案深入討論。\n第二段短結論。',
     );
-    // Non-PTT feeds preserve their exact line breaks.
     expect(feedPreviewExcerpt(doc, undefined, 360, { platform: 'rss' })).toBe(
       '今天去面試一間位於竹科的 IC 設計公司，主管人非常好，聊了大概一個半小時，\n主要是針對系統架構跟之前做過的專案深入討論。\n第二段短結論。',
+    );
+    // Explicit opt-in reflow remains available when requested.
+    expect(feedPreviewExcerpt(doc, undefined, 360, { platform: 'ptt', reflowPtt: true })).toBe(
+      '今天去面試一間位於竹科的 IC 設計公司，主管人非常好，聊了大概一個半小時，主要是針對系統架構跟之前做過的專案深入討論。\n第二段短結論。',
     );
   });
 });

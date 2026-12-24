@@ -371,20 +371,20 @@ export function feedAvatarInitial(name: string | undefined | null): string {
 
 /**
  * Extracts a clean multi-line preview excerpt from a feed entry's TipTap document:
- * preserves real paragraph & `hardBreak` line breaks, strips embedded/bare image URLs, and truncates cleanly.
+ * preserves the post's original line breaks & paragraph structure, strips embedded/bare image URLs, and truncates cleanly.
  */
 export function feedPreviewExcerpt(
   content: JSONNode | undefined | null,
   feedImages?: readonly string[],
   maxChars = 360,
-  opts?: { platform?: string },
+  opts?: { platform?: string; reflowPtt?: boolean },
 ): string {
   if (!content) return '';
   const imgSet = feedImages?.length
     ? new Set(feedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean))
     : undefined;
   const effectiveContent =
-    opts?.platform === 'ptt'
+    opts?.reflowPtt === true && opts?.platform === 'ptt'
       ? reflowPttDoc(content, { isImageUrl: (raw) => !!resolveInlineImageUrl(raw, imgSet) })
       : content;
   const parts: string[] = [];

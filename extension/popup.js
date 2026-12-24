@@ -171,8 +171,38 @@ function refreshTabUI(pushUrl, tokens, autoCapture, stats, dcardConfig) {
   renderStats(stats);
 }
 
+function refreshShortMediaUI(autoUnlock, blockPopups, stats) {
+  const unlockEl = $('shortMediaAutoUnlockCheck');
+  const blockEl = $('shortMediaBlockPopupsCheck');
+  const badge = $('shortMediaBadge');
+  if (!unlockEl || !blockEl || !badge) return;
+  const unlockOn = autoUnlock !== false;
+  const blockOn = blockPopups !== false;
+  unlockEl.checked = unlockOn;
+  blockEl.checked = blockOn;
+  const blockedCount = Number(stats?.shortMediaPopupsBlocked) || 0;
+  if (!unlockOn && !blockOn) {
+    badge.textContent = 'Paused';
+    badge.classList.remove('is-live');
+  } else if (blockOn && blockedCount > 0) {
+    badge.textContent = `${blockedCount} blocked`;
+    badge.classList.add('is-live');
+  } else {
+    badge.textContent = 'Active';
+    badge.classList.add('is-live');
+  }
+}
+
 async function init() {
-  const data = await chrome.storage.local.get(['pushUrl', 'tokens', 'autoCapture', 'stats', 'dcardConfig']);
+  const data = await chrome.storage.local.get([
+    'pushUrl',
+    'tokens',
+    'autoCapture',
+    'stats',
+    'dcardConfig',
+    'shortMediaAutoUnlock',
+    'shortMediaBlockAdPopups',
+  ]);
   const pushUrl = data.pushUrl || DEFAULT_PUSH_URL;
   const tokens = data.tokens || {};
   const autoCapture = data.autoCapture || {};
@@ -189,6 +219,32 @@ async function init() {
   activePlatform = detectPlatform(tab?.url);
 
   refreshTabUI(pushUrl, tokens, autoCapture, stats, dcardConfig);
+  refreshShortMediaUI(data.shortMediaAutoUnlock, data.shortMediaBlockAdPopups, stats);
+
+  $('shortMediaAutoUnlockCheck')?.addEventListener('change', async () => {
+    const enabled = $('shortMediaAutoUnlockCheck').checked;
+    await chrome.storage.local.set({ shortMediaAutoUnlock: enabled });
+    const latest = await chrome.storage.local.get(['shortMediaBlockAdPopups', 'stats']);
+    refreshShortMediaUI(enabled, latest.shortMediaBlockAdPopups, latest.stats || {});
+    showStatus(
+      $('shortMediaStatus'),
+      enabled ? 'Auto date-password unlock enabled for any tab.' : 'Auto date-password unlock paused.',
+    );
+  });
+
+  $('shortMediaBlockPopupsCheck')?.addEventListener('change', async () => {
+    const enabled = $('shortMediaBlockPopupsCheck').checked;
+    await chrome.storage.local.set({ shortMediaBlockAdPopups: enabled });
+    chrome.runtime.sendMessage({ type: 'NOTES_SYNC_SHORT_MEDIA_PREFS' }, () => {
+      void chrome.runtime.lastError;
+    });
+    const latest = await chrome.storage.local.get(['shortMediaAutoUnlock', 'stats']);
+    refreshShortMediaUI(latest.shortMediaAutoUnlock, enabled, latest.stats || {});
+    showStatus(
+      $('shortMediaStatus'),
+      enabled ? 'Ad popup blocking enabled on image & video sites.' : 'Ad popup blocking paused.',
+    );
+  });
 
   $('toggleSettings').addEventListener('click', async () => {
     const opening = $('settingsPanel').hidden;
@@ -196,7 +252,15 @@ async function init() {
     $('syncPanel').hidden = opening;
     $('toggleSettings').textContent = opening ? 'Back' : 'Manual setup';
     if (!opening) {
-      const latest = await chrome.storage.local.get(['pushUrl', 'tokens', 'autoCapture', 'stats', 'dcardConfig']);
+      const latest = await chrome.storage.local.get([
+        'pushUrl',
+        'tokens',
+        'autoCapture',
+        'stats',
+        'dcardConfig',
+        'shortMediaAutoUnlock',
+        'shortMediaBlockAdPopups',
+      ]);
       refreshTabUI(
         latest.pushUrl || DEFAULT_PUSH_URL,
         latest.tokens || {},
@@ -204,6 +268,7 @@ async function init() {
         latest.stats || {},
         latest.dcardConfig || {},
       );
+      refreshShortMediaUI(latest.shortMediaAutoUnlock, latest.shortMediaBlockAdPopups, latest.stats || {});
     }
   });
 

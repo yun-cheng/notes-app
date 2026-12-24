@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { useBackToClose } from './backStack';
 import { canPostWithRole, isFeedSpace } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
@@ -24,9 +24,21 @@ const EXPIRY = [
 
 const people = (n: number) => count(n, 'person', 'people');
 
-function RoleSelect({ value, onChange, label, disabled }: { value: ShareRole; onChange: (role: ShareRole) => void; label: string; disabled?: boolean }) {
+function RoleSelect({
+  value,
+  onChange,
+  label,
+  disabled,
+  style,
+}: {
+  value: ShareRole;
+  onChange: (role: ShareRole) => void;
+  label: string;
+  disabled?: boolean;
+  style?: CSSProperties;
+}) {
   return (
-    <select value={value} aria-label={label} disabled={disabled} onChange={(e) => onChange(e.target.value as ShareRole)}>
+    <select value={value} aria-label={label} disabled={disabled} style={style} onChange={(e) => onChange(e.target.value as ShareRole)}>
       {(['view', 'comment', 'edit'] as const).map((r) => (
         <option key={r} value={r}>
           {ROLE_LABEL[r]}
@@ -95,6 +107,14 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
 
   const backdrop = useBackdropClose(onClose);
   useDialogFocus(dialog);
+  // Move initial focus off the header "Done" button onto the dialog container itself so opening never shows a focus
+  // ring on "Done" or triggers mobile soft-keyboard pop-up while preserving trigger-focus restoration on close.
+  useEffect(() => {
+    const el = dialog.current;
+    if (el && document.activeElement?.closest('.dialog__head')) {
+      el.focus({ preventScroll: true });
+    }
+  }, []);
   useEscapeToClose(onClose);
 
   const run = async (work: () => Promise<CardShares>, done?: string) => {
@@ -120,12 +140,18 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
 
   const addPerson = async (e: FormEvent) => {
     e.preventDefault();
-    if (email.trim() && (await run(() => shareCard(card.id, { email: email.trim() }, emailRole)))) setEmail('');
+    const activeCardId = card.id;
+    if (email.trim() && (await run(() => shareCard(activeCardId, { email: email.trim() }, emailRole))) && cardIdRef.current === activeCardId) {
+      setEmail('');
+    }
   };
 
   const addVault = async () => {
     if (!chosen) return;
-    if (await run(() => shareCard(card.id, { vault_id: chosen.id }, vaultRole), `Shared with ${chosen.name}`)) setTarget('');
+    const activeCardId = card.id;
+    if ((await run(() => shareCard(activeCardId, { vault_id: chosen.id }, vaultRole), `Shared with ${chosen.name}`)) && cardIdRef.current === activeCardId) {
+      setTarget('');
+    }
   };
 
   const copy = async (url: string) => {
@@ -142,7 +168,28 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
 
   return (
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label={`Share ${title}`} tabIndex={-1} ref={dialog}>
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Share ${title}`}
+        tabIndex={-1}
+        ref={dialog}
+        onKeyDown={(e) => {
+          if (e.key === 'Tab' && e.shiftKey && document.activeElement === dialog.current) {
+            const controls = [
+              ...(dialog.current?.querySelectorAll<HTMLElement>(
+                'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+              ) ?? []),
+            ].filter((el) => !el.closest('[inert], [aria-hidden="true"]') && el.getClientRects().length > 0);
+            const last = controls[controls.length - 1];
+            if (last) {
+              e.preventDefault();
+              last.focus();
+            }
+          }
+        }}
+      >
         <div className="dialog__head">
           <h2>Share “{title}”</h2>
           <button type="button" className="btn btn--quiet" onClick={onClose}>
@@ -206,7 +253,13 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                 {others.length > 0 && (
                   <>
                     <div className="share-form">
-                      <select value={target} aria-label="Space to share with" disabled={busy} onChange={(e) => setTarget(e.target.value)}>
+                      <select
+                        value={target}
+                        aria-label="Space to share with"
+                        disabled={busy}
+                        style={{ flex: '1 1 200px', minWidth: 0 }}
+                        onChange={(e) => setTarget(e.target.value)}
+                      >
                         <option value="">Choose a space</option>
                         {others.map((v) => (
                           <option key={v.id} value={v.id}>
@@ -215,7 +268,13 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                           </option>
                         ))}
                       </select>
-                      <RoleSelect value={vaultRole} onChange={setVaultRole} label="Access for the space's members" disabled={busy} />
+                      <RoleSelect
+                        value={vaultRole}
+                        onChange={setVaultRole}
+                        label="Access for the space's members"
+                        disabled={busy}
+                        style={{ flex: '1 1 120px', minWidth: 0 }}
+                      />
                       {!chosen && (
                         <button type="button" className="btn btn--primary" disabled>
                           Add

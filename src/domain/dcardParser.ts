@@ -1,4 +1,5 @@
 import type { DcardComment, DcardGender, DcardQuotedPost, DcardSubComment } from './types';
+import { isShortMediaDestructiveUrl, isShortMediaHostedUrl } from './shortMediaLink';
 
 /**
  * Pure domain utilities for Taiwan Dcard (www.dcard.tw) forums, post URLs, engagement formatting,
@@ -125,9 +126,9 @@ export function sanitizeDcardQuotedPosts(raw: unknown): DcardQuotedPost[] {
 }
 
 const PRIVATE_OR_LOCAL_HOST_RE =
-  /^(?:localhost|.*\.localhost|.*\.local|.*\.internal|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|\[?f[cd][0-9a-f]{2}:.*\]?|\[?fe80:.*\]?)$/i;
+  /^(?:localhost|metadata\.goog|.*\.localhost|.*\.local|.*\.localdomain|.*\.internal|.*\.lan|.*\.home|.*\.corp|.*\.private|.*\.arpa|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|0\.\d+\.\d+\.\d+|192\.0\.(?:0|2)\.\d+|198\.(?:1[89]\.\d+|51\.100)\.\d+|203\.0\.113\.\d+|(?:22[4-9]|2[34]\d|25[0-5])\.\d+\.\d+\.\d+|\[?::1?\]?|\[?f[cd][0-9a-f]{2}:.*\]?|\[?fe[89ab][0-9a-f]:.*\]?)$/i;
 
-/** Validates a public custom HTTPS raster avatar image URL for Dcard persona/creator profiles (blocks private/local hosts, non-443 ports, and SVGs). */
+/** Validates a public custom HTTPS raster avatar image URL for Dcard persona/creator profiles (blocks private/local/CGNAT hosts, non-443 ports, SVGs, and short-media share/delete URLs). */
 export function sanitizeDcardAvatarUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
@@ -138,7 +139,8 @@ export function sanitizeDcardAvatarUrl(raw: unknown): string | undefined {
     if (u.port && u.port !== '443') return undefined;
     const host = u.hostname.replace(/\.+$/, '').toLowerCase();
     if (!host || !host.includes('.') || PRIVATE_OR_LOCAL_HOST_RE.test(host)) return undefined;
-    if (/\.svg(?:[?#]|$)/i.test(u.pathname)) return undefined;
+    if (/\.svgz?(?:[?#]|$)/i.test(u.pathname)) return undefined;
+    if (isShortMediaDestructiveUrl(u.href) || isShortMediaHostedUrl(u.href)) return undefined;
     return u.href;
   } catch {
     return undefined;
@@ -267,7 +269,7 @@ export function parseDcardPostUrl(raw: string | null | undefined): ParsedDcardPo
   if (!trimmed) return null;
   try {
     const u = new URL(trimmed);
-    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
     if (!DCARD_HOSTS.has(u.hostname.toLowerCase())) return null;
     const withForum = u.pathname.match(/^\/f\/([a-z0-9_]{1,40})\/p\/(\d{6,15})(?:\/|$)/i);
     if (withForum) {
@@ -313,7 +315,7 @@ export function normalizeDcardForumAlias(raw: string | null | undefined): string
 
   try {
     const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
-    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
     if (!DCARD_HOSTS.has(u.hostname.toLowerCase())) return null;
     const m = u.pathname.match(/^\/f\/([a-z0-9_]{1,40})(?:\/|$)/i);
     if (m?.[1]) return m[1].toLowerCase();
@@ -437,7 +439,8 @@ export function truncatePreservingUrls(text: string, maxChars: number): string {
   let m: RegExpExecArray | null;
   while ((m = urlRe.exec(text)) !== null) {
     const start = m.index;
-    const stop = start + m[0].length;
+    const cleanUrl = m[0].replace(/[.,;:!?)\]｝}）】」』》"'”’>…]+$/, '');
+    const stop = start + cleanUrl.length;
     if (start >= end) break;
     if (stop > end) {
       if (start > 0) return sliced.slice(0, start).trimEnd();

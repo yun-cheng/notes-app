@@ -7,6 +7,7 @@ import './ui/styles.css';
 import { startTrail } from './state/trail';
 import { startClientTelemetry } from './state/telemetry';
 import { startReportKeys } from './ui/reportKeys';
+import { installEarlyBackStackPopGuard } from './ui/backStack';
 
 const PRELOAD_RECOVER_KEY = 'notes-app:preload-recover';
 const PRELOAD_COOLDOWN_MS = 60_000;
@@ -54,6 +55,8 @@ window.addEventListener('vite:preloadError', (event) => {
 startTrail();
 startClientTelemetry();
 startReportKeys();
+// Register the Space-scoped popstate guard before BrowserRouter attaches its own listener on window.
+installEarlyBackStackPopGuard();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

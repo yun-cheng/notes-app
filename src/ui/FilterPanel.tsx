@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { afterClosing, useBackToClose } from './backStack';
+import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
 import { composing } from './composing';
 import { STATE_BOARD } from '../domain/board';
 import { canShowVoiceRoom } from '../domain/calls';
@@ -81,6 +81,7 @@ import {
   requestFeedScrollRestore,
   useRememberedFeedTopPosts,
 } from './feedSpaceSession';
+import { switchToSpace } from './spaceHistory';
 import { useReadFeedIds } from './feedReadState';
 import { hasPlace, type Bounds } from '../domain/mapPoints';
 import { hasMediaInRange } from '../domain/photos';
@@ -1456,6 +1457,7 @@ export const FilterPanel = memo(function FilterPanel({
   account?: { icon: ReactNode; panel: ReactNode };
 }) {
   const filter = useJournalFilter();
+  const navigate = useNavigate();
   const { accountId, repo, engine, locks } = useServices();
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const { skipLangs } = useSkipLangs();
@@ -1682,11 +1684,27 @@ export const FilterPanel = memo(function FilterPanel({
                     ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
                     : (rememberedView ?? spacePath(v, navSort, lastBoard(tagGroups)));
               const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
-              const handleSpaceClick = () => {
+              const handleSpaceClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
                 if (active && feedSpace) {
                   const prev = getRememberedFeedPost(accountId, v.id);
                   clearRememberedFeedPost(accountId, v.id);
                   if (prev) requestFeedScrollRestore(accountId, prev.backgroundPath);
+                }
+                if (!narrowSheet && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  onPick?.();
+                  switchToSpace(navigate, {
+                    targetSpaceId: v.id,
+                    to,
+                    state: linkState,
+                    restorePost: restorePost
+                      ? { cardId: restorePost.cardId, backgroundPath: restorePost.backgroundPath }
+                      : null,
+                    pushFromMobileHome: !!account,
+                    dismissOverlays: dismissOverlaysHere,
+                    afterOverlayClose: afterClosing,
+                  });
+                  return;
                 }
                 onPick?.();
               };
@@ -1788,11 +1806,27 @@ export const FilterPanel = memo(function FilterPanel({
                           ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
                           : (rememberedView ?? spacePath(v, navSort, lastBoard(tagGroups)));
                     const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
-                    const handleSpaceClick = () => {
+                    const handleSpaceClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
                       if (active && feedSpace) {
                         const prev = getRememberedFeedPost(accountId, v.id);
                         clearRememberedFeedPost(accountId, v.id);
                         if (prev) requestFeedScrollRestore(accountId, prev.backgroundPath);
+                      }
+                      if (!narrowSheet && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        onPick?.();
+                        switchToSpace(navigate, {
+                          targetSpaceId: v.id,
+                          to,
+                          state: linkState,
+                          restorePost: restorePost
+                            ? { cardId: restorePost.cardId, backgroundPath: restorePost.backgroundPath }
+                            : null,
+                          pushFromMobileHome: !!account,
+                          dismissOverlays: dismissOverlaysHere,
+                          afterOverlayClose: afterClosing,
+                        });
+                        return;
                       }
                       onPick?.();
                     };

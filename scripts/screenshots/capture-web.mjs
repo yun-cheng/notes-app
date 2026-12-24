@@ -393,10 +393,26 @@ async function captureFeedScreens(page, vp, variantDir) {
       body: JSON.stringify({ comments: pttComments, pushScore: 102, pushLabel: '爆', cached: true }),
     });
   };
+  const digestRoutePattern = /\/api\/feeds\/digest(?:\?.*)?$/;
+  const handleDigestAiAvailable = async (route) => {
+    try {
+      const res = await route.fetch();
+      const json = await res.json().catch(() => null);
+      if (!json || typeof json !== 'object') return await route.fulfill({ response: res });
+      return await route.fulfill({
+        response: res,
+        contentType: 'application/json',
+        body: JSON.stringify({ ...json, aiAvailable: true }),
+      });
+    } catch {
+      return await route.abort().catch(() => undefined);
+    }
+  };
 
   await page.route('**/api/feeds/resolve-short-media', handleResolveShortMedia);
   await page.route('https://img.lurl.cc/**', handleLurlImage);
   await page.route('**/api/feeds/ptt/comments*', handlePttComments);
+  await page.route(digestRoutePattern, handleDigestAiAvailable);
 
   let feedVaultId = null;
   try {
@@ -406,7 +422,15 @@ async function captureFeedScreens(page, vp, variantDir) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           name: 'Taiwan Feeds',
-          chat: { feed: { enabled: true, defaultMode: 'for-you', retentionDays: 14, dcardBoards: ['tech_job'] } },
+          chat: {
+            feed: {
+              enabled: true,
+              defaultMode: 'for-you',
+              retentionDays: 14,
+              dcardBoards: ['tech_job', 'relationship'],
+              sensitiveSources: ['dcard:relationship'],
+            },
+          },
         }),
       });
       if (!vRes.ok) throw new Error(`Create feed vault failed: ${vRes.status}`);
@@ -493,13 +517,45 @@ async function captureFeedScreens(page, vp, variantDir) {
                 },
               ],
             },
+            {
+              externalId: `dcard:sens:${now}`,
+              platform: 'dcard',
+              dcardForum: 'relationship',
+              dcardForumName: '感情',
+              author: '匿名',
+              dcardAuthorGender: 'F',
+              title: '匿名感情分享（預設隱藏）',
+              text: '此貼文來自標記為敏感的看板，預設不會出現在精選與側邊欄。',
+              url: 'https://www.dcard.tw/f/relationship/p/262990902',
+              publishedAt: now - 2 * 60_000,
+              dcardLikeCount: 92,
+              dcardCommentCount: 18,
+            },
           ],
         }),
       });
       if (!pRes.ok) throw new Error(`Push feed items failed: ${pRes.status}`);
       const pushed = await pRes.json();
+      const pttCardId = pushed.cardIds?.[0] ?? null;
+      const dcardCardId = pushed.cardIds?.[1] ?? null;
 
-      await fetch('/api/feeds/taste', {
+      // Seed active Like & Save bookmark on the Dcard story so `feed-space` showcases the Saved filter chip and filled Like/Save states.
+      if (dcardCardId) {
+        const voteRes = await fetch('/api/feeds/feedback', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ cardId: dcardCardId, signal: 'vote_up' }),
+        });
+        if (!voteRes.ok) throw new Error(`Seed Like feedback failed: ${voteRes.status}`);
+        const saveRes = await fetch('/api/feeds/feedback', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ cardId: dcardCardId, signal: 'save' }),
+        });
+        if (!saveRes.ok) throw new Error(`Seed Save feedback failed: ${saveRes.status}`);
+      }
+
+      const tasteRes = await fetch('/api/feeds/taste', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -508,20 +564,27 @@ async function captureFeedScreens(page, vp, variantDir) {
           sourceWeights: { 'ptt:soft_job': 1, 'dcard:tech_job': 1 },
           labelWeights: { 系統設計: 1 },
           kindWeights: { 'deep-dive': 1 },
-          autoDigest: false,
+          autoDigest: true,
+          autoDigestSources: ['ptt:soft_job'],
+          autoSummarizePosts: true,
+          autoSummarizePostSources: ['ptt:soft_job', 'dcard:tech_job'],
+          autoSummarizeComments: true,
+          autoSummarizeSources: ['dcard:tech_job'],
           morningBriefingHour: null,
           morningBriefingPush: false,
         }),
       });
+      if (!tasteRes.ok) throw new Error(`Seed feed taste failed: ${tasteRes.status}`);
 
-      return { pttCardId: pushed.cardIds?.[0] ?? null, dcardCardId: pushed.cardIds?.[1] ?? null };
+      return { pttCardId, dcardCardId };
     }, { vaultId: feedVaultId, comments: pttComments });
 
-    // Capture `feed-space` before opening any post detail so both sample posts remain unread in For You.
+    // Capture `feed-space` before opening any post detail so both sample posts remain unread in For You,
+    // waiting for hydrated Like/Save active state when seeded so the Saved chip & filled heart/bookmark always render.
     if (want('feed-space')) {
       await capturePage(page, vp, variantDir, 'feed-space', `/journal?vault=${encodeURIComponent(feedVaultId)}`, {
         extraMs: 600,
-        waitForSelector: '.newsroom-card',
+        waitForSelector: seeded.dcardCardId ? '.newsroom-card button[aria-pressed="true"]' : '.newsroom-card',
         waitTimeout: 25_000,
       });
     }
@@ -538,7 +601,7 @@ async function captureFeedScreens(page, vp, variantDir) {
     if (want('feed-algorithm')) {
       await capturePage(page, vp, variantDir, 'feed-algorithm', '/settings/feeds', {
         extraMs: 600,
-        waitForSelector: '#feed-algorithm button[type="submit"]:not([disabled])',
+        waitForSelector: '.newsroom-board-ai button[aria-pressed="true"]:not([disabled])',
         waitTimeout: 25_000,
         fullPage: true,
       });
@@ -547,6 +610,7 @@ async function captureFeedScreens(page, vp, variantDir) {
     await page.unroute('**/api/feeds/resolve-short-media', handleResolveShortMedia).catch(() => {});
     await page.unroute('https://img.lurl.cc/**', handleLurlImage).catch(() => {});
     await page.unroute('**/api/feeds/ptt/comments*', handlePttComments).catch(() => {});
+    await page.unroute(digestRoutePattern, handleDigestAiAvailable).catch(() => {});
     if (feedVaultId) {
       await page.evaluate(async (vid) => {
         await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' }).catch(() => {});
@@ -560,6 +624,11 @@ async function captureFeedScreens(page, vp, variantDir) {
             labelWeights: {},
             kindWeights: {},
             autoDigest: false,
+            autoDigestSources: [],
+            autoSummarizePosts: false,
+            autoSummarizePostSources: [],
+            autoSummarizeComments: false,
+            autoSummarizeSources: [],
             morningBriefingHour: null,
             morningBriefingPush: false,
             resetLearned: true,
@@ -665,7 +734,10 @@ async function main() {
         }
 
         if (want('locked-space')) {
-          await capturePage(page, vp, variantDir, 'locked-space', `/journal?vault=${encodeURIComponent(lockedVaultId)}`, { extraMs: 600 });
+          await capturePage(page, vp, variantDir, 'locked-space', `/journal?vault=${encodeURIComponent(lockedVaultId)}`, {
+            extraMs: 600,
+            waitForSelector: '.locked-vault',
+          });
         }
 
         await captureJournalFeatures(page, variantDir, vaultParam);

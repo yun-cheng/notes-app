@@ -1052,6 +1052,7 @@ export function DcardComments({
       )}
 
       {comments.length === 0 ? (
+        !syncing && !needsVerification && syncNotice ? null : (
         <p className="prose-note">
           {syncing ? (
             syncPhase === 'post'
@@ -1088,6 +1089,7 @@ export function DcardComments({
             </>
           )}
         </p>
+        )
       ) : orderedItems.length === 0 ? (
         <p className="prose-note">No matching comments.</p>
       ) : (

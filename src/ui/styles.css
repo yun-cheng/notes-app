@@ -12569,6 +12569,10 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 14%, transparent);
 }
+.feed-fetch-log__status.is-skipped {
+  color: var(--muted);
+  background: var(--sunken);
+}
 .feed-fetch-log__meta {
   display: flex;
   align-items: center;

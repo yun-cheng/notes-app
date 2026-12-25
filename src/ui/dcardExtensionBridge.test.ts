@@ -265,6 +265,11 @@ type BackgroundModule = {
     msg: Record<string, unknown>,
     sender: Record<string, unknown>,
   ) => Promise<Record<string, unknown>>;
+  handleExtensionRuntimeMessage: (
+    msg: Record<string, unknown>,
+    sender: Record<string, unknown>,
+    sendResponse: (res: unknown) => void,
+  ) => boolean;
 };
 
 async function importBackgroundModule(): Promise<BackgroundModule> {
@@ -1641,6 +1646,568 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       const cappedSess = new Map([['__notes_sm_tried_https://drrop.cc/v/DrWatch1', JSON.stringify(['1224', '1223', '1222'])]]);
       expect(runUnlockInMockDom({ session: cappedSess }).res).toEqual({ done: true, reason: 'max_attempts' });
     } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
+
+  it('defers automatic direct /comments API fetches, logs Cloudflare verify without duplicates across all Dcard handlers, executes content.js guards, and distinguishes 403 JSON vs Cloudflare HTML in dcard-passive-hook.js', async () => {
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const prevFetch = globalThis.fetch;
+    const createdTabs: string[] = [];
+    const sentMessages: Array<{ tabId: number; msg: Record<string, unknown> }> = [];
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'existing-token-1234567890' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        spaceName: 'Dcard A',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['tech_job'],
+      },
+      stats: { dcard: {} },
+      dcardFetchLog: [],
+    };
+    let nextCommentReply: Record<string, unknown> = {
+      ok: false,
+      deferredDirectApi: true,
+      source: 'passive-only',
+      error: 'Skipped direct comment API call to avoid Cloudflare verification.',
+    };
+    let nextPostReply: Record<string, unknown> = {
+      ok: false,
+      blocked: true,
+      status: 403,
+      error: 'Dcard Cloudflare verification triggered (HTTP 403)',
+    };
+    let nextSubReply: Record<string, unknown> = {
+      ok: false,
+      blocked: true,
+      status: 503,
+      error: 'Dcard Cloudflare verification triggered (HTTP 503)',
+    };
+    let nextBoardReply: Record<string, unknown> = {
+      ok: false,
+      needsVerification: true,
+      error: 'Dcard requires browser verification',
+    };
+    let nextTopicReply: Record<string, unknown> = {
+      ok: false,
+      blocked: true,
+      status: 403,
+      error: 'Dcard returned Cloudflare challenge HTML (HTTP 403)',
+    };
+
+    const runtimeMock: Record<string, unknown> = {
+      id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      getManifest: () => ({ version: '0.15.2' }),
+      lastError: undefined,
+    };
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: runtimeMock,
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+        session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      },
+      alarms: { clear: async () => undefined, create: async () => undefined },
+      tabs: {
+        query: async () => [
+          { id: 77, url: 'https://www.dcard.tw/f/tech_job', status: 'complete', discarded: false, active: false },
+        ],
+        create: async (opts: { url?: string }) => {
+          createdTabs.push(opts.url || '');
+          return { id: 88, url: opts.url || '', status: 'complete', active: false };
+        },
+        remove: async () => undefined,
+        sendMessage: (tabId: number, msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+          sentMessages.push({ tabId, msg });
+          if (msg.type === 'NOTES_DCARD_FETCH_POST_COMMENTS') {
+            cb(nextCommentReply);
+            return;
+          }
+          if (msg.type === 'NOTES_DCARD_FETCH_POST') {
+            cb(nextPostReply);
+            return;
+          }
+          if (msg.type === 'NOTES_DCARD_FETCH_SUBCOMMENTS') {
+            cb(nextSubReply);
+            return;
+          }
+          if (msg.type === 'NOTES_DCARD_FETCH_BOARD') {
+            cb(nextBoardReply);
+            return;
+          }
+          if (msg.type === 'NOTES_DCARD_FETCH_TOPIC') {
+            cb(nextTopicReply);
+            return;
+          }
+          cb({ ok: false, error: 'Unexpected message' });
+        },
+      },
+    };
+
+    try {
+      const bg = await importBackgroundModule();
+      const prodSender = { frameId: 0, url: 'https://notes-app.yuncheng-dev.workers.dev/journal?vault=vault-A' };
+
+      // 1. Auto-open SYNC_DCARD_POST_COMMENTS sets allowDirectApi: false & allowBoardHop: false on user tab,
+      //    never opens a temp `/f` tab, returns deferredDirectApi: true, and logs status: 'skipped' (Passive only).
+      const autoRes = await bg.handleWebBridgeMessage(
+        {
+          action: 'SYNC_DCARD_POST_COMMENTS',
+          payload: { vaultId: 'vault-A', url: 'https://www.dcard.tw/f/tech_job/p/256789777', title: 'Auto Comment Post' },
+        },
+        prodSender,
+      );
+      expect(autoRes.ok).toBe(false);
+      expect(autoRes.deferredDirectApi).toBe(true);
+      expect(createdTabs).toEqual([]);
+      expect(sentMessages[0]?.msg).toMatchObject({
+        type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
+        allowSpaClick: true,
+        allowBoardHop: false,
+        allowDirectApi: false,
+      });
+
+      // 2. Manual Refresh SYNC_DCARD_POST_COMMENTS sets allowDirectApi: true and logs Cloudflare 403 verify.
+      nextCommentReply = {
+        ok: false,
+        blocked: true,
+        status: 403,
+        error: 'Dcard Cloudflare verification triggered (HTTP 403)',
+      };
+      const manualRes = await bg.handleWebBridgeMessage(
+        {
+          action: 'SYNC_DCARD_POST_COMMENTS',
+          payload: {
+            vaultId: 'vault-A',
+            url: 'https://www.dcard.tw/f/tech_job/p/256789777',
+            title: 'Auto Comment Post',
+            manual: true,
+          },
+        },
+        prodSender,
+      );
+      expect(manualRes.ok).toBe(false);
+      expect(manualRes.needsVerification).toBe(true);
+      expect(sentMessages[1]?.msg).toMatchObject({
+        type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
+        allowDirectApi: true,
+        allowBoardHop: false,
+      });
+
+      // 2b. `alreadyLoggedVerify: true` skips duplicate fetch-log entry while still returning `needsVerification: true`.
+      store.stats = { dcard: {} };
+      nextCommentReply = {
+        ok: false,
+        blocked: true,
+        needsVerification: true,
+        source: 'spa-passive',
+        alreadyLoggedVerify: true,
+        error: 'Dcard SPA triggered Cloudflare verification while loading comments.',
+      };
+      const dedupRes = await bg.handleWebBridgeMessage(
+        {
+          action: 'SYNC_DCARD_POST_COMMENTS',
+          payload: {
+            vaultId: 'vault-A',
+            url: 'https://www.dcard.tw/f/tech_job/p/256789777',
+            title: 'Auto Comment Post',
+            manual: true,
+          },
+        },
+        prodSender,
+      );
+      expect(dedupRes.needsVerification).toBe(true);
+
+      // 3. SYNC_DCARD_POST, SYNC_DCARD_POSTS_BATCH, FETCH_DCARD_SUBCOMMENTS, SYNC_DCARD_BOARDS, and FETCH_DCARD_TOPIC all log `verify`!
+      store.stats = { dcard: {} };
+      const postRes = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', url: 'https://www.dcard.tw/f/tech_job/p/256789778', manual: true } },
+        prodSender,
+      );
+      expect(postRes.needsVerification).toBe(true);
+
+      store.stats = { dcard: {} };
+      const batchRes = await bg.handleWebBridgeMessage(
+        {
+          action: 'SYNC_DCARD_POSTS_BATCH',
+          payload: { vaultId: 'vault-A', posts: [{ url: 'https://www.dcard.tw/f/tech_job/p/256789779' }] },
+        },
+        prodSender,
+      );
+      expect(batchRes.needsVerification).toBe(true);
+
+      store.stats = { dcard: {} };
+      const subRes = await bg.handleWebBridgeMessage(
+        { action: 'FETCH_DCARD_SUBCOMMENTS', payload: { vaultId: 'vault-A', postId: '256789778', floor: 3 } },
+        prodSender,
+      );
+      expect(subRes.needsVerification).toBe(true);
+
+      store.stats = { dcard: {} };
+      const boardRes = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_BOARDS', payload: { vaultId: 'vault-A', boards: ['tech_job'] } },
+        prodSender,
+      );
+      expect(boardRes.needsVerification).toBe(true);
+
+      store.stats = { dcard: {} };
+      const topicRes = await bg.handleWebBridgeMessage(
+        { action: 'FETCH_DCARD_TOPIC', payload: { vaultId: 'vault-A', topic: '面試' } },
+        prodSender,
+      );
+      expect(topicRes.needsVerification).toBe(true);
+
+      // 4. Passive verify & page challenge runtime messages log `verify`, update `stats.dcard.needsVerification`,
+      //    and fail closed on sender.id mismatch, undefined runtime.id, non-Dcard URLs, or subframes.
+      const dispatchRuntimeMsg = (msg: Record<string, unknown>, sender: Record<string, unknown>) =>
+        new Promise<unknown>((resolve) => {
+          const handled = bg.handleExtensionRuntimeMessage(msg, sender, resolve);
+          if (!handled) {
+            // Synchronous handlers either called sendResponse or rejected silently (returns false).
+            setTimeout(() => resolve({ rejected: true }), 5);
+          }
+        });
+
+      // Undefined runtime.id must fail closed even when sender.id is also undefined!
+      const savedRuntimeId = runtimeMock.id;
+      runtimeMock.id = undefined;
+      expect(
+        bg.handleExtensionRuntimeMessage(
+          { type: 'NOTES_DCARD_PASSIVE_VERIFY', status: 403 },
+          { frameId: 0, tab: { url: 'https://www.dcard.tw/f' } },
+          () => {},
+        ),
+      ).toBe(false);
+      runtimeMock.id = savedRuntimeId;
+
+      // Mismatched sender.id fails closed.
+      expect(
+        bg.handleExtensionRuntimeMessage(
+          { type: 'NOTES_DCARD_PASSIVE_VERIFY', status: 403 },
+          { id: 'other-extension-id', frameId: 0, tab: { url: 'https://www.dcard.tw/f' } },
+          () => {},
+        ),
+      ).toBe(false);
+
+      const rejectedEvil = await dispatchRuntimeMsg(
+        { type: 'NOTES_DCARD_PASSIVE_VERIFY', status: 403, endpointKind: 'comments', postId: '256789778' },
+        { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', frameId: 0, tab: { url: 'https://evil.example/f' } },
+      );
+      expect(rejectedEvil).toEqual({ ok: false });
+
+      const rejectedSubframe = await dispatchRuntimeMsg(
+        { type: 'NOTES_DCARD_PAGE_CHALLENGE', url: 'https://www.dcard.tw/f/tech_job' },
+        { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', frameId: 2, tab: { url: 'https://www.dcard.tw/f/tech_job' } },
+      );
+      expect(rejectedSubframe).toEqual({ ok: false });
+
+      store.stats = { dcard: {} };
+      const acceptedPassive = await dispatchRuntimeMsg(
+        { type: 'NOTES_DCARD_PASSIVE_VERIFY', status: 403, endpointKind: 'comments', postId: '256789778', htmlResponse: true },
+        { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', frameId: 0, tab: { url: 'https://www.dcard.tw/f/tech_job' } },
+      );
+      expect(acceptedPassive).toEqual({ ok: true });
+      expect((store.stats as { dcard: { needsVerification?: boolean } }).dcard.needsVerification).toBe(true);
+
+      store.stats = { dcard: {} };
+      const acceptedChallenge = await dispatchRuntimeMsg(
+        { type: 'NOTES_DCARD_PAGE_CHALLENGE', url: 'https://www.dcard.tw/f/tech_job/p/256789778' },
+        { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', frameId: 0, tab: { url: 'https://www.dcard.tw/f/tech_job/p/256789778' } },
+      );
+      expect(acceptedChallenge).toEqual({ ok: true });
+      expect((store.stats as { dcard: { needsVerification?: boolean } }).dcard.needsVerification).toBe(true);
+
+      await new Promise((r) => setTimeout(r, 30));
+      const logs = (store.dcardFetchLog as Array<{ kind: string; status: string; source: string; message?: string }>) ?? [];
+      expect(logs.filter((l) => l.kind === 'comments' && l.status === 'skipped' && l.source === 'passive-only')).toHaveLength(1);
+      // Exact count = 3 (manual 403 + subcomments 503 + passive verify; `alreadyLoggedVerify: true` did NOT duplicate!).
+      expect(logs.filter((l) => l.kind === 'comments' && l.status === 'verify')).toHaveLength(3);
+      // Exact count = 3 (post 403 + batch 403 + page challenge on post URL).
+      expect(logs.filter((l) => l.kind === 'post' && l.status === 'verify')).toHaveLength(3);
+      expect(logs.filter((l) => l.kind === 'board' && l.status === 'verify')).toHaveLength(1);
+      expect(logs.filter((l) => l.kind === 'topic' && l.status === 'verify')).toHaveLength(1);
+
+      // 5. Execute the REAL `extension/dcard-passive-hook.js` to verify:
+      //    - 403 HTML / 200 HTML / 503 HTML emit `kind: 'verify'` (with topic/postId)
+      //    - Dcard's own 403 `application/json` (18+/login-gated), 404, and 200 JSON do NOT emit `kind: 'verify'`
+      //    - `preReadyQueue` preserves `verify` alerts even when >10 normal events arrive before `READY_CHANNEL`!
+      const hookSrc = readFileSync(resolve(process.cwd(), 'extension/dcard-passive-hook.js'), 'utf8');
+      const posted: Array<Record<string, unknown>> = [];
+      const winListeners: Array<(ev: Record<string, unknown>) => void> = [];
+      let nextMockFetchRes: { status: number; headers: Map<string, string>; body: string } = {
+        status: 403,
+        headers: new Map([['content-type', 'application/json; charset=utf-8']]),
+        body: '{"error":1205,"message":"Age restricted"}',
+      };
+      class MockXHR {
+        status = 200;
+        responseType = '';
+        responseText = '';
+        response: unknown = null;
+        private listeners: Array<() => void> = [];
+        private hdrs = new Map<string, string>();
+        open(_m: string, _u: string) {}
+        addEventListener(_ev: string, fn: () => void) {
+          this.listeners.push(fn);
+        }
+        getResponseHeader(name: string) {
+          return this.hdrs.get(name.toLowerCase()) ?? null;
+        }
+        send() {
+          this.status = 503;
+          this.hdrs.set('content-type', 'text/html');
+          for (const fn of this.listeners) fn();
+        }
+      }
+      const win: Record<string, unknown> = {
+        addEventListener: (_t: string, fn: (ev: Record<string, unknown>) => void) => winListeners.push(fn),
+        postMessage: (data: Record<string, unknown>) => posted.push(data),
+        fetch: () =>
+          Promise.resolve({
+            status: nextMockFetchRes.status,
+            headers: { get: (k: string) => nextMockFetchRes.headers.get(k.toLowerCase()) ?? null },
+            clone: () => ({ text: () => Promise.resolve(nextMockFetchRes.body) }),
+          }),
+        XMLHttpRequest: MockXHR,
+      };
+      const ctx = {
+        window: win,
+        globalThis: win,
+        location: { origin: 'https://www.dcard.tw' },
+        URL,
+        Symbol,
+        Object,
+        Array,
+        Number,
+        String,
+        JSON,
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+      };
+      vm.runInNewContext(hookSrc, ctx);
+
+      // 403 JSON (18+/login-gated) and 404 must NOT emit verify!
+      await (win.fetch as (u: string) => Promise<unknown>)('/service/api/v2/posts/256789778/comments?limit=30');
+      nextMockFetchRes = {
+        status: 404,
+        headers: new Map([['content-type', 'application/json']]),
+        body: '{"error":1201}',
+      };
+      await (win.fetch as (u: string) => Promise<unknown>)('/service/api/v2/posts/256789778/comments?limit=30');
+      expect(posted.filter((p) => p.kind === 'verify')).toHaveLength(0);
+
+      // Real Cloudflare 403 HTML, 200 HTML, and XHR 503 HTML MUST emit verify (preserving `topic` too)!
+      nextMockFetchRes = {
+        status: 403,
+        headers: new Map([['content-type', 'text/html; charset=utf-8'], ['cf-mitigated', 'challenge']]),
+        body: '<html>Just a moment...</html>',
+      };
+      await (win.fetch as (u: string) => Promise<unknown>)('/service/api/v2/topics/%E9%9D%A2%E8%A9%A6/posts?limit=20');
+      nextMockFetchRes = {
+        status: 200,
+        headers: new Map([['content-type', 'text/html; charset=utf-8']]),
+        body: '<html>Cloudflare challenge</html>',
+      };
+      await (win.fetch as (u: string) => Promise<unknown>)('/service/api/v2/posts/256789778/comments?limit=30');
+
+      const xhr = new (win.XMLHttpRequest as unknown as new () => MockXHR)();
+      xhr.open('GET', '/service/api/v2/posts/256789778/comments?limit=30');
+      xhr.send();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(posted).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ channel: 'notes-dcard-passive', kind: 'verify', status: 403, endpointKind: 'topic', topic: '面試', htmlResponse: true }),
+          expect.objectContaining({ channel: 'notes-dcard-passive', kind: 'verify', status: 200, endpointKind: 'comments', postId: '256789778', htmlResponse: true }),
+          expect.objectContaining({ channel: 'notes-dcard-passive', kind: 'verify', status: 503, endpointKind: 'comments', postId: '256789778', htmlResponse: true }),
+        ]),
+      );
+
+      // Flood >10 normal 200 JSON responses BEFORE READY_CHANNEL, then send READY_CHANNEL and confirm `verify` survived eviction!
+      nextMockFetchRes = {
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        body: JSON.stringify([{ id: 1, floor: 1, content: 'hi' }]),
+      };
+      for (let i = 0; i < 12; i++) {
+        await (win.fetch as (u: string) => Promise<unknown>)(`/service/api/v2/posts/25678977${i}/comments?limit=30`);
+      }
+      await new Promise((r) => setTimeout(r, 10));
+      const beforeReadyCount = posted.length;
+      for (const fn of winListeners) {
+        fn({ source: win, origin: 'https://www.dcard.tw', data: { channel: 'notes-dcard-passive-ready' } });
+      }
+      const replayed = posted.slice(beforeReadyCount);
+      expect(replayed.some((p) => p.kind === 'verify')).toBe(true);
+
+      // 6. Execute the REAL `extension/content.js` in a sandbox to test `allowDirectApi: false`,
+      //    403 JSON vs 403 HTML classification, active-tab no-scroll guard, and manual Refresh non-staleness!
+      const extractorsSrc = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+      const contentSrc = readFileSync(resolve(process.cwd(), 'extension/content.js'), 'utf8');
+      let contentMsgHandler:
+        | ((msg: Record<string, unknown>, sender: unknown, sendResponse: (res: unknown) => void) => boolean)
+        | null = null;
+      const contentFetchCalls: string[] = [];
+      let contentScrollCalls = 0;
+      let contentFetchReply: { status: number; ct: string; body: string } = {
+        status: 403,
+        ct: 'application/json',
+        body: '{"error":1205}',
+      };
+      const contentWin: Record<string, unknown> = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        postMessage: () => {},
+        scrollTo: () => {
+          contentScrollCalls++;
+        },
+        scrollBy: () => {
+          contentScrollCalls++;
+        },
+        scrollY: 0,
+        innerHeight: 900,
+      };
+      contentWin.top = contentWin;
+      const makeMockEl = () => ({
+        scrollHeight: 2000,
+        innerText: '',
+        textContent: '',
+        children: [],
+        childNodes: [],
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        closest: () => null,
+        matches: () => false,
+        contains: () => false,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      });
+      const contentSandbox: Record<string, unknown> = {
+        window: contentWin,
+        globalThis: contentWin,
+        self: contentWin,
+        location: { href: 'https://www.dcard.tw/f/tech_job/p/256789888', origin: 'https://www.dcard.tw', pathname: '/f/tech_job/p/256789888' },
+        document: {
+          title: 'Dcard',
+          visibilityState: 'visible',
+          documentElement: makeMockEl(),
+          head: makeMockEl(),
+          body: makeMockEl(),
+          getElementById: () => null,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+        },
+        chrome: {
+          runtime: {
+            id: 'ext-test',
+            onMessage: {
+              addListener: (fn: (msg: Record<string, unknown>, sender: unknown, sendResponse: (res: unknown) => void) => boolean) => {
+                contentMsgHandler = fn;
+              },
+            },
+            sendMessage: (_m: unknown, cb?: (r: unknown) => void) => cb?.({ ok: true }),
+          },
+          storage: {
+            local: { get: (_k: unknown, cb?: (d: Record<string, unknown>) => void) => cb?.({ tokens: { dcard: 'tok' }, autoCapture: {} }) },
+            onChanged: { addListener: () => {} },
+          },
+        },
+        fetch: (url: string) => {
+          contentFetchCalls.push(String(url));
+          return Promise.resolve({
+            ok: contentFetchReply.status >= 200 && contentFetchReply.status < 300,
+            status: contentFetchReply.status,
+            headers: {
+              get: (k: string) => (k.toLowerCase() === 'content-type' ? contentFetchReply.ct : null),
+            },
+            json: () => Promise.resolve(JSON.parse(contentFetchReply.body)),
+          });
+        },
+        URL,
+        Date,
+        Math,
+        Set,
+        Map,
+        RegExp,
+        Number,
+        String,
+        Array,
+        Object,
+        JSON,
+        Promise,
+        Error,
+        TypeError,
+        encodeURIComponent,
+        decodeURIComponent,
+        Event: class {},
+        setTimeout: (fn: () => void) => {
+          fn();
+          return 0;
+        },
+        clearTimeout: () => {},
+        setInterval: () => 0,
+        clearInterval: () => {},
+      };
+      vm.runInNewContext(extractorsSrc, contentSandbox);
+      vm.runInNewContext(contentSrc, contentSandbox);
+      expect(contentMsgHandler).toBeTypeOf('function');
+
+      const askContent = (msg: Record<string, unknown>) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          contentMsgHandler!(msg, {}, (res) => resolve(res as Record<string, unknown>));
+        });
+
+      // Auto-open (`allowDirectApi: false`) on an active post tab: makes ZERO direct API calls and ZERO scroll jumps!
+      const cAuto = await askContent({
+        type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
+        postId: '256789888',
+        forum: 'tech_job',
+        manual: false,
+        allowSpaClick: false,
+        allowDirectApi: false,
+      });
+      expect(cAuto).toEqual({
+        ok: false,
+        deferredDirectApi: true,
+        source: 'passive-only',
+        error: expect.any(String),
+      });
+      expect(contentFetchCalls).toHaveLength(0);
+      expect(contentScrollCalls).toBe(0);
+
+      // Manual Refresh (`allowDirectApi: true`) hitting Dcard 403 JSON does NOT set `blocked: true` (no fake Cloudflare verify!).
+      const cJson403 = await askContent({
+        type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
+        postId: '256789888',
+        forum: 'tech_job',
+        manual: true,
+        allowSpaClick: false,
+        allowDirectApi: true,
+      });
+      expect(cJson403.ok).toBe(false);
+      expect(cJson403.blocked).toBeUndefined();
+      expect(contentFetchCalls).toHaveLength(1);
+
+      // Manual Refresh hitting Cloudflare 403 HTML DOES set `blocked: true` with exact challenge HTML message!
+      contentFetchReply = { status: 403, ct: 'text/html; charset=utf-8', body: '<html>Just a moment...</html>' };
+      const cHtml403 = await askContent({
+        type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
+        postId: '256789888',
+        forum: 'tech_job',
+        manual: true,
+        allowSpaClick: false,
+        allowDirectApi: true,
+      });
+      expect(cHtml403.ok).toBe(false);
+      expect(cHtml403.blocked).toBe(true);
+      expect(String(cHtml403.error || '')).toMatch(/challenge HTML.*403/i);
+    } finally {
+      globalThis.fetch = prevFetch;
       if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
     }

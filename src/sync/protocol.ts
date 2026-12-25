@@ -683,7 +683,7 @@ export interface ClearSpaceFeedsResponse {
 }
 
 export type FeedFetchLogKind = 'board' | 'post' | 'comments' | 'topic';
-export type FeedFetchLogStatus = 'ok' | 'rate_limited' | 'verify' | 'error';
+export type FeedFetchLogStatus = 'ok' | 'rate_limited' | 'verify' | 'error' | 'skipped';
 
 export interface FeedFetchLogItem {
   id: string;

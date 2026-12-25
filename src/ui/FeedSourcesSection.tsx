@@ -123,6 +123,8 @@ function formatFetchLogSourceLabel(source: string): string {
   switch (source) {
     case 'passive':
       return 'Passive';
+    case 'passive-only':
+      return 'Passive only';
     case 'spa-passive':
     case 'spa-click':
       return 'SPA click';
@@ -149,6 +151,7 @@ function formatFetchLogStatusLabel(status: FeedFetchLogItem['status']): string {
   if (status === 'rate_limited') return 'Rate limited';
   if (status === 'verify') return 'Verify';
   if (status === 'error') return 'Error';
+  if (status === 'skipped') return 'Skipped';
   return 'OK';
 }
 

@@ -647,6 +647,13 @@ function EntryDetail({
       });
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (!cRes.ok) {
+        if (cRes.deferredDirectApi) {
+          markDcardPostAutoSynced(cooldownKey);
+          setDcardSyncNotice(
+            'Skipped automatic direct comment fetch to avoid Cloudflare verification. Click Refresh above to load comments.',
+          );
+          return;
+        }
         clearDcardPostAutoSynced(cooldownKey);
         if (cRes.rateLimited) {
           setDcardSyncNeedsVerify(true);
@@ -822,6 +829,15 @@ function EntryDetail({
     // Trigger once per opened card (not on every live sync update to avoid sync loops).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, canSyncDcardPost]);
+
+  // Clear stale non-verify notices (e.g. deferred auto-comment hint) as soon as comments arrive passively via live sync.
+  const syncedDcardCommentsCount = card.feed?.dcardComments?.length ?? 0;
+  const syncedDcardDetailAt = card.feed?.dcardDetailSyncedAt ?? 0;
+  useEffect(() => {
+    if (!dcardSyncNeedsVerify && dcardSyncNotice && (syncedDcardCommentsCount > 0 || syncedDcardDetailAt > 0)) {
+      setDcardSyncNotice(null);
+    }
+  }, [dcardSyncNeedsVerify, dcardSyncNotice, syncedDcardCommentsCount, syncedDcardDetailAt]);
 
   // When returning from the Dcard verification tab, check if the extension cleared verification state
   // and immediately auto-sync an un-synced post so the user doesn't even have to click Retry.
@@ -1123,7 +1139,7 @@ function EntryDetail({
                 return (
                   <div className="dcard-verify-bar dcard-verify-bar--post" role="status">
                     <span>
-                      {dcardSyncNotice ||
+                      {(dcardSyncNeedsVerify && dcardSyncNotice) ||
                         spaceDcardVerify?.message ||
                         'Dcard needs browser verification before syncing this post.'}
                     </span>

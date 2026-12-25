@@ -3791,7 +3791,11 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       target: r.target,
       source: r.source || 'server',
       status:
-        r.status === 'ok' || r.status === 'rate_limited' || r.status === 'verify' || r.status === 'error'
+        r.status === 'ok' ||
+        r.status === 'rate_limited' ||
+        r.status === 'verify' ||
+        r.status === 'error' ||
+        r.status === 'skipped'
           ? r.status
           : 'ok',
       ...(r.imported > 0 ? { imported: r.imported } : {}),

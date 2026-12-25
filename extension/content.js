@@ -21,7 +21,9 @@
   const MAX_BACKOFF_MS = 60_000;
   const API_TIMEOUT_MS = 10_000;
   const MIN_API_GAP_MS = 3500;
+  const COMMENTS_API_GAP_MS = 5500;
   const PASSIVE_RATE_LIMIT_MS = 45 * 60_000;
+  const PASSIVE_VERIFY_DEBOUNCE_MS = 5000;
   const PASSIVE_BOARD_TTL_MS = 30 * 60_000;
   const PASSIVE_POST_TTL_MS = 30 * 60_000;
   const PASSIVE_FRESH_BOARD_MS = 90_000;
@@ -41,6 +43,9 @@
   let observer = null;
   let lastApiCallAt = 0;
   let lastPassiveRateLimitAt = 0;
+  let lastPassiveVerifyAt = 0;
+  let lastPassiveVerifySentAt = 0;
+  let pageChallengeSent = false;
   let syncedRateLimitedUntil = 0;
   // Remembers which Dcard subcomment endpoint succeeded in this session so we never spam 404 retries on a dead path.
   let workingSubcommentMode = null;
@@ -244,9 +249,67 @@
     );
   }
 
-  function notifyPassiveRateLimit(status = 429) {
+  function notifyPassiveRateLimit(status = 429, meta = null) {
     lastPassiveRateLimitAt = Date.now();
-    safeSendRuntimeMessage({ type: 'NOTES_DCARD_PASSIVE_RATE_LIMIT', status });
+    safeSendRuntimeMessage({
+      type: 'NOTES_DCARD_PASSIVE_RATE_LIMIT',
+      status,
+      ...(meta?.endpointKind ? { endpointKind: meta.endpointKind } : {}),
+      ...(meta?.postId ? { postId: meta.postId } : {}),
+      ...(meta?.forum ? { forum: meta.forum } : {}),
+      ...(meta?.topic ? { topic: meta.topic } : {}),
+    });
+  }
+
+  function notifyPassiveVerify(meta = null) {
+    const nowMs = Date.now();
+    lastPassiveVerifyAt = nowMs;
+    if (nowMs - lastPassiveVerifySentAt < PASSIVE_VERIFY_DEBOUNCE_MS) return;
+    lastPassiveVerifySentAt = nowMs;
+    safeSendRuntimeMessage({
+      type: 'NOTES_DCARD_PASSIVE_VERIFY',
+      status: Number(meta?.status) || 403,
+      ...(meta?.endpointKind ? { endpointKind: meta.endpointKind } : {}),
+      ...(meta?.postId ? { postId: meta.postId } : {}),
+      ...(meta?.forum ? { forum: meta.forum } : {}),
+      ...(meta?.topic ? { topic: meta.topic } : {}),
+      ...(meta?.htmlResponse ? { htmlResponse: true } : {}),
+    });
+  }
+
+  function makePageChallengeResult() {
+    return {
+      ok: false,
+      needsVerification: true,
+      source: 'dom',
+      ...(pageChallengeSent ? { alreadyLoggedVerify: true } : {}),
+      error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+    };
+  }
+
+  /** Gently nudges Dcard's open post modal or page scroll so Dcard's own React lazy-loader fetches comments passively. */
+  function nudgeDcardCommentsScroll() {
+    try {
+      const dialog = document.querySelector('[role="dialog"]');
+      if (dialog) {
+        const candidates = [dialog, ...Array.from(dialog.querySelectorAll('div'))];
+        const scroller = candidates.find((el) => {
+          const h = el.clientHeight || 0;
+          const sh = el.scrollHeight || 0;
+          return h > 180 && sh > h + 80;
+        });
+        if (scroller) {
+          const target = Math.min(scroller.scrollHeight, Math.max(scroller.scrollTop + 650, 700));
+          scroller.scrollTop = target;
+          scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+          return;
+        }
+      }
+      const target = Math.min(document.documentElement?.scrollHeight || 1600, Math.max(window.scrollY + 650, 700));
+      window.scrollTo({ top: target, behavior: 'auto' });
+    } catch {
+      // ignore scroll errors
+    }
   }
 
   function currentDcardBoardAlias() {
@@ -421,7 +484,11 @@
   function handlePassiveMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.kind === 'rate_limit') {
-      notifyPassiveRateLimit(msg.status || 429);
+      notifyPassiveRateLimit(msg.status || 429, msg);
+      return;
+    }
+    if (msg.kind === 'verify') {
+      notifyPassiveVerify(msg);
       return;
     }
 
@@ -531,13 +598,14 @@
    * Strictly paced same-origin JSON fetch used ONLY as a rare interactive fallback when a post/subcomment
    * isn't already captured passively or clickable on screen. Respects MIN_API_GAP_MS and halts on 429.
    */
-  async function fetchDcardApiJson(path) {
+  async function fetchDcardApiJson(path, opts = {}) {
     if (isRateLimitedRecently()) {
       return { ok: false, blocked: true, rateLimited: true, status: 429 };
     }
+    const minGapMs = Math.max(MIN_API_GAP_MS, Number(opts.minGapMs) || MIN_API_GAP_MS);
     const elapsed = Date.now() - lastApiCallAt;
-    if (lastApiCallAt > 0 && elapsed < MIN_API_GAP_MS) {
-      await jitteredSleep(MIN_API_GAP_MS - elapsed, MIN_API_GAP_MS - elapsed + 900);
+    if (lastApiCallAt > 0 && elapsed < minGapMs) {
+      await jitteredSleep(minGapMs - elapsed, minGapMs - elapsed + 900);
     }
     if (isRateLimitedRecently()) {
       return { ok: false, blocked: true, rateLimited: true, status: 429 };
@@ -556,21 +624,50 @@
         notifyPassiveRateLimit(429);
         return { ok: false, blocked: true, rateLimited: true, status: 429 };
       }
-      if (res.status === 403 || res.status === 503) {
-        return { ok: false, blocked: true, status: res.status };
-      }
       if (res.status === 404 || res.status === 410) {
         return { ok: false, notFound: true, status: res.status };
       }
       const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('text/html')) {
-        return { ok: false, blocked: true, status: res.status, htmlResponse: true };
+      const cfMitigated = (res.headers.get('cf-mitigated') || '').toLowerCase();
+      const isJson = ct.includes('json');
+      const isHtml = ct.includes('text/html');
+      const hasCfChallenge = cfMitigated.includes('challenge');
+      if (hasCfChallenge || (isHtml && res.status >= 200)) {
+        return {
+          ok: false,
+          blocked: true,
+          status: res.status,
+          ...(isHtml ? { htmlResponse: true } : {}),
+          error: isHtml
+            ? `Dcard returned Cloudflare challenge HTML (HTTP ${res.status})`
+            : `Dcard Cloudflare verification triggered (HTTP ${res.status})`,
+        };
+      }
+      if ((res.status === 403 || res.status === 503) && !isJson) {
+        return {
+          ok: false,
+          blocked: true,
+          status: res.status,
+          error: `Dcard Cloudflare verification triggered (HTTP ${res.status})`,
+        };
+      }
+      if (res.status === 403 && isJson) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Dcard denied access (HTTP 403)',
+        };
       }
       if (!res.ok) {
-        return { ok: false, status: res.status };
+        return { ok: false, status: res.status, error: `Dcard API error (HTTP ${res.status})` };
       }
-      if (!ct.includes('json')) {
-        return { ok: false, blocked: true, status: res.status };
+      if (!isJson) {
+        return {
+          ok: false,
+          blocked: true,
+          status: res.status,
+          error: `Dcard API returned non-JSON response (HTTP ${res.status})`,
+        };
       }
       const data = await res.json();
       return { ok: true, data };
@@ -604,11 +701,7 @@
    */
   async function trySpaClickDcardBoard(forum, limit, sort = 'popular') {
     if (isCloudflareChallengePage(document)) {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     const targetBoard = forum || 'trending';
     const sortKey = sort === 'latest' ? 'latest' : 'popular';
@@ -648,7 +741,7 @@
     const minBoardItems = Math.min(limit, 5);
     boardLink.click();
     const waitState = await waitForDomCondition(() => {
-      if (lastPassiveRateLimitAt >= clickStartedAt) return true;
+      if (lastPassiveRateLimitAt >= clickStartedAt || lastPassiveVerifyAt >= clickStartedAt) return true;
       const freshPassive = passiveBoards.get(boardCacheKey);
       if (freshPassive && freshPassive.at >= clickStartedAt && freshPassive.items.length >= minBoardItems) return true;
       if (currentDcardBoardAlias() !== targetBoard) return false;
@@ -668,12 +761,18 @@
         error: 'Dcard rate-limited requests (429) — paused for 45 minutes.',
       };
     }
-    if (waitState === 'challenge') {
+    if (lastPassiveVerifyAt >= clickStartedAt) {
       return {
         ok: false,
+        blocked: true,
         needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+        source: 'spa-passive',
+        alreadyLoggedVerify: true,
+        error: 'Dcard SPA triggered Cloudflare verification while loading board.',
       };
+    }
+    if (waitState === 'challenge') {
+      return makePageChallengeResult();
     }
     if (waitState !== 'ready') return { ok: false, timeout: true };
     await jitteredSleep(450, 850);
@@ -731,11 +830,7 @@
     const includeComments = opts.includeComments !== false;
     const manual = opts.manual === true;
     if (isCloudflareChallengePage(document)) {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     if (pendingSpaModal && pendingSpaModal.postId !== postId) {
       await clearPendingSpaModal();
@@ -772,15 +867,27 @@
       }
     }
 
-    const anchors = Array.from(document.querySelectorAll('a[href*="/p/"]'));
-    const postLink = anchors.find((a) => {
-      if (a.closest('[role="dialog"], [data-floor], [id^="comment-"]')) return false;
-      const parsed =
-        typeof api.parseDcardPostHref === 'function'
-          ? api.parseDcardPostHref(a.getAttribute('href'), location.href)
-          : null;
-      return parsed?.postId === postId;
-    });
+    const findPostLinkOnPage = () => {
+      const anchors = Array.from(document.querySelectorAll('a[href*="/p/"]'));
+      return anchors.find((a) => {
+        if (a.closest('[role="dialog"], [data-floor], [id^="comment-"]')) return false;
+        const parsed =
+          typeof api.parseDcardPostHref === 'function'
+            ? api.parseDcardPostHref(a.getAttribute('href'), location.href)
+            : null;
+        return parsed?.postId === postId;
+      });
+    };
+
+    let postLink = findPostLinkOnPage();
+    // Only hop boards on managed temp/handed tabs (never navigate a user's open Dcard tab away from what they're reading).
+    if (!postLink && opts.allowBoardHop === true && !pagePost && forum && currentDcardBoardAlias() !== forum) {
+      const boardHop = await trySpaClickDcardBoard(forum, 20, 'popular');
+      if (boardHop.needsVerification || boardHop.rateLimited || boardHop.blocked) return boardHop;
+      if (boardHop.ok) {
+        postLink = findPostLinkOnPage();
+      }
+    }
     if (!postLink) return { ok: false, notOnPage: true };
 
     const clickStartedAt = Date.now();
@@ -799,7 +906,7 @@
     postLink.click();
 
     const waitState = await waitForDomCondition(() => {
-      if (lastPassiveRateLimitAt >= clickStartedAt) return true;
+      if (lastPassiveRateLimitAt >= clickStartedAt || lastPassiveVerifyAt >= clickStartedAt) return true;
       const pe = passivePosts.get(postId);
       if (pe?.post && pe.at >= clickStartedAt) {
         if (!includeComments) return true;
@@ -823,23 +930,28 @@
     let commentsIncluded = false;
     let expectedComments = null;
     const hitRateLimit = lastPassiveRateLimitAt >= clickStartedAt;
+    const hitVerify = lastPassiveVerifyAt >= clickStartedAt;
 
-    if (!hitRateLimit && (waitState === 'ready' || waitState === 'timeout')) {
+    if (!hitRateLimit && !hitVerify && (waitState === 'ready' || waitState === 'timeout')) {
       if (waitState === 'ready') {
         if (includeComments) {
-          // Give Dcard's own SPA chronological comments fetch a brief moment to settle into our passive cache.
+          // Gently scroll the modal down toward comments so Dcard's own SPA triggers chronological comments loading.
+          const prePe = passivePosts.get(postId);
+          if (!(prePe && ((prePe.chronologicalCommentsAt || 0) >= clickStartedAt || prePe.post?.commentCount === 0))) {
+            nudgeDcardCommentsScroll();
+          }
           await waitForDomCondition(() => {
-            if (lastPassiveRateLimitAt >= clickStartedAt) return true;
+            if (lastPassiveRateLimitAt >= clickStartedAt || lastPassiveVerifyAt >= clickStartedAt) return true;
             const pe = passivePosts.get(postId);
             return !!(pe?.post && ((pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0));
-          }, 1400, 200);
+          }, 2600, 200);
         } else {
           // Wait briefly for Dcard's own SPA post JSON (`pe.post`) to land before falling back to skeleton modal DOM,
           // without waiting for comments!
           const curPe = passivePosts.get(postId);
           if (!(curPe?.post && curPe.at >= clickStartedAt)) {
             await waitForDomCondition(() => {
-              if (lastPassiveRateLimitAt >= clickStartedAt) return true;
+              if (lastPassiveRateLimitAt >= clickStartedAt || lastPassiveVerifyAt >= clickStartedAt) return true;
               const pe = passivePosts.get(postId);
               return !!(pe?.post && pe.at >= clickStartedAt);
             }, 1200, 150);
@@ -853,7 +965,12 @@
       if (passiveItem) {
         extractedItem = passiveItem;
         source = 'spa-passive';
-        commentsIncluded = (pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0;
+        // In Phase 1 (`!includeComments`), require chronological comments (or 0 comments) before marking
+        // `commentsIncluded: true` so popular-only comments never abort Phase 2 modal scroll-nudging.
+        commentsIncluded =
+          (pe.chronologicalCommentsAt || 0) >= clickStartedAt ||
+          (includeComments && (pe.commentsAt || 0) >= clickStartedAt && pe.commentsByFloor.size > 0) ||
+          pe.post.commentCount === 0;
         expectedComments =
           typeof pe.post.commentCount === 'number' ? pe.post.commentCount : (passiveItem.dcardCommentCount ?? null);
       } else if (waitState === 'ready') {
@@ -874,7 +991,8 @@
 
     // If post-first mode returned before Dcard's SPA comments landed, keep the modal open briefly so Phase 2
     // harvests the passive comments with 0 extra requests, then closes it (with a 10s safety timeout).
-    const deferModalClose = !includeComments && !hitRateLimit && !!extractedItem && !commentsIncluded && expectedComments !== 0;
+    const deferModalClose =
+      !includeComments && !hitRateLimit && !hitVerify && !!extractedItem && !commentsIncluded && expectedComments !== 0;
     if (deferModalClose) {
       if (pendingSpaModal?.timer) clearTimeout(pendingSpaModal.timer);
       const modalState = {
@@ -908,12 +1026,18 @@
         error: 'Dcard rate-limited requests (429) — paused for 45 minutes.',
       };
     }
-    if (waitState === 'challenge') {
+    if (hitVerify || lastPassiveVerifyAt >= clickStartedAt) {
       return {
         ok: false,
+        blocked: true,
         needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+        source: 'spa-passive',
+        alreadyLoggedVerify: true,
+        error: 'Dcard SPA triggered Cloudflare verification while opening post.',
       };
+    }
+    if (waitState === 'challenge') {
+      return makePageChallengeResult();
     }
     if (extractedItem) {
       return {
@@ -929,11 +1053,7 @@
 
   async function handleDcardFetchBoard(opts = {}) {
     if (isCloudflareChallengePage(document)) {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     if (isRateLimitedRecently()) {
       return {
@@ -1008,10 +1128,13 @@
       return {
         ok: false,
         blocked: true,
+        ...(apiRes.status ? { status: apiRes.status } : {}),
         ...(apiRes.rateLimited ? { rateLimited: true } : {}),
-        error: apiRes.rateLimited
-          ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
-          : 'Dcard API returned 403/503 or challenge HTML',
+        error:
+          apiRes.error ||
+          (apiRes.rateLimited
+            ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
+            : 'Dcard API returned 403/503 or challenge HTML'),
       };
     }
 
@@ -1025,11 +1148,7 @@
     // 5. Controlled DOM scroll capture ONLY when inside a dedicated background tab that isn't blocked/rate-limited.
     const waitState = await waitForDomCondition(() => document.querySelectorAll('article, a[href*="/p/"]').length > 0, 5000);
     if (waitState === 'challenge') {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     const collected = new Map();
     const captureCurrent = () => {
@@ -1074,11 +1193,7 @@
 
   async function handleDcardFetchTopic(opts = {}) {
     if (isCloudflareChallengePage(document)) {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     if (isRateLimitedRecently()) {
       return {
@@ -1121,10 +1236,13 @@
       return {
         ok: false,
         blocked: true,
+        ...(apiRes.status ? { status: apiRes.status } : {}),
         ...(apiRes.rateLimited ? { rateLimited: true } : {}),
-        error: apiRes.rateLimited
-          ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
-          : 'Dcard API returned 403/503 or challenge HTML',
+        error:
+          apiRes.error ||
+          (apiRes.rateLimited
+            ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
+            : 'Dcard API returned 403/503 or challenge HTML'),
       };
     }
 
@@ -1147,11 +1265,7 @@
 
     const waitState = await waitForDomCondition(() => document.querySelectorAll('article, a[href*="/p/"]').length > 0, 5000);
     if (waitState === 'challenge') {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     const { items } = api.extractPostsForDocument(document, location.href);
     return { ok: true, topic, source: 'dom', items: items.slice(0, limit) };
@@ -1159,11 +1273,7 @@
 
   async function handleDcardFetchPost(opts = {}) {
     if (isCloudflareChallengePage(document)) {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     const postId = String(opts.postId || '').trim();
     const forum = String(opts.forum || '').trim().toLowerCase();
@@ -1229,7 +1339,11 @@
       }
     }
     if (allowSpaClick) {
-      const spaRes = await trySpaClickDcardPost(postId, forum, { includeComments, manual });
+      const spaRes = await trySpaClickDcardPost(postId, forum, {
+        includeComments,
+        manual,
+        allowBoardHop: opts.allowBoardHop === true && !spaOnly,
+      });
       if (spaRes.needsVerification || spaRes.rateLimited || spaRes.blocked) return spaRes;
       if (spaRes.ok && spaRes.item) return spaRes;
     }
@@ -1253,10 +1367,13 @@
       return {
         ok: false,
         blocked: true,
+        ...(postRes.status ? { status: postRes.status } : {}),
         ...(postRes.rateLimited ? { rateLimited: true } : {}),
-        error: postRes.rateLimited
-          ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
-          : 'Dcard API returned 403/503 or challenge HTML',
+        error:
+          postRes.error ||
+          (postRes.rateLimited
+            ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
+            : 'Dcard API returned 403/503 or challenge HTML'),
       };
     }
     if (postRes.ok && postRes.data && typeof postRes.data === 'object' && !Array.isArray(postRes.data)) {
@@ -1297,17 +1414,21 @@
 
       let apiThrottled = false;
       let apiRateLimited = false;
+      let apiError = '';
 
-      let allRes = { ok: false, data: null, blocked: false, rateLimited: false };
+      let allRes = { ok: false, data: null, blocked: false, rateLimited: false, error: '' };
       if (expectedComments !== 0) {
         allRes = await fetchDcardApiJson(
           `/service/api/v2/posts/${encodedId}/comments?limit=${lightweight ? 30 : 50}`,
+          { minGapMs: COMMENTS_API_GAP_MS },
         );
         if (allRes.rateLimited) {
           apiThrottled = true;
           apiRateLimited = true;
+          apiError = allRes.error || 'Dcard rate-limited comment sync (429) — paused for 45 minutes.';
         } else if (allRes.blocked) {
           apiThrottled = true;
+          apiError = allRes.error || 'Dcard Cloudflare verification triggered while loading comments.';
         }
       }
 
@@ -1327,6 +1448,7 @@
           source: 'api',
           ...(apiThrottled ? { throttled: true } : {}),
           ...(apiRateLimited ? { rateLimited: true } : {}),
+          ...(apiError ? { error: apiError } : {}),
           item: enriched,
           commentsIncluded: commentsResolved,
           expectedComments,
@@ -1343,11 +1465,7 @@
 
     const waitState = await waitForDomCondition(() => !!document.querySelector('h1'), 5000);
     if (waitState === 'challenge') {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     const scrollTarget = Math.min(document.documentElement?.scrollHeight || 1600, 2200);
     window.scrollTo({ top: scrollTarget, behavior: 'auto' });
@@ -1397,17 +1515,18 @@
 
   async function handleDcardFetchPostComments(opts = {}) {
     if (isCloudflareChallengePage(document)) {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     const postId = String(opts.postId || '').trim();
     const forum = String(opts.forum || '').trim().toLowerCase();
     const fallbackTitle = String(opts.title || '').trim();
     const lightweight = opts.lightweight === true;
     const forceRefresh = opts.manual === true;
+    const allowSpaClick = opts.allowSpaClick === true;
+    const allowBoardHop = opts.allowBoardHop === true;
+    // Never fire direct `/service/api/v2/posts/{id}/comments` requests automatically — Cloudflare WAF flags raw
+    // comments fetches aggressively. Direct API fallback runs ONLY on explicit user-triggered Refresh/Load.
+    const allowDirectApi = opts.allowDirectApi !== undefined ? opts.allowDirectApi === true : forceRefresh;
     if (!/^\d{6,15}$/.test(postId)) {
       return { ok: false, error: 'Invalid Dcard post ID.' };
     }
@@ -1415,44 +1534,81 @@
       await clearPendingSpaModal();
     }
 
-    // 0. If Phase 1 left Dcard's SPA modal open for this post, let Dcard's own SPA comments finish landing passively first (0 extra requests!).
+    const collectPassiveComments = (entry) => {
+      const rawComments = [];
+      for (const c of entry.commentsByFloor.values()) {
+        const cid = c.id !== undefined && c.id !== null ? String(c.id).trim() : '';
+        const subs = cid && entry.subCommentsByParent.has(cid) ? entry.subCommentsByParent.get(cid) : null;
+        rawComments.push(subs ? { ...c, __subComments: subs } : c);
+      }
+      return rawComments;
+    };
+
+    // 0. If Phase 1 left Dcard's SPA modal open for this post, gently nudge scroll so Dcard's own lazy-loader
+    //    fetches comments passively with 0 direct API calls!
     const modalMatches = pendingSpaModal && pendingSpaModal.postId === postId;
     const modalOpenedAt = modalMatches ? pendingSpaModal.openedAt : 0;
     if (modalMatches) {
+      const phase2StartedAt = Date.now();
+      const prePe = passivePosts.get(postId);
+      if (!(prePe && ((prePe.chronologicalCommentsAt || 0) >= modalOpenedAt || prePe.post?.commentCount === 0))) {
+        nudgeDcardCommentsScroll();
+      }
+      let nudgedTwice = false;
       await waitForDomCondition(() => {
-        if (lastPassiveRateLimitAt >= modalOpenedAt) return true;
+        if (lastPassiveRateLimitAt >= modalOpenedAt || lastPassiveVerifyAt >= modalOpenedAt) return true;
         const pe = passivePosts.get(postId);
-        return !!(pe && ((pe.chronologicalCommentsAt || 0) >= modalOpenedAt || pe.post?.commentCount === 0));
-      }, 2500, 180);
+        if (pe && ((pe.chronologicalCommentsAt || 0) >= modalOpenedAt || pe.post?.commentCount === 0)) return true;
+        if (!nudgedTwice && Date.now() - phase2StartedAt >= 1600) {
+          nudgedTwice = true;
+          nudgeDcardCommentsScroll();
+        }
+        return false;
+      }, 4500, 200);
       await clearPendingSpaModal();
       if (lastPassiveRateLimitAt >= modalOpenedAt) {
         return {
           ok: false,
           blocked: true,
           rateLimited: true,
+          source: 'spa-passive',
           error: 'Dcard rate-limited requests (429) — paused for 45 minutes.',
+        };
+      }
+      if (lastPassiveVerifyAt >= modalOpenedAt) {
+        return {
+          ok: false,
+          blocked: true,
+          needsVerification: true,
+          source: 'spa-passive',
+          alreadyLoggedVerify: true,
+          error: 'Dcard SPA triggered Cloudflare verification while loading comments.',
         };
       }
     }
 
     const pe = passivePosts.get(postId);
-    const hasFreshPassiveComments =
+    const nowCheck = Date.now();
+    const hasAnyFreshPassiveComments =
       !!pe &&
-      (((pe.chronologicalCommentsAt || 0) > 0 && Date.now() - pe.chronologicalCommentsAt < PASSIVE_POST_TTL_MS) ||
+      (((pe.chronologicalCommentsAt || 0) > 0 && nowCheck - pe.chronologicalCommentsAt < PASSIVE_POST_TTL_MS) ||
+        ((pe.commentsAt || 0) > 0 && pe.commentsByFloor.size > 0 && nowCheck - pe.commentsAt < PASSIVE_POST_TTL_MS) ||
         pe.post?.commentCount === 0);
     const hasFreshModalComments =
       modalMatches &&
       !!pe &&
       ((pe.chronologicalCommentsAt || 0) >= modalOpenedAt ||
+        ((pe.commentsAt || 0) >= modalOpenedAt && pe.commentsByFloor.size > 0) ||
         (pe.post?.commentCount === 0 && (pe.at || 0) >= modalOpenedAt));
-    if ((!forceRefresh && hasFreshPassiveComments) || (forceRefresh && hasFreshModalComments)) {
-      const rawComments = [];
-      for (const c of pe.commentsByFloor.values()) {
-        const cid = c.id !== undefined && c.id !== null ? String(c.id).trim() : '';
-        const subs = cid && pe.subCommentsByParent.has(cid) ? pe.subCommentsByParent.get(cid) : null;
-        rawComments.push(subs ? { ...c, __subComments: subs } : c);
-      }
-      const item = buildCommentsOnlyPushItem(postId, forum, rawComments, pe.post, pe.popularFloors, fallbackTitle);
+    if ((!forceRefresh && hasAnyFreshPassiveComments) || (forceRefresh && hasFreshModalComments)) {
+      const item = buildCommentsOnlyPushItem(
+        postId,
+        forum,
+        collectPassiveComments(pe),
+        pe.post,
+        pe.popularFloors,
+        fallbackTitle,
+      );
       return { ok: true, source: modalMatches ? 'spa-passive' : 'passive', item };
     }
 
@@ -1465,10 +1621,135 @@
       };
     }
 
-    // 1. Paced single API call for comments ONLY (never re-fetches /posts/{postId}).
+    // 1. If this tab is ALREADY on `/p/{postId}`, only scroll when unfocused/allowed (never yank an active user tab),
+    //    and on explicit manual Refresh require fresh post-start passive comments (never return stale cached/DOM replies).
+    const curPagePost =
+      typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+    if (curPagePost?.postId === postId) {
+      const startedAt = Date.now();
+      const canNudgePage = allowSpaClick || document.visibilityState !== 'visible';
+      if (canNudgePage) {
+        nudgeDcardCommentsScroll();
+        await waitForDomCondition(() => {
+          if (lastPassiveRateLimitAt >= startedAt || lastPassiveVerifyAt >= startedAt) return true;
+          const curPe = passivePosts.get(postId);
+          return !!(
+            curPe &&
+            ((curPe.chronologicalCommentsAt || 0) >= startedAt ||
+              (curPe.commentsAt || 0) >= startedAt ||
+              curPe.post?.commentCount === 0)
+          );
+        }, 2200, 200);
+        if (lastPassiveRateLimitAt >= startedAt) {
+          return {
+            ok: false,
+            blocked: true,
+            rateLimited: true,
+            source: 'spa-passive',
+            error: 'Dcard rate-limited requests (429) — paused for 45 minutes.',
+          };
+        }
+        if (lastPassiveVerifyAt >= startedAt) {
+          return {
+            ok: false,
+            blocked: true,
+            needsVerification: true,
+            source: 'spa-passive',
+            alreadyLoggedVerify: true,
+            error: 'Dcard SPA triggered Cloudflare verification while loading comments.',
+          };
+        }
+      }
+      const curPe = passivePosts.get(postId);
+      const hasFreshCurPe =
+        !!curPe &&
+        (forceRefresh
+          ? (curPe.chronologicalCommentsAt || 0) >= startedAt ||
+            ((curPe.commentsAt || 0) >= startedAt && curPe.commentsByFloor.size > 0)
+          : curPe.commentsByFloor.size > 0 || curPe.post?.commentCount === 0);
+      if (hasFreshCurPe) {
+        const item = buildCommentsOnlyPushItem(
+          postId,
+          forum,
+          collectPassiveComments(curPe),
+          curPe.post,
+          curPe.popularFloors,
+          fallbackTitle,
+        );
+        return { ok: true, source: 'passive', item };
+      }
+      if (!forceRefresh) {
+        const { items } = api.extractPostsForDocument(document, location.href);
+        if (items.length > 0 && ((items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0)) {
+          return {
+            ok: true,
+            source: 'dom',
+            item: {
+              externalId: `dcard:${postId}`,
+              platform: 'dcard',
+              commentsOnly: true,
+              ...(items[0].title || fallbackTitle ? { title: items[0].title || fallbackTitle } : {}),
+              url: items[0].url,
+              ...(items[0].dcardForum || forum ? { dcardForum: items[0].dcardForum || forum } : {}),
+              ...(items[0].dcardComments?.length ? { dcardComments: items[0].dcardComments } : {}),
+              dcardCommentCount: Math.max(items[0].dcardCommentCount ?? 0, items[0].dcardComments?.length ?? 0),
+              dcardDetailSyncedAt: Date.now(),
+            },
+          };
+        }
+      }
+    }
+
+    // 2. SPA-click FIRST (preferred): if on an unfocused/temp Dcard tab, click the post card (with optional
+    //    single SPA board hop on managed tabs only) so Dcard's own React frontend loads comments naturally (0 direct API calls!).
+    if (allowSpaClick && !modalMatches) {
+      const spaRes = await trySpaClickDcardPost(postId, forum, {
+        includeComments: true,
+        manual: forceRefresh,
+        allowBoardHop,
+      });
+      if (spaRes.needsVerification || spaRes.rateLimited || spaRes.blocked) return spaRes;
+      if (
+        spaRes.ok &&
+        spaRes.item &&
+        (spaRes.commentsIncluded || (spaRes.item.dcardComments?.length ?? 0) > 0 || spaRes.expectedComments === 0)
+      ) {
+        return {
+          ok: true,
+          source: spaRes.source || 'spa-passive',
+          item: {
+            externalId: `dcard:${postId}`,
+            platform: 'dcard',
+            commentsOnly: true,
+            ...(spaRes.item.title || fallbackTitle ? { title: spaRes.item.title || fallbackTitle } : {}),
+            url: spaRes.item.url,
+            ...(spaRes.item.dcardForum || forum ? { dcardForum: spaRes.item.dcardForum || forum } : {}),
+            ...(spaRes.item.dcardComments?.length ? { dcardComments: spaRes.item.dcardComments } : {}),
+            dcardCommentCount: Math.max(
+              spaRes.item.dcardCommentCount ?? 0,
+              spaRes.item.dcardComments?.length ?? 0,
+            ),
+            dcardDetailSyncedAt: Date.now(),
+          },
+        };
+      }
+    }
+
+    // 3. Guard against automatic direct `/comments` API calls (major Cloudflare verification trigger).
+    if (!allowDirectApi) {
+      return {
+        ok: false,
+        deferredDirectApi: true,
+        source: 'passive-only',
+        error: 'Skipped direct comment API call to avoid Cloudflare verification. Click Refresh to load comments or open on Dcard.',
+      };
+    }
+
+    // 4. Explicit manual fallback ONLY: single strictly paced API call for comments ONLY (min 5.5s gap).
     const encodedId = encodeURIComponent(postId);
     const allRes = await fetchDcardApiJson(
       `/service/api/v2/posts/${encodedId}/comments?limit=${lightweight ? 30 : 50}`,
+      { minGapMs: COMMENTS_API_GAP_MS },
     );
     if (allRes.notFound) {
       return {
@@ -1482,10 +1763,13 @@
       return {
         ok: false,
         blocked: true,
+        ...(allRes.status ? { status: allRes.status } : {}),
         ...(allRes.rateLimited ? { rateLimited: true } : {}),
-        error: allRes.rateLimited
-          ? 'Dcard rate-limited comment sync (429) — paused for 45 minutes.'
-          : 'Dcard API returned 403/503 or challenge HTML',
+        error:
+          allRes.error ||
+          (allRes.rateLimited
+            ? 'Dcard rate-limited comment sync (429) — paused for 45 minutes.'
+            : 'Dcard API returned 403/503 or challenge HTML'),
       };
     }
     if (!allRes.ok || !Array.isArray(allRes.data)) {
@@ -1524,11 +1808,7 @@
 
   async function handleDcardFetchSubcomments(opts = {}) {
     if (isCloudflareChallengePage(document)) {
-      return {
-        ok: false,
-        needsVerification: true,
-        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-      };
+      return makePageChallengeResult();
     }
     if (isRateLimitedRecently()) {
       return {
@@ -1577,10 +1857,13 @@
         return {
           ok: false,
           blocked: true,
+          ...(lookupRes.status ? { status: lookupRes.status } : {}),
           ...(lookupRes.rateLimited ? { rateLimited: true } : {}),
-          error: lookupRes.rateLimited
-            ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
-            : 'Dcard API returned 403/503 or challenge HTML',
+          error:
+            lookupRes.error ||
+            (lookupRes.rateLimited
+              ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
+              : 'Dcard API returned 403/503 or challenge HTML'),
         };
       }
       if (lookupRes.ok && Array.isArray(lookupRes.data)) {
@@ -1612,10 +1895,13 @@
           return {
             ok: false,
             blocked: true,
+            ...(altRes.status ? { status: altRes.status } : {}),
             ...(altRes.rateLimited ? { rateLimited: true } : {}),
-            error: altRes.rateLimited
-              ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
-              : 'Dcard API returned 403/503 or challenge HTML',
+            error:
+              altRes.error ||
+              (altRes.rateLimited
+                ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
+                : 'Dcard API returned 403/503 or challenge HTML'),
           };
         }
         if (altRes.ok && Array.isArray(altRes.data)) {
@@ -1631,10 +1917,13 @@
       return {
         ok: false,
         blocked: true,
+        ...(subRes.status ? { status: subRes.status } : {}),
         ...(subRes.rateLimited ? { rateLimited: true } : {}),
-        error: subRes.rateLimited
-          ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
-          : 'Dcard API returned 403/503 or challenge HTML',
+        error:
+          subRes.error ||
+          (subRes.rateLimited
+            ? 'Dcard rate-limited requests (429) — paused for 45 minutes.'
+            : 'Dcard API returned 403/503 or challenge HTML'),
       };
     }
     if (!subRes.ok || !Array.isArray(subRes.data)) {
@@ -1873,7 +2162,16 @@
     if (typeof performance !== 'undefined' && performance.now() > 60_000) return;
 
     const tryCheck = () => {
-      if (isCloudflareChallengePage(document)) return 'blocked';
+      if (isCloudflareChallengePage(document)) {
+        if (!pageChallengeSent) {
+          pageChallengeSent = true;
+          safeSendRuntimeMessage({
+            type: 'NOTES_DCARD_PAGE_CHALLENGE',
+            url: location.href,
+          });
+        }
+        return 'blocked';
+      }
       if (typeof api.hasDcardPageContent === 'function' && api.hasDcardPageContent(document)) {
         safeSendRuntimeMessage({ type: 'NOTES_DCARD_PAGE_READY' });
         return 'sent';

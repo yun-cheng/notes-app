@@ -1291,6 +1291,7 @@ export default function FeedNewsroom({
   const needsClusters = mode !== 'stream' && mode !== 'briefing';
   const highSignalOnly = mode === 'high-signal';
   const exploreMode = mode === 'explore';
+  const isReadTimeSort = readFilter === 'read' && readSort === 'read-time';
   const orderScopeKey = feedDigestScopeKey(vaultId);
   const orderViewKey = `${orderScopeKey}|${mode}|${sourceFilter ?? ''}|${categoryFilter ? `${categoryFilter.sourceKey ?? ''}:${categoryFilter.category}` : ''}|${dcardTopicFilter ?? ''}|${genderFilter ?? ''}|${selectedLabel}|${readFilter}|${readSort}|${timeRange ?? ''}|${pinnedOnly ? '1' : '0'}|${savedOnly ? '1' : '0'}|${showSensitive ? '1' : '0'}|${searchWords ?? ''}`;
   const clusters = useMemo(() => {
@@ -1301,30 +1302,27 @@ export default function FeedNewsroom({
       exploreMode,
       embeddingsByCard,
     });
-    const ordered =
-      readFilter === 'read' && readSort === 'read-time'
-        ? (() => {
-            const clusterReadAt = (c: FeedStoryCluster) => {
-              let best = readFeedTimes.get(c.primary.card.id) ?? 0;
-              for (const rel of c.related) {
-                const ts = readFeedTimes.get(rel.card.id) ?? 0;
-                if (ts > best) best = ts;
-              }
-              return best;
-            };
-            return [...ranked].sort(
-              (a, b) =>
-                clusterReadAt(b) - clusterReadAt(a) ||
-                b.score - a.score ||
-                b.primary.card.createdAt - a.primary.card.createdAt,
-            );
-          })()
-        : ranked;
+    if (isReadTimeSort) {
+      const clusterReadAt = (c: FeedStoryCluster) => {
+        let best = readFeedTimes.get(c.primary.card.id) ?? 0;
+        for (const rel of c.related) {
+          const ts = readFeedTimes.get(rel.card.id) ?? 0;
+          if (ts > best) best = ts;
+        }
+        return best;
+      };
+      return [...ranked].sort(
+        (a, b) =>
+          clusterReadAt(b) - clusterReadAt(a) ||
+          b.score - a.score ||
+          b.primary.card.createdAt - a.primary.card.createdAt,
+      );
+    }
     const savedOrder = getRememberedFeedOrder(accountId, orderScopeKey);
     if (savedOrder && savedOrder.viewKey === orderViewKey) {
-      return applyFrozenFeedClusterOrder(ordered, savedOrder.ids);
+      return applyFrozenFeedClusterOrder(ranked, savedOrder.ids);
     }
-    return ordered;
+    return ranked;
   }, [
     needsClusters,
     unmutedCards,
@@ -1336,8 +1334,7 @@ export default function FeedNewsroom({
     highSignalOnly,
     exploreMode,
     embeddingsByCard,
-    readFilter,
-    readSort,
+    isReadTimeSort,
     readFeedTimes,
     accountId,
     orderScopeKey,
@@ -1345,10 +1342,10 @@ export default function FeedNewsroom({
     orderEpoch,
   ]);
 
-  // Freeze the displayed post order once loaded for this Space + filter combination so opening a post,
+  // Freeze the displayed algorithmic post order once loaded for this Space + filter combination so opening a post,
   // syncing its details/AI summary, liking it, or clicking Back never reshuffles the feed list until refresh or filter change.
   useEffect(() => {
-    if (!needsClusters || clusters.length === 0) return;
+    if (!needsClusters || isReadTimeSort || clusters.length === 0) return;
     if (cloudAiAllowed && (loading || forceReloading || loadedVaultKeyRef.current !== orderScopeKey)) return;
     const saved = getRememberedFeedOrder(accountId, orderScopeKey);
     if (saved && saved.viewKey === orderViewKey) return;
@@ -1360,6 +1357,7 @@ export default function FeedNewsroom({
     );
   }, [
     needsClusters,
+    isReadTimeSort,
     clusters,
     loading,
     forceReloading,

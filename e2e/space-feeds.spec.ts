@@ -3942,13 +3942,15 @@ test('Global short-media (personal notes): auto-loads date-unlocked video + rich
     const cards = sheet.locator('.note-sheet__short-media .short-media-card');
     await expect(cards).toHaveCount(4);
 
-    // 1. AutoVid1 auto-unlocked with date password -> shows rich metadata (title, date, size, description) & direct video URL!
+    // 1. AutoVid1 auto-unlocked with date password -> shows rich metadata (title, date, size, description), inline <video>, NO broken Direct video link, and a single header ↗ open link!
     const vidCard = cards.nth(0);
     await expect(vidCard).toContainText('合歡山日出縮時', { timeout: 10_000 });
     await expect(vidCard).toContainText('2026-12-21 05:30');
     await expect(vidCard).toContainText('6.4 MB');
     await expect(vidCard).toContainText('清晨五點拍攝的雲海日出');
-    await expect(vidCard.locator('a[href="https://cdn.lurl.cc/demo-clip.mp4"]')).toBeVisible();
+    await expect(vidCard.locator('video.short-media-card__video[src="https://cdn.lurl.cc/demo-clip.mp4"]')).toBeVisible();
+    await expect(vidCard.locator('a[href="https://cdn.lurl.cc/demo-clip.mp4"]')).toHaveCount(0);
+    await expect(vidCard.locator('a[target="_blank"]')).toHaveCount(1);
 
     // 2. Expired1 cleanly shows "Expired" badge with NO Load button!
     const expCard = cards.nth(3);

@@ -10,7 +10,7 @@
  *     [--add-snapshot <inputDir> --snapshot-id <id> --sha <sha> --ref <ref> --label <label> \
  *      --max-snapshots 5 --max-video-snapshots 2 --max-total-mb 900]
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,6 +31,9 @@ const label = arg('--label', '');
 const screensArg = arg('--screens', '');
 const videosArg = arg('--videos', '');
 const carryForward = process.argv.includes('--carry-forward');
+const validateImages = process.argv.includes('--validate-images');
+const strictParity = process.argv.includes('--strict-parity');
+const requireAllVariants = process.argv.includes('--require-all-variants');
 const maxSnapshots = Math.max(1, Number(arg('--max-snapshots', '5')) || 5);
 const maxVideoSnapshots = Math.max(1, Number(arg('--max-video-snapshots', '2')) || 2);
 const rawMaxTotalMb = arg('--max-total-mb', '900');
@@ -38,9 +41,38 @@ const parsedMaxTotalMb = Number(rawMaxTotalMb);
 const maxTotalBytes =
   Number.isFinite(parsedMaxTotalMb) && parsedMaxTotalMb >= 0 ? parsedMaxTotalMb * 1024 * 1024 : 900 * 1024 * 1024;
 const minKeptSnapshots = 2;
+const MIN_VALID_PNG_BYTES = 1024;
+const MIN_VALID_PNG_DIM = 100;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// Robolectric JVM cannot load native MapLibre `.so` binaries; these two are captured on the real Emulator instead.
+const JVM_EXCLUDED_SCREENS = new Set(['map', 'feature-place-picker']);
 
 const isMediaFile = (f) => f.endsWith('.png') || f.endsWith('.mp4') || f.endsWith('.webm');
 const isVideoFile = (f) => f.endsWith('.mp4') || f.endsWith('.webm');
+
+/** Reads PNG dimensions from the first 24 bytes (signature + IHDR) without reading the full file into memory. */
+function readPngInfo(filePath) {
+  const fd = openSync(filePath, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    if (size < 24) return { valid: false, size, width: 0, height: 0 };
+    const buf = Buffer.allocUnsafe(24);
+    const bytesRead = readSync(fd, buf, 0, 24, 0);
+    if (bytesRead < 24 || !buf.subarray(0, 8).equals(PNG_MAGIC) || buf.subarray(12, 16).toString('ascii') !== 'IHDR') {
+      return { valid: false, size, width: 0, height: 0 };
+    }
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    return {
+      valid: width >= MIN_VALID_PNG_DIM && height >= MIN_VALID_PNG_DIM && size >= MIN_VALID_PNG_BYTES,
+      size,
+      width,
+      height,
+    };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function dirBytes(dir) {
   let total = 0;
@@ -90,23 +122,111 @@ if (addDir) {
   rmSync(dest, { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
 
-  const copyVariantMedia = (fromRoot) => {
+  const prevMetaPath = prevId ? join(snapshotsRoot, prevId, 'meta.json') : null;
+  const prevMeta = prevMetaPath && existsSync(prevMetaPath) ? JSON.parse(readFileSync(prevMetaPath, 'utf8')) : null;
+  const prevSourceLabel = prevMeta?.sha ? String(prevMeta.sha).slice(0, 7) : prevId;
+  const prevCarried = prevMeta?.carriedForward && typeof prevMeta.carriedForward === 'object' ? prevMeta.carriedForward : {};
+  const carriedForward = {};
+  const freshVariants = new Set();
+  const imageErrors = [];
+
+  const copyVariantMedia = (fromRoot, { isCarry = false } = {}) => {
     if (!fromRoot || !existsSync(fromRoot)) return;
     for (const entry of readdirSync(fromRoot)) {
       const full = join(fromRoot, entry);
       if (!statSync(full).isDirectory()) continue;
       const items = readdirSync(full).filter(isMediaFile);
       if (items.length === 0) continue;
+      if (!isCarry) freshVariants.add(entry);
       const vDest = join(dest, entry);
       mkdirSync(vDest, { recursive: true });
       for (const f of items) {
-        cpSync(join(full, f), join(vDest, f));
+        const srcFile = join(full, f);
+        if (!isCarry && f.endsWith('.png') && (validateImages || strictParity)) {
+          const info = readPngInfo(srcFile);
+          if (!info.valid) {
+            imageErrors.push(
+              `${entry}/${f}: invalid or tiny PNG (${info.width}x${info.height}, ${info.size} bytes)`,
+            );
+          }
+        }
+        cpSync(srcFile, join(vDest, f));
+        if (f.endsWith('.png')) {
+          const screenId = f.slice(0, -4);
+          if (isCarry) {
+            const origin = prevCarried[entry]?.[screenId] || prevSourceLabel;
+            if (origin) {
+              if (!carriedForward[entry]) carriedForward[entry] = {};
+              carriedForward[entry][screenId] = origin;
+            }
+          } else if (carriedForward[entry]?.[screenId]) {
+            delete carriedForward[entry][screenId];
+            if (Object.keys(carriedForward[entry]).length === 0) delete carriedForward[entry];
+          }
+        }
       }
     }
   };
 
-  if (prevId) copyVariantMedia(join(snapshotsRoot, prevId));
-  copyVariantMedia(src);
+  if (prevId) copyVariantMedia(join(snapshotsRoot, prevId), { isCarry: true });
+  copyVariantMedia(src, { isCarry: false });
+
+  if (imageErrors.length > 0) {
+    rmSync(dest, { recursive: true, force: true });
+    console.error(`Screenshot image validation failed (${imageErrors.length} issue(s)):`);
+    for (const msg of imageErrors) console.error(`  - ${msg}`);
+    process.exit(1);
+  }
+
+  if (strictParity || requireAllVariants) {
+    if (freshVariants.size === 0) {
+      rmSync(dest, { recursive: true, force: true });
+      console.error('Strict screenshot parity check failed: no variant directories with screenshots were captured.');
+      process.exit(1);
+    }
+    if (requireAllVariants) {
+      const missingVariants = catalog.variants.map((v) => v.id).filter((id) => !freshVariants.has(id));
+      if (missingVariants.length > 0) {
+        rmSync(dest, { recursive: true, force: true });
+        console.error(`Strict screenshot parity check failed — missing entire variant(s): ${missingVariants.join(', ')}`);
+        process.exit(1);
+      }
+    }
+  }
+
+  if (strictParity) {
+    const missingMatrix = [];
+    const variantMetaById = new Map(catalog.variants.map((v) => [v.id, v]));
+    for (const variant of [...freshVariants].sort()) {
+      const vMeta = variantMetaById.get(variant);
+      const platform = vMeta?.platform || (variant.startsWith('web-') ? 'web' : variant.startsWith('android-jvm-') ? 'android-jvm' : 'other');
+      const vDir = join(dest, variant);
+      const captured = new Set(
+        existsSync(vDir)
+          ? readdirSync(vDir)
+              .filter((f) => f.endsWith('.png'))
+              .map((f) => f.slice(0, -4))
+          : [],
+      );
+      const missingForVariant = [];
+      for (const scr of catalog.screens) {
+        if (scr.webOnly && platform !== 'web') continue;
+        if (platform === 'android-jvm' && JVM_EXCLUDED_SCREENS.has(scr.id)) continue;
+        if (!captured.has(scr.id)) missingForVariant.push(scr.id);
+      }
+      if (missingForVariant.length > 0) {
+        missingMatrix.push({ variant, missing: missingForVariant });
+      }
+    }
+    if (missingMatrix.length > 0) {
+      rmSync(dest, { recursive: true, force: true });
+      console.error('Strict screenshot parity check failed — missing expected screens:');
+      for (const row of missingMatrix) {
+        console.error(`  - ${row.variant}: missing ${row.missing.length} (${row.missing.join(', ')})`);
+      }
+      process.exit(1);
+    }
+  }
 
   const capturedScreens = screensArg
     .split(/[,\s]+/)
@@ -128,6 +248,7 @@ if (addDir) {
         label,
         ...(capturedScreens.length > 0 ? { screens: capturedScreens } : {}),
         ...(capturedVideos.length > 0 ? { videos: capturedVideos } : {}),
+        ...(Object.keys(carriedForward).length > 0 ? { carriedForward } : {}),
       },
       null,
       2,
@@ -173,16 +294,25 @@ const snapshots = snapshotDirs.map((id) => {
   const metaPath = join(dir, 'meta.json');
   const meta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, 'utf8')) : { id, timestamp: '' };
   const files = {};
+  const dimensions = {};
   const videoFiles = {};
   for (const variant of readdirSync(dir).sort()) {
     const vDir = join(dir, variant);
     if (!statSync(vDir).isDirectory()) continue;
     const entries = readdirSync(vDir);
-    const screens = entries
-      .filter((f) => f.endsWith('.png'))
-      .map((f) => f.slice(0, -4))
-      .sort();
-    if (screens.length > 0) files[variant] = screens;
+    const pngFiles = entries.filter((f) => f.endsWith('.png')).sort();
+    const screens = pngFiles.map((f) => f.slice(0, -4));
+    if (screens.length > 0) {
+      files[variant] = screens;
+      const vDims = {};
+      for (const f of pngFiles) {
+        const info = readPngInfo(join(vDir, f));
+        if (info.width > 0 && info.height > 0) {
+          vDims[f.slice(0, -4)] = [info.width, info.height];
+        }
+      }
+      if (Object.keys(vDims).length > 0) dimensions[variant] = vDims;
+    }
     const vids = entries
       .filter(isVideoFile)
       .sort()
@@ -192,6 +322,10 @@ const snapshots = snapshotDirs.map((id) => {
       });
     if (vids.length > 0) videoFiles[variant] = vids;
   }
+  const carriedForward =
+    meta.carriedForward && typeof meta.carriedForward === 'object' && Object.keys(meta.carriedForward).length > 0
+      ? meta.carriedForward
+      : undefined;
   return {
     id,
     timestamp: meta.timestamp || '',
@@ -199,6 +333,8 @@ const snapshots = snapshotDirs.map((id) => {
     ref: meta.ref || '',
     label: meta.label || '',
     files,
+    ...(Object.keys(dimensions).length > 0 ? { dimensions } : {}),
+    ...(carriedForward ? { carriedForward } : {}),
     videoFiles,
   };
 });
@@ -303,6 +439,12 @@ const html = `<!doctype html>
     .demo-hero p { margin: 0; font-size: 14px; color: var(--muted); }
     .tag-fullpage { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
     .tag-video { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent); color: #fff; }
+    .tag-coverage { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+    .tag-coverage--gap { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
+    .stale-badge { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; white-space: nowrap; }
+    @media (prefers-color-scheme: dark) {
+      .tag-coverage--gap, .stale-badge { background: #3b2a0a; color: #fcd34d; border-color: #b45309; }
+    }
     .video-wrap { background: #000; display: flex; align-items: center; justify-content: center; }
     .video-wrap video { display: block; width: 100%; max-height: 540px; object-fit: contain; }
     .sync-btn { font-size: 12px; padding: 4px 10px; border-radius: 999px; }
@@ -354,6 +496,7 @@ const html = `<!doctype html>
         <button data-theme="dark">Dark</button>
       </div>
       <button id="parityToggleBtn" title="Show or hide cross-platform expectations and intentional differences on every comparison">Parity notes</button>
+      <button id="gapsOnlyBtn" class="qa-only" title="Show only screens missing on a visible variant or carrying forward stale images">Parity gaps only</button>
       <input id="searchInput" type="search" placeholder="Filter features, screens & parity notes…" />
     </div>
   </header>
@@ -405,6 +548,7 @@ const html = `<!doctype html>
       snapB: '',
       theme: initialMode === 'demo' ? 'light' : 'both',
       showParity: initialMode !== 'demo',
+      gapsOnly: false,
       formFactor: 'all',
       platform: 'all',
       group: 'all',
@@ -415,7 +559,14 @@ const html = `<!doctype html>
     // Representative devices shown in Feature Demo mode (android-jvm-phone is used only as a fallback when no emulator phone exists).
     const DEMO_PREFERRED_BASES = new Set(['web-desktop', 'macos-desktop', 'ios-iphone', 'android-emu-phone', 'android-jvm-phone']);
     const DEMO_TABLET_BASES = new Set(['web-tablet', 'ipados-ipad', 'android-emu-tablet', 'android-jvm-tablet']);
+    const JVM_EXCLUDED_SCREENS = new Set(['map', 'feature-place-picker']);
     const manifest = window.__MANIFEST__;
+
+    function isExpectedOnVariant(scr, v) {
+      if (scr.webOnly && v.platform !== 'web') return false;
+      if (v.platform === 'android-jvm' && JVM_EXCLUDED_SCREENS.has(scr.id)) return false;
+      return true;
+    }
 
     /** Applies the lightbox's fit/scroll mode to its stage and toggle button. */
     function syncLbMode() {
@@ -498,6 +649,11 @@ const html = `<!doctype html>
       const parityBtn = document.getElementById('parityToggleBtn');
       parityBtn.classList.toggle('active', state.showParity);
       parityBtn.setAttribute('aria-pressed', String(state.showParity));
+      const gapsBtn = document.getElementById('gapsOnlyBtn');
+      if (gapsBtn) {
+        gapsBtn.classList.toggle('active', state.gapsOnly);
+        gapsBtn.setAttribute('aria-pressed', String(state.gapsOnly));
+      }
     }
 
     function syncResetButton() {
@@ -506,6 +662,7 @@ const html = `<!doctype html>
         state.formFactor !== 'all' ||
         state.platform !== 'all' ||
         state.group !== 'all' ||
+        (state.mode !== 'demo' && state.gapsOnly) ||
         Boolean(state.query);
       const btn = document.getElementById('resetFiltersBtn');
       if (btn) btn.style.display = hasFilters ? '' : 'none';
@@ -573,11 +730,13 @@ const html = `<!doctype html>
         state.formFactor = 'all';
         state.platform = 'all';
         state.group = 'all';
+        state.gapsOnly = false;
         state.query = '';
         state.disabledDevices.clear();
         document.getElementById('searchInput').value = '';
         document.querySelectorAll('#sizeBtns button').forEach((b) => b.classList.toggle('active', b.dataset.size === 'all'));
         document.querySelectorAll('#platformBtns button').forEach((b) => b.classList.toggle('active', b.dataset.platform === 'all'));
+        syncModeUI();
         renderGroupBar();
         renderVariantBar();
         render();
@@ -610,6 +769,11 @@ const html = `<!doctype html>
         syncModeUI();
         // Search results depend on whether parity text is visible.
         if (state.query) render();
+      };
+      document.getElementById('gapsOnlyBtn').onclick = () => {
+        state.gapsOnly = !state.gapsOnly;
+        syncModeUI();
+        render();
       };
       syncModeUI();
 
@@ -741,15 +905,23 @@ const html = `<!doctype html>
 
       const visibleScreens = manifest.screens.filter((scr) => {
         if (state.group !== 'all' && scr.group !== state.group) return false;
-        return matchesQuery(scr, scr.group);
+        if (!matchesQuery(scr, scr.group)) return false;
+        if (state.gapsOnly && state.mode !== 'demo') {
+          const expectedVars = variants.filter((v) => isExpectedOnVariant(scr, v));
+          const hasGap = expectedVars.some((v) => !filesASets.get(v.id)?.has(scr.id) || Boolean(snapA.carriedForward?.[v.id]?.[scr.id]));
+          if (!hasGap) return false;
+        }
+        return true;
       });
 
-      const visibleVideos = (manifest.videos || []).filter((flow) => {
-        const g = flow.group || 'Flows';
-        if (state.group !== 'all' && g !== state.group) return false;
-        if (!matchesQuery(flow, g)) return false;
-        return variants.some((v) => videoMaps.get(v.id)?.has(flow.id));
-      });
+      const visibleVideos = (state.gapsOnly && state.mode !== 'demo')
+        ? []
+        : (manifest.videos || []).filter((flow) => {
+            const g = flow.group || 'Flows';
+            if (state.group !== 'all' && g !== state.group) return false;
+            if (!matchesQuery(flow, g)) return false;
+            return variants.some((v) => videoMaps.get(v.id)?.has(flow.id));
+          });
 
       document.getElementById('summaryBadge').textContent =
         visibleScreens.length + ' screens' +
@@ -844,12 +1016,21 @@ const html = `<!doctype html>
         const sec = document.createElement('section');
         sec.className = 'screen-section';
         sec.id = scr.id;
+        const expectedVariants = variants.filter((v) => isExpectedOnVariant(scr, v));
+        const capturedCount = expectedVariants.filter((v) => filesASets.get(v.id)?.has(scr.id)).length;
+        const staleCount = expectedVariants.filter((v) => Boolean(snapA.carriedForward?.[v.id]?.[scr.id])).length;
+        const hasCoverageGap = capturedCount < expectedVariants.length || staleCount > 0;
+        const covLabel =
+          capturedCount + '/' + expectedVariants.length + (staleCount > 0 ? ' · ' + staleCount + ' stale' : '');
+        const covBadge =
+          '<span class="tag-coverage qa-only' + (hasCoverageGap ? ' tag-coverage--gap' : '') + '">' + esc(covLabel) + '</span>';
         const badge = scr.fullPage ? '<span class="tag-fullpage">Full page</span>' : '';
         const descHtml = scr.description ? '<p class="screen-desc">' + esc(scr.description) + '</p>' : '';
         sec.innerHTML =
           '<div class="screen-head"><div class="screen-head-title"><h2>' +
           esc(scr.title) +
           badge +
+          covBadge +
           '<a class="anchor-link" href="#' +
           esc(encodeURIComponent(scr.id)) +
           '" title="Link to this feature">#</a></h2>' +
@@ -867,7 +1048,22 @@ const html = `<!doctype html>
         for (const v of variants) {
           const card = document.createElement('div');
           card.className = 'card';
-          card.innerHTML = '<div class="card-meta"><strong>' + esc(v.label) + ' · ' + esc(v.theme) + '</strong><small>' + esc(v.size) + '</small></div>';
+          const staleOrigin = snapA.carriedForward?.[v.id]?.[scr.id] || '';
+          const dims = snapA.dimensions?.[v.id]?.[scr.id];
+          const dimText = Array.isArray(dims) && dims.length === 2 ? dims[0] + '×' + dims[1] : v.size;
+          const staleBadge = staleOrigin
+            ? '<span class="stale-badge qa-only" title="Carried forward from snapshot ' + esc(staleOrigin) + '">Stale · ' + esc(staleOrigin) + '</span>'
+            : '';
+          card.innerHTML =
+            '<div class="card-meta"><strong>' +
+            esc(v.label) +
+            ' · ' +
+            esc(v.theme) +
+            '</strong><span style="display:inline-flex;align-items:center;gap:6px">' +
+            staleBadge +
+            '<small>' +
+            esc(dimText) +
+            '</small></span></div>';
           const hasA = Boolean(filesASets.get(v.id)?.has(scr.id));
           const hasB = Boolean(filesBSets?.get(v.id)?.has(scr.id));
           const srcA = 'snapshots/' + encodeURIComponent(snapA.id) + '/' + encodeURIComponent(v.id) + '/' + encodeURIComponent(scr.id + '.png');

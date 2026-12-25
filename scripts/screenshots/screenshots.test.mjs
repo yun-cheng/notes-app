@@ -6,10 +6,22 @@ import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveScreens, resolveVideos } from './resolve-screens.mjs';
+import { buildDemoFeedPayload } from './seed-screenshot-extras.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '../..');
 const catalog = JSON.parse(readFileSync(join(__dirname, 'screens.json'), 'utf8'));
+
+/** Builds a minimal valid PNG header + IHDR + padding so `--validate-images` accepts it. */
+function makeValidPng(width = 800, height = 600, totalBytes = 2048) {
+  const buf = Buffer.alloc(Math.max(totalBytes, 64), 0x00);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+}
 
 describe('screens.json catalog', () => {
   const validateItems = (items, kind) => {
@@ -58,6 +70,48 @@ describe('resolve-screens.mjs', () => {
   });
 });
 
+/** Extracts full `<Tag ...>` openings while respecting nested JSX `{...}` expressions and quoted strings. */
+function extractJsxOpenTags(src, tagName) {
+  const tags = [];
+  const marker = `<${tagName}`;
+  let idx = 0;
+  while (idx < src.length) {
+    const start = src.indexOf(marker, idx);
+    if (start < 0) break;
+    const nextChar = src[start + marker.length];
+    if (nextChar && !/[\s/>]/.test(nextChar)) {
+      idx = start + marker.length;
+      continue;
+    }
+    let i = start + marker.length;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < src.length) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+      } else if (ch === '{') {
+        braceDepth++;
+      } else if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+      } else if (ch === '>' && braceDepth === 0) {
+        tags.push(src.slice(start, i + 1));
+        i++;
+        break;
+      }
+      i++;
+    }
+    idx = i;
+  }
+  return tags;
+}
+
 describe('cross-platform capture parity', () => {
   const webScreensSrc = readFileSync(join(__dirname, 'capture-web.mjs'), 'utf8');
   const webVideosSrc = readFileSync(join(__dirname, 'capture-web-videos.mjs'), 'utf8');
@@ -74,6 +128,20 @@ describe('cross-platform capture parity', () => {
   // Robolectric JVM cannot load native MapLibre `.so` binaries; these two are captured on the real Emulator instead.
   const jvmExcluded = new Set(['map', 'feature-place-picker']);
 
+  // Temporary allowlist for screens whose native capture is tracked in Wave 1 Feed parity PRs.
+  // Do NOT add new IDs here; shrink this set to empty as Android and Apple wire Feed screenshots.
+  const webOnlyAllowlist = new Set(['feed-space', 'feed-post-detail', 'feed-algorithm']);
+
+  it('prevents adding new webOnly screens that bypass native screenshot parity', () => {
+    const actualWebOnly = catalog.screens.filter((s) => s.webOnly).map((s) => s.id);
+    for (const id of actualWebOnly) {
+      assert.ok(
+        webOnlyAllowlist.has(id),
+        `Screen "${id}" is marked webOnly in screens.json without allowlist approval; wire Android & Apple capture instead.`,
+      );
+    }
+  });
+
   it('references every catalog screen across Web, Android JVM, Android Emulator, and Apple', () => {
     for (const { id, webOnly } of catalog.screens) {
       assert.ok(webScreensSrc.includes(`'${id}'`), `capture-web.mjs missing screen: ${id}`);
@@ -83,6 +151,88 @@ describe('cross-platform capture parity', () => {
       if (!jvmExcluded.has(id)) {
         assert.ok(androidJvmSrc.includes(`"${id}"`), `ScreenshotCaptureTest.kt missing screen: ${id}`);
       }
+    }
+  });
+
+  it('accounts for every user-facing Web route in App.tsx (covered in screens.json or explicitly classified)', () => {
+    const appSrc = readFileSync(join(repoRoot, 'src/ui/App.tsx'), 'utf8');
+    const catalogIds = new Set(catalog.screens.map((s) => s.id));
+    const coveredWebRoutes = {
+      calendar: 'calendar',
+      timeline: 'timeline',
+      photos: 'photos',
+      map: 'map',
+      links: 'links',
+      files: 'files',
+      journal: 'journal',
+      ':id': 'entry-sheet',
+      'journal/:id': 'entry-sheet',
+      archive: 'archive',
+      trash: 'trash',
+      history: 'history',
+      tags: 'tags',
+      vaults: 'spaces',
+      'vault/:id': 'space-settings',
+      search: 'search',
+      settings: 'settings',
+      'settings/:group': 'settings-account',
+      feedback: 'settings-feedback',
+      'card/:id/history': 'feature-entry-history',
+    };
+    // Routes that either require external tokens/device pairing or are explicitly queued in the coverage backlog.
+    const classifiedUncoveredRoutes = new Set([
+      // External token / invite / pairing / capture / owner-only routes:
+      's/:token',
+      'call/:token',
+      'oauth/authorize',
+      'pair',
+      'join/:token',
+      'join-folder/:token',
+      'capture',
+      'admin',
+      'notes/:id?',
+      // Backlog screens tracked for Wave 1 Web/Native screenshot expansion:
+      'reminders',
+      'vault/:id/:section',
+      'vaults/new',
+      'vaults/hidden',
+      'vaults/spaces',
+      'folders',
+      'folders/:id',
+      'feedback/:id',
+      'card/:id',
+      'day/:date',
+    ]);
+
+    for (const [route, screenId] of Object.entries(coveredWebRoutes)) {
+      assert.ok(catalogIds.has(screenId), `coveredWebRoutes["${route}"] references unknown screen "${screenId}"`);
+    }
+
+    const discoveredRoutes = new Set();
+    for (const fullTag of extractJsxOpenTags(appSrc, 'Route')) {
+      const pathMatch = fullTag.match(/\bpath="([^"]+)"/);
+      if (!pathMatch) continue;
+      const path = pathMatch[1];
+      if (path === '*') continue;
+      if (fullTag.includes('<Navigate ')) continue;
+      discoveredRoutes.add(path);
+    }
+
+    // Verify extractJsxOpenTags handles JSX attributes before `path` and multi-line `<Navigate>` redirects.
+    const sampleTags = extractJsxOpenTags(
+      `<Route element={<Foo a={1} />} path="after-element" />\n<Route\n  path="redirect"\n  element={\n    <Suspense fallback={null}>\n      <Navigate to="/journal" replace />\n    </Suspense>\n  }\n/>`,
+      'Route',
+    );
+    assert.equal(sampleTags.length, 2);
+    assert.ok(sampleTags[0].includes('path="after-element"'));
+    assert.ok(sampleTags[1].includes('<Navigate '));
+
+    assert.ok(discoveredRoutes.size >= 25, `Expected >=25 routes parsed from App.tsx, got ${discoveredRoutes.size}`);
+    for (const route of discoveredRoutes) {
+      assert.ok(
+        route in coveredWebRoutes || classifiedUncoveredRoutes.has(route),
+        `Web route "${route}" in src/ui/App.tsx is missing from screenshot coverage mapping in screenshots.test.mjs. Add a screenshot to screens.json or document why it is exempt.`,
+      );
     }
   });
 
@@ -136,6 +286,8 @@ describe('build-gallery.mjs', () => {
       assert.ok(html.includes('DEMO_PREFERRED_BASES'), 'Gallery should include Feature Demo mode');
       assert.ok(html.includes('DEMO_TABLET_BASES'), 'Gallery should support Tablet filter in Feature Demo mode');
       assert.ok(html.includes('id="parityToggleBtn"'), 'Gallery should include Parity notes toggle button');
+      assert.ok(html.includes('id="gapsOnlyBtn"'), 'Gallery should include Parity gaps only filter button');
+      assert.ok(html.includes('stale-badge'), 'Gallery should include carried-forward staleness badge styles');
       assert.ok(html.includes('Expected on all platforms'), 'Gallery should render cross-platform parity labels');
       assert.ok(html.includes('parity-spec'), 'Gallery should render parity-spec styling and markup');
       assert.ok(manifest.screens.every((s) => typeof s.expected === 'string' && Array.isArray(s.differences)), 'Manifest screens should embed parity specs');
@@ -194,5 +346,203 @@ describe('build-gallery.mjs', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('validates PNG headers with --validate-images and enforces --strict-parity for full captures', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'notes-gallery-validate-'));
+    try {
+      const siteDir = join(tmp, 'site');
+      const badIn = join(tmp, 'bad-in');
+      mkdirSync(join(badIn, 'web-desktop-light'), { recursive: true });
+      writeFileSync(join(badIn, 'web-desktop-light', 'journal.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+      assert.throws(
+        () =>
+          execFileSync(
+            process.execPath,
+            [
+              join(__dirname, 'build-gallery.mjs'),
+              '--site-dir', siteDir,
+              '--add-snapshot', badIn,
+              '--snapshot-id', '2026-12-20_000000_bad',
+              '--validate-images',
+            ],
+            { stdio: 'pipe' },
+          ),
+        /invalid or tiny PNG/,
+      );
+
+      // Empty capture directory under --strict-parity must fail instead of silently succeeding.
+      const emptyIn = join(tmp, 'empty-in');
+      mkdirSync(emptyIn, { recursive: true });
+      assert.throws(
+        () =>
+          execFileSync(
+            process.execPath,
+            [
+              join(__dirname, 'build-gallery.mjs'),
+              '--site-dir', siteDir,
+              '--add-snapshot', emptyIn,
+              '--snapshot-id', '2026-12-20_000000_empty',
+              '--strict-parity',
+            ],
+            { stdio: 'pipe' },
+          ),
+        /no variant directories/,
+      );
+
+      // Missing screens under --strict-parity should fail with clear missing-screen diagnostics.
+      const partialIn = join(tmp, 'partial-in');
+      mkdirSync(join(partialIn, 'android-jvm-phone-light'), { recursive: true });
+      writeFileSync(join(partialIn, 'android-jvm-phone-light', 'journal.png'), makeValidPng(824, 1830));
+
+      assert.throws(
+        () =>
+          execFileSync(
+            process.execPath,
+            [
+              join(__dirname, 'build-gallery.mjs'),
+              '--site-dir', siteDir,
+              '--add-snapshot', partialIn,
+              '--snapshot-id', '2026-12-20_000001_part',
+              '--strict-parity',
+            ],
+            { stdio: 'pipe' },
+          ),
+        /Strict screenshot parity check failed/,
+      );
+
+      // Complete android-jvm variant (excluding webOnly and JVM_EXCLUDED_SCREENS) passes --strict-parity and records dimensions.
+      const fullJvmIn = join(tmp, 'full-jvm-in');
+      const jvmExcluded = new Set(['map', 'feature-place-picker']);
+      mkdirSync(join(fullJvmIn, 'android-jvm-phone-light'), { recursive: true });
+      for (const scr of catalog.screens) {
+        if (scr.webOnly || jvmExcluded.has(scr.id)) continue;
+        writeFileSync(join(fullJvmIn, 'android-jvm-phone-light', `${scr.id}.png`), makeValidPng(824, 1830));
+      }
+
+      execFileSync(
+        process.execPath,
+        [
+          join(__dirname, 'build-gallery.mjs'),
+          '--site-dir', siteDir,
+          '--add-snapshot', fullJvmIn,
+          '--snapshot-id', '2026-12-20_000002_full',
+          '--sha', '1111111abcdef',
+          '--strict-parity',
+        ],
+        { stdio: 'pipe' },
+      );
+
+      const manifest = JSON.parse(readFileSync(join(siteDir, 'manifest.json'), 'utf8'));
+      assert.deepEqual(manifest.snapshots[0].dimensions['android-jvm-phone-light'].journal, [824, 1830]);
+
+      // Passing --require-all-variants with only 1 variant must fail with missing variant names.
+      assert.throws(
+        () =>
+          execFileSync(
+            process.execPath,
+            [
+              join(__dirname, 'build-gallery.mjs'),
+              '--site-dir', siteDir,
+              '--add-snapshot', fullJvmIn,
+              '--snapshot-id', '2026-12-20_000003_missing_vars',
+              '--strict-parity',
+              '--require-all-variants',
+            ],
+            { stdio: 'pipe' },
+          ),
+        /missing entire variant/,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('tracks carried-forward staleness provenance across hops and clears it when recaptured', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'notes-gallery-carry-'));
+    try {
+      const siteDir = join(tmp, 'site');
+      const snap1 = join(tmp, 'snap1');
+      mkdirSync(join(snap1, 'web-desktop-light'), { recursive: true });
+      writeFileSync(join(snap1, 'web-desktop-light', 'journal.png'), makeValidPng(1440, 900));
+      writeFileSync(join(snap1, 'web-desktop-light', 'board.png'), makeValidPng(1440, 900));
+
+      execFileSync(
+        process.execPath,
+        [
+          join(__dirname, 'build-gallery.mjs'),
+          '--site-dir', siteDir,
+          '--add-snapshot', snap1,
+          '--snapshot-id', '2026-12-20_000001_aaa',
+          '--sha', 'aaaaaaa111111',
+          '--validate-images',
+        ],
+        { stdio: 'pipe' },
+      );
+
+      // Snapshot 2 recaptures only `journal`, carrying `board` forward from `aaaaaaa`.
+      const snap2 = join(tmp, 'snap2');
+      mkdirSync(join(snap2, 'web-desktop-light'), { recursive: true });
+      writeFileSync(join(snap2, 'web-desktop-light', 'journal.png'), makeValidPng(1440, 900));
+      execFileSync(
+        process.execPath,
+        [
+          join(__dirname, 'build-gallery.mjs'),
+          '--site-dir', siteDir,
+          '--add-snapshot', snap2,
+          '--snapshot-id', '2026-12-20_000002_bbb',
+          '--sha', 'bbbbbbb222222',
+          '--carry-forward',
+          '--validate-images',
+        ],
+        { stdio: 'pipe' },
+      );
+
+      // Snapshot 3 recaptures only `board`, carrying `journal` forward from `bbbbbbb` and clearing `board`.
+      const snap3 = join(tmp, 'snap3');
+      mkdirSync(join(snap3, 'web-desktop-light'), { recursive: true });
+      writeFileSync(join(snap3, 'web-desktop-light', 'board.png'), makeValidPng(1440, 900));
+      execFileSync(
+        process.execPath,
+        [
+          join(__dirname, 'build-gallery.mjs'),
+          '--site-dir', siteDir,
+          '--add-snapshot', snap3,
+          '--snapshot-id', '2026-12-20_000003_ccc',
+          '--sha', 'ccccccc333333',
+          '--carry-forward',
+          '--validate-images',
+        ],
+        { stdio: 'pipe' },
+      );
+
+      const manifest = JSON.parse(readFileSync(join(siteDir, 'manifest.json'), 'utf8'));
+      const s2 = manifest.snapshots.find((s) => s.id === '2026-12-20_000002_bbb');
+      const s3 = manifest.snapshots.find((s) => s.id === '2026-12-20_000003_ccc');
+      assert.deepEqual(s2.carriedForward, { 'web-desktop-light': { board: 'aaaaaaa' } });
+      assert.deepEqual(s3.carriedForward, { 'web-desktop-light': { journal: 'bbbbbbb' } });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('seed-screenshot-extras.mjs', () => {
+  it('builds canonical Taiwan Feeds PTT + Dcard + sensitive payload and taste profile', () => {
+    const { items, pttComments, taste } = buildDemoFeedPayload(1_766_000_000_000);
+    assert.equal(items.length, 3);
+    assert.equal(items[0].platform, 'ptt');
+    assert.equal(items[0].pttBoard, 'Soft_Job');
+    assert.ok(items[0].text.includes('\u001b['));
+    assert.ok(items[0].text.includes('https://lurl.cc/Demo01'));
+    assert.equal(pttComments.length, 4);
+    assert.equal(items[1].platform, 'dcard');
+    assert.equal(items[1].dcardForum, 'tech_job');
+    assert.equal(items[1].dcardAuthorGender, 'M');
+    assert.ok(Array.isArray(items[1].dcardTopics) && items[1].dcardTopics.length >= 2);
+    assert.equal(items[2].dcardForum, 'relationship');
+    assert.equal(taste.autoDigest, true);
+    assert.equal(taste.autoSummarizePosts, true);
   });
 });

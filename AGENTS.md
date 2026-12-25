@@ -73,9 +73,20 @@ not depend on the owner manually clicking through four clients:
    (`768px`, still `<=859px`), Android wide threshold (`840dp`), dark mode (both system `prefers-color-scheme` and
    explicit `[data-theme="dark"]`), empty, 10k-entry demo scale, long/CJK text, soft keyboard open, offline/flaky
    network, locked/E2EE space, and view-only/member roles.
-2. **Contracts, interactive E2E, and layout invariants:**
+2. **Contracts, subtractive host-screen parity, interactive E2E, and layout invariants:**
    - Any change to shared breakpoints, sheet height caps, or default toggles updates `spec/tokens.json` and passes
      `npm run check:spec`.
+   - **Subtractive Host-Screen Gate (`spec/ui-visibility.json`):** Web Desktop is the canonical UI source of truth.
+     Whenever you add a specialized space type or mode (Feed Space, Locked Space, Withheld Space, Archive, Templates,
+     Board) or bring a Web feature to Android/Apple, check EVERY host-screen control against `spec/ui-visibility.json`
+     — not only what you *add*, but what must be *hidden*: note composer, readonly bar, generic filter/sort/layout bar,
+     header Call/Bell/AI/Sync/Lock icons, space `⋯` menu (`View only`, `Archive`, `History`, `About`, `AI`), DayBadges,
+     empty-state copy, and write/import target pickers. Update `spec/ui-visibility.json` and cross-platform tests
+     whenever host chrome rules change.
+   - **Screenshot Catalog Gate (`npm run check:screenshots`):** Any new user-facing route, dialog, sheet, or native
+     parity feature must be registered in `scripts/screenshots/screens.json` and captured across Web, Android, and Apple
+     (never leave `"webOnly": true` once native UI ships). Seed cross-platform screenshot-only fixtures in
+     `scripts/screenshots/seed-screenshot-extras.mjs` so all platforms render identical non-empty screens.
    - Any change to shared core rules (dates, entry parsing, markdown, etc.) adds golden cases to `spec/vectors/`,
      which Web Vitest, Swift `NotesKit`, and Android `:core` all execute in CI.
    - UI changes add or extend an interactive E2E test (Playwright desktop + mobile + dark mode with
@@ -96,7 +107,7 @@ not depend on the owner manually clicking through four clients:
        (c) **cross-platform and State-Matrix seams**, and (d) **static compiler/CI checks** for platforms the current
        host cannot build (such as Swift 6 strict concurrency/types when working on Linux). Run this autonomously
        end-to-end unless the owner asks to pause for a manual model switch.
-     - **Local checks:** Run `npm run check` (includes `check:spec`), affected Playwright E2E (`npm run e2e:layout`), and
+     - **Local checks:** Run `npm run check` (includes `check:spec` and `check:screenshots`), affected Playwright E2E (`npm run e2e:layout`), and
        Android `:core:test` / `:app:testDebugUnitTest` / `:app:compileDebugAndroidTestKotlin` locally.
    - **PR CI gate:** Push your PR branch, open a PR against `main`, and watch Web (`check:spec`, unit, build, Playwright
      E2E + layout invariants), Apple (`NotesKit` + macOS `NotesTests` + iOS Simulator tests), and Android (`:core` +

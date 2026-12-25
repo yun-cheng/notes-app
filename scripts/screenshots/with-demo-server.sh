@@ -86,6 +86,25 @@ if [ "$SEEDED" -ne 1 ]; then
   exit 1
 fi
 
+# Seed cross-platform screenshot-only fixtures (Taiwan Feeds, upcoming Reminder/Scheduled, Disguised Space)
+# so Web, Android, and Apple all capture identical rich states without altering baseline `npm run demo` E2E counts.
+if [ "${SKIP_SCREENSHOT_EXTRAS:-0}" != "1" ]; then
+  EXTRAS_SEEDED=0
+  for attempt in 1 2 3; do
+    if node scripts/screenshots/seed-screenshot-extras.mjs; then
+      EXTRAS_SEEDED=1
+      break
+    fi
+    echo "seed-screenshot-extras.mjs failed on attempt ${attempt}; retrying..." >&2
+    sleep 2
+  done
+  if [ "$EXTRAS_SEEDED" -ne 1 ]; then
+    echo "seed-screenshot-extras.mjs failed after 3 attempts. Wrangler log tail:" >&2
+    tail -n 80 "$WRANGLER_LOG" >&2 || true
+    exit 1
+  fi
+fi
+
 # Warm up the native app demo session endpoint once so it is ready before tests connect.
 curl -sf -X POST "http://127.0.0.1:${WEB_PORT}/api/demo-session/app" >/dev/null
 

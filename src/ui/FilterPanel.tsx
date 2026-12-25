@@ -19,6 +19,7 @@ import {
 import { toDateKey } from '../domain/dates';
 import { quickNotesId } from '../domain/access';
 import { isChatSpace, isFeedCardSensitive, isFeedSpace, isSavedMessages } from '../domain/chatSettings';
+import { resolveSpaceChromeVisibility } from '../domain/uiVisibility';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { canOpenAiSession, quickAiSessionAccess, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { BEFORE_LOCK_EVENT, sortVaults } from '../domain/locks';
@@ -1127,6 +1128,7 @@ export function SpaceMenuFor({
   return vault ? (
     <SpaceMenu
       vault={vault}
+      isTemplatesView={!!filter.template}
       onNotify={onNotify}
       onRoomInfo={onRoomInfo}
       onSyncFeeds={onSyncFeeds}
@@ -1186,12 +1188,14 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
  */
 export function SpaceMenu({
   vault,
+  isTemplatesView,
   onNotify,
   onRoomInfo,
   onSyncFeeds,
   syncingFeeds = false,
 }: {
   vault: Vault;
+  isTemplatesView?: boolean;
   onNotify?: () => void;
   onRoomInfo?: () => void;
   onSyncFeeds?: () => void;
@@ -1212,7 +1216,8 @@ export function SpaceMenu({
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const { config: translateCfg, update: updateTranslate } = useSpaceTranslateConfig(vault.id);
   const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
-  const { pathname, state } = useLocation();
+  const { pathname, search, state } = useLocation();
+  const inTemplatesView = isTemplatesView ?? new URLSearchParams(search).get('template') === '1';
   const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
   // Where in the space this is: one of its places is ticked.
   const settingsPath = `/vault/${encodeURIComponent(vault.id)}`;
@@ -1233,7 +1238,20 @@ export function SpaceMenu({
     // owner's call). Only once the menu's own back entry is off, or the replacing would take the space's place.
     afterClosing(() => void navigate(to, { state: { fromSpace: here ? fromSpace : true }, replace: !!here }));
   };
-  const canCall = sheet && !feedSpace && !here && !locked.has(vault.id) && !vault.withheld;
+  const menuChrome = resolveSpaceChromeVisibility({
+    hasSpace: true,
+    isFeedSpace: feedSpace,
+    isLocked: locked.has(vault.id),
+    isWithheld: !!vault.withheld,
+    isArchivedView: Boolean(here),
+    isTemplatesView: inTemplatesView,
+    isSharedSpace: (vault.members ?? 1) > 1,
+    hasPinLock: vault.lock === 'pin',
+    hasArchivedInFeedSpace,
+    aiMcpEnabled: aiMcpOn,
+    canOpenAiSession: Boolean(tempAi || canOpenAiSession(vault)),
+  });
+  const canCall = sheet && menuChrome.showSpaceMenuCalls;
   const activeList = canCall ? activeCallsForVault(vault.id) : [];
   const activeCall = activeList.find((c) => !c.dropIn);
   const activeRoom = activeList.find((c) => c.dropIn);
@@ -1356,7 +1374,7 @@ export function SpaceMenu({
           </button>
         </span>
       )}
-      {!feedSpace && (
+      {menuChrome.showSpaceMenuViewOnly && (
         <span className="style-menu__group">
           <button type="button" role="menuitemcheckbox" aria-checked={viewOnly} onClick={() => { close(); setViewOnly(!viewOnly); }}>
             <Icon name="eye" size={14} />
@@ -1366,12 +1384,12 @@ export function SpaceMenu({
         </span>
       )}
       <span className="style-menu__group">
-        {(!feedSpace || hasArchivedInFeedSpace) && row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
-        {row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}
-        {!feedSpace && row('history', 'history', 'History', historyPath({ vaultId: vault.id }))}
+        {menuChrome.showSpaceMenuArchive && row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
+        {menuChrome.showSpaceMenuTrash && row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}
+        {menuChrome.showSpaceMenuHistory && row('history', 'history', 'History', historyPath({ vaultId: vault.id }))}
       </span>
       <span className="style-menu__group">
-        {vault.lock === 'pin' && !locked.has(vault.id) && (
+        {menuChrome.showHeaderLockButton && (
           <button
             type="button"
             role="menuitem"
@@ -1385,7 +1403,7 @@ export function SpaceMenu({
             <span className="pick-menu__name">Lock now</span>
           </button>
         )}
-        {!feedSpace && aiMcpOn && !locked.has(vault.id) && (tempAi || canOpenAiSession(vault)) && (
+        {menuChrome.showSpaceMenuAiSession && (
           tempAi ? (
             <button
               type="button"

@@ -223,6 +223,7 @@ final class NotesAppUITests: XCTestCase {
     private func waitForServerRecord(timeout: TimeInterval = 10, matching predicate: (CardRecord) -> Bool) async throws -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
+            guard let server else { return false }
             if server.snapshot().records.values.contains(where: predicate) {
                 return true
             }
@@ -401,9 +402,20 @@ final class NotesAppUITests: XCTestCase {
         try require(todoRow.waitForExistence(timeout: 10), "Expected seeded todo")
         todoRow.tap()
 
-        let notDone = app.buttons["Not done"].firstMatch
-        try require(notDone.waitForExistence(timeout: 8), "Expected Not done checkbox in EntrySheet")
-        notDone.tap()
+        // Pick the hittable Not done checkbox inside the presented EntrySheet (not an obscured background bubble button).
+        let notDoneDeadline = Date().addingTimeInterval(10)
+        var hittableNotDone: XCUIElement?
+        while Date() < notDoneDeadline {
+            if let hit = app.buttons.matching(NSPredicate(format: "label == %@", "Not done"))
+                .allElementsBoundByIndex
+                .first(where: { $0.exists && $0.isHittable }) {
+                hittableNotDone = hit
+                break
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try require(hittableNotDone != nil, "Expected hittable Not done checkbox in EntrySheet (\(debugSummary(app)))")
+        hittableNotDone?.tap()
 
         let syncedDone = try await waitForServerRecord {
             $0.id == "ui-todo-board-1" && $0.payload.contains("\"status\":\"done\"")

@@ -10,8 +10,8 @@ import { utcDay } from './translate';
 export const ONLINE_WINDOW_MS = 180_000;
 /** Minimum gap between `last_seen_at` D1 writes per user to keep write volume low. */
 export const PRESENCE_WRITE_GAP_MS = 30_000;
-/** How long a typing indicator remains active without renewal. */
-export const TYPING_TTL_MS = 6_000;
+/** How long a typing indicator remains active without renewal (exceeds 7.5s client poll interval). */
+export const TYPING_TTL_MS = 10_000;
 /** Max custom avatar data URL size (64 KB). */
 export const MAX_AVATAR_BYTES = 65_536;
 

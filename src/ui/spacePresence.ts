@@ -4,7 +4,7 @@ import { fetchOnlineSpaces, fetchSpacePresence } from '../sync/http';
 import type { SpaceMemberPresence, SpacePresenceResponse } from '../sync/protocol';
 
 const ONLINE_POLL_MS = 90_000;
-const SPACE_POLL_MS = 12_000;
+const SPACE_POLL_MS = 7_500;
 const MAX_PRESENCE_BACKOFF_MS = 300_000;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 

@@ -397,11 +397,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             spacePresence = null
             return@LaunchedEffect
         }
-        var backoffMs = 12_000L
+        var backoffMs = 7_500L
         while (true) {
             try {
                 spacePresence = model.api.spacePresence(vid)
-                backoffMs = 12_000L
+                backoffMs = 7_500L
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: dev.notesapp.core.ApiError.Status) {

@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -160,7 +161,7 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
     }
 
     val writableVaults = remember(model.vaults, model.lockedVaults) {
-        model.vaults.filter { !it.isWithheld && it.id !in model.lockedVaults && it.canPost }
+        model.vaults.filter { it.isWritableTarget(model.lockedVaults) }
     }
 
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->

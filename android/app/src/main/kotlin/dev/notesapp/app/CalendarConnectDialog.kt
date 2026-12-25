@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -83,7 +84,7 @@ private suspend fun applyCalendarEventsAndroid(
     val expectedAccount = model.accountId
     val expectedRepo = model.repo
     val vault = model.vault(vaultId)
-    if (vault == null || vault.isWithheld || vault.id in model.lockedVaults || !vault.canPost) {
+    if (vault == null || !vault.isWritableTarget(model.lockedVaults)) {
         throw IllegalStateException("Unlock “${vault?.name ?: "the destination space"}” first.")
     }
     fun stillWritable(): Boolean {
@@ -91,9 +92,7 @@ private suspend fun applyCalendarEventsAndroid(
         return model.accountId == expectedAccount &&
             model.repo === expectedRepo &&
             !model.viewOnly &&
-            vaultId !in model.lockedVaults &&
-            !cur.isWithheld &&
-            cur.canPost
+            cur.isWritableTarget(model.lockedVaults)
     }
 
     var resolvedTagIds: List<String>? = null
@@ -189,7 +188,7 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     val writableVaults = remember(model.vaults, model.lockedVaults) {
-        model.vaults.filter { !it.isWithheld && it.id !in model.lockedVaults && it.canPost }
+        model.vaults.filter { it.isWritableTarget(model.lockedVaults) }
     }
 
     var tab by remember { mutableStateOf("gcal") } // gcal | ics

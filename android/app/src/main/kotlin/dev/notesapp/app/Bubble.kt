@@ -146,6 +146,7 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.CodeHighlight
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.SaveResult
 import dev.notesapp.core.SpaceMemberItem
 import dev.notesapp.core.SpacePresence
@@ -2032,7 +2033,7 @@ fun TemplateCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val targetVault = model.vault(card.vaultId)
-                val canUse = !model.viewOnly && !card.deleted && targetVault != null && targetVault.id !in model.lockedVaults && !targetVault.isWithheld && targetVault.canPost
+                val canUse = !model.viewOnly && !card.deleted && targetVault != null && targetVault.isWritableTarget(model.lockedVaults)
                 if (canUse) {
                     Row(
                         Modifier

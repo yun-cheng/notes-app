@@ -33,6 +33,7 @@ import android.view.WindowManager
 import kotlin.math.roundToInt
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
+import dev.notesapp.core.CardFeedSource
 import dev.notesapp.core.CardLocation
 import dev.notesapp.core.CardRecord
 import dev.notesapp.core.CardType
@@ -41,11 +42,14 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.ServerApi
+import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
+import dev.notesapp.core.VaultChatSettings
 import dev.notesapp.core.VaultPin
 import dev.notesapp.core.j
+import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
 import kotlinx.coroutines.cancel
 import org.junit.After
@@ -69,11 +73,15 @@ private data class ScreenshotTarget(
     val personalVaultId: String,
     val lockedVaultId: String,
     val sampleNoteId: String,
+    val feedVaultId: String?,
+    val sampleFeedPostId: String?,
     val liveDemo: Boolean,
 )
 
 private object AndroidScreenshotFixtures {
     const val FALLBACK_LOCKED_VAULT_ID = "v-diary-locked"
+    const val FALLBACK_FEED_VAULT_ID = "v-taiwan-feeds"
+    const val FALLBACK_FEED_POST_ID = "feed-demo-ptt-1"
 
     fun prepare(context: Context): ScreenshotTarget {
         val demoUrl = (System.getProperty("demoServerUrl") ?: "").trim()
@@ -81,6 +89,7 @@ private object AndroidScreenshotFixtures {
             return prepareLiveDemo(context, demoUrl)
         }
         val fake = FakeNotesHttpServer().also { seedOfflineServer(it) }
+        FeedInteractionsStore.init(context)
         val model = NotesUiTestEnv.createModel(context, fake)
         val sampleId = seedOfflineCards(model)
         return ScreenshotTarget(
@@ -89,6 +98,8 @@ private object AndroidScreenshotFixtures {
             personalVaultId = "vault-u-demo",
             lockedVaultId = FALLBACK_LOCKED_VAULT_ID,
             sampleNoteId = sampleId,
+            feedVaultId = FALLBACK_FEED_VAULT_ID,
+            sampleFeedPostId = FALLBACK_FEED_POST_ID,
             liveDemo = false,
         )
     }
@@ -110,6 +121,7 @@ private object AndroidScreenshotFixtures {
         PhotoPeopleStore.init(context)
         TelegramLiveService.init(context)
         LinkPreviews.init(context)
+        FeedInteractionsStore.init(context)
 
         val model = AppModel(context, demoUrl)
         model.setLiveActive(false)
@@ -134,6 +146,12 @@ private object AndroidScreenshotFixtures {
             ?: model.vaults.first { it.lock == "pin" }
         val sample = model.cards.firstOrNull { it.id == "demo-note-launch" && !it.deleted }
             ?: model.cards.first { it.vaultId == personal.id && !it.deleted && it.title.isNotBlank() }
+        val feedVault = model.vaults.firstOrNull { it.name == "Taiwan Feeds" && it.isFeedSpace }
+            ?: model.vaults.firstOrNull { it.isFeedSpace }
+        val sampleFeedPost = feedVault?.let { fv ->
+            model.cards.firstOrNull { it.vaultId == fv.id && !it.deleted && it.feed?.platform.equals("ptt", ignoreCase = true) }
+                ?: model.cards.firstOrNull { it.vaultId == fv.id && !it.deleted && it.feed != null }
+        }
 
         return ScreenshotTarget(
             model = model,
@@ -141,6 +159,8 @@ private object AndroidScreenshotFixtures {
             personalVaultId = personal.id,
             lockedVaultId = locked.id,
             sampleNoteId = sample.id,
+            feedVaultId = feedVault?.id,
+            sampleFeedPostId = sampleFeedPost?.id,
             liveDemo = true,
         )
     }
@@ -169,7 +189,25 @@ private object AndroidScreenshotFixtures {
                 created_at = 2_000L,
             ),
         )
-        server.seq = 1L
+        server.vaults.add(
+            Vault(
+                id = FALLBACK_FEED_VAULT_ID,
+                name = "Taiwan Feeds",
+                owner_id = server.account.id,
+                created_at = 2_100L,
+                chat = VaultChatSettings(
+                    feed = SpaceFeedSettings(
+                        enabled = true,
+                        defaultMode = "for-you",
+                        retentionDays = 14,
+                        dcardBoards = listOf("tech_job", "relationship"),
+                        sensitiveSources = listOf("dcard:relationship"),
+                    ),
+                ),
+            ),
+        )
+        val now = System.currentTimeMillis()
+        server.seq = 3L
         server.records["locked-entry-1"] = CardRecord(
             id = "locked-entry-1",
             vault_id = FALLBACK_LOCKED_VAULT_ID,
@@ -177,6 +215,57 @@ private object AndroidScreenshotFixtures {
             deleted = false,
             seq = 1L,
             payload = """{"type":"note","title":"Private reflection","tags":[],"content":{"type":"doc"}}""",
+        )
+        server.records[FALLBACK_FEED_POST_ID] = CardRecord(
+            id = FALLBACK_FEED_POST_ID,
+            vault_id = FALLBACK_FEED_VAULT_ID,
+            updated_at = now - 15 * 60_000L,
+            deleted = false,
+            seq = 2L,
+            payload = jobj(
+                "type" to j("note"),
+                "title" to j("[心得] 2026 分散式系統與 AI 推論架構筆記"),
+                "createdAt" to j(now - 15 * 60_000L),
+                "tags" to jarr(emptyList()),
+                "content" to Doc.fromText("重點整理：分散式快取與非同步管線設計\n1. 邊緣節點做短暫快取，大幅降低冷啟動延遲。\n2. 保留完整換行與色碼，閱讀長文更輕鬆。"),
+                "feed" to CardFeedSource(
+                    platform = "ptt",
+                    pttBoard = "Soft_Job",
+                    author = "sysdev",
+                    url = "https://www.ptt.cc/bbs/Soft_Job/M.1766009001.A.D01.html",
+                    pttPushLabel = "爆",
+                    pttPushScore = 102,
+                    pttCommentCount = 128,
+                ).json,
+            ).toString(),
+        )
+        server.records["feed-demo-dcard-1"] = CardRecord(
+            id = "feed-demo-dcard-1",
+            vault_id = FALLBACK_FEED_VAULT_ID,
+            updated_at = now - 5 * 60_000L,
+            deleted = false,
+            seq = 3L,
+            payload = jobj(
+                "type" to j("note"),
+                "title" to j("2026 系統架構面試心得與白板整理"),
+                "createdAt" to j(now - 5 * 60_000L),
+                "tags" to jarr(emptyList()),
+                "content" to Doc.fromText("剛結束幾輪 Senior 系統設計面試，把高頻考題與白板架構圖整理給大家參考。"),
+                "feed" to CardFeedSource(
+                    platform = "dcard",
+                    dcardForum = "tech_job",
+                    dcardForumName = "科技業",
+                    author = "國立臺灣大學",
+                    dcardAuthorGender = "M",
+                    url = "https://www.dcard.tw/f/tech_job/p/262990901",
+                    dcardLikeCount = 186,
+                    dcardCommentCount = 24,
+                    dcardCollectionCount = 64,
+                    dcardImpressions = 240_000,
+                    dcardImpressionLabel = "24萬+次曝光",
+                    dcardTopics = listOf("系統設計", "面試心得", "科技業"),
+                ).json,
+            ).toString(),
         )
     }
 
@@ -296,6 +385,8 @@ private object AndroidScreenshotFixtures {
         val mainVault = target.personalVaultId
         val lockedVault = target.lockedVaultId
         val sampleNoteId = target.sampleNoteId
+        val feedVaultId = target.feedVaultId
+        val sampleFeedPostId = target.sampleFeedPostId
 
         composeRule.setContent {
             NotesTheme {
@@ -308,41 +399,66 @@ private object AndroidScreenshotFixtures {
 
         fun go(page: Page, settingsRoute: SettingsRoute? = null) {
             model.addingAccount = false
+            model.openNewSpace = false
             model.openEntry = null
             model.settingsRoute = settingsRoute
             model.page = page
         }
 
-        val pages = listOf(
-            CaptureStep("journal", if (target.liveDemo) 8 else 1) { go(Page.Journal(StreamFilter(vaultId = mainVault))) },
-            CaptureStep("board", 2) { go(Page.Journal(StreamFilter(vaultId = mainVault, board = "state"))) },
-            CaptureStep("today", 2) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true))) },
-            CaptureStep("upcoming", 2) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true))) },
-            CaptureStep("calendar", 2) { go(Page.Calendar()) },
-            CaptureStep("timeline", 2) { go(Page.Timeline()) },
-            CaptureStep("photos", if (target.liveDemo) 10 else 1) { go(Page.Photos()) },
-            CaptureStep("links", 2) { go(Page.Links()) },
-            CaptureStep("files", 2) { go(Page.Files()) },
-            CaptureStep("spaces", 2, fullPage = true) { go(Page.Vaults) },
-            CaptureStep("space-settings", 2, fullPage = true) { go(Page.SpaceSettings(mainVault)) },
-            CaptureStep("tags", 2, fullPage = true) { go(Page.Tags) },
-            CaptureStep("search", 2) { go(Page.Search) },
-            CaptureStep("archive", 2) { go(Page.Journal(StreamFilter(archived = true, across = true))) },
-            CaptureStep("templates", 2) { go(Page.Journal(StreamFilter(template = true, across = true))) },
-            CaptureStep("trash", 2) { go(Page.Trash()) },
-            CaptureStep("history", 2) { go(Page.History()) },
-            CaptureStep("settings", 2, fullPage = true) { go(Page.Settings, null) },
-            CaptureStep("settings-account", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Account) },
-            CaptureStep("settings-notifications", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Notifications) },
-            CaptureStep("settings-appearance", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Appearance) },
-            CaptureStep("settings-writing", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Writing) },
-            CaptureStep("settings-stickers", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Stickers) },
-            CaptureStep("settings-privacy", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Privacy) },
-            CaptureStep("settings-data", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Data) },
-            CaptureStep("settings-feedback", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) },
-            CaptureStep("locked-space", 2) { go(Page.Journal(StreamFilter(vaultId = lockedVault))) },
-            CaptureStep("sign-in", 2) { model.openEntry = null; model.settingsRoute = null; model.addingAccount = true },
-        )
+        val pages = buildList {
+            add(CaptureStep("journal", if (target.liveDemo) 8 else 1) { go(Page.Journal(StreamFilter(vaultId = mainVault))) })
+            add(CaptureStep("board", 2) { go(Page.Journal(StreamFilter(vaultId = mainVault, board = "state"))) })
+            add(CaptureStep("today", 2) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true))) })
+            add(CaptureStep("upcoming", 2) { go(Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true))) })
+            add(CaptureStep("reminders", 2) { go(Page.Reminders) })
+            add(CaptureStep("calendar", 2) { go(Page.Calendar()) })
+            add(CaptureStep("timeline", 2) { go(Page.Timeline()) })
+            add(CaptureStep("photos", if (target.liveDemo) 10 else 1) { go(Page.Photos()) })
+            add(CaptureStep("links", 2) { go(Page.Links()) })
+            add(CaptureStep("files", 2) { go(Page.Files()) })
+            add(CaptureStep("spaces", 2, fullPage = true) { go(Page.Vaults) })
+            add(CaptureStep("new-space", 2, fullPage = false) { go(Page.Vaults); model.openNewSpace = true })
+            add(CaptureStep("space-settings", 2, fullPage = true) { go(Page.SpaceSettings(mainVault)) })
+            add(CaptureStep("tags", 2, fullPage = true) { go(Page.Tags) })
+            add(CaptureStep("search", 2) { go(Page.Search) })
+            add(CaptureStep("archive", 2) { go(Page.Journal(StreamFilter(archived = true, across = true))) })
+            add(CaptureStep("templates", 2) { go(Page.Journal(StreamFilter(template = true, across = true))) })
+            add(CaptureStep("trash", 2) { go(Page.Trash()) })
+            add(CaptureStep("history", 2) { go(Page.History()) })
+            add(CaptureStep("settings", 2, fullPage = true) { go(Page.Settings, null) })
+            add(CaptureStep("settings-account", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Account) })
+            add(CaptureStep("settings-features", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Features) })
+            add(CaptureStep("settings-notifications", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Notifications) })
+            add(CaptureStep("settings-appearance", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Appearance) })
+            add(CaptureStep("settings-writing", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Writing) })
+            add(CaptureStep("settings-stickers", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Stickers) })
+            add(CaptureStep("settings-privacy", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Privacy) })
+            add(CaptureStep("settings-data", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Data) })
+            add(CaptureStep("settings-feedback", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) })
+            if (feedVaultId != null) {
+                // Capture `feed-space` before `feed-post-detail` with clean unread state so both Light and Dark themes render identical unread cards.
+                add(
+                    CaptureStep("feed-space", if (target.liveDemo) 6 else 2) {
+                        model.clearReadFeedIds()
+                        go(Page.Journal(StreamFilter(vaultId = feedVaultId, sort = StreamFilter.Sort.Newest)))
+                    },
+                )
+                if (sampleFeedPostId != null) {
+                    add(
+                        CaptureStep("feed-post-detail", if (target.liveDemo) 6 else 2, fullPage = true) {
+                            go(Page.FeedPost(sampleFeedPostId, feedVaultId))
+                        },
+                    )
+                }
+                add(
+                    CaptureStep("feed-algorithm", if (target.liveDemo) 6 else 2, fullPage = true) {
+                        go(Page.SpaceSettings(feedVaultId, SpaceSettingsSection.Algorithm))
+                    },
+                )
+            }
+            add(CaptureStep("locked-space", 2) { go(Page.Journal(StreamFilter(vaultId = lockedVault))) })
+            add(CaptureStep("sign-in", 2) { model.openNewSpace = false; model.openEntry = null; model.settingsRoute = null; model.addingAccount = true })
+        }
 
         val rawFilter = (System.getProperty("captureScreens") ?: "").trim()
         val wantedScreens: Set<String>? = rawFilter
@@ -352,6 +468,12 @@ private object AndroidScreenshotFixtures {
             .takeIf { it.isNotEmpty() }
             ?.toSet()
         fun want(id: String) = wantedScreens == null || id.lowercase() in wantedScreens
+        if (listOf("feed-space", "feed-post-detail", "feed-algorithm").any(::want)) {
+            assertTrue("Expected seeded Feed Space fixture (Taiwan Feeds) for requested Feed screenshots", feedVaultId != null)
+        }
+        if (want("feed-post-detail")) {
+            assertTrue("Expected seeded Feed post fixture for feed-post-detail screenshot", sampleFeedPostId != null)
+        }
 
         for (theme in listOf("light", "dark")) {
             composeRule.runOnIdle { Settings.themeAs(theme) }
@@ -379,6 +501,7 @@ private object AndroidScreenshotFixtures {
                 composeRule.runOnIdle {
                     model.toast = null
                     model.addingAccount = false
+                    model.openNewSpace = false
                     model.settingsRoute = null
                     model.page = Page.Journal(StreamFilter(vaultId = mainVault))
                     model.openEntry = sampleNoteId
@@ -413,6 +536,7 @@ private object AndroidScreenshotFixtures {
                 composeRule.runOnIdle {
                     model.toast = null
                     model.addingAccount = false
+                    model.openNewSpace = false
                     model.openEntry = null
                     model.panel = null
                     model.replyingTo = null

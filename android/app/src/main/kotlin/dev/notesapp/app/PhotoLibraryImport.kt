@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -110,9 +111,7 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
 
     val writableVaults = remember(model.vaults, model.lockedVaults) {
         model.vaults.filter { v ->
-            v.id !in model.lockedVaults &&
-                !v.isWithheld &&
-                v.canPost &&
+            v.isWritableTarget(model.lockedVaults) &&
                 (v.isAdmin || (v.chat?.slowModeSeconds ?: 0) == 0)
         }
     }

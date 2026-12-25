@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.MaterialTheme
 
@@ -1878,7 +1879,8 @@ private suspend fun saveMadeSticker(
     emoji: String?,
     label: String?,
 ): FavoriteSticker? {
-    val targetVault = model.quickNotesVault?.id ?: model.vaults.firstOrNull { it.id !in model.lockedVaults }?.id
+    val targetVault = model.quickNotesVault?.takeIf { it.isWritableTarget(model.lockedVaults) }?.id
+        ?: model.vaults.firstOrNull { it.isWritableTarget(model.lockedVaults) }?.id
     if (targetVault == null) {
         model.say("Unlock a space before saving a sticker.")
         return null

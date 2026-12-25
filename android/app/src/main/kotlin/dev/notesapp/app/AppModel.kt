@@ -41,6 +41,7 @@ import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.TelegramMediaOut
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultSeen
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.aiSession
 import dev.notesapp.core.bool
 import dev.notesapp.core.complete
@@ -104,7 +105,7 @@ sealed class Page {
     data class Photos(val filter: StreamFilter = StreamFilter(across = true), val personId: String? = null) : Page()
     data class Links(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class Files(val filter: StreamFilter = StreamFilter(across = true)) : Page()
-    data class SpaceSettings(val vaultId: String) : Page()
+    data class SpaceSettings(val vaultId: String, val initialSection: SpaceSettingsSection? = null) : Page()
     data class FeedPost(val cardId: String, val vaultId: String? = null) : Page()
     data object Tags : Page()
     data object Reminders : Page()
@@ -150,7 +151,7 @@ sealed class Page {
         /** The page to open when picking a space: its configured `defaultLayout` when unlocked, else List (newest-first for Feed Spaces). */
         fun forSpace(vault: Vault, locked: Boolean): Page {
             val defaultSort = if (vault.isFeedSpace) StreamFilter.Sort.Newest else StreamFilter.Sort.Written
-            if (locked) return Journal(StreamFilter(vaultId = vault.id, sort = defaultSort))
+            if (locked || vault.isFeedSpace) return Journal(StreamFilter(vaultId = vault.id, sort = defaultSort))
             return when (vault.chat?.defaultLayout) {
                 "board" -> Journal(StreamFilter(vaultId = vault.id, board = "state"))
                 "calendar" -> Calendar(StreamFilter(type = StreamFilter.EntryType.todo, vaultId = vault.id, across = false))
@@ -997,6 +998,7 @@ class AppModel(internal val context: Context, val site: String) {
         set(next) {
             val old = shownPage
             shownPage = next
+            evictFeedSessionSnapshotsOutside(next)
             // The space open, for the journal to open at next time (`homeSpace`). Never persist a hidden space.
             (next as? Page.Journal)?.filter?.vaultId?.let { id ->
                 if (vault(id)?.hidden != true) account?.let { Settings.lastSpaceAs(it.id, id) }
@@ -1046,10 +1048,75 @@ class AppModel(internal val context: Context, val site: String) {
     private var readFeedIdsCache by mutableStateOf<Set<String>>(emptySet())
     val readFeedIds: Set<String>
         get() = readFeedIdsCache
+    /** Per-scope session read snapshots surviving FeedPost navigation so opening a post never yanks it on Back. */
+    private val feedSessionReadSnapshots = HashMap<String, Set<String>>()
+    var feedSessionReadVersion by mutableIntStateOf(0); private set
 
     private fun hydrateReadFeedIds(acc: String) {
         readFeedIdsAccount = acc
         readFeedIdsCache = if (acc.isBlank()) emptySet() else Settings.readFeedIds(acc)
+        feedSessionReadSnapshots.clear()
+        feedSessionReadVersion++
+    }
+
+    fun feedSessionReadSnapshot(scopeKey: String): Set<String> {
+        val acc = accountId
+        if (acc.isBlank()) return emptySet()
+        // Never mutate Compose mutableStateOf properties during composition when called from `remember(...)`.
+        val currentRead = if (acc == readFeedIdsAccount) readFeedIdsCache else Settings.readFeedIds(acc)
+        val fullKey = "$acc:$scopeKey"
+        return feedSessionReadSnapshots.getOrPut(fullKey) { currentRead.toSet() }
+    }
+
+    fun refreshFeedSessionReadSnapshot(scopeKey: String): Set<String> {
+        val acc = accountId
+        if (acc.isBlank()) return emptySet()
+        if (acc != readFeedIdsAccount) hydrateReadFeedIds(acc)
+        val snap = readFeedIdsCache.toSet()
+        feedSessionReadSnapshots["$acc:$scopeKey"] = snap
+        feedSessionReadVersion++
+        return snap
+    }
+
+    private fun feedScopeKeyForPage(p: Page): String? {
+        val f = (p as? Page.Journal)?.filter ?: return null
+        if (f.archived || f.template || f.reminder) return null
+        if (f.feeds) return "all-feeds"
+        val vid = f.vaultId ?: return null
+        return if (vault(vid)?.isFeedSpace == true) vid else null
+    }
+
+    private fun evictFeedSessionSnapshotsOutside(next: Page) {
+        val acc = accountId
+        if (acc.isBlank() || feedSessionReadSnapshots.isEmpty()) return
+        val prefix = "$acc:"
+        val nextFeedScope = feedScopeKeyForPage(next)
+        var removedAny = false
+        val iter = feedSessionReadSnapshots.keys.iterator()
+        while (iter.hasNext()) {
+            val fullKey = iter.next()
+            if (!fullKey.startsWith(prefix)) continue
+            val scopeKey = fullKey.removePrefix(prefix)
+            val keep = scopeKey == nextFeedScope ||
+                (next is Page.FeedPost && (scopeKey == "all-feeds" || next.vaultId == scopeKey)) ||
+                (next is Page.SpaceSettings && next.vaultId == scopeKey)
+            if (!keep) {
+                iter.remove()
+                removedAny = true
+            }
+        }
+        if (removedAny) feedSessionReadVersion++
+    }
+
+    private fun evictFeedSessionSnapshotsForVaults(vaultIds: Set<String>) {
+        val acc = accountId
+        if (acc.isBlank() || vaultIds.isEmpty() || feedSessionReadSnapshots.isEmpty()) return
+        var removedAny = false
+        for (vid in vaultIds) {
+            if (feedSessionReadSnapshots.remove("$acc:$vid") != null) removedAny = true
+        }
+        if (feedSessionReadSnapshots.remove("$acc:all-feeds") != null) removedAny = true
+        if (removedAny) feedSessionReadVersion++
     }
 
     fun markFeedCardRead(cardId: String) {
@@ -1061,6 +1128,15 @@ class AppModel(internal val context: Context, val site: String) {
         val next = LinkedHashSet<String>(cur.size + 1).apply { addAll(cur); add(cardId) }
         readFeedIdsCache = next
         Settings.saveReadFeedIds(acc, next)
+    }
+
+    fun clearReadFeedIds() {
+        val acc = accountId
+        readFeedIdsAccount = acc
+        readFeedIdsCache = emptySet()
+        feedSessionReadSnapshots.clear()
+        feedSessionReadVersion++
+        if (acc.isNotBlank()) Settings.saveReadFeedIds(acc, emptySet())
     }
 
     /** Live-refreshed comment counts for feed posts (populated when opening a PTT post). */
@@ -1125,10 +1201,10 @@ class AppModel(internal val context: Context, val site: String) {
     var pendingOpenVault by mutableStateOf<String?>(null)
     var pendingGuestCallToken by mutableStateOf<String?>(null)
 
-    /** Matches a visible, unlocked, writable space for external capture deep links (never probes hidden spaces). */
+    /** Matches a visible, unlocked, writable non-Feed space for external capture deep links (never probes hidden spaces). */
     fun findCaptureVault(query: String): Vault? =
         vaults.firstOrNull {
-            !it.isWithheld && !it.hidden && it.id !in lockedVaults && it.canPost &&
+            !it.hidden && it.isWritableTarget(lockedVaults) &&
                 (it.id == query || it.name.equals(query, ignoreCase = true))
         }
     /** Photos, videos, or files shared into the app via ACTION_SEND / ACTION_SEND_MULTIPLE. */
@@ -1336,9 +1412,9 @@ class AppModel(internal val context: Context, val site: String) {
     private val inFlightStickerBackups = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private fun reusableStickerVaultId(): String? {
-        quickNotesVault?.takeIf { !it.isEncrypted && !it.isPrivate && !it.isWithheld && it.canPost && it.id !in lockedVaults }?.let { return it.id }
-        vaults.firstOrNull { !it.isEncrypted && !it.isPrivate && !it.isWithheld && it.canPost && it.id !in lockedVaults }?.let { return it.id }
-        return vaults.firstOrNull { !it.isWithheld && it.canPost && it.id !in lockedVaults }?.id
+        quickNotesVault?.takeIf { !it.isEncrypted && !it.isPrivate && it.isWritableTarget(lockedVaults) }?.let { return it.id }
+        vaults.firstOrNull { !it.isEncrypted && !it.isPrivate && it.isWritableTarget(lockedVaults) }?.let { return it.id }
+        return vaults.firstOrNull { it.isWritableTarget(lockedVaults) }?.id
     }
 
     /**
@@ -1589,6 +1665,8 @@ class AppModel(internal val context: Context, val site: String) {
         feedQuickFilter = null
         readFeedIdsAccount = ""
         readFeedIdsCache = emptySet()
+        feedSessionReadSnapshots.clear()
+        feedSessionReadVersion++
         PhotoShapes.clear()
         AttachmentKeeper.trash.value = emptyList()
         spaceEventsCache.clear()
@@ -2200,12 +2278,15 @@ class AppModel(internal val context: Context, val site: String) {
         }
         trail = trail.filterNot(::isHiddenLocked)
         if (isHiddenLocked(page)) {
-            shownPage = Page.Journal(StreamFilter(vaultId = homeSpace))
+            val home = homeSpace
+            val hv = home?.let { vault(it) }
+            shownPage = if (hv != null) Page.forSpace(hv, hv.id in lockedVaults) else Page.Journal(StreamFilter(vaultId = home))
         }
     }
 
     private fun clearPrivateUiState(lockedIds: Set<String>) {
         if (lockedIds.isEmpty()) return
+        evictFeedSessionSnapshotsForVaults(lockedIds)
         LiveLocationManager.stopForVaults(lockedIds, this)
         searchJob?.cancel()
         searchedIndex = null
@@ -2416,9 +2497,13 @@ class AppModel(internal val context: Context, val site: String) {
             return vaults.firstOrNull { it.id == last && !(it.hidden && it.id in locked) }?.id ?: quickNotesVault?.id
         }
 
-    /** New note: the writing box of the space being looked at, else of Quick notes, with the cursor in it. */
+    /** New note: the writing box of the writable space being looked at, else of Quick notes, with the cursor in it. */
     fun newNote() {
-        page = Page.Journal(StreamFilter(vaultId = (page as? Page.Journal)?.filter?.vaultId ?: quickNotesVault?.id))
+        val currentVault = (page as? Page.Journal)?.filter?.vaultId?.let { vault(it) }
+        val targetId = currentVault?.takeIf { it.isWritableTarget(lockedVaults) }?.id
+            ?: quickNotesVault?.takeIf { it.isWritableTarget(lockedVaults) }?.id
+            ?: vaults.firstOrNull { it.isWritableTarget(lockedVaults) }?.id
+        page = Page.Journal(StreamFilter(vaultId = targetId))
         focusBox++
     }
 
@@ -2771,6 +2856,7 @@ class AppModel(internal val context: Context, val site: String) {
      * attachments under fresh IDs (sealed/stripped to match `dest`), with Open + Undo toast actions.
      */
     fun forwardEntries(cards: List<Card>, dest: Vault) {
+        if (!dest.isWritableTarget(lockedVaults)) return
         val targets = cards.filter { !it.deleted && !it.isService && !it.viewOnce }.sortedBy { it.createdAt }
         if (targets.isEmpty()) return
         scope.launch {

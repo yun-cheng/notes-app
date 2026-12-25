@@ -1,5 +1,7 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -241,7 +243,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     /** Whether a call card or invite link can be written into `vault` on this device. */
     private fun canPostIn(vault: Vault): Boolean =
-        vault.id !in model.lockedVaults && vault.role != "viewer" && !vault.isWithheld
+        vault.isWritableTarget(model.lockedVaults)
 
     fun startPolling() {
         pollJob?.cancel()

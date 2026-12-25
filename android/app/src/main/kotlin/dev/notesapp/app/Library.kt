@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.PhotoFacts
 import dev.notesapp.core.PhotoMeta
 import dev.notesapp.core.PhotoStacks
@@ -361,7 +362,7 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var kind by remember { mutableStateOf<FileKind?>(null) }
     val inSpace = if (!filter.across) filter.vaultId else null
-    val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true
+    val canUpload = inSpace != null && !model.viewOnly && model.vault(inSpace)?.isWritableTarget(model.lockedVaults) == true
     val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -553,7 +554,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         semanticHits = model.searchSemanticPhotos(trimmed, filter.vaultId.takeIf { !filter.across })
     }
     val inSpace = if (!filter.across) filter.vaultId else null
-    val canUpload = inSpace != null && inSpace !in model.lockedVaults && !model.viewOnly && model.vault(inSpace)?.let { it.withheld != true && it.canPost } == true
+    val canUpload = inSpace != null && !model.viewOnly && model.vault(inSpace)?.isWritableTarget(model.lockedVaults) == true
     val addVisuals = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->

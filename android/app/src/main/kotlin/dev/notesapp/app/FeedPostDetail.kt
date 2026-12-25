@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
+import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -108,6 +109,7 @@ import dev.notesapp.core.DcardQuotedPost
 import dev.notesapp.core.DcardSubComment
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedDisplay
+import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.PttCommentsSummaryResponse
 import dev.notesapp.core.PttFeeds
 import dev.notesapp.core.PttReflow
@@ -203,7 +205,12 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
 
     var preserveLineBreaks by remember(card.id) { mutableStateOf(false) }
     var menuOpen by remember(card.id) { mutableStateOf(false) }
+    var showSaveToSpace by remember(card.id) { mutableStateOf(false) }
     var lightboxUrl by remember(card.id) { mutableStateOf<String?>(null) }
+    val saveDestinations = remember(model.vaults, model.lockedVaults) {
+        ForwardEntry.destinations(model.vaults, model.lockedVaults)
+    }
+    val canSaveToSpace = !model.viewOnly && !card.deleted && !card.viewOnce && saveDestinations.isNotEmpty()
 
     // E2EE / withheld / view-only / PIN / hidden fail-closed guard for short-media server resolution & cloud AI summaries.
     val allowShortMediaPreview = !model.viewOnly && vault != null && !vault.isEncrypted && !vault.isWithheld
@@ -403,6 +410,14 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     containerColor = Theme.raised,
                 ) {
                     var hasGroup1 = false
+                    if (canSaveToSpace) {
+                        hasGroup1 = true
+                        DropdownMenuItem(
+                            text = { Text("Save to Space…") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Forward, null, Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; showSaveToSpace = true },
+                        )
+                    }
                     if (isPtt) {
                         hasGroup1 = true
                         DropdownMenuItem(
@@ -661,6 +676,18 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     )
                 }
             }
+        }
+    }
+
+    if (showSaveToSpace && canSaveToSpace) {
+        ForwardSpaceDialog(
+            cards = listOf(card),
+            destinations = saveDestinations,
+            onDismiss = { showSaveToSpace = false },
+            titleOverride = "Save to Space",
+        ) { dest ->
+            showSaveToSpace = false
+            model.forwardEntries(listOf(card), dest)
         }
     }
 

@@ -203,7 +203,7 @@ class FeedWaveBUiTest {
         // Server fails on next Like -> optimistic state rolls back to confirmed vote (0)
         server.failNextFeedFeedback = true
         composeRule.onNodeWithContentDescription("Like post").performClick()
-        NotesUiTestEnv.waitUntil { server.feedbackRequests.size == 2 }
+        NotesUiTestEnv.waitUntil { server.feedbackRequests.size == 2 && FeedInteractionsStore.voteOf(m.accountId, "c-a") == 0 }
         composeRule.waitForIdle()
         assertEquals(0, FeedInteractionsStore.voteOf(m.accountId, "c-a"))
 

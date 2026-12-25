@@ -702,7 +702,7 @@ class Repository(
     }
 
     private fun writableFallbackVaultId(vaults: List<Vault>): String? {
-        fun canWrite(v: Vault) = !v.isWithheld && v.canPost && (!v.isEncrypted || keyring.hasKey(v.id))
+        fun canWrite(v: Vault) = !v.isWithheld && !v.isFeedSpace && v.canPost && (!v.isEncrypted || keyring.hasKey(v.id))
         val byId = vaults.associateBy { it.id }
         val def = runCatching { defaultVaultId() }.getOrNull()?.let(byId::get)
         if (def != null && canWrite(def)) return def.id
@@ -818,7 +818,7 @@ class Repository(
         val vaultList = store.listVaults()
         val vaults = vaultList.associateBy { it.id }
         val srcVault = vaults[loser.vaultId]
-        val canUseSrc = !home && srcVault != null && !srcVault.isWithheld && srcVault.canPost && (!srcVault.isEncrypted || keyring.hasKey(srcVault.id))
+        val canUseSrc = !home && srcVault != null && !srcVault.isWithheld && !srcVault.isFeedSpace && srcVault.canPost && (!srcVault.isEncrypted || keyring.hasKey(srcVault.id))
         val targetVault = if (canUseSrc) {
             srcVault!!.id
         } else if (keyring.isEncrypted(loser.vaultId) || srcVault?.isEncrypted == true || srcVault?.isPrivate == true || srcVault?.hidden == true) {

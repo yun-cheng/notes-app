@@ -11,6 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { resolveScreens } from './resolve-screens.mjs';
+import { buildDemoFeedPayload } from './seed-screenshot-extras.mjs';
 import {
   arg,
   clickMenuItem,
@@ -355,16 +356,13 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEMO_LURL_IMAGE = readFileSync(resolve(__dirname, '../demoPhotos/coast-lighthouse.jpg'));
 
+let cachedPreseededFeed = undefined;
+
 async function captureFeedScreens(page, vp, variantDir) {
   const feedIds = ['feed-space', 'feed-post-detail', 'feed-algorithm'];
   if (!feedIds.some(want)) return;
 
-  const pttComments = [
-    { tag: '推', userId: 'archfan', content: '這篇整理太實用，直接收藏！', time: '12/21 18:10' },
-    { tag: '推', userId: 'sysdev', content: '感謝回饋，晚點補上 P99 壓測數據', time: '12/21 18:14' },
-    { tag: '→', userId: 'clouddev', content: '冷啟動那段我們團隊也遇過類似瓶頸', time: '12/21 18:19' },
-    { tag: '噓', userId: 'skeptic99', content: '延遲數字沒附 P99 參考價值有限', time: '12/21 18:22' },
-  ];
+  const { pttComments, items: demoFeedItems, taste: demoFeedTaste } = buildDemoFeedPayload(Date.now());
 
   const handleResolveShortMedia = async (route) => {
     const reqBody = route.request().postDataJSON?.() ?? {};
@@ -415,169 +413,112 @@ async function captureFeedScreens(page, vp, variantDir) {
   await page.route(digestRoutePattern, handleDigestAiAvailable);
 
   let feedVaultId = null;
+  let createdFeedVault = false;
   try {
-    feedVaultId = await page.evaluate(async () => {
-      const vRes = await fetch('/api/vaults', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          name: 'Taiwan Feeds',
-          chat: {
-            feed: {
-              enabled: true,
-              defaultMode: 'for-you',
-              retentionDays: 14,
-              dcardBoards: ['tech_job', 'relationship'],
-              sensitiveSources: ['dcard:relationship'],
-            },
-          },
-        }),
+    if (cachedPreseededFeed === undefined) {
+      cachedPreseededFeed = await page.evaluate(async () => {
+        const me = await fetch('/api/me').then((r) => r.json()).catch(() => ({ vaults: [] }));
+        const vaults = Array.isArray(me?.vaults) ? me.vaults : [];
+        const feedVault = vaults.find((v) => v.name === 'Taiwan Feeds' && v.chat?.feed?.enabled);
+        if (!feedVault) return null;
+        let pttCardId = null;
+        let dcardCardId = null;
+        let since = 0;
+        for (let pageIdx = 0; pageIdx < 500 && (!pttCardId || !dcardCardId); pageIdx++) {
+          const pull = await fetch(`/api/sync/pull?since=${since}`).then((r) => r.json()).catch(() => null);
+          const records = Array.isArray(pull?.records) ? pull.records : [];
+          for (const r of records) {
+            if (r.deleted || r.vault_id !== feedVault.id || typeof r.payload !== 'string' || r.payload.startsWith('e1:')) continue;
+            try {
+              const p = JSON.parse(r.payload);
+              if (p.feed?.platform === 'ptt' && !pttCardId) pttCardId = r.id;
+              if (p.feed?.platform === 'dcard' && p.feed?.dcardForum === 'tech_job' && !dcardCardId) dcardCardId = r.id;
+            } catch {
+              // Ignore malformed payloads.
+            }
+          }
+          if (!pull?.more || typeof pull.next !== 'number' || pull.next <= since) break;
+          since = pull.next;
+        }
+        if (!pttCardId || !dcardCardId) return null;
+        return { vaultId: feedVault.id, pttCardId, dcardCardId };
       });
-      if (!vRes.ok) throw new Error(`Create feed vault failed: ${vRes.status}`);
-      const vault = await vRes.json();
-      return vault.id;
-    });
+    }
+    const existing = cachedPreseededFeed;
 
-    const seeded = await page.evaluate(async ({ vaultId, comments }) => {
-      const now = Date.now();
-      const fRes = await fetch(`/api/vaults/${encodeURIComponent(vaultId)}/feeds`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT & Dcard Demo Bridge' }),
-      });
-      if (!fRes.ok) throw new Error(`Create feed bridge failed: ${fRes.status}`);
-      const { token } = await fRes.json();
-
-      const pRes = await fetch('/api/feeds/push', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          items: [
-            {
-              externalId: `ptt:Soft_Job:M.${Math.floor(now / 1000)}.A.D01`,
-              platform: 'ptt',
-              pttBoard: 'Soft_Job',
-              author: 'sysdev',
-              title: '[心得] 2026 分散式系統與 AI 推論架構筆記',
-              text: '\u001b[1;33m重點整理：分散式快取與非同步管線設計\u001b[m\n\u001b[1;32m1. 邊緣節點做短暫快取，大幅降低冷啟動延遲。\u001b[m\n\u001b[1;36m2. 保留完整換行與色碼，閱讀長文更輕鬆。\u001b[m\n實測架構圖與附圖整理：\nhttps://lurl.cc/Demo01',
-              url: 'https://www.ptt.cc/bbs/Soft_Job/M.1766009001.A.D01.html',
-              publishedAt: now - 15 * 60_000,
-              pttPushLabel: '爆',
-              pttPushScore: 102,
-              pttCommentCount: 128,
-              pttComments: comments,
-            },
-            {
-              externalId: `dcard:${now}`,
-              platform: 'dcard',
-              dcardForum: 'tech_job',
-              dcardForumName: '科技業',
-              author: '國立臺灣大學',
-              dcardAuthorGender: 'M',
-              title: '2026 系統架構面試心得與白板整理',
-              text: '剛結束幾輪 Senior 系統設計面試，把高頻考題與白板架構圖整理給大家參考（圖片密碼今天日期）：\nhttps://lurl.cc/Demo01\n\n歡迎在留言區交流各家準備方向！',
-              url: 'https://www.dcard.tw/f/tech_job/p/262990901',
-              publishedAt: now - 5 * 60_000,
-              dcardLikeCount: 186,
-              dcardCommentCount: 24,
-              dcardCollectionCount: 64,
-              dcardImpressions: 240000,
-              dcardImpressionLabel: '24萬+次曝光',
-              dcardTopics: ['系統設計', '面試心得', '科技業'],
-              dcardComments: [
-                {
-                  floor: 1,
-                  author: '國立清華大學',
-                  gender: 'F',
-                  isPinned: true,
-                  isPopular: true,
-                  likeCount: 42,
-                  content: '白板架構圖好清楚！請問分散式鎖那題有追問容錯嗎？',
-                  createdAt: now - 4 * 60_000,
-                  subCommentCount: 1,
-                  subComments: [
-                    {
-                      subFloor: 1,
-                      author: '國立臺灣大學',
-                      gender: 'M',
-                      isHost: true,
-                      likeCount: 15,
-                      content: '有喔！面試官追問了 Fencing Token 跟 lease expiry 情境。',
-                      createdAt: now - 3 * 60_000,
-                    },
-                  ],
-                },
-                {
-                  floor: 2,
-                  author: '@techmentor',
-                  gender: 'M',
-                  likeCount: 18,
-                  content: '這份整理比坊間講義紮實很多，推一個！',
-                  createdAt: now - 2 * 60_000,
-                },
-              ],
-            },
-            {
-              externalId: `dcard:sens:${now}`,
-              platform: 'dcard',
-              dcardForum: 'relationship',
-              dcardForumName: '感情',
-              author: '匿名',
-              dcardAuthorGender: 'F',
-              title: '匿名感情分享（預設隱藏）',
-              text: '此貼文來自標記為敏感的看板，預設不會出現在精選與側邊欄。',
-              url: 'https://www.dcard.tw/f/relationship/p/262990902',
-              publishedAt: now - 2 * 60_000,
-              dcardLikeCount: 92,
-              dcardCommentCount: 18,
-            },
-          ],
-        }),
-      });
-      if (!pRes.ok) throw new Error(`Push feed items failed: ${pRes.status}`);
-      const pushed = await pRes.json();
-      const pttCardId = pushed.cardIds?.[0] ?? null;
-      const dcardCardId = pushed.cardIds?.[1] ?? null;
-
-      // Seed active Like & Save bookmark on the Dcard story so `feed-space` showcases the Saved filter chip and filled Like/Save states.
-      if (dcardCardId) {
-        const voteRes = await fetch('/api/feeds/feedback', {
+    let seeded;
+    if (existing) {
+      feedVaultId = existing.vaultId;
+      seeded = { pttCardId: existing.pttCardId, dcardCardId: existing.dcardCardId };
+    } else {
+      createdFeedVault = true;
+      feedVaultId = await page.evaluate(async () => {
+        const vRes = await fetch('/api/vaults', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ cardId: dcardCardId, signal: 'vote_up' }),
+          body: JSON.stringify({
+            name: 'Taiwan Feeds',
+            chat: {
+              feed: {
+                enabled: true,
+                defaultMode: 'for-you',
+                retentionDays: 14,
+                dcardBoards: ['tech_job', 'relationship'],
+                sensitiveSources: ['dcard:relationship'],
+              },
+            },
+          }),
         });
-        if (!voteRes.ok) throw new Error(`Seed Like feedback failed: ${voteRes.status}`);
-        const saveRes = await fetch('/api/feeds/feedback', {
+        if (!vRes.ok) throw new Error(`Create feed vault failed: ${vRes.status}`);
+        const vault = await vRes.json();
+        return vault.id;
+      });
+
+      seeded = await page.evaluate(async ({ vaultId, items, taste }) => {
+        const fRes = await fetch(`/api/vaults/${encodeURIComponent(vaultId)}/feeds`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ cardId: dcardCardId, signal: 'save' }),
+          body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT & Dcard Demo Bridge' }),
         });
-        if (!saveRes.ok) throw new Error(`Seed Save feedback failed: ${saveRes.status}`);
-      }
+        if (!fRes.ok) throw new Error(`Create feed bridge failed: ${fRes.status}`);
+        const { token } = await fRes.json();
 
-      const tasteRes = await fetch('/api/feeds/taste', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          interestPrompt: 'More deep engineering breakdowns, distributed systems, and Taiwan tech discussions; less clickbait and promos',
-          serendipity: 0.2,
-          sourceWeights: { 'ptt:soft_job': 1, 'dcard:tech_job': 1 },
-          labelWeights: { 系統設計: 1 },
-          kindWeights: { 'deep-dive': 1 },
-          autoDigest: true,
-          autoDigestSources: ['ptt:soft_job'],
-          autoSummarizePosts: true,
-          autoSummarizePostSources: ['ptt:soft_job', 'dcard:tech_job'],
-          autoSummarizeComments: true,
-          autoSummarizeSources: ['dcard:tech_job'],
-          morningBriefingHour: null,
-          morningBriefingPush: false,
-        }),
-      });
-      if (!tasteRes.ok) throw new Error(`Seed feed taste failed: ${tasteRes.status}`);
+        const pRes = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ items }),
+        });
+        if (!pRes.ok) throw new Error(`Push feed items failed: ${pRes.status}`);
+        const pushed = await pRes.json();
+        const pttCardId = pushed.cardIds?.[0] ?? null;
+        const dcardCardId = pushed.cardIds?.[1] ?? null;
 
-      return { pttCardId, dcardCardId };
-    }, { vaultId: feedVaultId, comments: pttComments });
+        // Seed active Like & Save bookmark on the Dcard story so `feed-space` showcases the Saved filter chip and filled Like/Save states.
+        if (dcardCardId) {
+          const voteRes = await fetch('/api/feeds/feedback', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ cardId: dcardCardId, signal: 'vote_up' }),
+          });
+          if (!voteRes.ok) throw new Error(`Seed Like feedback failed: ${voteRes.status}`);
+          const saveRes = await fetch('/api/feeds/feedback', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ cardId: dcardCardId, signal: 'save' }),
+          });
+          if (!saveRes.ok) throw new Error(`Seed Save feedback failed: ${saveRes.status}`);
+        }
+
+        const tasteRes = await fetch('/api/feeds/taste', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(taste),
+        });
+        if (!tasteRes.ok) throw new Error(`Seed feed taste failed: ${tasteRes.status}`);
+
+        return { pttCardId, dcardCardId };
+      }, { vaultId: feedVaultId, items: demoFeedItems, taste: demoFeedTaste });
+    }
 
     // Capture `feed-space` before opening any post detail so both sample posts remain unread in For You,
     // waiting for hydrated Like/Save active state when seeded so the Saved chip & filled heart/bookmark always render.
@@ -611,7 +552,7 @@ async function captureFeedScreens(page, vp, variantDir) {
     await page.unroute('https://img.lurl.cc/**', handleLurlImage).catch(() => {});
     await page.unroute('**/api/feeds/ptt/comments*', handlePttComments).catch(() => {});
     await page.unroute(digestRoutePattern, handleDigestAiAvailable).catch(() => {});
-    if (feedVaultId) {
+    if (feedVaultId && createdFeedVault) {
       await page.evaluate(async (vid) => {
         await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' }).catch(() => {});
         await fetch('/api/feeds/taste', {

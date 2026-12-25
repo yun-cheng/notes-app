@@ -115,6 +115,7 @@ data class FeedDigestStateResponse(
     val unenrichedCount: Int = 0,
     val usage: FeedAiUsage = FeedAiUsage(),
     val aiAvailable: Boolean = false,
+    val latestMorningBriefing: FeedBriefing? = null,
 )
 
 @Serializable
@@ -136,6 +137,96 @@ data class FeedFeedbackResponse(
     val profile: FeedTasteProfile = FeedTasteProfile(),
     val vote: Int = 0,
     val saved: Boolean = false,
+)
+
+@Serializable
+data class FeedSignalEvent(
+    val cardId: String,
+    val signal: String,
+)
+
+@Serializable
+data class FeedFeedbackBatchResponse(
+    val profile: FeedTasteProfile = FeedTasteProfile(),
+    val processed: Int = 0,
+)
+
+@Serializable
+data class FeedRefetchCardResponse(
+    val ok: Boolean = false,
+    val syncedAt: Long = 0L,
+    val updated: Boolean = false,
+    val commentCount: Int? = null,
+)
+
+@Serializable
+data class FeedBriefingHighlight(
+    val title: String = "",
+    val summary: String = "",
+    val cardIds: List<String> = emptyList(),
+    val labels: List<String> = emptyList(),
+)
+
+@Serializable
+data class FeedBriefing(
+    val scopeKey: String = "",
+    val windowKey: String = "7d",
+    val label: String = "",
+    val lang: String = "",
+    val headline: String = "",
+    val summary: String = "",
+    val highlights: List<FeedBriefingHighlight> = emptyList(),
+    val contrarian: String = "",
+    val cardCount: Int = 0,
+    val generatedAt: Long = 0L,
+    val cached: Boolean = false,
+)
+
+@Serializable
+data class FeedBriefingResponse(
+    val briefing: FeedBriefing = FeedBriefing(),
+    val usage: FeedAiUsage = FeedAiUsage(),
+)
+
+@Serializable
+data class FeedAskCitation(
+    val cardId: String = "",
+    val note: String = "",
+)
+
+@Serializable
+data class FeedAskResponse(
+    val answer: String = "",
+    val citations: List<FeedAskCitation> = emptyList(),
+    val cardCount: Int = 0,
+    val usage: FeedAiUsage = FeedAiUsage(),
+)
+
+@Serializable
+data class FeedFetchLogEntry(
+    val id: String = "",
+    val at: Long = 0L,
+    val kind: String = "",
+    val platform: String = "",
+    val target: String = "",
+    val source: String = "",
+    val status: String = "ok",
+    val imported: Int = 0,
+    val updated: Int = 0,
+    val count: Int = 0,
+    val message: String? = null,
+)
+
+@Serializable
+data class FeedFetchLogsResponse(
+    val logs: List<FeedFetchLogEntry> = emptyList(),
+)
+
+data class FeedLabelTrend(
+    val label: String,
+    val recentCount: Int,
+    val baselineCount: Int,
+    val changePct: Int?, // null => NEW
 )
 
 data class EffectiveFeedSignals(
@@ -968,6 +1059,189 @@ object FeedDigest {
             min(26.0, ln(1.0 + max(0.0, computePostVelocity(rawEng, ageMs))) * 7.0)
         } else 0.0
         return freshness + pinned + engagement
+    }
+
+    private val TRADITIONAL_ONLY_HAN =
+        "這為說時會來國學對點體經發現車門開問關無與從實進還後裡給讓應當網電廣臺灣機過動買賣話讀寫記聽見長萬兩書專區討論報聞標題圖連結評覆網轉關薦遊電樂資價漲業個們麼沒產數據設計華軟樣種場總認變聯際運億錢".toSet()
+    private val SIMPLIFIED_ONLY_HAN =
+        "这为说时会来国学对点体经发现车门开问关无与从实进还后里给让应当网电广台湾机过动买卖话读写记听见长万两书专区讨论报闻标题图连结评复转荐游乐资价涨业个们么没产数据设计华软样种场总认变联际运亿钱".toSet()
+
+    /**
+     * Detects a feed post's language from platform, script, CJK variant, and URL TLD,
+     * matching Web's `detectFeedPostLang` in `src/domain/feedDigest.ts`.
+     */
+    fun detectFeedPostLang(
+        platform: String? = null,
+        title: String? = null,
+        text: String? = null,
+        url: String? = null,
+        deviceLang: String? = null,
+    ): String? {
+        val plat = platform?.trim()?.lowercase().orEmpty()
+        if (plat == "ptt" || plat == "dcard") return "zh-Hant"
+        val sample = buildString {
+            if (!title.isNullOrBlank()) append(title).append(' ')
+            if (!text.isNullOrBlank()) append(text.take(600))
+        }.replace(URL_STRIP_RE, " ")
+        var kana = 0
+        var hangul = 0
+        var han = 0
+        var trad = 0
+        var simp = 0
+        for (ch in sample) {
+            val cp = ch.code
+            when {
+                cp in 0x3040..0x30FF -> kana++
+                cp in 0xAC00..0xD7AF -> hangul++
+                cp in 0x4E00..0x9FFF -> {
+                    han++
+                    if (ch in TRADITIONAL_ONLY_HAN) trad++
+                    if (ch in SIMPLIFIED_ONLY_HAN) simp++
+                }
+            }
+        }
+        if (kana >= 3) return "ja"
+        if (hangul >= 3) return "ko"
+        if (han >= 4) {
+            if (simp > trad) return "zh-Hans"
+            if (trad > simp) return "zh-Hant"
+            val host = runCatching { url?.let { URI(it.trim()).host?.lowercase()?.trimEnd('.') } }.getOrNull().orEmpty()
+            if (host.endsWith(".cn")) return "zh-Hans"
+            if (host.endsWith(".tw") || host.endsWith(".hk") || host.endsWith(".mo")) return "zh-Hant"
+            val dev = SpaceFeedSettings.canonicalFeedLang(deviceLang)
+            return if (dev == "zh-Hans") "zh-Hans" else "zh-Hant"
+        }
+        return null
+    }
+
+    /**
+     * Deterministic per-card AI summary language resolution matching Web's `resolveFeedCardSummaryLang`.
+     */
+    fun resolveFeedCardSummaryLang(
+        spaceSummaryLang: String? = null,
+        profileLang: String? = null,
+        deviceLang: String? = null,
+        platform: String? = null,
+        title: String? = null,
+        text: String? = null,
+        url: String? = null,
+        fallback: String = "en",
+    ): String {
+        val spaceNorm = SpaceFeedSettings.canonicalFeedLang(spaceSummaryLang)
+        if (spaceNorm.isNotEmpty() && spaceNorm != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) return spaceNorm
+        val devExplicit = SpaceFeedSettings.canonicalFeedLang(deviceLang)
+            .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
+        val fallbackNorm = SpaceFeedSettings.canonicalFeedLang(fallback)
+            .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO } ?: "en"
+        if (spaceNorm == SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) {
+            return detectFeedPostLang(platform, title, text, url, deviceLang) ?: devExplicit ?: fallbackNorm
+        }
+        val profileNorm = SpaceFeedSettings.canonicalFeedLang(profileLang)
+        if (profileNorm.isNotEmpty() && profileNorm != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) return profileNorm
+        return detectFeedPostLang(platform, title, text, url, deviceLang) ?: devExplicit ?: fallbackNorm
+    }
+
+    fun resolveFeedCardSummaryLang(
+        spaceSummaryLang: String?,
+        profileLang: String?,
+        deviceLang: String?,
+        card: Card,
+        fallback: String = "en",
+    ): String = resolveFeedCardSummaryLang(
+        spaceSummaryLang = spaceSummaryLang,
+        profileLang = profileLang,
+        deviceLang = deviceLang,
+        platform = card.feed?.platform,
+        title = card.displayTitle,
+        text = Doc.plainText(card.content).take(600),
+        url = card.feed?.url,
+        fallback = fallback,
+    )
+
+    /**
+     * Deterministic space-level default AI summary language (used for Ask My Feed, Briefing, and UI preview labels),
+     * matching Web's `resolveFeedSpaceDefaultLang`.
+     */
+    fun resolveFeedSpaceDefaultLang(
+        spaceSummaryLang: String? = null,
+        profileLang: String? = null,
+        deviceLang: String? = null,
+        platforms: Collection<String> = emptyList(),
+        fallback: String = "en",
+    ): String {
+        val spaceNorm = SpaceFeedSettings.canonicalFeedLang(spaceSummaryLang)
+        if (spaceNorm.isNotEmpty() && spaceNorm != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) return spaceNorm
+        if (spaceNorm != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) {
+            val profileNorm = SpaceFeedSettings.canonicalFeedLang(profileLang)
+            if (profileNorm.isNotEmpty() && profileNorm != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) return profileNorm
+        }
+        val cleanPlatforms = platforms.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        if (cleanPlatforms.isNotEmpty() && cleanPlatforms.all { it == "ptt" || it == "dcard" }) {
+            return "zh-Hant"
+        }
+        val devExplicit = SpaceFeedSettings.canonicalFeedLang(deviceLang)
+            .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
+        val fallbackNorm = SpaceFeedSettings.canonicalFeedLang(fallback)
+            .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO } ?: "en"
+        return devExplicit ?: fallbackNorm
+    }
+
+    /**
+     * Computes local topic label trends (last 24h vs previous 6-day daily average) for the Newsroom Trend Radar.
+     */
+    fun computeLabelTrends(
+        cards: List<Card>,
+        cardAiById: Map<String, FeedCardAi>,
+        nowMs: Long = System.currentTimeMillis(),
+        maxTrends: Int = 8,
+    ): List<FeedLabelTrend> {
+        val recentWindowMs = 24L * 3_600_000L
+        val baselineWindowMs = 7L * 24L * 3_600_000L
+        val recentCounts = LinkedHashMap<String, Int>()
+        val baselineCounts = LinkedHashMap<String, Int>()
+        val displayLabel = LinkedHashMap<String, String>()
+        for (card in cards) {
+            val age = nowMs - card.createdAt
+            if (age < 0L || age > baselineWindowMs) continue
+            val signals = effectiveFeedCardSignals(card, cardAiById[card.id])
+            val seenInCard = HashSet<String>()
+            for (raw in signals.labels) {
+                val key = feedLabelKey(raw)
+                if (key.isEmpty() || !seenInCard.add(key)) continue
+                displayLabel.putIfAbsent(key, raw.trim())
+                if (age <= recentWindowMs) {
+                    recentCounts[key] = (recentCounts[key] ?: 0) + 1
+                } else {
+                    baselineCounts[key] = (baselineCounts[key] ?: 0) + 1
+                }
+            }
+        }
+        val out = ArrayList<FeedLabelTrend>()
+        for ((key, recent) in recentCounts) {
+            if (recent <= 0) continue
+            val baseTotal = baselineCounts[key] ?: 0
+            val dailyBase = baseTotal / 6.0
+            val pct = if (baseTotal == 0) {
+                if (recent >= 2) null else 0
+            } else {
+                (((recent - dailyBase) / dailyBase) * 100.0).roundToInt()
+            }
+            out.add(
+                FeedLabelTrend(
+                    label = displayLabel[key] ?: key,
+                    recentCount = recent,
+                    baselineCount = baseTotal,
+                    changePct = pct,
+                ),
+            )
+        }
+        out.sortWith(
+            compareByDescending<FeedLabelTrend> { it.changePct == null }
+                .thenByDescending { it.changePct ?: Int.MAX_VALUE }
+                .thenByDescending { it.recentCount }
+                .thenBy { it.label.lowercase() },
+        )
+        return out.take(maxTrends)
     }
 
     /**

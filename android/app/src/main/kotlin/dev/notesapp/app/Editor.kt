@@ -18,22 +18,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.FormatStrikethrough
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -48,6 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -58,11 +67,15 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import dev.notesapp.core.CodeHighlight
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -209,22 +222,79 @@ internal fun transformedHeadingText(rich: RichText, colors: EditorColors, scale:
     return TransformedText(stripped, mapping)
 }
 
-/** A stretch of a page's text, or an attachment between two (a photo or a file), as the Swift app's `DocPart`. */
-private data class DocPart(val key: Int, val node: JsonElement? = null, val blocks: List<JsonElement> = emptyList())
+/** State of a structured TipTap `codeBlock` node inside [DocEditor]. */
+internal data class CodeBlockState(
+    val language: String? = null,
+    val code: String = "",
+)
+
+/** A stretch of a page's text, a structured code block, or an attachment (photo/file), as the Swift app's `DocPart`. */
+private data class DocPart(
+    val key: Int,
+    val node: JsonElement? = null,
+    val codeBlock: CodeBlockState? = null,
+    val blocks: List<JsonElement> = emptyList(),
+)
 
 /** Whether a page's block shows as itself rather than in the text: a photo, a video, a voice message or a file. */
 private fun isAttachment(node: JsonElement) = node["type"].str in setOf("photo", "file")
 
-/** A page as stretches of text and the attachments between them, with text last, to write after them. */
-private fun splitPage(content: JsonElement, first: Int = 0): List<DocPart> {
+private fun isCodeBlock(node: JsonElement) = node["type"].str == "codeBlock"
+
+private fun extractCodeBlock(node: JsonElement): CodeBlockState {
+    val lang = node["attrs"]["language"].str?.trim()?.takeIf { it.isNotEmpty() }
+    val code = node["content"].arr.orEmpty().joinToString("") { it["text"].str.orEmpty() }
+    return CodeBlockState(language = lang, code = code)
+}
+
+/** Builds a TipTap `codeBlock` JSON node, omitting `content` when empty to match ProseMirror/Web/Apple. */
+internal fun codeBlockNode(language: String?, code: String): JsonObject {
+    val cleanLang = language?.trim()?.takeIf { it.isNotEmpty() }
+    val attrs = jobj("language" to (cleanLang?.let(::j) ?: JsonNull))
+    return if (code.isEmpty()) {
+        jobj("type" to j("codeBlock"), "attrs" to attrs)
+    } else {
+        jobj(
+            "type" to j("codeBlock"),
+            "attrs" to attrs,
+            "content" to jarr(listOf(jobj("type" to j("text"), "text" to j(code)))),
+        )
+    }
+}
+
+private fun plainParagraphBlocks(text: String): List<JsonElement> {
+    if (text.isEmpty()) return emptyList()
+    return text.split('\n').map { line ->
+        if (line.isEmpty()) jobj("type" to j("paragraph"))
+        else jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j(line)))))
+    }
+}
+
+private fun RichText.sliceRange(start: Int, end: Int): RichText {
+    val s = start.coerceIn(0, text.length)
+    val e = end.coerceIn(s, text.length)
+    return RichText(text.substring(s, e), styles.subList(s, e).toList())
+}
+
+private val CODE_FENCE_OPEN_RE = Regex("^```([A-Za-z0-9_+#.-]{0,32})\\s*$")
+
+/** A page as stretches of text, structured code blocks, and attachments, always ending with a text stretch. */
+private fun splitPage(content: JsonElement, includeAttachments: Boolean = true, first: Int = 0): List<DocPart> {
     val parts = mutableListOf<DocPart>()
     val run = mutableListOf<JsonElement>()
     var key = first
     for (block in content["content"].arr.orEmpty()) {
-        if (isAttachment(block)) {
-            if (run.isNotEmpty()) { parts.add(DocPart(key++, blocks = run.toList())); run.clear() }
-            parts.add(DocPart(key++, node = block))
-        } else run.add(block)
+        when {
+            isCodeBlock(block) -> {
+                if (run.isNotEmpty()) { parts.add(DocPart(key++, blocks = run.toList())); run.clear() }
+                parts.add(DocPart(key++, codeBlock = extractCodeBlock(block)))
+            }
+            includeAttachments && isAttachment(block) -> {
+                if (run.isNotEmpty()) { parts.add(DocPart(key++, blocks = run.toList())); run.clear() }
+                parts.add(DocPart(key++, node = block))
+            }
+            else -> run.add(block)
+        }
     }
     parts.add(DocPart(key, blocks = run.toList()))
     return parts
@@ -233,21 +303,38 @@ private fun splitPage(content: JsonElement, first: Int = 0): List<DocPart> {
 private fun pageOf(blocks: List<JsonElement>) = jobj("type" to j("doc"), "content" to jarr(blocks.ifEmpty { listOf(jobj("type" to j("paragraph"))) }))
 
 /**
- * Edits a card body as rich text, as the Swift app's `DocEditor`. With the entry it's in (`card`), its photos, videos,
- * voice messages and files show where they are in the text, as the web's editor shows them, each with its menu (and
- * Remove from the entry, where it can be changed); the stretches of text around them are edited as before, and the
- * page reads back in the same order. Without it, they're named in the text ([Photo], [File: name]).
+ * Edits a card body as rich text with structured Code Block editors (language picker + syntax highlighting)
+ * and inline attachments (photos, videos, voice messages, files), matching Web & Apple `DocEditor`.
  */
 @Composable
-fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> Unit, modifier: Modifier = Modifier, onTools: ((@Composable () -> Unit)?) -> Unit = {}, placeholder: String = "", card: Card? = null, saveDelayMs: Long = 400L) {
-    if (card == null || content["content"].arr.orEmpty().none(::isAttachment)) {
-        TextStretch(content, editable, onSave, modifier, onTools, placeholder, saveDelayMs = saveDelayMs)
+fun DocEditor(
+    content: JsonElement,
+    editable: Boolean,
+    onSave: (JsonElement) -> Unit,
+    modifier: Modifier = Modifier,
+    onTools: ((@Composable () -> Unit)?) -> Unit = {},
+    placeholder: String = "",
+    card: Card? = null,
+    saveDelayMs: Long = 400L,
+) {
+    val includeAttachments = card != null
+    if (!editable && content["content"].arr.orEmpty().none { isCodeBlock(it) || (includeAttachments && isAttachment(it)) }) {
+        TextStretch(content, false, onSave, modifier, onTools, placeholder, saveDelayMs = saveDelayMs)
         return
     }
     val save by rememberUpdatedState(onSave)
-    var parts by remember { mutableStateOf(splitPage(content)) }
-    // Each stretch's text as last saved, by its key.
+    var parts by remember { mutableStateOf(splitPage(content, includeAttachments)) }
+    // Each stretch's text or code block as last edited, by its key.
     val texts = remember { mutableMapOf<Int, JsonElement>() }
+    val codeBlocks = remember { mutableMapOf<Int, CodeBlockState>() }
+    // Silent local flush hooks so structural mutations (unwrap/remove/insert) never drop sibling <400ms edits.
+    val partFlushers = remember { mutableMapOf<Int, () -> Unit>() }
+    fun flushSiblings(excludeKey: Int? = null) {
+        for ((k, flush) in partFlushers.toList()) {
+            if (k != excludeKey) flush()
+        }
+    }
+    var focusCodePartKey by remember { mutableStateOf<Int?>(null) }
     val emittedPages = remember { ArrayDeque<JsonElement>().apply { addLast(content) } }
     fun recordEmittedPage(doc: JsonElement) {
         if (emittedPages.lastOrNull() != doc) {
@@ -265,11 +352,21 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
         val out = mutableListOf<JsonElement>()
         for (part in of) {
             part.node?.let { out.add(it); continue }
+            if (part.codeBlock != null) {
+                val cb = codeBlocks[part.key] ?: part.codeBlock
+                out.add(codeBlockNode(cb.language, cb.code))
+                continue
+            }
             val blocks = texts[part.key]?.get("content").arr?.toList() ?: part.blocks
-            // A stretch left empty beside an attachment adds nothing.
+            // A stretch left empty beside a code block or attachment adds nothing.
             if (blocks != listOf(jobj("type" to j("paragraph")))) out += blocks
         }
         return pageOf(out)
+    }
+    fun emitNow(nextParts: List<DocPart> = parts) {
+        val next = page(nextParts)
+        recordEmittedPage(next)
+        save(next)
     }
     // Reconcile external updates (Undo/Redo, version restore, remote sync, or voice transcripts).
     LaunchedEffect(content) {
@@ -279,7 +376,7 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
         val onlyAttachmentAttrsChanged = incoming.size == curBlocks.size && incoming.indices.all { i ->
             val a = incoming[i]
             val b = curBlocks[i]
-            if (isAttachment(a) && isAttachment(b)) a["attrs"]["id"].str == b["attrs"]["id"].str
+            if (includeAttachments && isAttachment(a) && isAttachment(b)) a["attrs"]["id"].str == b["attrs"]["id"].str
             else a == b
         }
         if (onlyAttachmentAttrsChanged) {
@@ -288,7 +385,8 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
             if (next != parts) parts = next
         } else {
             texts.clear()
-            parts = splitPage(content, (parts.maxOfOrNull { it.key } ?: 0) + 1)
+            codeBlocks.clear()
+            parts = splitPage(content, includeAttachments, (parts.maxOfOrNull { it.key } ?: 0) + 1)
         }
         emittedPages.clear()
         emittedPages.addLast(content)
@@ -297,26 +395,387 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (part in parts) androidx.compose.runtime.key(part.key) {
             val node = part.node
-            if (node != null) {
+            val initialCb = part.codeBlock
+            if (node != null && card != null) {
                 InlineAttachment(node, card, media, if (editable) ({
-                    // Out, and the text around it joined, as the web's when one is selected and deleted.
+                    flushSiblings(excludeKey = part.key)
                     val joined = page(parts.filter { it.key != part.key })
                     texts.clear()
-                    parts = splitPage(joined, (parts.maxOf { it.key }) + 1)
+                    codeBlocks.clear()
+                    partFlushers.clear()
+                    parts = splitPage(joined, includeAttachments, (parts.maxOf { it.key }) + 1)
                     recordEmittedPage(joined)
                     save(joined)
                 }) else null)
+            } else if (initialCb != null) {
+                val curCb = codeBlocks[part.key] ?: initialCb
+                CodeBlockEditor(
+                    state = curCb,
+                    editable = editable,
+                    autoFocus = focusCodePartKey == part.key,
+                    onAutoFocusConsumed = { if (focusCodePartKey == part.key) focusCodePartKey = null },
+                    saveDelayMs = saveDelayMs,
+                    onRegisterFlusher = { flusher ->
+                        if (flusher == null) partFlushers.remove(part.key) else partFlushers[part.key] = flusher
+                    },
+                    onSnapshot = { nextCb -> codeBlocks[part.key] = nextCb },
+                    onChange = { nextCb ->
+                        codeBlocks[part.key] = nextCb
+                        emitNow()
+                    },
+                    onUnwrap = { liveCode ->
+                        flushSiblings(excludeKey = part.key)
+                        codeBlocks.remove(part.key)
+                        val replaced = parts.map { p ->
+                            if (p.key == part.key) DocPart(p.key, blocks = plainParagraphBlocks(liveCode)) else p
+                        }
+                        val joined = page(replaced)
+                        texts.clear()
+                        codeBlocks.clear()
+                        partFlushers.clear()
+                        parts = splitPage(joined, includeAttachments, (parts.maxOf { it.key }) + 1)
+                        recordEmittedPage(joined)
+                        save(joined)
+                    },
+                    onRemove = {
+                        flushSiblings(excludeKey = part.key)
+                        val joined = page(parts.filter { it.key != part.key })
+                        texts.clear()
+                        codeBlocks.clear()
+                        partFlushers.clear()
+                        parts = splitPage(joined, includeAttachments, (parts.maxOf { it.key }) + 1)
+                        recordEmittedPage(joined)
+                        save(joined)
+                    },
+                )
             } else {
                 TextStretch(
-                    pageOf(part.blocks), editable, { doc -> texts[part.key] = doc; val next = page(); recordEmittedPage(next); save(next) }, Modifier, onTools,
-                    if (parts.size == 1) placeholder else "",
-                    minHeight = if (part == parts.last()) 80.dp else 0.dp,
-                    cardId = card.id,
-                    vaultId = card.vaultId,
+                    content = pageOf(part.blocks),
+                    editable = editable,
+                    onSave = { doc ->
+                        texts[part.key] = doc
+                        emitNow()
+                    },
+                    modifier = Modifier,
+                    onTools = onTools,
+                    placeholder = if (parts.size == 1) placeholder else "",
+                    minHeight = if (parts.size == 1) 200.dp else if (part == parts.last()) 80.dp else 0.dp,
+                    cardId = card?.id,
+                    vaultId = card?.vaultId,
                     saveDelayMs = saveDelayMs,
+                    onRegisterFlusher = { flusher ->
+                        if (flusher == null) partFlushers.remove(part.key) else partFlushers[part.key] = flusher
+                    },
+                    onSnapshot = { doc -> texts[part.key] = doc },
+                    onInsertCodeBlock = if (editable) { beforeDoc, language, initialCode, afterDoc ->
+                        flushSiblings(excludeKey = part.key)
+                        val nextKeyBase = (parts.maxOfOrNull { it.key } ?: 0) + 1
+                        var k = nextKeyBase
+                        val rebuilt = mutableListOf<DocPart>()
+                        var insertedCodeKey: Int? = null
+                        for (p in parts) {
+                            if (p.key != part.key) {
+                                // Snapshot any dirty text/code so rebuilding parts preserves everything cleanly.
+                                val snap = when {
+                                    p.node != null -> p
+                                    p.codeBlock != null -> p.copy(codeBlock = codeBlocks[p.key] ?: p.codeBlock)
+                                    else -> p.copy(blocks = texts[p.key]?.get("content").arr?.toList() ?: p.blocks)
+                                }
+                                rebuilt.add(snap)
+                                continue
+                            }
+                            val beforeBlocks = beforeDoc["content"].arr?.toList().orEmpty()
+                            if (beforeBlocks.isNotEmpty() && beforeBlocks != listOf(jobj("type" to j("paragraph")))) {
+                                rebuilt.add(DocPart(k++, blocks = beforeBlocks))
+                            }
+                            val cbKey = k++
+                            insertedCodeKey = cbKey
+                            rebuilt.add(DocPart(cbKey, codeBlock = CodeBlockState(language = language, code = initialCode)))
+                            val afterBlocks = afterDoc["content"].arr?.toList().orEmpty()
+                            rebuilt.add(DocPart(k++, blocks = afterBlocks))
+                        }
+                        if (rebuilt.lastOrNull()?.node != null || rebuilt.lastOrNull()?.codeBlock != null) {
+                            rebuilt.add(DocPart(k++, blocks = emptyList()))
+                        }
+                        texts.clear()
+                        codeBlocks.clear()
+                        partFlushers.remove(part.key)
+                        parts = rebuilt
+                        focusCodePartKey = insertedCodeKey
+                        emitNow(rebuilt)
+                    } else null,
                 )
             }
         }
+    }
+}
+
+/**
+ * Structured Code Block Editor matching Web (`codeHighlight.ts`) & Apple (`DocEditor.swift`):
+ * - Language dropdown (`Auto` + custom unknown language verbatim + 26 `CodeHighlight.allLanguages` including `Plain text`)
+ * - Copy, Unwrap to plain text, and Remove actions
+ * - Monospaced editor with live syntax highlighting via `highlightCode` & auto-save / lock-flush safety.
+ */
+@Composable
+private fun CodeBlockEditor(
+    state: CodeBlockState,
+    editable: Boolean,
+    autoFocus: Boolean,
+    onAutoFocusConsumed: () -> Unit,
+    saveDelayMs: Long,
+    onRegisterFlusher: ((() -> Unit)?) -> Unit = {},
+    onSnapshot: (CodeBlockState) -> Unit = {},
+    onChange: (CodeBlockState) -> Unit,
+    onUnwrap: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    if (!editable) {
+        CodeSnippet(state.code, state.language)
+        return
+    }
+    val model = LocalModel.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val palette = Theme.p
+    val latestOnChange by rememberUpdatedState(onChange)
+    val latestOnSnapshot by rememberUpdatedState(onSnapshot)
+    var language by remember { mutableStateOf(state.language) }
+    var codeValue by remember { mutableStateOf(TextFieldValue(state.code)) }
+    var dirty by remember { mutableStateOf(0) }
+    var langMenuOpen by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val emittedStates = remember { ArrayDeque<CodeBlockState>().apply { addLast(state) } }
+
+    fun emitState(next: CodeBlockState) {
+        if (emittedStates.lastOrNull() != next) {
+            if (emittedStates.size >= 16) emittedStates.removeFirst()
+            emittedStates.addLast(next)
+        }
+        latestOnChange(next)
+    }
+
+    LaunchedEffect(state) {
+        val idx = emittedStates.indexOf(state)
+        if (idx >= 0) {
+            repeat(idx) { emittedStates.removeFirst() }
+            return@LaunchedEffect
+        }
+        if (state.language != language) language = state.language
+        if (state.code != codeValue.text) {
+            val len = state.code.length
+            codeValue = TextFieldValue(
+                state.code,
+                TextRange(codeValue.selection.start.coerceIn(0, len), codeValue.selection.end.coerceIn(0, len)),
+            )
+            dirty = 0
+        }
+        emittedStates.clear()
+        emittedStates.addLast(state)
+    }
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) {
+            runCatching { focusRequester.requestFocus() }
+            onAutoFocusConsumed()
+        }
+    }
+
+    fun flushNow() {
+        if (dirty > 0) {
+            dirty = 0
+            emitState(CodeBlockState(language = language, code = codeValue.text))
+        }
+    }
+
+    fun snapshotSilently() {
+        if (dirty > 0) {
+            dirty = 0
+            latestOnSnapshot(CodeBlockState(language = language, code = codeValue.text))
+        }
+    }
+
+    LaunchedEffect(dirty, saveDelayMs) {
+        if (dirty > 0) {
+            if (saveDelayMs > 0L) delay(saveDelayMs)
+            flushNow()
+        }
+    }
+    DisposableEffect(lifecycleOwner, model) {
+        onRegisterFlusher { snapshotSilently() }
+        val unregister = model.registerBeforeLockFlusher { flushNow() }
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                flushNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            onRegisterFlusher(null)
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            unregister()
+            flushNow()
+        }
+    }
+
+    val canonical = remember(language) { CodeHighlight.canonicalLanguage(language) }
+    val langDisplay = remember(language) { CodeHighlight.languageLabel(language) ?: "Auto" }
+    val customUnknownLang = remember(language, canonical) {
+        language?.trim()?.takeIf { it.isNotEmpty() && canonical == null }
+    }
+    val syntaxVisual = remember(language, palette) {
+        VisualTransformation { text ->
+            TransformedText(highlightCode(text.text, language, palette), OffsetMapping.Identity)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Theme.sunken)
+            .border(1.dp, Theme.line, RoundedCornerShape(10.dp)),
+    ) {
+        // Header bar: Language picker + Copy + Unwrap + Remove
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { langMenuOpen = true }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(langDisplay, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.muted)
+                    Icon(Icons.Outlined.KeyboardArrowDown, "Code language", Modifier.size(15.dp), tint = Theme.muted)
+                }
+                DropdownMenu(
+                    expanded = langMenuOpen,
+                    onDismissRequest = { langMenuOpen = false },
+                    containerColor = Theme.raised,
+                    modifier = Modifier.heightIn(max = 360.dp),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Auto") },
+                        trailingIcon = {
+                            if (language.isNullOrBlank()) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = Theme.accent)
+                        },
+                        onClick = {
+                            langMenuOpen = false
+                            language = null
+                            dirty = 0
+                            emitState(CodeBlockState(language = null, code = codeValue.text))
+                        },
+                    )
+                    if (customUnknownLang != null) {
+                        DropdownMenuItem(
+                            text = { Text(customUnknownLang) },
+                            trailingIcon = { Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = Theme.accent) },
+                            onClick = { langMenuOpen = false },
+                        )
+                    }
+                    HorizontalDivider(color = Theme.line)
+                    for (lang in CodeHighlight.allLanguages) {
+                        DropdownMenuItem(
+                            text = { Text(lang.label) },
+                            trailingIcon = {
+                                if (canonical == lang.id) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = Theme.accent)
+                            },
+                            onClick = {
+                                langMenuOpen = false
+                                language = lang.id
+                                dirty = 0
+                                emitState(CodeBlockState(language = lang.id, code = codeValue.text))
+                            },
+                        )
+                    }
+                }
+            }
+            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+            Icon(
+                Icons.Outlined.ContentCopy,
+                contentDescription = "Copy code",
+                tint = Theme.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        copyToClipboard(context, codeValue.text, "Code")
+                        model.say("Copied")
+                    }
+                    .padding(6.dp)
+                    .size(16.dp),
+            )
+            Icon(
+                Icons.Outlined.TextFields,
+                contentDescription = "Convert to plain text",
+                tint = Theme.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        dirty = 0
+                        onUnwrap(codeValue.text)
+                    }
+                    .padding(6.dp)
+                    .size(16.dp),
+            )
+            Icon(
+                Icons.Outlined.Delete,
+                contentDescription = "Remove code block",
+                tint = Theme.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        dirty = 0
+                        onRemove()
+                    }
+                    .padding(6.dp)
+                    .size(16.dp),
+            )
+        }
+        HorizontalDivider(color = Theme.line.copy(alpha = 0.7f))
+        BasicTextField(
+            value = codeValue,
+            onValueChange = { next ->
+                val textChanged = next.text != codeValue.text
+                codeValue = next
+                if (textChanged) dirty++
+            },
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontFamily = Theme.mono,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = Theme.text,
+            ),
+            cursorBrush = SolidColor(Theme.accent),
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                capitalization = KeyboardCapitalization.None,
+            ),
+            visualTransformation = syntaxVisual,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .focusRequester(focusRequester)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            decorationBox = { inner ->
+                Box {
+                    if (codeValue.text.isEmpty()) {
+                        Text(
+                            "Write code…",
+                            fontFamily = Theme.mono,
+                            fontSize = 13.5.sp,
+                            color = Theme.muted.copy(alpha = 0.7f),
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
     }
 }
 
@@ -372,6 +831,9 @@ private fun TextStretch(
     cardId: String? = null,
     vaultId: String? = null,
     saveDelayMs: Long = 400L,
+    onRegisterFlusher: ((() -> Unit)?) -> Unit = {},
+    onSnapshot: (JsonElement) -> Unit = {},
+    onInsertCodeBlock: ((beforeDoc: JsonElement, language: String?, initialCode: String, afterDoc: JsonElement) -> Unit)? = null,
 ) {
     val model = LocalModel.current
     val start = remember { DocText.from(content, model.index.titleOf) }
@@ -382,6 +844,7 @@ private fun TextStretch(
     val emittedDocs = remember { ArrayDeque<JsonElement>().apply { addLast(content) } }
     val canEdit by rememberUpdatedState(editable)
     val save by rememberUpdatedState(onSave)
+    val latestOnSnapshot by rememberUpdatedState(onSnapshot)
     var showHidden by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -397,6 +860,13 @@ private fun TextStretch(
             }
             dirty = 0
             save(doc)
+        }
+    }
+    fun snapshotSilently() {
+        if (canEdit && dirty > 0) {
+            val doc = DocText(rich, stash).doc()
+            dirty = 0
+            latestOnSnapshot(doc)
         }
     }
     LaunchedEffect(content) {
@@ -425,6 +895,7 @@ private fun TextStretch(
         }
     }
     DisposableEffect(lifecycleOwner, model) {
+        onRegisterFlusher { snapshotSilently() }
         val unregisterLock = model.registerBeforeLockFlusher { saveNow() }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
@@ -433,6 +904,7 @@ private fun TextStretch(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            onRegisterFlusher(null)
             lifecycleOwner.lifecycle.removeObserver(observer)
             unregisterLock()
             saveNow()
@@ -535,6 +1007,22 @@ private fun TextStretch(
             if (at >= 0 && next.text[at] == '\n') {
                 val s = next.text.lastIndexOf('\n', at - 1) + 1
                 val line = next.text.substring(s, at)
+                val fenceMatch = if (onInsertCodeBlock != null) CODE_FENCE_OPEN_RE.matchEntire(line) else null
+                if (fenceMatch != null && onInsertCodeBlock != null) {
+                    val lang = fenceMatch.groupValues[1].trim().takeIf { it.isNotEmpty() }
+                    val beforeEnd = if (s > 0 && edited.text[s - 1] == '\n') s - 1 else s
+                    val beforeRich = edited.sliceRange(0, beforeEnd)
+                    val afterStart = (at + 1).coerceAtMost(edited.text.length)
+                    val afterRich = edited.sliceRange(afterStart, edited.text.length)
+                    dirty = 0
+                    onInsertCodeBlock(
+                        DocText(beforeRich, stash).doc(),
+                        lang,
+                        "",
+                        DocText(afterRich, stash).doc(),
+                    )
+                    return
+                }
                 val task = DocText.taskMarker(line)
                 val list = DocText.listMarker(line)
                 val length = task?.length ?: list?.length
@@ -585,7 +1073,34 @@ private fun TextStretch(
                 Tool(Icons.Outlined.FormatBold, "Bold") { mark({ it.bold }) { s, on -> s.copy(bold = on) } }
                 Tool(Icons.Outlined.FormatItalic, "Italic") { mark({ it.italic }) { s, on -> s.copy(italic = on) } }
                 Tool(Icons.Outlined.FormatStrikethrough, "Strikethrough") { mark({ it.strike }) { s, on -> s.copy(strike = on) } }
-                Tool(Icons.Outlined.Code, "Code") { mark({ it.code }) { s, on -> s.copy(code = on) } }
+                Tool(Icons.Outlined.Code, "Code") {
+                    val sel = value.selection
+                    val isSingleLineSelection = !sel.collapsed &&
+                        '\n' !in value.text.substring(sel.min.coerceIn(0, value.text.length), sel.max.coerceIn(0, value.text.length))
+                    if (isSingleLineSelection || onInsertCodeBlock == null) {
+                        mark({ it.code }) { s, on -> s.copy(code = on) }
+                    } else {
+                        val txt = rich.text
+                        val start = if (sel.collapsed) {
+                            if (sel.start <= 0) 0 else txt.lastIndexOf('\n', sel.start - 1) + 1
+                        } else sel.min.coerceIn(0, txt.length)
+                        val end = if (sel.collapsed) {
+                            txt.indexOf('\n', sel.start.coerceIn(0, txt.length)).let { if (it < 0) txt.length else it }
+                        } else sel.max.coerceIn(0, txt.length)
+                        val selectedCode = txt.substring(start, end)
+                        val beforeEnd = if (start > 0 && txt[start - 1] == '\n') start - 1 else start
+                        val afterStart = if (end < txt.length && txt[end] == '\n') end + 1 else end
+                        val beforeRich = rich.sliceRange(0, beforeEnd)
+                        val afterRich = rich.sliceRange(afterStart, txt.length)
+                        dirty = 0
+                        onInsertCodeBlock(
+                            DocText(beforeRich, stash).doc(),
+                            null,
+                            selectedCode,
+                            DocText(afterRich, stash).doc(),
+                        )
+                    }
+                }
                 Tool(Icons.Outlined.VisibilityOff, "Hide") { mark({ it.hidden }) { s, on -> s.copy(hidden = on) } }
                 Tool(Icons.Outlined.Checklist, "Checklist") { toggleMarker("☐ ") }
                 Tool(Icons.Outlined.CheckBox, "Tick") { tick() }

@@ -7,15 +7,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import dev.notesapp.core.Card
 import dev.notesapp.core.ConfiguredFeedSource
+import dev.notesapp.core.FeedBriefing
 import dev.notesapp.core.FeedCardAi
+import dev.notesapp.core.FeedSignalEvent
 import dev.notesapp.core.FeedTasteProfile
 import dev.notesapp.core.ServerApi
+import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.TranslationCore
 import dev.notesapp.core.Vault
 import dev.notesapp.core.json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
@@ -23,9 +30,17 @@ import kotlinx.serialization.Serializable
 private data class PersistedFeedScope(
     val fetchedAt: Long = 0L,
     val aiAvailable: Boolean = false,
+    val spaceSummaryLang: String = "",
     val enrichments: List<FeedCardAi> = emptyList(),
     val votes: Map<String, Int> = emptyMap(),
     val saved: Map<String, Long> = emptyMap(),
+)
+
+/** Frozen `For You` ranking inputs for a scope so background SWR revalidation never shifts cards mid-scroll. */
+data class FeedRankingSnapshot(
+    val profile: FeedTasteProfile,
+    val votes: Map<String, Int>,
+    val nowMs: Long,
 )
 
 @Serializable
@@ -73,6 +88,10 @@ object FeedInteractionsStore {
     private class AccountState(val generation: Long) {
         /** LRU map of scopeKey (`vaultId` or `"all"`) -> epoch ms of last fresh server fetch (`0L` = hydrated from disk). */
         val scopeFetchedAt = LinkedHashMap<String, Long>()
+        /** Canonical per-space `summaryLang` associated with each cached scope (`""` = inherit account/auto). */
+        val scopeSummaryLangs = HashMap<String, String>()
+        /** Frozen `For You` ranking snapshot per scope (`vaultId` or `"all"`) so background SWR revalidation never jumps cards. */
+        val rankingSnapshots = HashMap<String, FeedRankingSnapshot>()
         /** Scope vault IDs already hydrated from disk in this session (per-scope so narrow predicates never lock out sibling spaces). */
         val diskHydratedScopes = HashSet<String>()
         var diskProfileHydrated: Boolean = false
@@ -93,6 +112,7 @@ object FeedInteractionsStore {
         var profile: FeedTasteProfile = FeedTasteProfile()
         var configuredSources: List<ConfiguredFeedSource> = emptyList()
         var aiAvailable: Boolean = false
+        var latestMorningBriefing: FeedBriefing? = null
         val voteSeq = HashMap<String, Long>()
         val saveSeq = HashMap<String, Long>()
         val inflightVotes = HashMap<String, Int>()
@@ -159,6 +179,35 @@ object FeedInteractionsStore {
     fun profileOf(accountId: String?): FeedTasteProfile {
         if (accountId.isNullOrBlank() || accountId == "local") return FeedTasteProfile()
         synchronized(lock) { return states[accountId]?.profile ?: FeedTasteProfile() }
+    }
+
+    fun aiAvailableOf(accountId: String?): Boolean {
+        if (accountId.isNullOrBlank() || accountId == "local") return false
+        synchronized(lock) { return states[accountId]?.aiAvailable == true }
+    }
+
+    fun latestMorningBriefingOf(accountId: String?): FeedBriefing? {
+        if (accountId.isNullOrBlank() || accountId == "local") return null
+        synchronized(lock) { return states[accountId]?.latestMorningBriefing }
+    }
+
+    /**
+     * Returns the frozen `For You` ranking snapshot for [vaultId] (or `"all"`), initializing it from current
+     * live state if none has been captured yet. Background SWR revalidations update live `profile`/`votes`
+     * without mutating this snapshot so cards never jump mid-scroll.
+     */
+    fun rankingSnapshotOf(accountId: String?, vaultId: String?): FeedRankingSnapshot {
+        val fallbackNow = nowMsProvider()
+        if (accountId.isNullOrBlank() || accountId == "local") {
+            return FeedRankingSnapshot(FeedTasteProfile(), emptyMap(), fallbackNow)
+        }
+        val scopeKey = vaultId?.takeIf { it.isNotBlank() } ?: "all"
+        synchronized(lock) {
+            val st = stateOf(accountId)
+            return st.rankingSnapshots.getOrPut(scopeKey) {
+                FeedRankingSnapshot(st.profile, st.votes.toMap(), fallbackNow)
+            }
+        }
     }
 
     fun cardAiSnapshot(accountId: String?): Map<String, FeedCardAi> {
@@ -259,6 +308,7 @@ object FeedInteractionsStore {
     private suspend fun ensureDiskHydrated(
         accountId: String,
         targetScopeKey: String,
+        expectedSpaceSummaryLang: String,
         isVaultAllowed: ((String) -> Boolean)?,
     ) {
         if (prefs == null || isVaultAllowed == null) return
@@ -291,7 +341,8 @@ object FeedInteractionsStore {
                 st.diskProfileHydrated = true
                 populated = true
             }
-            val effectiveLang = st.profile.lang.trim().ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
+            val explicitProfileLang = SpaceFeedSettings.canonicalFeedLang(st.profile.lang)
+                .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
             for ((vid, scope) in blob.scopes) {
                 if (vid.isBlank() || vid == "all") continue
                 if (vid in st.diskHydratedScopes) continue
@@ -300,12 +351,18 @@ object FeedInteractionsStore {
                 // Never overwrite a scope that already completed a fresh server fetch while disk IO was in flight.
                 if ((st.scopeFetchedAt[vid] ?: 0L) > 0L) continue
                 if (now - scope.fetchedAt > PERSISTED_MAX_AGE_MS) continue
+                val cachedSpaceLang = SpaceFeedSettings.canonicalFeedLang(scope.spaceSummaryLang)
+                if (vid == targetScopeKey && cachedSpaceLang != expectedSpaceSummaryLang) continue
                 if (vid !in st.scopeFetchedAt) {
                     touchScopeLruLocked(st, vid, 0L)
+                    st.scopeSummaryLangs[vid] = cachedSpaceLang
                 }
                 if (scope.aiAvailable) st.aiAvailable = true
                 for (ai in scope.enrichments) {
-                    val langMatches = ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                    val langMatches = cachedSpaceLang.isNotEmpty() ||
+                        explicitProfileLang == null ||
+                        ai.lang.isBlank() ||
+                        TranslationCore.sameLanguageCode(ai.lang, explicitProfileLang)
                     if (langMatches && ai.cardId.isNotBlank() && ai.summary.isNotBlank() && (ai.vaultId.isBlank() || isVaultAllowed(ai.vaultId))) {
                         if (ai.cardId !in st.cardAiById) {
                             val normalizedAi = if (ai.vaultId.isBlank()) ai.copy(vaultId = vid) else ai
@@ -331,6 +388,7 @@ object FeedInteractionsStore {
                         populated = true
                     }
                 }
+                st.rankingSnapshots.putIfAbsent(vid, FeedRankingSnapshot(st.profile, st.votes.toMap(), now))
             }
             if (targetScopeKey != "all" && isVaultAllowed(targetScopeKey)) {
                 st.diskHydratedScopes.add(targetScopeKey)
@@ -386,37 +444,59 @@ object FeedInteractionsStore {
     fun updateProfile(accountId: String?, profile: FeedTasteProfile, explicit: Boolean = true) {
         if (accountId.isNullOrBlank() || accountId == "local") return
         var langChanged = false
-        var effectiveLang = ""
+        var nextExplicitLang: String? = null
+        val now = nowMsProvider()
         synchronized(lock) {
             val st = stateOf(accountId)
-            val prevLang = st.profile.lang.trim()
-            val nextLang = profile.lang.trim()
-            langChanged = prevLang != nextLang && !(
-                prevLang.isNotBlank() && nextLang.isNotBlank() && TranslationCore.sameLanguageCode(prevLang, nextLang)
-                )
+            val prevExplicitLang = SpaceFeedSettings.canonicalFeedLang(st.profile.lang)
+                .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
+            nextExplicitLang = SpaceFeedSettings.canonicalFeedLang(profile.lang)
+                .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
+            langChanged = prevExplicitLang != nextExplicitLang
             st.profile = profile
             st.profileEpoch++
+            if (explicit) {
+                val liveVotes = st.votes.toMap()
+                for (scopeKey in st.rankingSnapshots.keys.toList()) {
+                    st.rankingSnapshots[scopeKey] = FeedRankingSnapshot(profile, liveVotes, now)
+                }
+            }
             if (langChanged) {
-                // Force immediate re-hydration for the new AI language and drop stale-language summaries.
+                // Invalidate only scopes inheriting account `profile.lang` (`spaceSummaryLang.isEmpty()`),
+                // preserving spaces that have an explicit per-space override.
                 st.langEpoch++
-                st.scopeFetchedAt.clear()
-                effectiveLang = nextLang.ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
+                st.latestMorningBriefing = null
+                val inheritedScopes = st.scopeFetchedAt.keys.filter { k ->
+                    k == "all" || st.scopeSummaryLangs[k].isNullOrEmpty()
+                }
+                for (k in inheritedScopes) st.scopeFetchedAt.remove(k)
+                val targetExplicit = nextExplicitLang
                 st.cardAiById.entries.removeAll { (_, ai) ->
-                    ai.lang.isNotBlank() && !TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                    val overrideLang = ai.vaultId.takeIf { it.isNotBlank() }?.let { st.scopeSummaryLangs[it] }.orEmpty()
+                    if (overrideLang.isNotEmpty()) false
+                    else if (targetExplicit == null) true // explicit -> Auto: drop all inherited summaries so per-post auto re-hydrates cleanly.
+                    else ai.lang.isNotBlank() && !TranslationCore.sameLanguageCode(ai.lang, targetExplicit)
                 }
             }
         }
         if (langChanged && prefs != null) {
-            // Update persisted profile & strip stale-language summaries outside `lock` (diskLock outer).
+            // Update persisted profile & strip stale-language summaries only on scopes inheriting global `profile.lang`.
+            val targetExplicit = nextExplicitLang
             synchronized(diskLock) {
                 val existing = readPersistedBlobLocked(accountId)
                 if (existing != null) {
                     val cleanedScopes = existing.scopes.mapValues { (_, scope) ->
-                        scope.copy(
-                            enrichments = scope.enrichments.filter { ai ->
-                                ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
-                            },
-                        )
+                        if (SpaceFeedSettings.canonicalFeedLang(scope.spaceSummaryLang).isNotEmpty()) {
+                            scope
+                        } else if (targetExplicit == null) {
+                            scope.copy(enrichments = emptyList())
+                        } else {
+                            scope.copy(
+                                enrichments = scope.enrichments.filter { ai ->
+                                    ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, targetExplicit)
+                                },
+                            )
+                        }
                     }
                     writePersistedBlobLocked(accountId, existing.copy(profile = profile, scopes = cleanedScopes))
                 }
@@ -424,6 +504,32 @@ object FeedInteractionsStore {
         }
         version++
         if (explicit) explicitProfileVersion++
+    }
+
+    /**
+     * Immediately invalidates cached digest & AI summaries for a single Feed Space when its per-space
+     * `vault.chat.feed.summaryLang` changes (clearing RAM + persisted disk scope + `"all"` scope TTL).
+     */
+    fun invalidateSpaceSummaryLang(accountId: String?, vaultId: String, nextSummaryLang: String? = null) {
+        if (accountId.isNullOrBlank() || accountId == "local" || vaultId.isBlank()) return
+        val nextNorm = SpaceFeedSettings.canonicalFeedLang(nextSummaryLang)
+        synchronized(lock) {
+            val st = states[accountId]
+            if (st != null) {
+                st.langEpoch++
+                st.latestMorningBriefing = null
+                st.scopeFetchedAt.remove(vaultId)
+                st.scopeFetchedAt.remove("all")
+                st.scopeSummaryLangs[vaultId] = nextNorm
+                st.diskHydratedScopes.remove(vaultId)
+                st.cardAiById.entries.removeAll { (cid, ai) ->
+                    ai.vaultId == vaultId || st.cardVaults[cid] == vaultId
+                }
+            }
+        }
+        removePersistedScopes(accountId, setOf(vaultId))
+        FeedAutoSummarizeCache.evictVaults(accountId, setOf(vaultId))
+        version++
     }
 
     fun putCardAiBatch(accountId: String?, items: List<FeedCardAi>) {
@@ -488,6 +594,7 @@ object FeedInteractionsStore {
                     accountId = accountId,
                     api = api,
                     vaultId = v.id,
+                    spaceSummaryLang = v.chat?.feed?.summaryLang,
                     force = false,
                     vaultIdOfCard = vaultIdOfCard,
                     isVaultAllowed = liveAllowed,
@@ -504,11 +611,16 @@ object FeedInteractionsStore {
      * Lazily hydrates votes, saved bookmarks, profile, 2-tier AI enrichments, and `configuredSources`
      * via `GET /api/feeds/digest` scoped to [vaultId] (or `"all"` when null), using Stale-While-Revalidate
      * with a 30s fresh TTL (`FEED_DIGEST_FRESH_MS`).
+     *
+     * Background SWR revalidations (`!force` when cached data already exists for the scope) update live
+     * enrichments, votes, and profile in place WITHOUT shifting the frozen `For You` `rankingSnapshots`
+     * or bumping `explicitProfileVersion`, so cards never jump mid-scroll.
      */
     suspend fun ensureHydrated(
         accountId: String?,
         api: ServerApi,
         vaultId: String? = null,
+        spaceSummaryLang: String? = null,
         force: Boolean = false,
         vaultIdOfCard: ((String) -> String?)? = null,
         isVaultAllowed: ((String) -> Boolean)? = null,
@@ -518,7 +630,8 @@ object FeedInteractionsStore {
         // Fail-closed: if a caller passes a vaultId that is explicitly disallowed, do not fetch or touch cache.
         if (trimmedVaultId != null && isVaultAllowed != null && !isVaultAllowed(trimmedVaultId)) return
         val scopeKey = trimmedVaultId ?: "all"
-        ensureDiskHydrated(accountId, scopeKey, isVaultAllowed)
+        val normalizedSpaceLang = SpaceFeedSettings.canonicalFeedLang(spaceSummaryLang)
+        ensureDiskHydrated(accountId, scopeKey, normalizedSpaceLang, isVaultAllowed)
         var needForcedRefetch = force
         var evictionRetries = 0
         while (true) {
@@ -536,13 +649,25 @@ object FeedInteractionsStore {
             val startProfileEpoch: Long
             val startLangEpoch: Long
             val startEvictionEpoch: Long
+            val hadPriorCacheAtStart: Boolean
             synchronized(lock) {
                 val st = stateOf(accountId)
+                val cachedSpaceLang = st.scopeSummaryLangs[scopeKey]
+                val spaceLangMismatch = trimmedVaultId != null && cachedSpaceLang != null && cachedSpaceLang != normalizedSpaceLang
+                if (spaceLangMismatch) {
+                    st.scopeFetchedAt.remove(scopeKey)
+                    st.scopeSummaryLangs[scopeKey] = normalizedSpaceLang
+                    st.cardAiById.entries.removeAll { (cid, ai) ->
+                        ai.vaultId == trimmedVaultId || st.cardVaults[cid] == trimmedVaultId
+                    }
+                    needForcedRefetch = true
+                }
                 val lastFetched = st.scopeFetchedAt[scopeKey]
                 if (!needForcedRefetch && lastFetched != null && lastFetched > 0L && (now - lastFetched) < FEED_DIGEST_FRESH_MS) {
                     touchScopeLruLocked(st, scopeKey, lastFetched)
                     return
                 }
+                hadPriorCacheAtStart = lastFetched != null || scopeKey in st.rankingSnapshots
                 val inflight = st.inflightScopes[scopeKey]
                 if (inflight != null) {
                     existingDeferred = inflight
@@ -683,31 +808,48 @@ object FeedInteractionsStore {
                             }
 
                             if (st.profileEpoch == startProfileEpoch) {
-                                val prevLang = st.profile.lang.trim()
-                                val nextLang = res.profile.lang.trim()
+                                val prevExplicitLang = SpaceFeedSettings.canonicalFeedLang(st.profile.lang)
+                                    .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
+                                val nextExplicitLang = SpaceFeedSettings.canonicalFeedLang(res.profile.lang)
+                                    .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
                                 val remoteLangChanged = (st.scopeFetchedAt.isNotEmpty() || st.cardAiById.isNotEmpty()) &&
-                                    prevLang != nextLang && !(
-                                        prevLang.isNotBlank() && nextLang.isNotBlank() &&
-                                            TranslationCore.sameLanguageCode(prevLang, nextLang)
-                                        )
+                                    prevExplicitLang != nextExplicitLang
                                 st.profile = res.profile
                                 profileUpdated = true
                                 if (remoteLangChanged) {
-                                    // Remote language change detected: invalidate sibling scopes' 30s TTL and
-                                    // drop stale-language summaries so sibling spaces re-fetch in the new language.
-                                    st.scopeFetchedAt.clear()
-                                    val effectiveLang = nextLang.ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
+                                    // Remote language change detected: invalidate only scopes inheriting global
+                                    // `profile.lang`, preserving spaces with explicit per-space `summaryLang`.
+                                    val inheritedScopes = st.scopeFetchedAt.keys.filter { k ->
+                                        k == "all" || st.scopeSummaryLangs[k].isNullOrEmpty()
+                                    }
+                                    for (k in inheritedScopes) st.scopeFetchedAt.remove(k)
                                     st.cardAiById.entries.removeAll { (_, ai) ->
-                                        ai.lang.isNotBlank() && !TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
+                                        val overrideLang = ai.vaultId.takeIf { it.isNotBlank() }?.let { st.scopeSummaryLangs[it] }.orEmpty()
+                                        if (overrideLang.isNotEmpty()) false
+                                        else if (nextExplicitLang == null) true
+                                        else ai.lang.isNotBlank() && !TranslationCore.sameLanguageCode(ai.lang, nextExplicitLang)
                                     }
                                 }
                             }
                             st.configuredSources = filteredConfigured
                             st.aiAvailable = res.aiAvailable
+                            if (res.latestMorningBriefing != null) {
+                                st.latestMorningBriefing = res.latestMorningBriefing
+                            } else if (trimmedVaultId == null || st.latestMorningBriefing?.scopeKey == "vault:$trimmedVaultId") {
+                                st.latestMorningBriefing = null
+                            }
                             for (ai in filteredEnrichments) {
                                 if (putCardAiLocked(st, ai)) enrichmentsAdded = true
                             }
                             touchScopeLruLocked(st, scopeKey, fetchedAtNow)
+                            if (trimmedVaultId != null) {
+                                st.scopeSummaryLangs[trimmedVaultId] = normalizedSpaceLang
+                            }
+                            // Freeze `For You` order across background SWR hydration (`hadPriorCacheAtStart && !needForcedRefetch`):
+                            // update ranking snapshot ONLY on cold load or explicit forced refresh.
+                            if (!hadPriorCacheAtStart || needForcedRefetch || scopeKey !in st.rankingSnapshots) {
+                                st.rankingSnapshots[scopeKey] = FeedRankingSnapshot(st.profile, st.votes.toMap(), fetchedAtNow)
+                            }
                             if (prefs != null && trimmedVaultId != null && isVaultAllowed?.invoke(trimmedVaultId) == true) {
                                 val scopeEnrichments = filteredEnrichments
                                     .filter { it.summary.isNotBlank() && (it.vaultId.isBlank() || it.vaultId == trimmedVaultId) }
@@ -723,6 +865,7 @@ object FeedInteractionsStore {
                                 persistScopeSnapshot = PersistedFeedScope(
                                     fetchedAt = fetchedAtNow,
                                     aiAvailable = res.aiAvailable,
+                                    spaceSummaryLang = normalizedSpaceLang,
                                     enrichments = scopeEnrichments,
                                     votes = scopeVotes,
                                     saved = scopeSaved,
@@ -771,16 +914,29 @@ object FeedInteractionsStore {
                                     if (stillSafe) {
                                         val prev = readPersistedBlobLocked(accountId) ?: PersistedFeedDigestBlob()
                                         val finalProfile = if (useFetchedProfile) (persistProfileSnapshot ?: prev.profile) else prev.profile
-                                        val effectiveLang = finalProfile?.lang?.trim()?.ifBlank { FeedAutoSummarizeCache.canonicalDeviceLang() }
-                                            ?: FeedAutoSummarizeCache.canonicalDeviceLang()
+                                        val prevExplicitLang = SpaceFeedSettings.canonicalFeedLang(prev.profile?.lang)
+                                            .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
+                                        val finalExplicitLang = SpaceFeedSettings.canonicalFeedLang(finalProfile?.lang)
+                                            .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
+                                        val transitionedExplicitToAuto = prevExplicitLang != null && finalExplicitLang == null
                                         val mergedScopes = prev.scopes
                                             .filterKeys { k -> isVaultAllowed?.invoke(k) == true }
                                             .mapValues { (_, scope) ->
-                                                scope.copy(
-                                                    enrichments = scope.enrichments.filter { ai ->
-                                                        ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, effectiveLang)
-                                                    },
-                                                )
+                                                if (SpaceFeedSettings.canonicalFeedLang(scope.spaceSummaryLang).isNotEmpty()) {
+                                                    scope
+                                                } else if (finalExplicitLang != null) {
+                                                    scope.copy(
+                                                        enrichments = scope.enrichments.filter { ai ->
+                                                            ai.lang.isBlank() || TranslationCore.sameLanguageCode(ai.lang, finalExplicitLang)
+                                                        },
+                                                    )
+                                                } else if (transitionedExplicitToAuto) {
+                                                    // Global profile.lang switched from explicit -> Auto: clear inherited enrichments so per-post auto re-hydrates cleanly.
+                                                    scope.copy(enrichments = emptyList())
+                                                } else {
+                                                    // Default Auto mode: preserve multi-language enrichments across sibling spaces (e.g. zh-Hant PTT + en RSS).
+                                                    scope
+                                                }
                                             }
                                             .toMutableMap()
                                         mergedScopes[trimmedVaultId] = snap
@@ -796,7 +952,8 @@ object FeedInteractionsStore {
                             }
                         }
                         version++
-                        if (profileUpdated || !wasScopeHydrated || enrichmentsAdded) explicitProfileVersion++
+                        // Keep `For You` order frozen across silent background SWR revalidations (`hadPriorCacheAtStart && !needForcedRefetch`).
+                        if (!hadPriorCacheAtStart || needForcedRefetch) explicitProfileVersion++
                     }
                     // Only mark completedNormally when this session was NOT orphaned by `clear()`.
                     completedNormally = stillOwnedSession
@@ -866,6 +1023,7 @@ object FeedInteractionsStore {
             prevTail = st.cardTail[cardId]
             st.cardTail[cardId] = myDone
         }
+        if (clamped != 0) FeedSignalCollector.markEngaged(accountId, cardId)
         version++
 
         fun rollbackIfLatest(): Boolean {
@@ -984,6 +1142,7 @@ object FeedInteractionsStore {
             prevTail = st.cardTail[cardId]
             st.cardTail[cardId] = myDone
         }
+        if (nextSaved) FeedSignalCollector.markEngaged(accountId, cardId)
         version++
 
         fun rollbackIfLatest(): Boolean {
@@ -1092,8 +1251,12 @@ object FeedInteractionsStore {
                 // Bump eviction epochs & clear scope timestamps so in-flight responses can't re-poison caches.
                 st.evictionEpoch++
                 st.scopeFetchedAt.clear()
+                st.rankingSnapshots.remove("all")
+                st.latestMorningBriefing = null
                 for (vid in vaultIds) {
                     st.vaultEvictionEpoch[vid] = st.evictionEpoch
+                    st.scopeSummaryLangs.remove(vid)
+                    st.rankingSnapshots.remove(vid)
                     if (st.topFeedCardByVault.remove(vid) != null) previewChanged = true
                 }
                 val filteredCfg = st.configuredSources.filterNot { it.vaultId in vaultIds }
@@ -1126,6 +1289,7 @@ object FeedInteractionsStore {
             }
         }
         removePersistedScopes(accountId, vaultIds)
+        FeedSignalCollector.evictVaults(accountId, vaultIds)
         if (changed) version++
         if (previewChanged) topPreviewVersion++
     }
@@ -1156,8 +1320,192 @@ object FeedInteractionsStore {
             }
         }
         for (deferred in orphanedHydrations) deferred.complete(false)
+        FeedSignalCollector.reset(accountId)
         version++
         explicitProfileVersion++
         topPreviewVersion++
+    }
+}
+
+/**
+ * Batched implicit Feed ranking signal collector (`open`, `dwell`, `expand_summary`, `skip`, etc.)
+ * posting to `POST /api/feeds/feedback/batch`, matching Web's `src/ui/useFeedSignals.ts`:
+ * - Debounces `3.5s` (`FLUSH_DELAY_MS`) or flushes immediately at `8` queued events (max `20` per HTTP POST).
+ * - Deduplicates `(cardId, signal)` up to `2_000` entries and tracks engaged cards up to `2_000` entries.
+ * - Any positive signal marks the card engaged and strips any pending `skip` for that card.
+ * - Fail-closed: strictly gated by [FeedInteractionsStore.canInteractWithFeedCard], and reset on account switch/sign-out/resetLearned.
+ */
+object FeedSignalCollector {
+    const val FLUSH_DELAY_MS = 3_500L
+    const val FLUSH_BATCH_SIZE = 8
+    const val MAX_BATCH_PER_REQUEST = 20
+    const val DWELL_THRESHOLD_MS = 6_000L
+    const val SKIP_VISIBLE_MIN_MS = 1_500L
+    private const val MAX_DEDUPE = 2_000
+
+    private data class QueuedSignal(
+        val cardId: String,
+        val vaultId: String,
+        val signal: String,
+    )
+
+    private class AccountQueue(val generation: Long) {
+        val pending = ArrayList<QueuedSignal>()
+        val sentSignals = LinkedHashSet<String>()
+        val engagedCards = LinkedHashSet<String>()
+        var flushJob: Job? = null
+    }
+
+    private val lock = Any()
+    private var nextGen = 1L
+    private val queues = HashMap<String, AccountQueue>()
+
+    private fun queueOfLocked(accountId: String): AccountQueue =
+        queues.getOrPut(accountId) { AccountQueue(nextGen++) }
+
+    private fun trimLru(set: LinkedHashSet<String>) {
+        while (set.size > MAX_DEDUPE) {
+            val oldest = set.iterator().next()
+            set.remove(oldest)
+        }
+    }
+
+    fun isEngaged(accountId: String?, cardId: String): Boolean {
+        if (accountId.isNullOrBlank() || accountId == "local" || cardId.isBlank()) return false
+        synchronized(lock) { return queues[accountId]?.engagedCards?.contains(cardId) == true }
+    }
+
+    /** Marks [cardId] as engaged, preventing future `skip` signals and removing any unsent queued `skip`. */
+    fun markEngaged(accountId: String?, cardId: String) {
+        if (accountId.isNullOrBlank() || accountId == "local" || cardId.isBlank()) return
+        synchronized(lock) {
+            val q = queueOfLocked(accountId)
+            q.engagedCards.remove(cardId)
+            q.engagedCards.add(cardId)
+            trimLru(q.engagedCards)
+            q.pending.removeAll { it.cardId == cardId && it.signal == "skip" }
+            if (q.pending.isEmpty()) {
+                q.flushJob?.cancel()
+                q.flushJob = null
+            }
+        }
+    }
+
+    /**
+     * Enqueues an implicit ranking signal (`open`, `dwell`, `expand_summary`, `skip`, `pin`, `save_photo`, `todo`, `remind`, `dismiss`)
+     * when the card & space pass [FeedInteractionsStore.canInteractWithFeedCard].
+     */
+    fun track(
+        accountId: String?,
+        card: Card?,
+        vault: Vault?,
+        viewOnly: Boolean,
+        signal: String,
+        api: ServerApi,
+        scope: CoroutineScope,
+    ) {
+        if (accountId.isNullOrBlank() || accountId == "local") return
+        if (!FeedInteractionsStore.canInteractWithFeedCard(card, vault, viewOnly)) return
+        val cardId = card?.id?.takeIf { it.isNotBlank() } ?: return
+        val cleanSig = signal.trim().lowercase()
+        if (cleanSig.isEmpty()) return
+
+        var shouldFlushNow = false
+        var startGen = 0L
+        synchronized(lock) {
+            val q = queueOfLocked(accountId)
+            startGen = q.generation
+            if (cleanSig == "skip" && cardId in q.engagedCards) return
+            val isPositive = cleanSig != "skip" && cleanSig != "dismiss" && cleanSig != "vote_down"
+            if (isPositive) {
+                q.engagedCards.remove(cardId)
+                q.engagedCards.add(cardId)
+                trimLru(q.engagedCards)
+                q.pending.removeAll { it.cardId == cardId && it.signal == "skip" }
+            }
+            val key = "$cardId:$cleanSig"
+            if (!q.sentSignals.add(key)) return
+            trimLru(q.sentSignals)
+            q.pending.add(QueuedSignal(cardId = cardId, vaultId = card.vaultId, signal = cleanSig))
+            if (q.pending.size >= FLUSH_BATCH_SIZE) {
+                q.flushJob?.cancel()
+                q.flushJob = null
+                shouldFlushNow = true
+            } else if (q.flushJob == null || q.flushJob?.isActive != true) {
+                q.flushJob = scope.launch(Dispatchers.IO) {
+                    delay(FLUSH_DELAY_MS)
+                    flushNow(accountId, api, expectedGen = startGen)
+                }
+            }
+        }
+        if (shouldFlushNow) {
+            scope.launch(Dispatchers.IO) {
+                flushNow(accountId, api, expectedGen = startGen)
+            }
+        }
+    }
+
+    /** Immediately flushes up to [MAX_BATCH_PER_REQUEST] queued events to `POST /api/feeds/feedback/batch`. */
+    suspend fun flushNow(accountId: String?, api: ServerApi, expectedGen: Long? = null) {
+        if (accountId.isNullOrBlank() || accountId == "local") return
+        while (true) {
+            val batch: List<FeedSignalEvent>
+            val gen: Long
+            synchronized(lock) {
+                val q = queues[accountId] ?: return
+                if (expectedGen != null && q.generation != expectedGen) return
+                if (q.pending.isEmpty()) {
+                    q.flushJob = null
+                    return
+                }
+                val take = minOf(MAX_BATCH_PER_REQUEST, q.pending.size)
+                batch = q.pending.subList(0, take).map { FeedSignalEvent(cardId = it.cardId, signal = it.signal) }
+                q.pending.subList(0, take).clear()
+                if (q.pending.isEmpty()) q.flushJob = null
+                gen = q.generation
+            }
+            try {
+                val res = api.sendFeedFeedbackBatch(batch)
+                val stillCurrent = synchronized(lock) { queues[accountId]?.generation == gen }
+                if (stillCurrent && res.processed > 0) {
+                    // Silent live profile update — does NOT reshuffle `For You` mid-scroll (`explicit = false`).
+                    FeedInteractionsStore.updateProfile(accountId, res.profile, explicit = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort implicit signals: silently drop on network error.
+                return
+            }
+        }
+    }
+
+    /** Drops any unsent signals belonging to locked, encrypted, or restricted vaults before flush. */
+    fun evictVaults(accountId: String?, vaultIds: Set<String>) {
+        if (accountId.isNullOrBlank() || accountId == "local" || vaultIds.isEmpty()) return
+        synchronized(lock) {
+            val q = queues[accountId] ?: return
+            q.pending.removeAll { it.vaultId in vaultIds }
+            if (q.pending.isEmpty()) {
+                q.flushJob?.cancel()
+                q.flushJob = null
+            }
+        }
+    }
+
+    fun pendingCount(accountId: String?): Int {
+        if (accountId.isNullOrBlank() || accountId == "local") return 0
+        synchronized(lock) { return queues[accountId]?.pending?.size ?: 0 }
+    }
+
+    fun reset(accountId: String? = null) {
+        synchronized(lock) {
+            if (accountId == null) {
+                for (q in queues.values) q.flushJob?.cancel()
+                queues.clear()
+            } else {
+                queues.remove(accountId)?.flushJob?.cancel()
+            }
+        }
     }
 }

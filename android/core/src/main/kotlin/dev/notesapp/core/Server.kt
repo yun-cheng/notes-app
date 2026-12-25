@@ -1319,7 +1319,8 @@ class ServerApi(
         force: Boolean = false,
     ): PttCommentsSummaryResponse {
         val fields = mutableMapOf<String, JsonElement>("cardId" to j(cardId))
-        lang?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["lang"] = j(it) }
+        lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
+            ?.let { fields["lang"] = j(it) }
         if (refresh) fields["refresh"] = j(true)
         if (force) fields["force"] = j(true)
         return json(PttCommentsSummaryResponse.serializer(), "/feeds/ptt/comments/summarize", "POST", JsonObject(fields))
@@ -1331,7 +1332,8 @@ class ServerApi(
         force: Boolean = false,
     ): PttCommentsSummaryResponse {
         val fields = mutableMapOf<String, JsonElement>("cardId" to j(cardId))
-        lang?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["lang"] = j(it) }
+        lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
+            ?.let { fields["lang"] = j(it) }
         if (force) fields["force"] = j(true)
         return json(PttCommentsSummaryResponse.serializer(), "/feeds/dcard/comments/summarize", "POST", JsonObject(fields))
     }
@@ -1358,7 +1360,8 @@ class ServerApi(
         val params = buildList {
             vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("vaultId" to it) }
             limit?.takeIf { it > 0 }?.let { add("limit" to it.toString()) }
-            lang?.trim()?.takeIf { it.isNotEmpty() }?.let { add("lang" to it) }
+            lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
+                ?.let { add("lang" to it) }
         }
         val path = if (params.isEmpty()) "/feeds/digest" else "/feeds/digest" + query(params)
         return json(FeedDigestStateResponse.serializer(), path)
@@ -1376,7 +1379,8 @@ class ServerApi(
             fields["cardIds"] = JsonArray(ids.map { j(it) })
         }
         vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["vaultId"] = j(it) }
-        lang?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["lang"] = j(it) }
+        lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
+            ?.let { fields["lang"] = j(it) }
         maxItems?.takeIf { it > 0 }?.let { fields["maxItems"] = j(it) }
         if (force) fields["force"] = j(true)
         return json(EnrichFeedDigestResponse.serializer(), "/feeds/digest/enrich", "POST", JsonObject(fields))
@@ -1414,6 +1418,73 @@ class ServerApi(
             "POST",
             jobj("cardId" to j(cardId), "signal" to j(signal)),
         )
+
+    suspend fun sendFeedFeedbackBatch(events: List<FeedSignalEvent>): FeedFeedbackBatchResponse {
+        val arr = JsonArray(
+            events.take(20).map { ev ->
+                jobj("cardId" to j(ev.cardId), "signal" to j(ev.signal))
+            },
+        )
+        return json(FeedFeedbackBatchResponse.serializer(), "/feeds/feedback/batch", "POST", jobj("events" to arr))
+    }
+
+    suspend fun refetchFeedCard(vaultId: String, cardId: String): FeedRefetchCardResponse =
+        json(
+            FeedRefetchCardResponse.serializer(),
+            vault(vaultId) + "/feeds/refetch-card",
+            "POST",
+            jobj("cardId" to j(cardId)),
+        )
+
+    suspend fun askFeed(
+        question: String,
+        windowKey: String = "30d",
+        label: String? = null,
+        vaultId: String? = null,
+        lang: String? = null,
+    ): FeedAskResponse {
+        val fields = mutableMapOf<String, JsonElement>(
+            "question" to j(question.trim().take(500)),
+            "windowKey" to j(windowKey),
+        )
+        label?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["label"] = j(it) }
+        vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["vaultId"] = j(it) }
+        lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
+            ?.let { fields["lang"] = j(it) }
+        return json(FeedAskResponse.serializer(), "/feeds/ask", "POST", JsonObject(fields))
+    }
+
+    suspend fun fetchFeedBriefing(
+        windowKey: String = "7d",
+        label: String? = null,
+        vaultId: String? = null,
+        lang: String? = null,
+        force: Boolean = false,
+    ): FeedBriefingResponse {
+        val fields = mutableMapOf<String, JsonElement>("windowKey" to j(windowKey))
+        label?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["label"] = j(it) }
+        vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["vaultId"] = j(it) }
+        lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
+            ?.let { fields["lang"] = j(it) }
+        if (force) fields["force"] = j(true)
+        return json(FeedBriefingResponse.serializer(), "/feeds/briefing", "POST", JsonObject(fields))
+    }
+
+    suspend fun listFeedLogs(
+        vaultId: String,
+        kind: String? = null,
+        limit: Int = 80,
+    ): FeedFetchLogsResponse {
+        val params = buildList {
+            kind?.trim()?.takeIf { it.isNotEmpty() && it != "all" }?.let { add("kind" to it) }
+            add("limit" to limit.coerceIn(1, 100).toString())
+        }
+        return json(FeedFetchLogsResponse.serializer(), vault(vaultId) + "/feeds/logs" + query(params))
+    }
+
+    suspend fun clearFeedLogs(vaultId: String) {
+        ok(send(vault(vaultId) + "/feeds/logs", "DELETE"))
+    }
 
     suspend fun joinCall(callId: String, peerId: String, video: Boolean = false, muted: Boolean = false): CallSession =
         json(

@@ -86,6 +86,16 @@ class VaultEncryption(private val model: AppModel) {
         // Noted first, so the cards and attachments are still sealed again if this stops partway.
         repo.setMetaString(encryptingName(vault.id), "true")
         repo.setMetaString(resealingName(vault.id), "true")
+        val vaultPhotoIds = HashSet<String>()
+        for (card in model.index.live) {
+            if (card.vaultId != vault.id) continue
+            for (page in listOf(card.content) + card.morePages) {
+                for (m in Doc.media(page)) {
+                    if (m is Doc.Media.Photo) vaultPhotoIds.add(m.id)
+                }
+            }
+        }
+        val prePeopleSnapshot = PhotoPeopleStore.snapshotVaultForEncryption(vault.id, vaultPhotoIds)
         try {
             // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
             save(vault, VaultChanges(encryption = made.encryption), sync = false)
@@ -95,7 +105,7 @@ class VaultEncryption(private val model: AppModel) {
             throw e
         }
         repo.keyring.set(vault.id, made.key)
-        PhotoPeopleStore.purgeVault(vault.id)
+        PhotoPeopleStore.onVaultEncrypted(vault.id, model, preSnapshot = prePeopleSnapshot)
         model.trackEvent("space_encrypted")
         model.openVault(vault.id)
         finishEncrypting(vault.id, resealNow = false)
@@ -173,6 +183,7 @@ class VaultEncryption(private val model: AppModel) {
         val pinChange = if (keepPin) (newPin?.let { hashPin(it) } ?: vault.pin) else null
         val patch = if (keepPin && pinChange != null) VaultChanges(pin = pinChange, clearEncryption = true) else VaultChanges(clearPin = true, clearEncryption = true)
         save(vault, patch, sync = false)
+        PhotoPeopleStore.onVaultDecrypted(vault.id, model)
         // Always clear any stored 32-byte E2EE biometric key from Keystore even when keeping a PIN lock,
         // so a future re-encryption under a new key cannot be corrupted by loading the stale AES key.
         model.clearDeviceUnlock(vault.id)

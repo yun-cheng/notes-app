@@ -61,7 +61,9 @@ import dev.notesapp.core.NewDetectedFace
 import dev.notesapp.core.PeopleData
 import dev.notesapp.core.PersonSummary
 import dev.notesapp.core.PhotoPeople
+import dev.notesapp.core.VaultCrypto
 import dev.notesapp.core.json
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -79,11 +81,19 @@ import kotlin.math.sqrt
 
 /**
  * On-device People / face clustering store & ML Kit scanner (100% local, never sent to the server, works offline and
- * in unlocked encrypted spaces). Kept per account on disk so switching accounts stays cleanly isolated.
+ * in unlocked encrypted spaces).
+ *
+ * Security & privacy storage partitioning (matching Apple `PhotoPeopleService.swift` & Web `src/photos/people.ts`):
+ * - Open-space clusters live in `people_<account>.json` — NEVER containing encrypted vault faces or scanned photo IDs.
+ * - Each encrypted vault's faces, people, and scanned photo IDs are sealed separately with its 32-byte AES-256-GCM
+ *   vault key (`AAD = "people|<vaultId>"`) in `people_<account>_vault_<vaultId>.bin` via atomic write.
+ * - Encrypted vaults cluster strictly within their own `vaultId` scope and are evicted immediately from memory on lock.
+ * - Corrupt/unreadable sealed vault files stay unloaded (`VaultReadResult.Unreadable`) so `persist()` never overwrites them.
  */
 object PhotoPeopleStore {
     private var appContext: Context? = null
-    private var activeAccount: String = ""
+    @Volatile private var activeAccount: String = ""
+    private var boundModelRef: WeakReference<AppModel>? = null
     private var scanJob: Job? = null
 
     var data by mutableStateOf(PhotoPeople.EMPTY); private set
@@ -94,28 +104,120 @@ object PhotoPeopleStore {
 
     private val avatarCache = android.util.LruCache<String, ImageBitmap>(256)
     private val fileLock = Any()
+    private val loadedEncryptedVaults = HashSet<String>()
+    private val unreadableEncryptedVaults = HashSet<String>()
+    private val scannedByVault = HashMap<String, MutableSet<String>>()
     @Volatile private var purgeGen = 0L
+
+    private sealed class VaultReadResult {
+        data class Loaded(val data: PeopleData) : VaultReadResult()
+        data object Missing : VaultReadResult()
+        data object Unreadable : VaultReadResult()
+    }
 
     fun init(context: Context) {
         appContext = context.applicationContext
     }
 
-    private fun storeFile(accountId: String): File? {
-        val ctx = appContext ?: return null
-        val safe = accountId.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return File(ctx.filesDir, "people_$safe.json")
+    fun bindModel(model: AppModel) {
+        boundModelRef = WeakReference(model)
     }
 
-    fun switchAccount(accountId: String) {
+    private fun safeId(raw: String): String = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+
+    internal fun openStoreFile(accountId: String): File? {
+        val ctx = appContext ?: return null
+        return File(ctx.filesDir, "people_${safeId(accountId)}.json")
+    }
+
+    internal fun vaultStoreFile(accountId: String, vaultId: String): File? {
+        val ctx = appContext ?: return null
+        return File(ctx.filesDir, "people_${safeId(accountId)}_vault_${safeId(vaultId)}.bin")
+    }
+
+    private fun vaultAad(vaultId: String): ByteArray = "people|$vaultId".toByteArray(Charsets.UTF_8)
+
+    private fun writeBytesAtomic(file: File, bytes: ByteArray) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, ".${file.name}.tmp.${System.nanoTime()}")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(file)) {
+                file.writeBytes(bytes)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun deleteAllVaultFilesLocked(accountId: String) {
+        val ctx = appContext ?: return
+        val prefix = "people_${safeId(accountId)}_vault_"
+        ctx.filesDir.listFiles()?.forEach { f ->
+            if (f.name.startsWith(prefix) && f.name.endsWith(".bin")) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    private fun readVaultFileLocked(accountId: String, vaultId: String, key: ByteArray): VaultReadResult {
+        val f = vaultStoreFile(accountId, vaultId) ?: return VaultReadResult.Missing
+        if (!f.exists()) return VaultReadResult.Missing
+        val raw = runCatching { f.readBytes() }.getOrNull() ?: return VaultReadResult.Unreadable
+        if (raw.isEmpty()) return VaultReadResult.Missing
+        val plain = VaultCrypto.openBytes(key, raw, aad = vaultAad(vaultId)) ?: return VaultReadResult.Unreadable
+        val decoded = runCatching {
+            json.decodeFromString(PeopleData.serializer(), String(plain, Charsets.UTF_8))
+        }.getOrNull() ?: return VaultReadResult.Unreadable
+        return VaultReadResult.Loaded(decoded)
+    }
+
+    private fun writeVaultFileLocked(accountId: String, vaultId: String, key: ByteArray, vaultData: PeopleData) {
+        val f = vaultStoreFile(accountId, vaultId) ?: return
+        if (vaultData.faces.isEmpty() && vaultData.scanned.isEmpty() && vaultData.people.isEmpty()) {
+            runCatching { f.delete() }
+            return
+        }
+        val plain = json.encodeToString(PeopleData.serializer(), vaultData).toByteArray(Charsets.UTF_8)
+        val sealed = VaultCrypto.sealBytes(key, plain, aad = vaultAad(vaultId))
+        runCatching { writeBytesAtomic(f, sealed) }
+    }
+
+    private fun encryptedVaultIds(model: AppModel? = boundModelRef?.get()): Set<String> {
+        val out = HashSet<String>()
+        model?.vaults?.forEach { if (it.isEncrypted) out.add(it.id) }
+        synchronized(fileLock) {
+            out.addAll(loadedEncryptedVaults)
+            out.addAll(unreadableEncryptedVaults)
+            out.addAll(scannedByVault.keys)
+        }
+        return out
+    }
+
+    fun vaultScopeOf(vaultId: String, model: AppModel? = boundModelRef?.get()): String? =
+        if (vaultId in encryptedVaultIds(model)) vaultId else null
+
+    fun isEncryptedVaultLoaded(vaultId: String): Boolean =
+        synchronized(fileLock) { vaultId in loadedEncryptedVaults }
+
+    fun switchAccount(accountId: String, model: AppModel? = null) {
+        if (model != null) boundModelRef = WeakReference(model)
         if (activeAccount == accountId) return
         stopScan()
         avatarCache.evictAll()
-        activeAccount = accountId
-        val f = storeFile(accountId)
+        val f = openStoreFile(accountId)
+        val encIds = model?.vaults?.filter { it.isEncrypted }?.mapTo(HashSet()) { it.id }.orEmpty()
         data = synchronized(fileLock) {
-            if (f != null && f.exists()) {
+            activeAccount = accountId
+            loadedEncryptedVaults.clear()
+            unreadableEncryptedVaults.clear()
+            scannedByVault.clear()
+            val raw = if (f != null && f.exists()) {
                 runCatching { json.decodeFromString(PeopleData.serializer(), f.readText()) }.getOrDefault(PhotoPeople.EMPTY)
             } else PhotoPeople.EMPTY
+            if (encIds.isEmpty()) raw else PhotoPeople.excluding(raw, encIds)
         }
         error = null
     }
@@ -123,17 +225,32 @@ object PhotoPeopleStore {
     /** Stops scanning and clears in-memory face clusters/avatars without touching disk (for sign-out with `keep`). */
     fun detach() {
         stopScan()
-        activeAccount = ""
+        boundModelRef = null
+        synchronized(fileLock) {
+            activeAccount = ""
+            loadedEncryptedVaults.clear()
+            unreadableEncryptedVaults.clear()
+            scannedByVault.clear()
+        }
         data = PhotoPeople.EMPTY
         avatarCache.evictAll()
         error = null
     }
 
-    /** Stops and joins any active scan before removing an account's face-cluster file so it cannot resurrect on disk. */
+    /** Stops and joins any active scan before removing an account's open AND sealed face-cluster files. */
     suspend fun forgetAccount(accountId: String) {
         val job = scanJob
-        if (activeAccount == accountId) {
-            activeAccount = ""
+        var wasActive = false
+        synchronized(fileLock) {
+            if (activeAccount == accountId) {
+                activeAccount = ""
+                loadedEncryptedVaults.clear()
+                unreadableEncryptedVaults.clear()
+                scannedByVault.clear()
+                wasActive = true
+            }
+        }
+        if (wasActive) {
             data = PhotoPeople.EMPTY
             avatarCache.evictAll()
             error = null
@@ -142,52 +259,304 @@ object PhotoPeopleStore {
         runCatching { job?.cancel(); job?.join() }
         withContext(Dispatchers.IO) {
             synchronized(fileLock) {
-                storeFile(accountId)?.delete()
+                openStoreFile(accountId)?.delete()
+                deleteAllVaultFilesLocked(accountId)
             }
         }
     }
 
-    /** Removes all plaintext face crops belonging to `vaultId` (e.g. when a space is upgraded to E2EE). */
-    fun purgeVault(vaultId: String) {
-        if (vaultId.isBlank()) return
-        purgeGen++
-        val cur = data
-        val removedFaces = cur.faces.filter { it.vaultId == vaultId }
-        if (removedFaces.isEmpty()) return
-        stopScan()
-        val removedPhotoIds = removedFaces.mapTo(HashSet()) { it.photoId }
-        val keptFaces = cur.faces.filterNot { it.vaultId == vaultId }
-        val keptByPerson = keptFaces.groupBy { it.personId }
-        val keptPeople = cur.people.mapNotNull { person ->
-            val faces = keptByPerson[person.id] ?: return@mapNotNull null
-            val cover = if (faces.any { it.id == person.coverFaceId }) person.coverFaceId else faces.first().id
-            person.copy(coverFaceId = cover)
+    /**
+     * Loads and decrypts an unlocked encrypted vault's sealed face bundle into memory (idempotent).
+     * If the sealed file is corrupt/unreadable, leaves it unloaded so `persist()` never overwrites it.
+     */
+    fun onVaultUnlocked(vaultId: String, model: AppModel) {
+        boundModelRef = WeakReference(model)
+        val acc = activeAccount
+        if (acc.isBlank() || vaultId.isBlank()) return
+        val vault = model.vault(vaultId)
+        if (vault == null || !vault.isEncrypted) return
+        val key = model.repo.keyring.key(vaultId) ?: return
+        var merged: PeopleData? = null
+        synchronized(fileLock) {
+            if (activeAccount != acc || vaultId in loadedEncryptedVaults) return
+            when (val res = readVaultFileLocked(acc, vaultId, key)) {
+                is VaultReadResult.Loaded -> {
+                    loadedEncryptedVaults.add(vaultId)
+                    unreadableEncryptedVaults.remove(vaultId)
+                    val s = scannedByVault.getOrPut(vaultId) { HashSet() }
+                    s.addAll(res.data.scanned)
+                    res.data.faces.forEach { s.add(it.photoId) }
+                    merged = PhotoPeople.merging(data, res.data)
+                }
+                VaultReadResult.Missing -> {
+                    loadedEncryptedVaults.add(vaultId)
+                    unreadableEncryptedVaults.remove(vaultId)
+                    scannedByVault.getOrPut(vaultId) { HashSet() }
+                }
+                VaultReadResult.Unreadable -> {
+                    unreadableEncryptedVaults.add(vaultId)
+                }
+            }
         }
-        val next = PeopleData(
-            scanned = cur.scanned.filterNot { it in removedPhotoIds },
-            faces = keptFaces,
-            people = keptPeople,
-        )
+        merged?.let { data = it }
+    }
+
+    /** Evicts one or more locked vaults' face clusters, scanned IDs, and cached avatars from memory immediately. */
+    fun onVaultsLocked(vaultIds: Set<String>) {
+        if (vaultIds.isEmpty()) return
+        purgeGen++
+        stopScan()
+        val dropPhotos = HashSet<String>()
+        synchronized(fileLock) {
+            for (vid in vaultIds) {
+                loadedEncryptedVaults.remove(vid)
+                unreadableEncryptedVaults.remove(vid)
+                scannedByVault.remove(vid)?.let { dropPhotos.addAll(it) }
+            }
+        }
+        val next = PhotoPeople.excluding(data, vaultIds, dropPhotos)
+        if (next != data) data = next
+        avatarCache.evictAll()
+    }
+
+    fun onVaultLocked(vaultId: String) = onVaultsLocked(setOf(vaultId))
+
+    /** Evicts all encrypted vault clusters from memory (e.g. Lock All). */
+    fun onLockAll() {
+        val ids = synchronized(fileLock) {
+            (loadedEncryptedVaults + unreadableEncryptedVaults + scannedByVault.keys).toSet()
+        }
+        if (ids.isNotEmpty()) onVaultsLocked(ids) else avatarCache.evictAll()
+    }
+
+    /**
+     * Reconciles encrypted vault states after a refresh/sync:
+     * - Evicts any encrypted vault that is locked or missing its key.
+     * - Strips any legacy plaintext encrypted-vault faces from the open file without wiping unlocked sealed vaults.
+     * - Loads any unlocked encrypted vault whose sealed file hasn't been mounted yet.
+     */
+    fun reconcileVaults(model: AppModel) {
+        boundModelRef = WeakReference(model)
+        val acc = activeAccount
+        if (acc.isBlank()) return
+        val encrypted = model.vaults.filter { it.isEncrypted }
+        val lockedOrKeyless = HashSet<String>()
+        val unlockedEncrypted = ArrayList<String>()
+        for (v in encrypted) {
+            val unlocked = v.id !in model.lockedVaults && model.repo.keyring.hasKey(v.id)
+            if (unlocked) unlockedEncrypted.add(v.id) else lockedOrKeyless.add(v.id)
+        }
+        if (lockedOrKeyless.isNotEmpty()) {
+            // Strip any stale plaintext faces for locked encrypted vaults (never touch their `.bin` files).
+            val hasStaleInMem = data.faces.any { it.vaultId in lockedOrKeyless }
+            if (hasStaleInMem || synchronized(fileLock) { lockedOrKeyless.any { it in loadedEncryptedVaults } }) {
+                onVaultsLocked(lockedOrKeyless)
+                writeOpenOnly(acc, data, model)
+            }
+        }
+        for (vid in unlockedEncrypted) {
+            if (!isEncryptedVaultLoaded(vid)) {
+                onVaultUnlocked(vid, model)
+            }
+        }
+    }
+
+    /** Captures a vault's current face/people subset before E2EE upgrade so `save()`/`refresh()` cannot wipe it first. */
+    fun snapshotVaultForEncryption(vaultId: String, extraScannedPhotoIds: Set<String> = emptySet()): PeopleData {
+        if (vaultId.isBlank()) return PhotoPeople.EMPTY
+        val cur = data
+        val extra = synchronized(fileLock) { (scannedByVault[vaultId].orEmpty() + extraScannedPhotoIds) }
+        return PhotoPeople.subset(cur, setOf(vaultId), extra)
+    }
+
+    /**
+     * Upgrades a space to E2EE:
+     * - Forks any `personId` shared with other spaces into a fresh `personId` strictly scoped to [vaultId],
+     *   preventing mixed-scope people from corrupting clustering or cross-contaminating open JSON.
+     * - Writes plaintext open JSON excluding ALL encrypted vaults (never leaking sibling unlocked vaults!).
+     * - Seals [vaultId]'s forked subset to its own `.bin` file when [model] holds the key; otherwise drops from memory.
+     */
+    fun onVaultEncrypted(vaultId: String, model: AppModel, preSnapshot: PeopleData? = null) {
+        boundModelRef = WeakReference(model)
+        val acc = activeAccount
+        if (acc.isBlank() || vaultId.isBlank()) return
+        purgeGen++
+        stopScan()
+        val key = model.repo.keyring.key(vaultId)
+        val cur = data
+        val rawVaultSubset = if (preSnapshot != null && (preSnapshot.faces.isNotEmpty() || preSnapshot.scanned.isNotEmpty())) {
+            preSnapshot
+        } else {
+            PhotoPeople.subset(cur, setOf(vaultId))
+        }
+        val vaultPhotoIds = LinkedHashSet<String>().apply {
+            addAll(rawVaultSubset.scanned)
+            rawVaultSubset.faces.forEach { add(it.photoId) }
+        }
+        val curWithoutThisVault = PhotoPeople.excluding(cur, setOf(vaultId), vaultPhotoIds)
+        val otherPersonIds = curWithoutThisVault.faces.mapTo(HashSet()) { it.personId }
+
+        // Fork any personId that also exists in another vault so this encrypted vault's scope stays strictly isolated.
+        val idRemap = HashMap<String, String>()
+        for (p in rawVaultSubset.people) {
+            if (p.id in otherPersonIds) {
+                idRemap[p.id] = "person-${UUID.randomUUID()}"
+            }
+        }
+        val forkedVaultSubset = if (idRemap.isEmpty()) {
+            rawVaultSubset
+        } else {
+            rawVaultSubset.copy(
+                faces = rawVaultSubset.faces.map { f -> idRemap[f.personId]?.let { f.copy(personId = it) } ?: f },
+                people = rawVaultSubset.people.map { p -> idRemap[p.id]?.let { p.copy(id = it) } ?: p },
+            )
+        }
+
+        val allEncrypted = encryptedVaultIds(model) + vaultId
+        synchronized(fileLock) {
+            if (activeAccount != acc) return
+            val encScanned = HashSet<String>(vaultPhotoIds)
+            for (vid in allEncrypted) scannedByVault[vid]?.let { encScanned.addAll(it) }
+            // Plaintext open file MUST exclude ALL encrypted vaults and ALL of their scanned photo IDs.
+            val openOnlyForDisk = PhotoPeople.excluding(curWithoutThisVault, allEncrypted, encScanned)
+            openStoreFile(acc)?.let { f ->
+                runCatching { f.writeTextAtomic(json.encodeToString(PeopleData.serializer(), openOnlyForDisk)) }
+            }
+            if (key != null) {
+                loadedEncryptedVaults.add(vaultId)
+                unreadableEncryptedVaults.remove(vaultId)
+                val s = scannedByVault.getOrPut(vaultId) { HashSet() }
+                s.addAll(vaultPhotoIds)
+                if (forkedVaultSubset.faces.isNotEmpty() || forkedVaultSubset.scanned.isNotEmpty()) {
+                    writeVaultFileLocked(acc, vaultId, key, forkedVaultSubset)
+                }
+            } else {
+                loadedEncryptedVaults.remove(vaultId)
+                scannedByVault.remove(vaultId)
+            }
+        }
+        data = if (key != null) {
+            PhotoPeople.merging(curWithoutThisVault, forkedVaultSubset)
+        } else {
+            avatarCache.evictAll()
+            curWithoutThisVault
+        }
+    }
+
+    /** Demotes a decrypted vault back to open storage: folds its faces into open JSON, then removes its `.bin` file. */
+    fun onVaultDecrypted(vaultId: String, model: AppModel) {
+        boundModelRef = WeakReference(model)
+        val acc = activeAccount
+        if (acc.isBlank() || vaultId.isBlank()) return
+        purgeGen++
+        stopScan()
+        synchronized(fileLock) {
+            loadedEncryptedVaults.remove(vaultId)
+            unreadableEncryptedVaults.remove(vaultId)
+            scannedByVault.remove(vaultId)
+        }
+        // Write open JSON first; delete the old `.bin` file only after open JSON persists cleanly.
+        val openSaved = writePartitioned(acc, data, model)
+        if (openSaved) {
+            synchronized(fileLock) {
+                vaultStoreFile(acc, vaultId)?.delete()
+            }
+        }
+    }
+
+    /** Removes all face clusters & deletes the sealed `.bin` file for a deleted vault. */
+    fun forgetVault(vaultId: String) {
+        if (vaultId.isBlank()) return
+        val acc = activeAccount
+        purgeGen++
+        stopScan()
+        val dropPhotos = HashSet<String>()
+        synchronized(fileLock) {
+            loadedEncryptedVaults.remove(vaultId)
+            unreadableEncryptedVaults.remove(vaultId)
+            scannedByVault.remove(vaultId)?.let { dropPhotos.addAll(it) }
+            if (acc.isNotBlank()) vaultStoreFile(acc, vaultId)?.delete()
+        }
+        val next = PhotoPeople.excluding(data, setOf(vaultId), dropPhotos)
         avatarCache.evictAll()
         persist(next)
     }
 
-    private fun writeFile(accountId: String, next: PeopleData) {
-        if (accountId.isBlank()) return
-        val f = storeFile(accountId) ?: return
-        synchronized(fileLock) {
-            if (activeAccount != accountId) return
-            runCatching { f.writeTextAtomic(json.encodeToString(PeopleData.serializer(), next)) }
+    /** Removes all plaintext face crops belonging to `vaultId` (backwards-compatible helper). */
+    fun purgeVault(vaultId: String) {
+        if (vaultId.isBlank()) return
+        val model = boundModelRef?.get()
+        if (model != null && model.vault(vaultId)?.isEncrypted == true && model.repo.keyring.hasKey(vaultId)) {
+            onVaultEncrypted(vaultId, model)
+            return
+        }
+        purgeGen++
+        val cur = data
+        val dropPhotos = synchronized(fileLock) { scannedByVault.remove(vaultId) ?: emptySet() }
+        val next = PhotoPeople.excluding(cur, setOf(vaultId), dropPhotos)
+        if (next == cur && dropPhotos.isEmpty()) return
+        stopScan()
+        avatarCache.evictAll()
+        persist(next)
+    }
+
+    private fun writeOpenOnly(accountId: String, next: PeopleData, model: AppModel?): Boolean {
+        if (accountId.isBlank()) return false
+        val f = openStoreFile(accountId) ?: return false
+        val encIds = encryptedVaultIds(model)
+        return synchronized(fileLock) {
+            if (activeAccount != accountId) return@synchronized false
+            val encScanned = HashSet<String>()
+            for (vid in encIds) scannedByVault[vid]?.let { encScanned.addAll(it) }
+            val openData = PhotoPeople.excluding(next, encIds, encScanned)
+            runCatching {
+                f.writeTextAtomic(json.encodeToString(PeopleData.serializer(), openData))
+                true
+            }.getOrDefault(false)
         }
     }
 
-    private fun persist(next: PeopleData) {
+    private fun writePartitioned(accountId: String, next: PeopleData, model: AppModel? = boundModelRef?.get()): Boolean {
+        if (accountId.isBlank()) return false
+        val openFile = openStoreFile(accountId) ?: return false
+        val encIds = encryptedVaultIds(model)
+        return synchronized(fileLock) {
+            if (activeAccount != accountId) return@synchronized false
+            val encScanned = HashSet<String>()
+            for (vid in encIds) scannedByVault[vid]?.let { encScanned.addAll(it) }
+            val openData = PhotoPeople.excluding(next, encIds, encScanned)
+            val openOk = runCatching {
+                openFile.writeTextAtomic(json.encodeToString(PeopleData.serializer(), openData))
+                true
+            }.getOrDefault(false)
+
+            // Seal each loaded encrypted vault strictly to its own `.bin` file; never touch unloaded/unreadable vaults.
+            for (vid in loadedEncryptedVaults) {
+                if (vid in unreadableEncryptedVaults) continue
+                val key = model?.repo?.keyring?.key(vid) ?: continue
+                val vaultScanned = scannedByVault[vid] ?: emptySet()
+                val vaultData = PhotoPeople.subset(next, setOf(vid), vaultScanned)
+                writeVaultFileLocked(accountId, vid, key, vaultData)
+            }
+            openOk
+        }
+    }
+
+    private fun persist(next: PeopleData, model: AppModel? = boundModelRef?.get()) {
         data = next
-        writeFile(activeAccount, next)
+        writePartitioned(activeAccount, next, model)
     }
 
     fun rename(personId: String, name: String) = persist(PhotoPeople.renamePerson(data, personId, name))
-    fun merge(sourceId: String, targetId: String) = persist(PhotoPeople.mergePeople(data, sourceId, targetId))
+
+    fun merge(sourceId: String, targetId: String): Boolean {
+        val model = boundModelRef?.get()
+        val scopeFn: (String) -> String? = { vid -> vaultScopeOf(vid, model) }
+        if (!PhotoPeople.canMergePeople(data, sourceId, targetId, scopeFn)) return false
+        persist(PhotoPeople.mergePeople(data, sourceId, targetId, vaultScopeOf = scopeFn), model)
+        return true
+    }
+
     fun removeFace(faceId: String) = persist(PhotoPeople.removeFaceFromPerson(data, faceId))
     fun toggleHide(personId: String) = persist(PhotoPeople.toggleHidePerson(data, personId))
     fun evictAvatars() {
@@ -195,7 +564,15 @@ object PhotoPeopleStore {
     }
 
     fun clearAll() {
+        purgeGen++
         stopScan()
+        val acc = activeAccount
+        synchronized(fileLock) {
+            loadedEncryptedVaults.clear()
+            unreadableEncryptedVaults.clear()
+            scannedByVault.clear()
+            if (acc.isNotBlank()) deleteAllVaultFilesLocked(acc)
+        }
         persist(PhotoPeople.EMPTY)
         avatarCache.evictAll()
     }
@@ -208,11 +585,23 @@ object PhotoPeopleStore {
 
     data class ScannablePhoto(val photoId: String, val displayId: String, val vaultId: String)
 
+    /** True when [vaultId] is safe to scan right now (open space, or unlocked encrypted space whose sealed bundle loaded cleanly). */
+    fun canScanVault(model: AppModel, vaultId: String): Boolean {
+        val v = model.vault(vaultId) ?: return false
+        if (v.id in model.lockedVaults) return false
+        if (!v.isEncrypted) return true
+        if (!model.repo.keyring.hasKey(v.id)) return false
+        if (!isEncryptedVaultLoaded(v.id)) onVaultUnlocked(v.id, model)
+        return isEncryptedVaultLoaded(v.id)
+    }
+
     fun scanPhotos(model: AppModel, photos: List<ScannablePhoto>) {
+        boundModelRef = WeakReference(model)
         if (running || photos.isEmpty()) return
+        // Mount any unlocked encrypted vaults first so `data.scanned` includes their already-scanned photo IDs.
+        val eligible = photos.filter { canScanVault(model, it.vaultId) }
         val scannedSet = data.scanned.toSet()
-        // Never persist unencrypted face crops from end-to-end encrypted spaces to plaintext disk JSON.
-        val todo = photos.filter { it.photoId !in scannedSet && model.vault(it.vaultId)?.isEncrypted != true }
+        val todo = eligible.filter { it.photoId !in scannedSet }
         if (todo.isEmpty()) return
         running = true
         done = 0
@@ -233,25 +622,30 @@ object PhotoPeopleStore {
             try {
                 for ((idx, item) in todo.withIndex()) {
                     if (activeAccount != accountAtStart) break
-                    // Re-check encryption status before each photo so an E2EE upgrade mid-scan never writes face crops.
-                    if (model.vault(item.vaultId)?.isEncrypted == true) continue
+                    if (!canScanVault(model, item.vaultId)) continue
                     val startPurgeGen = purgeGen
                     val bmp = Attachments.bitmap(item.displayId, model, 800)
                     if (bmp != null) {
                         val detected = withContext(Dispatchers.Default) {
                             detectAndDescribe(detector, bmp, item)
                         }
-                        if (detected != null && activeAccount == accountAtStart && purgeGen == startPurgeGen && model.vault(item.vaultId)?.isEncrypted != true) {
+                        if (detected != null && activeAccount == accountAtStart && purgeGen == startPurgeGen && canScanVault(model, item.vaultId)) {
                             val current = data
+                            val scopeFn: (String) -> String? = { vid -> vaultScopeOf(vid, model) }
                             val next = withContext(Dispatchers.Default) {
-                                PhotoPeople.assignFacesToPeople(current, detected, listOf(item.photoId))
+                                PhotoPeople.assignFacesToPeople(current, detected, listOf(item.photoId), vaultScopeOf = scopeFn)
                             }
-                            if (activeAccount == accountAtStart && purgeGen == startPurgeGen && model.vault(item.vaultId)?.isEncrypted != true) {
+                            if (activeAccount == accountAtStart && purgeGen == startPurgeGen && canScanVault(model, item.vaultId)) {
+                                if (model.vault(item.vaultId)?.isEncrypted == true) {
+                                    synchronized(fileLock) {
+                                        scannedByVault.getOrPut(item.vaultId) { HashSet() }.add(item.photoId)
+                                    }
+                                }
                                 data = next
                                 dirtyCount++
                                 if (dirtyCount >= 10) {
                                     dirtyCount = 0
-                                    withContext(Dispatchers.IO) { writeFile(accountAtStart, next) }
+                                    withContext(Dispatchers.IO) { writePartitioned(accountAtStart, next, model) }
                                 }
                             }
                         }
@@ -267,7 +661,7 @@ object PhotoPeopleStore {
                 if (dirtyCount > 0 && activeAccount == accountAtStart) {
                     val snapshot = data
                     withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        writeFile(accountAtStart, snapshot)
+                        writePartitioned(accountAtStart, snapshot, model)
                     }
                 }
                 if (scanJob === myJob) {
@@ -534,7 +928,11 @@ fun PeopleStripView(
     var merging by remember(selectedId) { mutableStateOf(false) }
 
     if (selected != null) {
-        val others = people.filter { it.id != selected.id }
+        val peopleData = PhotoPeopleStore.data
+        val others = people.filter { other ->
+            other.id != selected.id &&
+                PhotoPeople.canMergePeople(peopleData, selected.id, other.id) { vid -> PhotoPeopleStore.vaultScopeOf(vid, model) }
+        }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -616,10 +1014,13 @@ fun PeopleStripView(
                                     .clip(RoundedCornerShape(50))
                                     .background(Theme.sunken)
                                     .clickable {
-                                        PhotoPeopleStore.merge(selected.id, other.id)
-                                        merging = false
-                                        onSelect(other.id)
-                                        model.say("Merged into ${other.name.ifBlank { "person" }}")
+                                        if (PhotoPeopleStore.merge(selected.id, other.id)) {
+                                            merging = false
+                                            onSelect(other.id)
+                                            model.say("Merged into ${other.name.ifBlank { "person" }}")
+                                        } else {
+                                            model.say("Can’t merge people across encrypted space boundaries")
+                                        }
                                     }
                                     .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),

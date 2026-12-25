@@ -1,8 +1,22 @@
 package dev.notesapp.core
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 
 /** The stored and synced shape of a card. `payload` is opaque to the server: JSON, or `e1:` ciphertext. */
 @Serializable
@@ -34,11 +48,12 @@ data class WhatsAppSpaceLink(
     val personal: Boolean? = null,
 )
 
-/** Reader settings for a Feed-Linked Space (`enabled`, `defaultMode`, retention, soft-mute mufflers, `calmMode`, sensitive boards, Dcard sync prefs). */
-@Serializable
+/** Reader settings for a Feed-Linked Space (`enabled`, `defaultMode`, `summaryLang`, retention, soft-mute mufflers, `calmMode`, sensitive boards, Dcard sync prefs). Preserves unknown JSON keys on round-trip. */
+@Serializable(with = SpaceFeedSettingsSerializer::class)
 data class SpaceFeedSettings(
     val enabled: Boolean? = null,
     val defaultMode: String? = null, // "for-you" | "latest"
+    val summaryLang: String? = null, // "" / null = inherit account/auto, "auto" = match post, or BCP-47 tag
     val retentionDays: Int? = null,
     val mutedKeywords: List<String>? = null,
     val mutedAuthors: List<String>? = null,
@@ -48,10 +63,12 @@ data class SpaceFeedSettings(
     val dcardPostsPerBoard: Int? = null,
     val dcardAutoSyncMinutes: Int? = null,
     val dcardHotPrefetchLimit: Int? = null,
+    val extra: Map<String, JsonElement> = emptyMap(),
 ) {
     fun normalized(): SpaceFeedSettings? {
         val en = enabled?.takeIf { it }
         val mode = defaultMode?.takeIf { it == "latest" }
+        val sLang = canonicalFeedLang(summaryLang).takeIf { it.isNotEmpty() }
         val ret = retentionDays?.takeIf { it in 1..365 }
         val kw = mutedKeywords?.let { normalizeMuteList(it, stripLeadingAt = false) }?.takeIf { it.isNotEmpty() }
         val au = mutedAuthors?.let { normalizeMuteList(it, stripLeadingAt = true) }?.takeIf { it.isNotEmpty() }
@@ -61,14 +78,92 @@ data class SpaceFeedSettings(
         val perBoard = dcardPostsPerBoard?.takeIf { it in 5..40 && it != 20 }
         val autoSync = dcardAutoSyncMinutes?.takeIf { it == 30 || it == 60 || it == 180 }
         val hotPrefetch = dcardHotPrefetchLimit?.takeIf { it == 0 || it == 30 }
-        return if (en == null && mode == null && ret == null && kw == null && au == null && calm == null && sensitive == null && boards == null && perBoard == null && autoSync == null && hotPrefetch == null) null
-        else SpaceFeedSettings(en, mode, ret, kw, au, calm, sensitive, boards, perBoard, autoSync, hotPrefetch)
+        val keptExtra = extra.filterKeys { it !in KNOWN_KEYS }
+        return if (
+            en == null && mode == null && sLang == null && ret == null && kw == null && au == null &&
+            calm == null && sensitive == null && boards == null && perBoard == null && autoSync == null &&
+            hotPrefetch == null && keptExtra.isEmpty()
+        ) null
+        else SpaceFeedSettings(en, mode, sLang, ret, kw, au, calm, sensitive, boards, perBoard, autoSync, hotPrefetch, keptExtra)
     }
 
     companion object {
         const val MAX_MUTES = 50
         const val MAX_MUTE_LEN = 64
         const val MAX_SENSITIVE_SOURCES = 50
+        const val FEED_SUMMARY_LANG_AUTO = "auto"
+
+        private val BCP47_LANG_RE = Regex("^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,4}$")
+
+        internal val KNOWN_KEYS = setOf(
+            "enabled",
+            "defaultMode",
+            "summaryLang",
+            "retentionDays",
+            "mutedKeywords",
+            "mutedAuthors",
+            "calmMode",
+            "sensitiveSources",
+            "dcardBoards",
+            "dcardPostsPerBoard",
+            "dcardAutoSyncMinutes",
+            "dcardHotPrefetchLimit",
+        )
+
+        /** 20 summary languages matching Web's `TRANSLATE_LANGUAGES`. */
+        val FEED_AI_SUMMARY_LANGUAGES: List<Pair<String, String>> = listOf(
+            "en" to "English",
+            "zh-Hans" to "简体中文",
+            "zh-Hant" to "繁體中文",
+            "ja" to "日本語",
+            "ko" to "한국어",
+            "es" to "Español",
+            "fr" to "Français",
+            "de" to "Deutsch",
+            "pt" to "Português",
+            "ru" to "Русский",
+            "it" to "Italiano",
+            "ar" to "العربية",
+            "hi" to "हिन्दी",
+            "vi" to "Tiếng Việt",
+            "th" to "ไทย",
+            "id" to "Bahasa Indonesia",
+            "tr" to "Türkçe",
+            "nl" to "Nederlands",
+            "pl" to "Polski",
+            "uk" to "Українська",
+        )
+
+        fun feedLanguageLabel(code: String?): String {
+            val norm = canonicalFeedLang(code)
+            if (norm.isEmpty()) return ""
+            if (norm == FEED_SUMMARY_LANG_AUTO) return "Match each post's language"
+            return FEED_AI_SUMMARY_LANGUAGES.firstOrNull { it.first.equals(norm, ignoreCase = true) }?.second ?: norm
+        }
+
+        /**
+         * Canonicalizes a Feed AI summary language tag matching Web's `canonicalFeedLang`:
+         * - Blank / invalid → `""`
+         * - `"auto"` (case-insensitive) → `"auto"`
+         * - `zh` with `hant`/`tw`/`hk`/`mo` → `"zh-Hant"`; other `zh*` → `"zh-Hans"`
+         * - Any other valid BCP-47 tag → lowercase primary subtag (e.g. `"en-US"` → `"en"`).
+         */
+        fun canonicalFeedLang(raw: String?): String {
+            val trimmed = raw?.trim()?.replace('_', '-') ?: return ""
+            if (trimmed.isEmpty() || trimmed.length > 35) return ""
+            if (trimmed.equals(FEED_SUMMARY_LANG_AUTO, ignoreCase = true)) return FEED_SUMMARY_LANG_AUTO
+            val parts = trimmed.split('-').filter { it.isNotEmpty() }
+            if (parts.isEmpty()) return ""
+            val primary = parts[0].lowercase()
+            val normalized = (listOf(primary) + parts.drop(1)).joinToString("-")
+            if (!BCP47_LANG_RE.matches(normalized)) return ""
+            if (primary == "zh") {
+                val subtags = parts.drop(1).map { it.lowercase() }
+                val isTrad = subtags.any { it == "hant" || it == "tw" || it == "hk" || it == "mo" }
+                return if (isTrad) "zh-Hant" else "zh-Hans"
+            }
+            return primary
+        }
 
         val RETENTION_OPTIONS: List<Pair<Int, String>> = listOf(
             0 to "Keep forever",
@@ -173,8 +268,65 @@ data class SpaceFeedSettings(
     }
 }
 
-/** Admin-controlled settings for a shared vault / chat room. */
-@Serializable
+object SpaceFeedSettingsSerializer : KSerializer<SpaceFeedSettings> {
+    override val descriptor: SerialDescriptor = JsonObject.serializer().descriptor
+
+    private fun decodeStringList(el: JsonElement?): List<String>? {
+        val arr = el?.arr ?: return null
+        return arr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull }
+    }
+
+    override fun deserialize(decoder: Decoder): SpaceFeedSettings {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: error("SpaceFeedSettingsSerializer only supports JSON")
+        val el = jsonDecoder.decodeJsonElement()
+        val obj = el as? JsonObject ?: return SpaceFeedSettings()
+        val extra = LinkedHashMap<String, JsonElement>()
+        for ((k, v) in obj) {
+            if (k !in SpaceFeedSettings.KNOWN_KEYS) extra[k] = v
+        }
+        return SpaceFeedSettings(
+            enabled = (obj["enabled"] as? JsonPrimitive)?.booleanOrNull,
+            defaultMode = (obj["defaultMode"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
+            summaryLang = (obj["summaryLang"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
+            retentionDays = (obj["retentionDays"] as? JsonPrimitive)?.intOrNull,
+            mutedKeywords = decodeStringList(obj["mutedKeywords"]),
+            mutedAuthors = decodeStringList(obj["mutedAuthors"]),
+            calmMode = (obj["calmMode"] as? JsonPrimitive)?.booleanOrNull,
+            sensitiveSources = decodeStringList(obj["sensitiveSources"]),
+            dcardBoards = decodeStringList(obj["dcardBoards"]),
+            dcardPostsPerBoard = (obj["dcardPostsPerBoard"] as? JsonPrimitive)?.intOrNull,
+            dcardAutoSyncMinutes = (obj["dcardAutoSyncMinutes"] as? JsonPrimitive)?.intOrNull,
+            dcardHotPrefetchLimit = (obj["dcardHotPrefetchLimit"] as? JsonPrimitive)?.intOrNull,
+            extra = extra,
+        )
+    }
+
+    override fun serialize(encoder: Encoder, value: SpaceFeedSettings) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: error("SpaceFeedSettingsSerializer only supports JSON")
+        val map = LinkedHashMap<String, JsonElement>()
+        for ((k, v) in value.extra) {
+            if (k !in SpaceFeedSettings.KNOWN_KEYS) map[k] = v
+        }
+        value.enabled?.let { map["enabled"] = JsonPrimitive(it) }
+        value.defaultMode?.let { map["defaultMode"] = JsonPrimitive(it) }
+        value.summaryLang?.let { map["summaryLang"] = JsonPrimitive(it) }
+        value.retentionDays?.let { map["retentionDays"] = JsonPrimitive(it) }
+        value.mutedKeywords?.let { map["mutedKeywords"] = jsonEncoder.json.encodeToJsonElement(ListSerializer(String.serializer()), it) }
+        value.mutedAuthors?.let { map["mutedAuthors"] = jsonEncoder.json.encodeToJsonElement(ListSerializer(String.serializer()), it) }
+        value.calmMode?.let { map["calmMode"] = JsonPrimitive(it) }
+        value.sensitiveSources?.let { map["sensitiveSources"] = jsonEncoder.json.encodeToJsonElement(ListSerializer(String.serializer()), it) }
+        value.dcardBoards?.let { map["dcardBoards"] = jsonEncoder.json.encodeToJsonElement(ListSerializer(String.serializer()), it) }
+        value.dcardPostsPerBoard?.let { map["dcardPostsPerBoard"] = JsonPrimitive(it) }
+        value.dcardAutoSyncMinutes?.let { map["dcardAutoSyncMinutes"] = JsonPrimitive(it) }
+        value.dcardHotPrefetchLimit?.let { map["dcardHotPrefetchLimit"] = JsonPrimitive(it) }
+        jsonEncoder.encodeJsonElement(JsonObject(map))
+    }
+}
+
+/** Admin-controlled settings for a shared vault / chat room. Preserves unknown JSON keys on round-trip. */
+@Serializable(with = VaultChatSettingsSerializer::class)
 data class VaultChatSettings(
     val description: String? = null,
     /** Optional custom emoji/icon badge for the space (shown in sidebar and header). */
@@ -196,6 +348,7 @@ data class VaultChatSettings(
     val whatsapp: WhatsAppSpaceLink? = null,
     /** Reader settings for a Feed-Linked Space (`calmMode`, retention, soft-mute mufflers). */
     val feed: SpaceFeedSettings? = null,
+    val extra: Map<String, JsonElement> = emptyMap(),
 ) {
     /** Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set. */
     val hasRoomSettings: Boolean
@@ -214,11 +367,30 @@ data class VaultChatSettings(
         val tg = telegram?.takeIf { it.chat.isNotBlank() }
         val wa = whatsapp?.takeIf { it.chat.isNotBlank() }
         val fd = feed?.normalized()
-        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && autoDel == null && archive == null && places == null && tg == null && wa == null && fd == null) null
-        else VaultChatSettings(desc, ic, layout, post, pin, slow, autoDel, archive, places, tg, wa, fd)
+        val keptExtra = extra.filterKeys { it !in KNOWN_KEYS }
+        return if (
+            desc == null && ic == null && layout == null && post == null && pin == null && slow == null &&
+            autoDel == null && archive == null && places == null && tg == null && wa == null && fd == null &&
+            keptExtra.isEmpty()
+        ) null
+        else VaultChatSettings(desc, ic, layout, post, pin, slow, autoDel, archive, places, tg, wa, fd, keptExtra)
     }
 
     companion object {
+        internal val KNOWN_KEYS = setOf(
+            "description",
+            "icon",
+            "defaultLayout",
+            "onlyAdminsPost",
+            "onlyAdminsPin",
+            "slowModeSeconds",
+            "autoDeleteSeconds",
+            "archiveDoneDays",
+            "sharePlaces",
+            "telegram",
+            "whatsapp",
+            "feed",
+        )
         val DEFAULT_LAYOUT_OPTIONS = listOf(
             "list" to "List",
             "photos" to "Photos",
@@ -291,6 +463,67 @@ data class VaultChatSettings(
             if (totalHr < 48L) return "${totalHr}h"
             return "${(totalHr + 23L) / 24L}d"
         }
+    }
+}
+
+object VaultChatSettingsSerializer : KSerializer<VaultChatSettings> {
+    override val descriptor: SerialDescriptor = JsonObject.serializer().descriptor
+
+    override fun deserialize(decoder: Decoder): VaultChatSettings {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: error("VaultChatSettingsSerializer only supports JSON")
+        val el = jsonDecoder.decodeJsonElement()
+        val obj = el as? JsonObject ?: return VaultChatSettings()
+        val extra = LinkedHashMap<String, JsonElement>()
+        for ((k, v) in obj) {
+            if (k !in VaultChatSettings.KNOWN_KEYS) extra[k] = v
+        }
+        val tg = obj["telegram"]?.takeIf { it !is JsonNull }?.let {
+            runCatching { jsonDecoder.json.decodeFromJsonElement(TelegramSpaceLink.serializer(), it) }.getOrNull()
+        }
+        val wa = obj["whatsapp"]?.takeIf { it !is JsonNull }?.let {
+            runCatching { jsonDecoder.json.decodeFromJsonElement(WhatsAppSpaceLink.serializer(), it) }.getOrNull()
+        }
+        val fd = obj["feed"]?.takeIf { it !is JsonNull }?.let {
+            runCatching { jsonDecoder.json.decodeFromJsonElement(SpaceFeedSettings.serializer(), it) }.getOrNull()
+        }
+        return VaultChatSettings(
+            description = (obj["description"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
+            icon = (obj["icon"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
+            defaultLayout = (obj["defaultLayout"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
+            onlyAdminsPost = (obj["onlyAdminsPost"] as? JsonPrimitive)?.booleanOrNull,
+            onlyAdminsPin = (obj["onlyAdminsPin"] as? JsonPrimitive)?.booleanOrNull,
+            slowModeSeconds = (obj["slowModeSeconds"] as? JsonPrimitive)?.intOrNull,
+            autoDeleteSeconds = (obj["autoDeleteSeconds"] as? JsonPrimitive)?.intOrNull,
+            archiveDoneDays = (obj["archiveDoneDays"] as? JsonPrimitive)?.intOrNull,
+            sharePlaces = (obj["sharePlaces"] as? JsonPrimitive)?.booleanOrNull,
+            telegram = tg,
+            whatsapp = wa,
+            feed = fd,
+            extra = extra,
+        )
+    }
+
+    override fun serialize(encoder: Encoder, value: VaultChatSettings) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: error("VaultChatSettingsSerializer only supports JSON")
+        val map = LinkedHashMap<String, JsonElement>()
+        for ((k, v) in value.extra) {
+            if (k !in VaultChatSettings.KNOWN_KEYS) map[k] = v
+        }
+        value.description?.let { map["description"] = JsonPrimitive(it) }
+        value.icon?.let { map["icon"] = JsonPrimitive(it) }
+        value.defaultLayout?.let { map["defaultLayout"] = JsonPrimitive(it) }
+        value.onlyAdminsPost?.let { map["onlyAdminsPost"] = JsonPrimitive(it) }
+        value.onlyAdminsPin?.let { map["onlyAdminsPin"] = JsonPrimitive(it) }
+        value.slowModeSeconds?.let { map["slowModeSeconds"] = JsonPrimitive(it) }
+        value.autoDeleteSeconds?.let { map["autoDeleteSeconds"] = JsonPrimitive(it) }
+        value.archiveDoneDays?.let { map["archiveDoneDays"] = JsonPrimitive(it) }
+        value.sharePlaces?.let { map["sharePlaces"] = JsonPrimitive(it) }
+        value.telegram?.let { map["telegram"] = jsonEncoder.json.encodeToJsonElement(TelegramSpaceLink.serializer(), it) }
+        value.whatsapp?.let { map["whatsapp"] = jsonEncoder.json.encodeToJsonElement(WhatsAppSpaceLink.serializer(), it) }
+        value.feed?.let { map["feed"] = jsonEncoder.json.encodeToJsonElement(SpaceFeedSettings.serializer(), it) }
+        jsonEncoder.encodeJsonElement(JsonObject(map))
     }
 }
 

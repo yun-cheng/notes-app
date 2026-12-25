@@ -295,6 +295,7 @@ fun PttCommentsSection(
     card: Card,
     compact: Boolean = false,
     allowShortMediaPreview: Boolean = false,
+    refreshSeq: Int = 0,
     onOpenImage: ((String) -> Unit)? = null,
 ) {
     val feed = card.feed ?: return
@@ -308,7 +309,8 @@ fun PttCommentsSection(
     val cloudAiAllowed = !model.viewOnly && vault.allowsOpenCloudAi && !card.archived && !card.template
     val canBlockAuthors = !model.viewOnly && vault.isAdmin && vault.isFeedSpace
     val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
-    val resolvedLang = FeedAutoSummarizeCache.resolvedLang(autoSummarizePrefs)
+    val spaceSummaryLang = vault.chat?.feed?.summaryLang.orEmpty()
+    var lastRefreshSeq by remember(card.id) { mutableIntStateOf(refreshSeq) }
 
     var data by remember(card.id) { mutableStateOf<PttCommentsResponse?>(null) }
     var loading by remember(card.id) { mutableStateOf(true) }
@@ -394,13 +396,13 @@ fun PttCommentsSection(
         val seq = ++summarySeq
         val targetId = card.id
         val targetAccountId = model.accountId
-        val targetLang = resolvedLang
         autoSummarizedFor = targetId
         summarizing = true
         summaryError = null
         scope.launch {
             try {
-                val res = model.api.summarizePttComments(targetId, lang = targetLang, force = force)
+                // Omit `lang` so server resolves `vault.chat.feed.summaryLang` -> `profile.lang` -> `zh-Hant` (PR #136).
+                val res = model.api.summarizePttComments(targetId, lang = null, force = force)
                 if (seq == summarySeq && model.accountId == targetAccountId) summary = res
             } catch (e: CancellationException) {
                 throw e
@@ -412,6 +414,23 @@ fun PttCommentsSection(
                 if (seq == summarySeq && model.accountId == targetAccountId) summarizing = false
             }
         }
+    }
+
+    LaunchedEffect(refreshSeq) {
+        if (refreshSeq > 0 && refreshSeq != lastRefreshSeq) {
+            lastRefreshSeq = refreshSeq
+            fetchComments(card.id, refresh = true)
+        }
+    }
+
+    val normSpaceLang = dev.notesapp.core.SpaceFeedSettings.canonicalFeedLang(spaceSummaryLang)
+    val normProfileLang = dev.notesapp.core.SpaceFeedSettings.canonicalFeedLang(autoSummarizePrefs?.lang)
+    LaunchedEffect(normSpaceLang, normProfileLang) {
+        summarySeq++
+        summary = null
+        summarizing = false
+        summaryError = null
+        autoSummarizedFor = null
     }
 
     LaunchedEffect(cloudAiAllowed) {

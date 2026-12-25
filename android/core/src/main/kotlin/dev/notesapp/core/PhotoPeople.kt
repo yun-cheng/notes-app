@@ -89,7 +89,10 @@ object PhotoPeople {
 
     /**
      * Assigns newly detected faces to existing People clusters (or creates new clusters) while recording scanned photo IDs.
-     * Enforces that two distinct faces in the same photo never collapse onto the same person.
+     * Enforces that:
+     * - Two distinct faces in the same photo never collapse onto the same person.
+     * - Faces are clustered strictly within their encryption scope (`vaultScopeOf(vaultId)`), so encrypted
+     *   vault faces never cluster into open-space people or another encrypted vault's people.
      */
     fun assignFacesToPeople(
         existing: PeopleData,
@@ -98,6 +101,7 @@ object PhotoPeople {
         now: Long = System.currentTimeMillis(),
         newPersonId: () -> String = { "person-${UUID.randomUUID()}" },
         threshold: Float = FACE_DISTANCE_THRESHOLD,
+        vaultScopeOf: (String) -> String? = { null },
     ): PeopleData {
         val scannedSet = LinkedHashSet(existing.scanned)
         scannedSet.addAll(scannedPhotoIds)
@@ -114,12 +118,14 @@ object PhotoPeople {
         val peopleById = people.associateBy { it.id }.toMutableMap()
 
         val personSums = HashMap<String, FloatArray>()
+        val personScopes = HashMap<String, MutableSet<String?>>()
         val photoPeople = HashMap<String, MutableSet<String>>()
         for (f in keptFaces) {
             decodeDescriptor(f.descriptor)?.let { v ->
                 val sum = personSums.getOrPut(f.personId) { FloatArray(v.size) }
                 if (sum.size == v.size) for (i in v.indices) sum[i] += v[i]
             }
+            personScopes.getOrPut(f.personId) { mutableSetOf() }.add(vaultScopeOf(f.vaultId))
             photoPeople.getOrPut(f.photoId) { mutableSetOf() }.add(f.personId)
         }
         fun normalized(sum: FloatArray): FloatArray? {
@@ -137,12 +143,15 @@ object PhotoPeople {
         val assigned = keptFaces.toMutableList()
         for (face in newFaces) {
             val vec = decodeDescriptor(face.descriptor)
+            val faceScope = vaultScopeOf(face.vaultId)
             val usedInPhoto = photoPeople.getOrPut(face.photoId) { mutableSetOf() }
             var bestId: String? = null
             var bestDist = threshold
             if (vec != null) {
                 for ((pid, centroid) in centroids) {
                     if (pid in usedInPhoto || pid !in peopleById) continue
+                    val scopes = personScopes[pid]
+                    if (scopes != null && (scopes.size != 1 || faceScope !in scopes)) continue
                     val dist = faceDistance(vec, centroid)
                     if (dist <= bestDist) {
                         bestDist = dist
@@ -158,6 +167,7 @@ object PhotoPeople {
             }
             assigned.add(DetectedFace(face.id, face.photoId, face.vaultId, face.box, face.descriptor, bestId, face.avatar))
             usedInPhoto.add(bestId)
+            personScopes.getOrPut(bestId) { mutableSetOf() }.add(faceScope)
             if (vec != null) {
                 val sum = personSums.getOrPut(bestId) { FloatArray(vec.size) }
                 if (sum.size == vec.size) {
@@ -182,15 +192,114 @@ object PhotoPeople {
         return PeopleData(data.scanned, data.faces, kept)
     }
 
+    /**
+     * Extracts only the faces, people, and scanned photo IDs belonging to [vaults] (for per-vault sealed storage).
+     */
+    fun subset(
+        data: PeopleData,
+        vaults: Set<String>,
+        scannedInVaults: Set<String> = emptySet(),
+    ): PeopleData {
+        if (vaults.isEmpty() && scannedInVaults.isEmpty()) return EMPTY
+        val keptFaces = data.faces.filter { it.vaultId in vaults }
+        val facePhotoIds = keptFaces.mapTo(HashSet()) { it.photoId }
+        val scanned = data.scanned.filter { it in scannedInVaults || it in facePhotoIds }
+        val keepPersonIds = keptFaces.mapTo(HashSet()) { it.personId }
+        val people = data.people.filter { it.id in keepPersonIds }
+        return pruneEmptyPeople(PeopleData(scanned, keptFaces, people))
+    }
+
+    /**
+     * Drops all faces belonging to [vaults], removes [photoIdsToDrop] plus any removed faces' photo IDs from
+     * `scanned`, and prunes people that have no remaining faces (re-picking `coverFaceId` if needed).
+     */
+    fun excluding(
+        data: PeopleData,
+        vaults: Set<String>,
+        photoIdsToDrop: Set<String> = emptySet(),
+    ): PeopleData {
+        if (vaults.isEmpty() && photoIdsToDrop.isEmpty()) return data
+        val dropPhotos = HashSet(photoIdsToDrop)
+        val keptFaces = ArrayList<DetectedFace>(data.faces.size)
+        for (f in data.faces) {
+            if (f.vaultId in vaults) {
+                dropPhotos.add(f.photoId)
+            } else {
+                keptFaces.add(f)
+            }
+        }
+        val keptFacePhotos = keptFaces.mapTo(HashSet()) { it.photoId }
+        val keptScanned = data.scanned.filter { it !in dropPhotos || it in keptFacePhotos }
+        return pruneEmptyPeople(PeopleData(keptScanned, keptFaces, data.people))
+    }
+
+    /**
+     * Merges [addition] into [base], unioning `scanned`, merging `faces` by ID, and merging `people` by ID
+     * (preferring the newer `updatedAt` or non-blank name when a person ID appears in both).
+     */
+    fun merging(base: PeopleData, addition: PeopleData): PeopleData {
+        if (addition.scanned.isEmpty() && addition.faces.isEmpty() && addition.people.isEmpty()) return base
+        if (base.scanned.isEmpty() && base.faces.isEmpty() && base.people.isEmpty()) return addition
+        val scanned = LinkedHashSet<String>(base.scanned.size + addition.scanned.size)
+        scanned.addAll(base.scanned)
+        scanned.addAll(addition.scanned)
+
+        val facesById = LinkedHashMap<String, DetectedFace>(base.faces.size + addition.faces.size)
+        for (f in base.faces) facesById[f.id] = f
+        for (f in addition.faces) facesById[f.id] = f
+
+        val peopleById = LinkedHashMap<String, PersonRecord>(base.people.size + addition.people.size)
+        for (p in base.people) peopleById[p.id] = p
+        for (p in addition.people) {
+            val prev = peopleById[p.id]
+            peopleById[p.id] = when {
+                prev == null -> p
+                p.updatedAt > prev.updatedAt -> p.copy(name = p.name.ifBlank { prev.name })
+                else -> prev.copy(name = prev.name.ifBlank { p.name })
+            }
+        }
+        return pruneEmptyPeople(PeopleData(scanned.toList(), facesById.values.toList(), peopleById.values.toList()))
+    }
+
+    /** Returns the set of encryption scopes represented by [personId]'s faces (empty if no faces). */
+    fun personEncryptionScopes(data: PeopleData, personId: String, vaultScopeOf: (String) -> String?): Set<String?> {
+        val out = HashSet<String?>()
+        for (f in data.faces) {
+            if (f.personId == personId) out.add(vaultScopeOf(f.vaultId))
+        }
+        return out
+    }
+
+    /** True when two people belong to the exact same encryption scope and can be safely merged. */
+    fun canMergePeople(
+        data: PeopleData,
+        sourceId: String,
+        targetId: String,
+        vaultScopeOf: (String) -> String? = { null },
+    ): Boolean {
+        if (sourceId == targetId) return false
+        val srcScopes = personEncryptionScopes(data, sourceId, vaultScopeOf)
+        val dstScopes = personEncryptionScopes(data, targetId, vaultScopeOf)
+        if (srcScopes.isEmpty() || dstScopes.isEmpty()) return true
+        return srcScopes == dstScopes && srcScopes.size == 1
+    }
+
     fun renamePerson(data: PeopleData, personId: String, name: String, now: Long = System.currentTimeMillis()): PeopleData {
         val trimmed = name.trim().take(60)
         return data.copy(people = data.people.map { if (it.id == personId) it.copy(name = trimmed, updatedAt = now) else it })
     }
 
-    fun mergePeople(data: PeopleData, sourceId: String, targetId: String, now: Long = System.currentTimeMillis()): PeopleData {
+    fun mergePeople(
+        data: PeopleData,
+        sourceId: String,
+        targetId: String,
+        now: Long = System.currentTimeMillis(),
+        vaultScopeOf: (String) -> String? = { null },
+    ): PeopleData {
         if (sourceId == targetId) return data
         val source = data.people.firstOrNull { it.id == sourceId } ?: return data
         val target = data.people.firstOrNull { it.id == targetId } ?: return data
+        if (!canMergePeople(data, sourceId, targetId, vaultScopeOf)) return data
         val nextName = target.name.ifBlank { source.name }
         val faces = data.faces.map { if (it.personId == sourceId) it.copy(personId = targetId) else it }
         val people = data.people

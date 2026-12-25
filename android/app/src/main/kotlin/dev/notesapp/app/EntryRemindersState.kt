@@ -26,6 +26,8 @@ class EntryRemindersState(private val model: AppModel) {
     var reminders by mutableStateOf<List<EntryReminderItem>>(emptyList()); private set
     var scheduled by mutableStateOf<List<ScheduledCardItem>>(emptyList()); private set
     var loaded by mutableStateOf(false); private set
+    /** True ONLY once `/api/entry-reminders` has returned a full authoritative snapshot for this session. */
+    var hasServerSnapshot by mutableStateOf(false); private set
 
     private var clockOffsetMs: Long = 0L
     private var generation: Int = 0
@@ -51,6 +53,7 @@ class EntryRemindersState(private val model: AppModel) {
         reminders = emptyList()
         scheduled = emptyList()
         loaded = false
+        hasServerSnapshot = false
     }
 
     fun setActive(isForeground: Boolean) {
@@ -67,18 +70,71 @@ class EntryRemindersState(private val model: AppModel) {
     fun pendingScheduledVaultIds(): Set<String> =
         scheduled.mapTo(HashSet()) { it.vaultId }
 
-    /** Drops reminders for cards known deleted locally so badges/rows disappear immediately on trash. */
+    private fun isSuppressed(r: EntryReminderItem, cardsById: Map<String, Card> = model.index.byId, nowMs: Long = serverNowMs()): Boolean {
+        val card = cardsById[r.cardId]
+        val vault = model.vault(r.vaultId)
+        return Reminders.isEntryReminderCardSuppressed(card, vault, nowMs)
+    }
+
+    /**
+     * Schedules/updates OS AlarmManager notifications for all active, non-suppressed entry reminders.
+     * When `reminders` have not yet been loaded from the server (e.g. cold boot or offline launch),
+     * preserves persisted alarms instead of wiping open-space alarms with an empty list (unless reminders are turned OFF).
+     */
+    fun rescheduleOsAlarms(forceReRegister: Boolean = false) {
+        if (model.accountId.isBlank() || model.phase != AppModel.Phase.signedIn) return
+        if (!Reminders.on(model.context)) {
+            Reminders.rescheduleEntryReminders(
+                c = model.context,
+                reminders = emptyList(),
+                cardsById = model.index.byId,
+                vaults = model.vaults,
+                locked = model.lockedVaults,
+                clockOffsetMs = clockOffsetMs,
+                forceReRegister = forceReRegister,
+            )
+            return
+        }
+        if (!hasServerSnapshot) {
+            Reminders.reregisterPersistedEntryReminders(
+                c = model.context,
+                vaults = model.vaults,
+                locked = model.lockedVaults,
+                cardsById = model.index.byId,
+                reRegisterAlarms = forceReRegister,
+            )
+            return
+        }
+        Reminders.rescheduleEntryReminders(
+            c = model.context,
+            reminders = reminders,
+            cardsById = model.index.byId,
+            vaults = model.vaults,
+            locked = model.lockedVaults,
+            clockOffsetMs = clockOffsetMs,
+            forceReRegister = forceReRegister,
+        )
+    }
+
+    /** Drops reminders for cards known deleted, view-once, or expired locally so badges/alarms disappear immediately. */
     fun pruneDeletedCards(cardsById: Map<String, Card>) {
-        if (reminders.isEmpty()) return
-        val next = reminders.filter { r -> cardsById[r.cardId]?.deleted != true }
+        if (reminders.isEmpty()) {
+            rescheduleOsAlarms()
+            return
+        }
+        val now = serverNowMs()
+        val next = reminders.filterNot { r -> isSuppressed(r, cardsById, now) }
         if (next.size != reminders.size) {
             reminders = next
             armWatcher()
         }
+        rescheduleOsAlarms()
     }
 
-    fun remindersForCard(cardId: String): List<EntryReminderItem> =
-        reminders.filter { it.cardId == cardId }
+    fun remindersForCard(cardId: String): List<EntryReminderItem> {
+        val now = serverNowMs()
+        return reminders.filter { it.cardId == cardId && !isSuppressed(it, nowMs = now) }
+    }
 
     fun countsForVault(vaultId: String?): VaultScheduleCounts {
         if (vaultId == null) return VaultScheduleCounts()
@@ -111,36 +167,49 @@ class EntryRemindersState(private val model: AppModel) {
         }
         val myGen = generation
         refreshJob = model.scope.launch {
-            try {
-                do {
-                    refreshAgain = false
-                    val res = model.api.entryReminders()
-                    if (myGen != generation) return@launch
-                    if (res.serverNow > 0L) {
-                        clockOffsetMs = res.serverNow - System.currentTimeMillis()
-                    }
-                    val deletedIds = model.index.byId
-                    val nextRem = res.reminders
-                        .filter { deletedIds[it.cardId]?.deleted != true }
-                        .sortedBy { it.remindAt }
-                    val nextSched = res.scheduled.sortedBy { it.sendAt }
-                    val alive = HashSet<String>(nextRem.size + nextSched.size)
-                    nextRem.forEach { alive.add(it.id) }
-                    nextSched.forEach { alive.add(it.id) }
-                    retryAfter.keys.retainAll(alive)
-                    retryAttempt.keys.retainAll(alive)
-                    reminders = nextRem
-                    scheduled = nextSched
-                    loaded = true
-                    armWatcher()
-                } while (refreshAgain && myGen == generation && model.accountId.isNotBlank() && model.phase == AppModel.Phase.signedIn)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Offline or transient failure: keep current snapshot.
-            } finally {
-                if (myGen == generation) refreshJob = null
-            }
+            refreshInternal(myGen)
+        }
+    }
+
+    /** Suspend refresh for `BackgroundSync` so remote entry reminders are fetched and armed as OS alarms while the app is closed. */
+    suspend fun refreshNow() {
+        if (model.accountId.isBlank() || model.phase != AppModel.Phase.signedIn) return
+        refreshInternal(generation)
+    }
+
+    private suspend fun refreshInternal(myGen: Int) {
+        try {
+            do {
+                refreshAgain = false
+                val res = model.api.entryReminders()
+                if (myGen != generation) return
+                if (res.serverNow > 0L) {
+                    clockOffsetMs = res.serverNow - System.currentTimeMillis()
+                }
+                val now = serverNowMs()
+                val cardsById = model.index.byId
+                val nextRem = res.reminders
+                    .filterNot { isSuppressed(it, cardsById, now) }
+                    .sortedBy { it.remindAt }
+                val nextSched = res.scheduled.sortedBy { it.sendAt }
+                val alive = HashSet<String>(nextRem.size + nextSched.size)
+                nextRem.forEach { alive.add(it.id) }
+                nextSched.forEach { alive.add(it.id) }
+                retryAfter.keys.retainAll(alive)
+                retryAttempt.keys.retainAll(alive)
+                reminders = nextRem
+                scheduled = nextSched
+                loaded = true
+                hasServerSnapshot = true
+                armWatcher()
+                rescheduleOsAlarms()
+            } while (refreshAgain && myGen == generation && model.accountId.isNotBlank() && model.phase == AppModel.Phase.signedIn)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Offline or transient failure: keep current snapshot.
+        } finally {
+            if (myGen == generation) refreshJob = null
         }
     }
 
@@ -219,13 +288,18 @@ class EntryRemindersState(private val model: AppModel) {
                     firedIds.add(r.id)
                     retryAfter.remove(r.id)
                     retryAttempt.remove(r.id)
+                    // Cancel the matching OS alarm so the user doesn't receive a duplicate OS notification right after foreground delivery.
+                    Reminders.cancelEntryReminder(model.context, r.id)
                     val v = model.vault(r.vaultId)
                     val isLocked = r.vaultId in locked
                     if (isLocked && v?.hidden == true) continue
-                    val label = if (isLocked) {
+                    val card = model.card(r.cardId)
+                    if (Reminders.isEntryReminderCardSuppressed(card, v, now)) continue
+                    val isPrivate = isLocked || v == null || v.isPrivate || v.isEncrypted
+                    val label = if (isPrivate) {
                         "Private reminder"
                     } else {
-                        model.card(r.cardId)?.displayTitle?.ifBlank { null }
+                        card?.displayTitle?.ifBlank { null }
                             ?: r.title.ifBlank { null }
                             ?: "Entry reminder"
                     }
@@ -233,6 +307,7 @@ class EntryRemindersState(private val model: AppModel) {
                 }
                 val firedSet = dueReminders.mapTo(HashSet()) { it.id }
                 reminders = reminders.filterNot { it.id in firedSet }
+                rescheduleOsAlarms()
             }
 
             if (dueScheduled.isNotEmpty() && res.published == 0) {
@@ -272,6 +347,19 @@ class EntryRemindersState(private val model: AppModel) {
         reminders = (reminders.filterNot { it.id == created.id } + created).sortedBy { it.remindAt }
         loaded = true
         armWatcher()
+        if (hasServerSnapshot) {
+            rescheduleOsAlarms()
+        } else {
+            Reminders.upsertEntryReminder(
+                c = model.context,
+                reminder = created,
+                card = model.index.byId[created.cardId],
+                vault = model.vault(created.vaultId),
+                isLocked = created.vaultId in model.lockedVaults,
+                clockOffsetMs = clockOffsetMs,
+            )
+            refresh()
+        }
         return created
     }
 
@@ -286,16 +374,33 @@ class EntryRemindersState(private val model: AppModel) {
         firedIds.remove(updated.id)
         retryAfter.remove(updated.id)
         retryAttempt.remove(updated.id)
+        val removedDuplicateIds = ArrayList<String>()
         reminders = reminders.filter { r ->
-            when {
+            val keep = when {
                 r.id == id -> false
                 r.cardId != updated.cardId -> true
                 updated.scope == "everyone" && r.scope == "everyone" -> false
                 updated.scope == "me" && r.scope == "me" && r.userId == updated.userId -> false
                 else -> true
             }
+            if (!keep && r.id != id) removedDuplicateIds.add(r.id)
+            keep
         }.plus(updated).sortedBy { it.remindAt }
         armWatcher()
+        if (hasServerSnapshot) {
+            rescheduleOsAlarms()
+        } else {
+            for (dupId in removedDuplicateIds) Reminders.cancelEntryReminder(model.context, dupId)
+            Reminders.upsertEntryReminder(
+                c = model.context,
+                reminder = updated,
+                card = model.index.byId[updated.cardId],
+                vault = model.vault(updated.vaultId),
+                isLocked = updated.vaultId in model.lockedVaults,
+                clockOffsetMs = clockOffsetMs,
+            )
+            refresh()
+        }
         return updated
     }
 
@@ -307,7 +412,9 @@ class EntryRemindersState(private val model: AppModel) {
         retryAfter.remove(id)
         retryAttempt.remove(id)
         reminders = reminders.filterNot { it.id == id }
+        Reminders.cancelEntryReminder(model.context, id)
         armWatcher()
+        rescheduleOsAlarms()
     }
 
     suspend fun addScheduled(
@@ -329,6 +436,7 @@ class EntryRemindersState(private val model: AppModel) {
         scheduled = (scheduled.filterNot { it.id == created.id } + created).sortedBy { it.sendAt }
         loaded = true
         armWatcher()
+        if (!hasServerSnapshot) refresh()
         return created
     }
 

@@ -2340,6 +2340,7 @@ private fun DeleteSpaceSection(vault: Vault, onDeleted: () -> Unit) {
                 return@launch
             }
             LiveLocationManager.stopForVaults(setOf(vault.id), model)
+            PhotoPeopleStore.forgetVault(vault.id)
             model.repo.dropPendingVaultOps(vault.id)
             if (telegram != null) TelegramLocalLinks.unlink(model, telegram)
             DeviceUnlock.turnOff(context, model.accountId, vault.id)

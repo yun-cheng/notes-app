@@ -85,6 +85,7 @@ export interface DcardPostCommentsSyncResult {
   source?: string;
   updated?: number;
   commentCount?: number;
+  deferredDirectApi?: boolean;
   missingToken?: boolean;
   needsVerification?: boolean;
   inCooldown?: boolean;
@@ -172,7 +173,7 @@ export interface DcardFetchLogItem {
   kind: 'board' | 'post' | 'comments' | 'topic';
   target: string;
   source: string;
-  status: 'ok' | 'rate_limited' | 'verify' | 'error';
+  status: 'ok' | 'rate_limited' | 'verify' | 'error' | 'skipped';
   count?: number;
   imported?: number;
   updated?: number;

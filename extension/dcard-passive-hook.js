@@ -7,7 +7,7 @@
 // - Read-only: never alters, delays, blocks, retries, or initiates any network request.
 // - Never reads cookies, tokens, Authorization headers, or private endpoints (/me, /messages, etc.).
 // - Only observes same-origin GET responses to public Dcard post/board/comment/topic JSON endpoints.
-// - Emits `kind: 'rate_limit'` immediately on HTTP 429 so background sync halts for 45 minutes.
+// - Emits `kind: 'rate_limit'` immediately on HTTP 429 and `kind: 'verify'` on HTTP 403/503 or HTML challenge responses.
 (() => {
   const HOOK_GUARD = Symbol.for('notes.dcard.passive.hooked');
   if (globalThis[HOOK_GUARD]) return;
@@ -147,12 +147,14 @@
   function postPassive(payload) {
     const envelope = { channel: CHANNEL, ...payload };
     if (!contentReady) {
-      const dupRateLimit =
-        payload?.kind === 'rate_limit' && preReadyQueue.some((item) => item?.kind === 'rate_limit');
-      if (!dupRateLimit) {
+      const isAlert = payload?.kind === 'rate_limit' || payload?.kind === 'verify';
+      const dupAlert = isAlert && preReadyQueue.some((item) => item?.kind === payload.kind);
+      if (!dupAlert) {
         if (preReadyQueue.length >= MAX_PRE_READY_QUEUE) {
-          // Evict the oldest non-rate_limit entry first so a startup 429 is never dropped.
-          const dropIdx = preReadyQueue.findIndex((item) => item?.kind !== 'rate_limit');
+          // Evict the oldest non-alert entry first so startup 429 / Cloudflare verify signals are never dropped.
+          const dropIdx = preReadyQueue.findIndex(
+            (item) => item?.kind !== 'rate_limit' && item?.kind !== 'verify',
+          );
           preReadyQueue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
         }
         preReadyQueue.push(envelope);
@@ -165,9 +167,34 @@
     }
   }
 
-  function handleStatus(meta, status) {
+  function handleStatus(meta, status, contentType = '', cfMitigated = '') {
     if (status === 429) {
-      postPassive({ kind: 'rate_limit', status: 429 });
+      postPassive({
+        kind: 'rate_limit',
+        status: 429,
+        endpointKind: meta?.kind || 'board',
+        ...(meta?.postId ? { postId: meta.postId } : {}),
+        ...(meta?.forum ? { forum: meta.forum } : {}),
+        ...(meta?.topic ? { topic: meta.topic } : {}),
+      });
+      return false;
+    }
+    const ct = typeof contentType === 'string' ? contentType.toLowerCase() : '';
+    const isJson = ct.includes('json');
+    const isHtml = ct.includes('text/html');
+    const hasCfChallenge = typeof cfMitigated === 'string' && cfMitigated.toLowerCase().includes('challenge');
+    // Only treat as Cloudflare verification when `cf-mitigated: challenge`, an HTML response on a JSON API route,
+    // or a non-JSON 403/503 is returned — never poison global cooldown on Dcard's own 403 JSON (18+/login-gated).
+    if (hasCfChallenge || (isHtml && status >= 200) || ((status === 403 || status === 503) && !isJson)) {
+      postPassive({
+        kind: 'verify',
+        status: Number(status) || 403,
+        endpointKind: meta?.kind || 'post',
+        ...(meta?.postId ? { postId: meta.postId } : {}),
+        ...(meta?.forum ? { forum: meta.forum } : {}),
+        ...(meta?.topic ? { topic: meta.topic } : {}),
+        ...(isHtml ? { htmlResponse: true } : {}),
+      });
       return false;
     }
     return status >= 200 && status < 300;
@@ -199,8 +226,11 @@
         promise.then(
           (res) => {
             try {
-              if (!res || !handleStatus(meta, res.status)) return;
+              if (!res) return;
               const ct = (res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') || '' : '').toLowerCase();
+              const cfMitigated =
+                res.headers && typeof res.headers.get === 'function' ? res.headers.get('cf-mitigated') || '' : '';
+              if (!handleStatus(meta, res.status, ct, cfMitigated)) return;
               if (!ct.includes('json')) return;
               const len = Number(res.headers?.get?.('content-length') || 0);
               if (len > MAX_JSON_BYTES) return;
@@ -257,8 +287,9 @@
           this.__notesPassiveMeta = null;
           if (!meta) return;
           try {
-            if (!handleStatus(meta, this.status)) return;
             const ct = String(this.getResponseHeader('content-type') || '').toLowerCase();
+            const cfMitigated = String(this.getResponseHeader('cf-mitigated') || '');
+            if (!handleStatus(meta, this.status, ct, cfMitigated)) return;
             if (!ct.includes('json')) return;
             const cl = Number(this.getResponseHeader('content-length') || 0);
             if (Number.isFinite(cl) && cl > MAX_JSON_BYTES) return;

@@ -265,7 +265,7 @@ function updatePlatformStats(platform, updater) {
 }
 
 const ALLOWED_FETCH_LOG_KINDS = new Set(['board', 'post', 'comments', 'topic']);
-const ALLOWED_FETCH_LOG_STATUSES = new Set(['ok', 'rate_limited', 'verify', 'error']);
+const ALLOWED_FETCH_LOG_STATUSES = new Set(['ok', 'rate_limited', 'verify', 'error', 'skipped']);
 
 function sanitizeFetchLogEntry(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -1181,7 +1181,16 @@ async function runHotPostsPrefetchSlice(runId, ownedTabId) {
 
   await flushBatch(hitVerify || hitBlock);
   if (hitVerify || hitBlock) {
-    await recordDcardCooldown(verifyErr, { needsVerification: hitVerify, rateLimited: hitRateLimit || (hitBlock && !hitVerify) });
+    const isNeedsVerify = hitVerify || !hitRateLimit;
+    await recordDcardCooldown(verifyErr, { needsVerification: isNeedsVerify, rateLimited: hitRateLimit });
+    void appendDcardFetchLog({
+      vaultId: reqVaultId || dcardConfig.vaultId,
+      kind: 'post',
+      target: 'Hot-post prefetch',
+      source: 'spa-passive',
+      status: hitRateLimit ? 'rate_limited' : 'verify',
+      message: verifyErr,
+    });
     await clearPersistedPrefetchQueue();
     return;
   }
@@ -1274,6 +1283,58 @@ async function recordDcardCooldown(errorMessage = null, { needsVerification = fa
   return until;
 }
 
+/**
+ * Shared handler for `needsVerification` / `rateLimited` / `blocked` responses returned from `content.js`.
+ * Skips duplicate fetch-log writes when `res.alreadyLoggedVerify` is set (passive hook / page-challenge already logged).
+ */
+async function handleDcardVerifyOrBlockResult(
+  res,
+  { vaultId, kind, target, defaultSource = 'api', rateLimitMessage, verifyMessage },
+) {
+  if (!res) return null;
+  if (res.needsVerification) {
+    const errMsg = res.error || verifyMessage || 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.';
+    await recordDcardVerification(true, errMsg);
+    if (!res.alreadyLoggedVerify) {
+      void appendDcardFetchLog({
+        vaultId,
+        kind,
+        target,
+        source: res.source || defaultSource,
+        status: 'verify',
+        message: errMsg,
+      });
+    }
+    return { ok: false, needsVerification: true, error: errMsg };
+  }
+  if (res.rateLimited || res.blocked) {
+    const isRl = !!res.rateLimited;
+    const errMsg =
+      res.error ||
+      (isRl
+        ? rateLimitMessage || 'Dcard rate-limited requests (429) — automatic sync paused for 45 minutes.'
+        : verifyMessage || 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
+    const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
+    if (!res.alreadyLoggedVerify) {
+      void appendDcardFetchLog({
+        vaultId,
+        kind,
+        target,
+        source: res.source || defaultSource,
+        status: isRl ? 'rate_limited' : 'verify',
+        message: errMsg,
+      });
+    }
+    return {
+      ok: false,
+      blocked: true,
+      ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
+      error: errMsg,
+    };
+  }
+  return null;
+}
+
 async function syncDcardBoardsBackground(opts = {}) {
   const preCfg = await getConfig();
   const reqVaultId = typeof opts.vaultId === 'string' ? opts.vaultId.trim() : '';
@@ -1361,8 +1422,12 @@ async function syncDcardBoardsBackground(opts = {}) {
           2,
         );
         if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
+          return handleDcardVerifyOrBlockResult(res, {
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'board',
+            target: board,
+            defaultSource: opts.fromAlarm ? 'auto' : 'board-sync',
+          });
         }
         if (res?.rateLimited) {
           hitRateLimit = true;
@@ -1392,6 +1457,14 @@ async function syncDcardBoardsBackground(opts = {}) {
         if (pendingBoards.length > 0 && !apiBlocked && !hitRateLimit) {
           tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
           if (tempTabId === null) {
+            void appendDcardFetchLog({
+              vaultId: reqVaultId || dcardConfig.vaultId,
+              kind: 'board',
+              target: pendingBoards.join(', '),
+              source: opts.fromAlarm ? 'auto' : 'board-sync',
+              status: 'error',
+              message: 'Could not open background Dcard tab.',
+            });
             return { ok: false, error: 'Could not open background Dcard tab.' };
           }
         }
@@ -1423,8 +1496,12 @@ async function syncDcardBoardsBackground(opts = {}) {
               2,
             );
             if (res?.needsVerification) {
-              await recordDcardVerification(true, res.error);
-              return { ok: false, needsVerification: true, error: res.error };
+              return handleDcardVerifyOrBlockResult(res, {
+                vaultId: reqVaultId || dcardConfig.vaultId,
+                kind: 'board',
+                target: board,
+                defaultSource: opts.fromAlarm ? 'auto' : 'board-sync',
+              });
             }
             if (res?.rateLimited) {
               hitRateLimit = true;
@@ -1446,7 +1523,16 @@ async function syncDcardBoardsBackground(opts = {}) {
               await jitteredSleep(DCARD_PACE_NAV_MS, DCARD_PACE_NAV_MS + 900);
               const loaded = await navigateTempTab(tempTabId, targetUrl);
               if (!loaded) {
-                return { ok: false, error: 'Background Dcard tab timed out or was closed before finishing sync.' };
+                const msg = 'Background Dcard tab timed out or was closed before finishing sync.';
+                void appendDcardFetchLog({
+                  vaultId: reqVaultId || dcardConfig.vaultId,
+                  kind: 'board',
+                  target: board,
+                  source: opts.fromAlarm ? 'auto' : 'board-sync',
+                  status: 'error',
+                  message: msg,
+                });
+                return { ok: false, error: msg };
               }
               tempTabOnHome = board === 'trending';
             }
@@ -1459,8 +1545,12 @@ async function syncDcardBoardsBackground(opts = {}) {
               allowSpaClick: false,
             });
             if (res?.needsVerification) {
-              await recordDcardVerification(true, res.error);
-              return { ok: false, needsVerification: true, error: res.error };
+              return handleDcardVerifyOrBlockResult(res, {
+                vaultId: reqVaultId || dcardConfig.vaultId,
+                kind: 'board',
+                target: board,
+                defaultSource: opts.fromAlarm ? 'auto' : 'board-sync',
+              });
             }
             if (res?.rateLimited || res?.blocked || res?.apiBlocked) {
               if (res?.rateLimited) hitRateLimit = true;
@@ -1691,6 +1781,7 @@ async function syncDcardPostBackground(opts = {}) {
 
       let fetched = null;
       let reusableApiNotFound = false;
+      const postLogTarget = `${target.forum ? `${target.forum} ` : ''}#${target.postId}`;
       // 1. Fast path: reuse an already open Dcard tab (preferring an unfocused tab so passive cache / SPA-click
       //    works with zero artificial API calls and zero disruption to an active Dcard tab).
       const reusableTab = await findReusableDcardTab({ postId: target.postId }, { preferUnfocused: true });
@@ -1703,33 +1794,22 @@ async function syncDcardPostBackground(opts = {}) {
             forum: target.forum,
             allowDomFallback: false,
             allowSpaClick: !reusableTab.active,
+            allowBoardHop: false,
             includeComments,
             manual: isManual,
           },
           2,
         );
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
-        }
+        const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'post',
+          target: postLogTarget,
+          defaultSource: 'api',
+        });
+        if (blockedRes) return blockedRes;
         if (res?.notFound) {
           reusableApiNotFound = true;
           return { ok: false, notFound: true, error: res.error || 'Dcard post was deleted or not found.' };
-        }
-        if (res?.rateLimited || res?.blocked) {
-          const isRl = !!res?.rateLimited;
-          const errMsg =
-            res.error ||
-            (isRl
-              ? 'Dcard rate-limited requests (429) — automatic sync paused for 45 minutes.'
-              : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-          const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-          return {
-            ok: false,
-            blocked: true,
-            ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-            error: errMsg,
-          };
         }
         if (res?.ok && res.item) {
           fetched = res;
@@ -1745,6 +1825,14 @@ async function syncDcardPostBackground(opts = {}) {
         try {
           tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
           if (tempTabId === null) {
+            void appendDcardFetchLog({
+              vaultId: reqVaultId || dcardConfig.vaultId,
+              kind: 'post',
+              target: postLogTarget,
+              source: 'api',
+              status: 'error',
+              message: 'Could not open background Dcard post tab.',
+            });
             return { ok: false, error: 'Could not open background Dcard post tab.' };
           }
           let res = await sendTabMessageWithRetry(
@@ -1755,37 +1843,34 @@ async function syncDcardPostBackground(opts = {}) {
               forum: target.forum,
               allowDomFallback: false,
               allowSpaClick: true,
+              allowBoardHop: true,
               includeComments,
               manual: isManual,
             },
             2,
           );
-          if (res?.needsVerification) {
-            await recordDcardVerification(true, res.error);
-            return { ok: false, needsVerification: true, error: res.error };
-          }
+          const tempBlocked1 = await handleDcardVerifyOrBlockResult(res, {
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'post',
+            target: postLogTarget,
+            defaultSource: 'api',
+          });
+          if (tempBlocked1) return tempBlocked1;
           if (res?.notFound) {
             return { ok: false, notFound: true, error: res.error || 'Dcard post was deleted or not found.' };
-          }
-          if (res?.rateLimited || res?.blocked) {
-            const isRl = !!res?.rateLimited;
-            const errMsg =
-              res.error ||
-              (isRl
-                ? 'Dcard rate-limited requests (429) — automatic sync paused for 45 minutes.'
-                : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-            const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-            return {
-              ok: false,
-              blocked: true,
-              ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-              error: errMsg,
-            };
           }
           if (!res?.ok || !res.item) {
             await jitteredSleep(1200, 2000);
             const loaded = await navigateTempTab(tempTabId, target.canonicalUrl);
             if (!loaded) {
+              void appendDcardFetchLog({
+                vaultId: reqVaultId || dcardConfig.vaultId,
+                kind: 'post',
+                target: postLogTarget,
+                source: 'dom',
+                status: 'error',
+                message: 'Background Dcard tab timed out or was closed before finishing sync.',
+              });
               return { ok: false, error: 'Background Dcard tab timed out or was closed before finishing sync.' };
             }
             res = await sendTabMessageWithRetry(tempTabId, {
@@ -1794,31 +1879,29 @@ async function syncDcardPostBackground(opts = {}) {
               forum: target.forum,
               allowDomFallback: true,
               allowSpaClick: false,
+              allowBoardHop: false,
               includeComments,
               manual: isManual,
             });
-            if (res?.needsVerification) {
-              await recordDcardVerification(true, res.error);
-              return { ok: false, needsVerification: true, error: res.error };
-            }
-            if (res?.rateLimited || res?.blocked) {
-              const isRl = !!res?.rateLimited;
-              const errMsg =
-                res.error ||
-                (isRl
-                  ? 'Dcard rate-limited requests (429) — automatic sync paused for 45 minutes.'
-                  : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-              const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-              return {
-                ok: false,
-                blocked: true,
-                ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-                error: errMsg,
-              };
-            }
+            const tempBlocked2 = await handleDcardVerifyOrBlockResult(res, {
+              vaultId: reqVaultId || dcardConfig.vaultId,
+              kind: 'post',
+              target: postLogTarget,
+              defaultSource: 'dom',
+            });
+            if (tempBlocked2) return tempBlocked2;
           }
           if (!res?.ok || !res.item) {
-            return { ok: false, error: res?.error || 'Could not fetch Dcard post.' };
+            const errMsg = res?.error || 'Could not fetch Dcard post.';
+            void appendDcardFetchLog({
+              vaultId: reqVaultId || dcardConfig.vaultId,
+              kind: 'post',
+              target: postLogTarget,
+              source: res?.source || 'api',
+              status: 'error',
+              message: errMsg,
+            });
+            return { ok: false, error: errMsg };
           }
           fetched = res;
           // Hold temp tab open only until pairing verification + push succeed, then arm the 15s Phase 2 handoff.
@@ -1988,6 +2071,7 @@ async function syncDcardPostCommentsBackground(opts = {}) {
       const handedTabId = claimPendingPhase2TempTab(target.postId);
       const logTarget = fallbackTitle || `${target.forum ? `${target.forum} ` : ''}#${target.postId}`;
       let fetched = null;
+      let deferredRes = null;
       if (handedTabId !== null) {
         try {
           const res = await sendTabMessageWithRetry(
@@ -1998,46 +2082,25 @@ async function syncDcardPostCommentsBackground(opts = {}) {
               forum: target.forum,
               title: fallbackTitle,
               manual: isManual,
+              allowSpaClick: true,
+              allowBoardHop: true,
+              allowDirectApi: isManual,
             },
             2,
           );
-          if (res?.needsVerification) {
-            await recordDcardVerification(true, res.error);
-            void appendDcardFetchLog({
-              vaultId: reqVaultId || dcardConfig.vaultId,
-              kind: 'comments',
-              target: logTarget,
-              source: 'api',
-              status: 'verify',
-              message: res.error,
-            });
-            return { ok: false, needsVerification: true, error: res.error };
-          }
+          const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'comments',
+            target: logTarget,
+            defaultSource: 'api',
+            rateLimitMessage: 'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.',
+          });
+          if (blockedRes) return blockedRes;
           if (res?.notFound) {
             return { ok: false, notFound: true, error: res.error || 'Dcard post was deleted or not found.' };
           }
-          if (res?.rateLimited || res?.blocked) {
-            const isRl = !!res?.rateLimited;
-            const errMsg =
-              res.error ||
-              (isRl
-                ? 'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.'
-                : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-            const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-            void appendDcardFetchLog({
-              vaultId: reqVaultId || dcardConfig.vaultId,
-              kind: 'comments',
-              target: logTarget,
-              source: 'api',
-              status: isRl ? 'rate_limited' : 'verify',
-              message: errMsg,
-            });
-            return {
-              ok: false,
-              blocked: true,
-              ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-              error: errMsg,
-            };
+          if (res?.deferredDirectApi) {
+            deferredRes = res;
           }
           if (res?.ok && res.item) {
             fetched = res;
@@ -2057,50 +2120,51 @@ async function syncDcardPostCommentsBackground(opts = {}) {
             forum: target.forum,
             title: fallbackTitle,
             manual: isManual,
+            allowSpaClick: !reusableTab.active,
+            allowBoardHop: false,
+            allowDirectApi: isManual,
           },
           2,
         );
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          void appendDcardFetchLog({
-            vaultId: reqVaultId || dcardConfig.vaultId,
-            kind: 'comments',
-            target: logTarget,
-            source: 'api',
-            status: 'verify',
-            message: res.error,
-          });
-          return { ok: false, needsVerification: true, error: res.error };
-        }
+        const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'comments',
+          target: logTarget,
+          defaultSource: 'api',
+          rateLimitMessage: 'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.',
+        });
+        if (blockedRes) return blockedRes;
         if (res?.notFound) {
           return { ok: false, notFound: true, error: res.error || 'Dcard post was deleted or not found.' };
         }
-        if (res?.rateLimited || res?.blocked) {
-          const isRl = !!res?.rateLimited;
-          const errMsg =
-            res.error ||
-            (isRl
-              ? 'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.'
-              : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-          const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-          void appendDcardFetchLog({
-            vaultId: reqVaultId || dcardConfig.vaultId,
-            kind: 'comments',
-            target: logTarget,
-            source: 'api',
-            status: isRl ? 'rate_limited' : 'verify',
-            message: errMsg,
-          });
-          return {
-            ok: false,
-            blocked: true,
-            ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-            error: errMsg,
-          };
+        if (res?.deferredDirectApi) {
+          deferredRes = res;
         }
         if (res?.ok && res.item) {
           fetched = res;
         }
+      }
+
+      // On automatic post open, NEVER open a background `/f` tab just to fire a raw `/comments` API call
+      // (a primary Cloudflare verification trigger). Only explicit manual Refresh opens a fallback tab.
+      if (!fetched && !isManual) {
+        const msg =
+          deferredRes?.error ||
+          'Skipped direct comment API call to avoid Cloudflare verification. Click Refresh to load comments or open on Dcard.';
+        void appendDcardFetchLog({
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'comments',
+          target: logTarget,
+          source: 'passive-only',
+          status: 'skipped',
+          message: 'Skipped direct API to avoid Cloudflare verify',
+        });
+        return {
+          ok: false,
+          deferredDirectApi: true,
+          source: 'passive-only',
+          error: msg,
+        };
       }
 
       if (!fetched) {
@@ -2108,6 +2172,14 @@ async function syncDcardPostCommentsBackground(opts = {}) {
         try {
           tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
           if (tempTabId === null) {
+            void appendDcardFetchLog({
+              vaultId: reqVaultId || dcardConfig.vaultId,
+              kind: 'comments',
+              target: logTarget,
+              source: 'api',
+              status: 'error',
+              message: 'Could not open background Dcard tab for comments.',
+            });
             return { ok: false, error: 'Could not open background Dcard tab for comments.' };
           }
           const res = await sendTabMessageWithRetry(
@@ -2118,49 +2190,34 @@ async function syncDcardPostCommentsBackground(opts = {}) {
               forum: target.forum,
               title: fallbackTitle,
               manual: isManual,
+              allowSpaClick: true,
+              allowBoardHop: true,
+              allowDirectApi: true,
             },
             2,
           );
-          if (res?.needsVerification) {
-            await recordDcardVerification(true, res.error);
-            void appendDcardFetchLog({
-              vaultId: reqVaultId || dcardConfig.vaultId,
-              kind: 'comments',
-              target: logTarget,
-              source: 'api',
-              status: 'verify',
-              message: res.error,
-            });
-            return { ok: false, needsVerification: true, error: res.error };
-          }
+          const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'comments',
+            target: logTarget,
+            defaultSource: 'api',
+            rateLimitMessage: 'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.',
+          });
+          if (blockedRes) return blockedRes;
           if (res?.notFound) {
             return { ok: false, notFound: true, error: res.error || 'Dcard post was deleted or not found.' };
           }
-          if (res?.rateLimited || res?.blocked) {
-            const isRl = !!res?.rateLimited;
-            const errMsg =
-              res.error ||
-              (isRl
-                ? 'Dcard rate-limited comment sync (429) — automatic sync paused for 45 minutes.'
-                : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-            const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
+          if (!res?.ok || !res.item) {
+            const errMsg = res?.error || 'Could not fetch Dcard comments.';
             void appendDcardFetchLog({
               vaultId: reqVaultId || dcardConfig.vaultId,
               kind: 'comments',
               target: logTarget,
-              source: 'api',
-              status: isRl ? 'rate_limited' : 'verify',
+              source: res?.source || 'api',
+              status: 'error',
               message: errMsg,
             });
-            return {
-              ok: false,
-              blocked: true,
-              ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-              error: errMsg,
-            };
-          }
-          if (!res?.ok || !res.item) {
-            return { ok: false, error: res?.error || 'Could not fetch Dcard comments.' };
+            return { ok: false, error: errMsg };
           }
           fetched = res;
         } finally {
@@ -2292,13 +2349,18 @@ async function syncDcardPostsBatchBackground(opts = {}) {
             forum: target.forum,
             allowDomFallback: false,
             allowSpaClick: !postTab.active,
+            allowBoardHop: false,
             lightweight: true,
           },
           2,
         );
         if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
+          return handleDcardVerifyOrBlockResult(res, {
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'post',
+            target: `Batch refresh (${targets.length} posts)`,
+            defaultSource: 'api',
+          });
         }
         if (res?.notFound) {
           continue;
@@ -2308,13 +2370,21 @@ async function syncDcardPostsBatchBackground(opts = {}) {
           if (res.rateLimited || res.throttled) {
             apiBlocked = true;
             if (res.rateLimited) hitRateLimit = true;
-            blockedErr = res.error || 'Dcard rate-limited batch refresh — paused for 45 minutes.';
+            blockedErr =
+              res.error ||
+              (res.rateLimited
+                ? 'Dcard rate-limited batch refresh — paused for 45 minutes.'
+                : 'Dcard Cloudflare verification triggered during batch refresh.');
             break;
           }
         } else if (res?.rateLimited || res?.blocked || res?.throttled) {
           apiBlocked = true;
           if (res.rateLimited) hitRateLimit = true;
-          blockedErr = res.error || 'Dcard rate-limited batch refresh — paused for 45 minutes.';
+          blockedErr =
+            res.error ||
+            (res.rateLimited
+              ? 'Dcard rate-limited batch refresh — paused for 45 minutes.'
+              : 'Dcard Cloudflare verification triggered during batch refresh.');
           break;
         } else {
           pendingTargets.push(target);
@@ -2344,19 +2414,28 @@ async function syncDcardPostsBatchBackground(opts = {}) {
               forum: target.forum,
               allowDomFallback: false,
               allowSpaClick: true,
+              allowBoardHop: true,
               lightweight: true,
             },
             2,
           );
           if (res?.needsVerification) {
-            await recordDcardVerification(true, res.error);
-            return { ok: false, needsVerification: true, error: res.error };
+            return handleDcardVerifyOrBlockResult(res, {
+              vaultId: reqVaultId || dcardConfig.vaultId,
+              kind: 'post',
+              target: `Batch refresh (${targets.length} posts)`,
+              defaultSource: 'api',
+            });
           }
           if (res?.notFound) continue;
           if (res?.rateLimited || res?.blocked) {
             apiBlocked = true;
             if (res.rateLimited) hitRateLimit = true;
-            blockedErr = res.error || 'Dcard rate-limited batch refresh — paused for 45 minutes.';
+            blockedErr =
+              res.error ||
+              (res.rateLimited
+                ? 'Dcard rate-limited batch refresh — paused for 45 minutes.'
+                : 'Dcard Cloudflare verification triggered during batch refresh.');
             break;
           }
           if (res?.ok && res.item) {
@@ -2364,7 +2443,11 @@ async function syncDcardPostsBatchBackground(opts = {}) {
             if (res.rateLimited || res.throttled) {
               apiBlocked = true;
               if (res.rateLimited) hitRateLimit = true;
-              blockedErr = res.error || 'Dcard rate-limited batch refresh — paused for 45 minutes.';
+              blockedErr =
+                res.error ||
+                (res.rateLimited
+                  ? 'Dcard rate-limited batch refresh — paused for 45 minutes.'
+                  : 'Dcard Cloudflare verification triggered during batch refresh.');
               break;
             }
           }
@@ -2381,6 +2464,14 @@ async function syncDcardPostsBatchBackground(opts = {}) {
         });
       }
       if (!fetchedItems.length) {
+        void appendDcardFetchLog({
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'post',
+          target: `Batch refresh (${targets.length} posts)`,
+          source: 'api',
+          status: hitRateLimit ? 'rate_limited' : apiBlocked ? 'verify' : 'error',
+          message: blockedErr || 'Could not refetch Dcard posts.',
+        });
         return {
           ok: false,
           ...(apiBlocked ? { blocked: true } : {}),
@@ -2401,8 +2492,27 @@ async function syncDcardPostsBatchBackground(opts = {}) {
       }
       const pushRes = await pushPlatformItems('dcard', fetchedItems, { preserveVerification: apiBlocked || hitRateLimit });
       if (pushRes.error) {
+        void appendDcardFetchLog({
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'post',
+          target: `Batch refresh (${fetchedItems.length} posts)`,
+          source: 'api',
+          status: 'error',
+          message: pushRes.error,
+        });
         return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
       }
+      void appendDcardFetchLog({
+        vaultId: reqVaultId || dcardConfig.vaultId,
+        kind: 'post',
+        target: `Batch refresh (${fetchedItems.length} posts)`,
+        source: 'api',
+        status: hitRateLimit ? 'rate_limited' : apiBlocked ? 'verify' : 'ok',
+        count: fetchedItems.length,
+        imported: pushRes.imported || 0,
+        updated: pushRes.updated || 0,
+        ...(blockedErr ? { message: blockedErr } : {}),
+      });
       return {
         ok: true,
         refreshed: fetchedItems.length,
@@ -2476,7 +2586,8 @@ async function fetchDcardTopicBackground(opts = {}) {
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
       await discardPendingPhase2TempTab();
-      const { stats } = await getConfig();
+      const { stats, dcardConfig } = await getConfig();
+      const topicLogTarget = `#${topic}`;
       const topicRlUntil = getDcardRateLimitedUntil(stats);
       if (topicRlUntil) {
         return {
@@ -2496,28 +2607,26 @@ async function fetchDcardTopicBackground(opts = {}) {
           { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: false },
           2,
         );
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
-        }
-        if (res?.rateLimited || res?.blocked) {
-          const isRl = !!res?.rateLimited;
-          const errMsg =
-            res.error ||
-            (isRl
-              ? 'Dcard rate-limited requests (429) — topic loading paused for 45 minutes.'
-              : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-          const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-          return {
-            ok: false,
-            blocked: true,
-            ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-            error: errMsg,
-          };
-        }
+        const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'topic',
+          target: topicLogTarget,
+          defaultSource: 'api',
+          rateLimitMessage: 'Dcard rate-limited requests (429) — topic loading paused for 45 minutes.',
+        });
+        if (blockedRes) return blockedRes;
         if (res?.ok && Array.isArray(res.items)) {
           await recordDcardVerification(false);
-          return { ok: true, topic, source: res.source || 'api', items: dedupePreviews(res.items) };
+          const deduped = dedupePreviews(res.items);
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'topic',
+            target: topicLogTarget,
+            source: res.source || 'api',
+            status: 'ok',
+            count: deduped.length,
+          });
+          return { ok: true, topic, source: res.source || 'api', items: deduped };
         }
       }
 
@@ -2526,6 +2635,14 @@ async function fetchDcardTopicBackground(opts = {}) {
       try {
         tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
         if (tempTabId === null) {
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'topic',
+            target: topicLogTarget,
+            source: 'api',
+            status: 'error',
+            message: 'Could not open background tab for Dcard topic.',
+          });
           return { ok: false, error: 'Could not open background tab for Dcard topic.' };
         }
         let res = null;
@@ -2535,31 +2652,28 @@ async function fetchDcardTopicBackground(opts = {}) {
             { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: false },
             2,
           );
-          if (res?.needsVerification) {
-            await recordDcardVerification(true, res.error);
-            return { ok: false, needsVerification: true, error: res.error };
-          }
-          if (res?.rateLimited || res?.blocked) {
-            const isRl = !!res?.rateLimited;
-            const errMsg =
-              res.error ||
-              (isRl
-                ? 'Dcard rate-limited requests (429) — topic loading paused for 45 minutes.'
-                : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-            const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-            return {
-              ok: false,
-              blocked: true,
-              ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-              error: errMsg,
-            };
-          }
+          const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'topic',
+            target: topicLogTarget,
+            defaultSource: 'api',
+            rateLimitMessage: 'Dcard rate-limited requests (429) — topic loading paused for 45 minutes.',
+          });
+          if (blockedRes) return blockedRes;
         }
         if (!res?.ok || !Array.isArray(res.items)) {
           await sleep(600);
           const targetUrl = `https://www.dcard.tw/topics/${encodeURIComponent(topic)}`;
           const loaded = await navigateTempTab(tempTabId, targetUrl);
           if (!loaded) {
+            void appendDcardFetchLog({
+              vaultId: reqVaultId || dcardConfig.vaultId,
+              kind: 'topic',
+              target: topicLogTarget,
+              source: 'dom',
+              status: 'error',
+              message: 'Background Dcard topic tab timed out or closed before finishing.',
+            });
             return { ok: false, error: 'Background Dcard topic tab timed out or closed before finishing.' };
           }
           await sleep(600);
@@ -2568,31 +2682,38 @@ async function fetchDcardTopicBackground(opts = {}) {
             { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: true },
             3,
           );
-          if (res?.needsVerification) {
-            await recordDcardVerification(true, res.error);
-            return { ok: false, needsVerification: true, error: res.error };
-          }
-          if (res?.rateLimited || res?.blocked) {
-            const isRl = !!res?.rateLimited;
-            const errMsg =
-              res.error ||
-              (isRl
-                ? 'Dcard rate-limited requests (429) — topic loading paused for 45 minutes.'
-                : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-            const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-            return {
-              ok: false,
-              blocked: true,
-              ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-              error: errMsg,
-            };
-          }
+          const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'topic',
+            target: topicLogTarget,
+            defaultSource: 'dom',
+            rateLimitMessage: 'Dcard rate-limited requests (429) — topic loading paused for 45 minutes.',
+          });
+          if (blockedRes) return blockedRes;
         }
         if (!res?.ok || !Array.isArray(res.items)) {
-          return { ok: false, error: res?.error || 'Could not load Dcard topic posts.' };
+          const errMsg = res?.error || 'Could not load Dcard topic posts.';
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'topic',
+            target: topicLogTarget,
+            source: res?.source || 'dom',
+            status: 'error',
+            message: errMsg,
+          });
+          return { ok: false, error: errMsg };
         }
         await recordDcardVerification(false);
-        return { ok: true, topic, source: res.source || 'dom', items: dedupePreviews(res.items) };
+        const deduped = dedupePreviews(res.items);
+        void appendDcardFetchLog({
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'topic',
+          target: topicLogTarget,
+          source: res.source || 'dom',
+          status: 'ok',
+          count: deduped.length,
+        });
+        return { ok: true, topic, source: res.source || 'dom', items: deduped };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Topic fetch failed.' };
       } finally {
@@ -2637,6 +2758,7 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
           error: 'Dcard rate-limited requests (429) — loading replies is paused temporarily.',
         };
       }
+      const subLogTarget = `Post #${target.postId} B${floor} replies`;
       const openTab = await findReusableDcardTab({ postId: target.postId }, { preferUnfocused: true });
       if (openTab && typeof openTab.id === 'number') {
         const res = await sendTabMessageWithRetry(
@@ -2650,31 +2772,19 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
           },
           2,
         );
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
-        }
-        if (res?.rateLimited || res?.blocked) {
-          const isRl = !!res?.rateLimited;
-          const errMsg =
-            res.error ||
-            (isRl
-              ? 'Dcard rate-limited requests (429) — automatic sync paused for 45 minutes.'
-              : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-          const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-          return {
-            ok: false,
-            blocked: true,
-            ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-            error: errMsg,
-          };
-        }
+        const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'comments',
+          target: subLogTarget,
+          defaultSource: 'api',
+        });
+        if (blockedRes) return blockedRes;
         if (res?.ok && Array.isArray(res.subComments)) {
           await recordDcardVerification(false);
           void appendDcardFetchLog({
             vaultId: reqVaultId || dcardConfig.vaultId,
             kind: 'comments',
-            target: `Post #${target.postId} B${floor} replies`,
+            target: subLogTarget,
             source: 'api',
             status: 'ok',
             count: res.subComments.length,
@@ -2687,7 +2797,16 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
           };
         }
         if (res?.notFound || res?.error) {
-          return { ok: false, error: res.error || 'Could not load replies from Dcard.' };
+          const errMsg = res.error || 'Could not load replies from Dcard.';
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'comments',
+            target: subLogTarget,
+            source: 'api',
+            status: 'error',
+            message: errMsg,
+          });
+          return { ok: false, error: errMsg };
         }
       }
 
@@ -2696,6 +2815,14 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
       try {
         tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
         if (tempTabId === null) {
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'comments',
+            target: subLogTarget,
+            source: 'api',
+            status: 'error',
+            message: 'Could not open background tab to load Dcard replies.',
+          });
           return { ok: false, error: 'Could not open background tab to load Dcard replies.' };
         }
         const res = await sendTabMessageWithRetry(
@@ -2709,33 +2836,30 @@ async function fetchDcardSubcommentsBackground(opts = {}) {
           },
           2,
         );
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
-        }
-        if (res?.rateLimited || res?.blocked) {
-          const isRl = !!res?.rateLimited;
-          const errMsg =
-            res.error ||
-            (isRl
-              ? 'Dcard rate-limited requests (429) — automatic sync paused for 45 minutes.'
-              : 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.');
-          const until = await recordDcardCooldown(errMsg, { needsVerification: !isRl, rateLimited: isRl });
-          return {
-            ok: false,
-            blocked: true,
-            ...(isRl ? { rateLimited: true, inCooldown: true, rateLimitedUntil: until } : { needsVerification: true }),
-            error: errMsg,
-          };
-        }
+        const blockedRes = await handleDcardVerifyOrBlockResult(res, {
+          vaultId: reqVaultId || dcardConfig.vaultId,
+          kind: 'comments',
+          target: subLogTarget,
+          defaultSource: 'api',
+        });
+        if (blockedRes) return blockedRes;
         if (!res?.ok || !Array.isArray(res.subComments)) {
-          return { ok: false, error: res?.error || 'Could not load replies from Dcard.' };
+          const errMsg = res?.error || 'Could not load replies from Dcard.';
+          void appendDcardFetchLog({
+            vaultId: reqVaultId || dcardConfig.vaultId,
+            kind: 'comments',
+            target: subLogTarget,
+            source: 'api',
+            status: 'error',
+            message: errMsg,
+          });
+          return { ok: false, error: errMsg };
         }
         await recordDcardVerification(false);
         void appendDcardFetchLog({
           vaultId: reqVaultId || dcardConfig.vaultId,
           kind: 'comments',
-          target: `Post #${target.postId} B${floor} replies`,
+          target: subLogTarget,
           source: 'api',
           status: 'ok',
           count: res.subComments.length,
@@ -4142,171 +4266,257 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
     return false;
   });
 
-  function detectPlatformFromTabUrl(rawUrl) {
-    if (typeof rawUrl !== 'string' || !rawUrl) return null;
-    try {
-      const u = new URL(rawUrl);
-      if (u.protocol !== 'https:') return null;
-      const h = u.hostname.toLowerCase();
-      if (h === 'dcard.tw' || h === 'www.dcard.tw' || h === 'm.dcard.tw') return 'dcard';
-      if (h === 'instagram.com' || h === 'www.instagram.com') return 'instagram';
-      if (h === 'threads.net' || h === 'www.threads.net' || h === 'threads.com' || h === 'www.threads.com') return 'threads';
-      if (h === 'x.com' || h === 'mobile.x.com' || h === 'twitter.com' || h === 'mobile.twitter.com') return 'x';
-      if (h === 'www.facebook.com' || h === 'm.facebook.com' || h === 'web.facebook.com') return 'facebook';
-      return null;
-    } catch {
-      return null;
-    }
-  }
+  chrome.runtime.onMessage?.addListener((msg, sender, sendResponse) =>
+    handleExtensionRuntimeMessage(msg, sender, sendResponse),
+  );
+}
 
-  function isExtensionPageSender(sender) {
-    const extPrefix = chrome.runtime?.getURL?.('');
-    return !sender?.tab && typeof extPrefix === 'string' && typeof sender?.url === 'string' && sender.url.startsWith(extPrefix);
+function detectPlatformFromTabUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return null;
+    const h = u.hostname.toLowerCase();
+    if (h === 'dcard.tw' || h === 'www.dcard.tw' || h === 'm.dcard.tw') return 'dcard';
+    if (h === 'instagram.com' || h === 'www.instagram.com') return 'instagram';
+    if (h === 'threads.net' || h === 'www.threads.net' || h === 'threads.com' || h === 'www.threads.com') return 'threads';
+    if (h === 'x.com' || h === 'mobile.x.com' || h === 'twitter.com' || h === 'mobile.twitter.com') return 'x';
+    if (h === 'www.facebook.com' || h === 'm.facebook.com' || h === 'web.facebook.com') return 'facebook';
+    return null;
+  } catch {
+    return null;
   }
+}
 
-  chrome.runtime.onMessage?.addListener((msg, sender, sendResponse) => {
-    if (sender?.id !== chrome.runtime.id) return false;
-    if (msg?.type === 'NOTES_PUSH_ITEMS' && typeof msg.platform === 'string' && Array.isArray(msg.items)) {
-      if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
-        sendResponse({ error: 'Only top-level frames may push feed items.' });
-        return false;
-      }
-      const senderPlatform = detectPlatformFromTabUrl(sender?.tab?.url || sender?.url || '');
-      if (!senderPlatform || senderPlatform !== msg.platform) {
-        sendResponse({ error: 'Sender tab origin does not match push platform.' });
-        return false;
-      }
-      void pushPlatformItems(msg.platform, msg.items)
-        .then((res) => {
-          if (msg.platform === 'dcard' && msg.items.length > 0) {
-            const forums = [...new Set(msg.items.map((it) => it?.dcardForumName || it?.dcardForum).filter(Boolean))];
-            const hasComments = msg.items.some((it) => Array.isArray(it?.dcardComments) && it.dcardComments.length > 0);
-            const isSinglePost = msg.items.length === 1 && (hasComments || msg.items[0]?.dcardDetailSyncedAt);
-            const target = isSinglePost
-              ? String(msg.items[0]?.title || forums[0] || 'Dcard post')
-              : forums.length
-                ? forums.slice(0, 3).join(', ')
-                : 'Dcard';
-            void appendDcardFetchLog({
-              kind: isSinglePost ? 'post' : 'board',
-              target,
-              source: typeof msg.source === 'string' ? msg.source : 'passive',
-              status: res?.error ? 'error' : 'ok',
-              count: msg.items.length,
-              imported: Number(res?.imported || 0),
-              updated: Number(res?.updated || 0),
-              ...(res?.error ? { message: res.error } : {}),
-            });
-          }
-          sendResponse(res);
-        })
-        .catch((err) => sendResponse({ error: err instanceof Error ? err.message : 'Unexpected extension error' }));
-      return true;
+function isExtensionPageSender(sender) {
+  const extPrefix = chrome.runtime?.getURL?.('');
+  return !sender?.tab && typeof extPrefix === 'string' && typeof sender?.url === 'string' && sender.url.startsWith(extPrefix);
+}
+
+function recordPassiveDcardAlert({ kind, target, status, message, needsVerification, rateLimited }, sendResponse) {
+  hotPrefetchRunId++;
+  void recordDcardCooldown(message, { needsVerification, rateLimited })
+    .then(() =>
+      appendDcardFetchLog({
+        kind,
+        target,
+        source: 'passive',
+        status,
+        message,
+      }),
+    )
+    .then(() => cancelHotPostsPrefetch())
+    .then(() => discardPendingPhase2TempTab())
+    .catch(() => undefined)
+    .finally(() => sendResponse({ ok: true }));
+}
+
+export function handleExtensionRuntimeMessage(msg, sender, sendResponse) {
+  if (!chrome?.runtime?.id || sender?.id !== chrome.runtime.id) return false;
+  if (msg?.type === 'NOTES_PUSH_ITEMS' && typeof msg.platform === 'string' && Array.isArray(msg.items)) {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ error: 'Only top-level frames may push feed items.' });
+      return false;
     }
-    if (msg?.type === 'NOTES_WEB_BRIDGE') {
-      void handleWebBridgeMessage(msg, sender)
-        .then(sendResponse)
-        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Bridge error' }));
-      return true;
+    const senderPlatform = detectPlatformFromTabUrl(sender?.tab?.url || sender?.url || '');
+    if (!senderPlatform || senderPlatform !== msg.platform) {
+      sendResponse({ error: 'Sender tab origin does not match push platform.' });
+      return false;
     }
-    if (msg?.type === 'NOTES_DCARD_SYNC_BOARDS') {
-      if (!isExtensionPageSender(sender)) {
-        sendResponse({ ok: false, error: 'Unauthorized sender.' });
-        return false;
-      }
-      void syncDcardBoardsBackground(msg)
-        .then(sendResponse)
-        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Dcard sync error' }));
-      return true;
+    void pushPlatformItems(msg.platform, msg.items)
+      .then((res) => {
+        if (msg.platform === 'dcard' && msg.items.length > 0) {
+          const forums = [...new Set(msg.items.map((it) => it?.dcardForumName || it?.dcardForum).filter(Boolean))];
+          const hasComments = msg.items.some((it) => Array.isArray(it?.dcardComments) && it.dcardComments.length > 0);
+          const isSinglePost = msg.items.length === 1 && (hasComments || msg.items[0]?.dcardDetailSyncedAt);
+          const target = isSinglePost
+            ? String(msg.items[0]?.title || forums[0] || 'Dcard post')
+            : forums.length
+              ? forums.slice(0, 3).join(', ')
+              : 'Dcard';
+          void appendDcardFetchLog({
+            kind: isSinglePost ? 'post' : 'board',
+            target,
+            source: typeof msg.source === 'string' ? msg.source : 'passive',
+            status: res?.error ? 'error' : 'ok',
+            count: msg.items.length,
+            imported: Number(res?.imported || 0),
+            updated: Number(res?.updated || 0),
+            ...(res?.error ? { message: res.error } : {}),
+          });
+        }
+        sendResponse(res);
+      })
+      .catch((err) => sendResponse({ error: err instanceof Error ? err.message : 'Unexpected extension error' }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_WEB_BRIDGE') {
+    void handleWebBridgeMessage(msg, sender)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Bridge error' }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_DCARD_SYNC_BOARDS') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
     }
-    if (msg?.type === 'NOTES_DCARD_PASSIVE_RATE_LIMIT') {
-      if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
-        sendResponse({ ok: false });
-        return false;
-      }
-      const tabUrl = sender?.tab?.url || sender?.url || '';
-      if (isDcardTabUrl(tabUrl)) {
-        hotPrefetchRunId++;
-        void recordDcardCooldown('Dcard rate-limited requests (429) — automatic sync paused for 45 minutes.', {
+    void syncDcardBoardsBackground(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Dcard sync error' }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_DCARD_PASSIVE_RATE_LIMIT') {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const tabUrl = sender?.tab?.url || sender?.url || '';
+    if (isDcardTabUrl(tabUrl)) {
+      const kind = ALLOWED_FETCH_LOG_KINDS.has(msg.endpointKind) ? msg.endpointKind : 'board';
+      const targetLabel = msg.postId
+        ? `Post #${String(msg.postId).slice(0, 20)} (HTTP 429)`
+        : msg.topic
+          ? `#${String(msg.topic).slice(0, 40)} (HTTP 429)`
+          : msg.forum
+            ? `${String(msg.forum).slice(0, 40)} (HTTP 429)`
+            : 'Dcard (HTTP 429)';
+      recordPassiveDcardAlert(
+        {
+          kind,
+          target: targetLabel,
+          status: 'rate_limited',
+          message: 'Rate-limited by Dcard (429) — auto-sync paused 45m',
           needsVerification: false,
           rateLimited: true,
-        })
-          .then(() =>
-            appendDcardFetchLog({
-              kind: 'board',
-              target: 'Dcard (HTTP 429)',
-              source: 'passive',
-              status: 'rate_limited',
-              message: 'Rate-limited by Dcard (429) — auto-sync paused 45m',
-            }),
-          )
-          .then(() => cancelHotPostsPrefetch())
-          .then(() => discardPendingPhase2TempTab())
-          .catch(() => undefined)
-          .finally(() => sendResponse({ ok: true }));
-        return true;
-      }
-      sendResponse({ ok: false });
-      return false;
-    }
-    if (msg?.type === 'NOTES_DCARD_PAGE_READY') {
-      if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
-        sendResponse({ ok: false });
-        return false;
-      }
-      const tabUrl = sender?.tab?.url || sender?.url || '';
-      if (isDcardTabUrl(tabUrl)) {
-        void recordDcardVerification(false).finally(() => sendResponse({ ok: true }));
-        return true;
-      }
-      sendResponse({ ok: false });
-      return false;
-    }
-    if (msg?.type === 'NOTES_DCARD_UPDATE_ALARM') {
-      if (!isExtensionPageSender(sender)) {
-        sendResponse({ ok: false, error: 'Unauthorized sender.' });
-        return false;
-      }
-      void syncDcardAlarm(msg.autoSyncMinutes)
-        .then(() => sendResponse({ ok: true }))
-        .catch(() => sendResponse({ ok: false }));
+        },
+        sendResponse,
+      );
       return true;
     }
-    if (msg?.type === 'NOTES_SYNC_CUSTOM_BRIDGE_ORIGIN') {
-      if (!isExtensionPageSender(sender)) {
-        sendResponse({ ok: false, error: 'Unauthorized sender.' });
-        return false;
-      }
-      void syncCustomBridgeContentScript()
-        .then(() => sendResponse({ ok: true }))
-        .catch(() => sendResponse({ ok: false }));
-      return true;
-    }
-    if (msg?.type === 'NOTES_SYNC_SHORT_MEDIA_PREFS') {
-      if (!isExtensionPageSender(sender)) {
-        sendResponse({ ok: false, error: 'Unauthorized sender.' });
-        return false;
-      }
-      void syncShortMediaPopupGuardScript()
-        .then((registered) => sendResponse({ ok: true, registered }))
-        .catch(() => sendResponse({ ok: false }));
-      return true;
-    }
-    if (msg?.type === 'NOTES_SHORT_MEDIA_ALLOW_CHILD') {
-      if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
-        sendResponse({ ok: false });
-        return false;
-      }
-      const openerTabId = sender?.tab?.id;
-      const openerUrl = sender?.tab?.url || sender?.url || '';
-      if (typeof openerTabId === 'number' && isShortMediaHostTabUrl(openerUrl)) {
-        const ok = recordTrustedShortMediaChildClick(openerTabId, msg.url);
-        sendResponse({ ok });
-        return false;
-      }
-      sendResponse({ ok: false });
-      return false;
-    }
+    sendResponse({ ok: false });
     return false;
-  });
+  }
+  if (msg?.type === 'NOTES_DCARD_PASSIVE_VERIFY') {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const tabUrl = sender?.tab?.url || sender?.url || '';
+    if (isDcardTabUrl(tabUrl)) {
+      const kind = ALLOWED_FETCH_LOG_KINDS.has(msg.endpointKind) ? msg.endpointKind : 'post';
+      const statusCode = Number(msg.status) || 403;
+      const targetLabel = msg.postId
+        ? `Post #${String(msg.postId).slice(0, 20)}`
+        : msg.topic
+          ? `#${String(msg.topic).slice(0, 40)}`
+          : msg.forum
+            ? String(msg.forum).slice(0, 40)
+            : 'Dcard';
+      const detailMsg = msg.htmlResponse
+        ? `Cloudflare challenge HTML (HTTP ${statusCode}) on Dcard SPA`
+        : `Cloudflare verification triggered (HTTP ${statusCode}) on Dcard SPA`;
+      recordPassiveDcardAlert(
+        {
+          kind,
+          target: targetLabel,
+          status: 'verify',
+          message: detailMsg,
+          needsVerification: true,
+          rateLimited: false,
+        },
+        sendResponse,
+      );
+      return true;
+    }
+    sendResponse({ ok: false });
+    return false;
+  }
+  if (msg?.type === 'NOTES_DCARD_PAGE_CHALLENGE') {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const tabUrl = sender?.tab?.url || sender?.url || '';
+    if (isDcardTabUrl(tabUrl)) {
+      const parsed = parseDcardPostTarget({ url: tabUrl });
+      const kind = parsed ? 'post' : 'board';
+      const targetLabel = parsed
+        ? `${parsed.forum ? `${parsed.forum} ` : ''}#${parsed.postId}`
+        : 'Dcard page';
+      recordPassiveDcardAlert(
+        {
+          kind,
+          target: targetLabel,
+          status: 'verify',
+          message: 'Cloudflare verification page shown on Dcard tab',
+          needsVerification: true,
+          rateLimited: false,
+        },
+        sendResponse,
+      );
+      return true;
+    }
+    sendResponse({ ok: false });
+    return false;
+  }
+  if (msg?.type === 'NOTES_DCARD_PAGE_READY') {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const tabUrl = sender?.tab?.url || sender?.url || '';
+    if (isDcardTabUrl(tabUrl)) {
+      void recordDcardVerification(false).finally(() => sendResponse({ ok: true }));
+      return true;
+    }
+    sendResponse({ ok: false });
+    return false;
+  }
+  if (msg?.type === 'NOTES_DCARD_UPDATE_ALARM') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    void syncDcardAlarm(msg.autoSyncMinutes)
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_SYNC_CUSTOM_BRIDGE_ORIGIN') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    void syncCustomBridgeContentScript()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_SYNC_SHORT_MEDIA_PREFS') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    void syncShortMediaPopupGuardScript()
+      .then((registered) => sendResponse({ ok: true, registered }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_SHORT_MEDIA_ALLOW_CHILD') {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const openerTabId = sender?.tab?.id;
+    const openerUrl = sender?.tab?.url || sender?.url || '';
+    if (typeof openerTabId === 'number' && isShortMediaHostTabUrl(openerUrl)) {
+      const ok = recordTrustedShortMediaChildClick(openerTabId, msg.url);
+      sendResponse({ ok });
+      return false;
+    }
+    sendResponse({ ok: false });
+    return false;
+  }
+  return false;
 }

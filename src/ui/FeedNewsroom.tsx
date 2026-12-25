@@ -28,11 +28,13 @@ import {
 } from '../domain/feedDigest';
 import {
   effectiveFeedCommentCount,
+  FEED_TIME_OPTIONS,
   feedPreviewExcerpt,
   formatFeedHeader,
   formatRelativeFeedTime,
   isGenericAnonymousAuthor,
   parseFeedTitle,
+  type FeedTimeRange,
 } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
@@ -110,7 +112,7 @@ import { markFeedCardEngaged, queueFeedSignal, useFeedScrollSkipObserver, useFee
 import { usePermissions, useViewOnly } from './viewOnly';
 
 export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
-export type FeedTimeRange = 'all' | '24h' | '3d' | '7d';
+export type { FeedTimeRange };
 export type FeedStreamSort = 'newest' | 'hot' | 'oldest';
 export type FeedReadSort = 'read-time' | 'rank';
 
@@ -137,13 +139,6 @@ const MODE_LABELS: Record<NewsroomMode, string> = {
   visual: 'Visual Wall',
   explore: 'Explore',
 };
-
-const TIME_OPTIONS: readonly { key: FeedTimeRange; label: string; short: string }[] = [
-  { key: 'all', label: 'All time', short: 'Time' },
-  { key: '24h', label: 'Last 24h', short: '24h' },
-  { key: '3d', label: 'Last 3 days', short: '3d' },
-  { key: '7d', label: 'Last 7 days', short: '7d' },
-];
 
 const SORT_OPTIONS: readonly { key: FeedStreamSort; label: string }[] = [
   { key: 'newest', label: 'Newest' },
@@ -2000,7 +1995,7 @@ export default function FeedNewsroom({
 
   const activeTimeLabel = useMemo(() => {
     if (!timeRange || timeRange === 'all') return undefined;
-    return TIME_OPTIONS.find((t) => t.key === timeRange)?.short;
+    return FEED_TIME_OPTIONS.find((t) => t.key === timeRange)?.short;
   }, [timeRange]);
 
   const activeGenderLabel = useMemo(() => {
@@ -2070,7 +2065,7 @@ export default function FeedNewsroom({
   };
 
   const timePickItems = (): PickItem[] =>
-    TIME_OPTIONS.map((opt) => ({
+    FEED_TIME_OPTIONS.map((opt) => ({
       key: opt.key,
       label: opt.label,
       checked: timeRange === opt.key,

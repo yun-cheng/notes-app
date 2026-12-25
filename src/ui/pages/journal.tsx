@@ -3,7 +3,7 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'rea
 import { canWriteIn, diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedCardSensitive, isFeedSourceKeySensitive, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
 import { computePostVelocity, computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel } from '../../domain/feedAdaptive';
-import { parseFeedTitle } from '../../domain/feedDisplay';
+import { feedTimeRangeMs, parseFeedTimeRange, parseFeedTitle, type FeedTimeRange } from '../../domain/feedDisplay';
 import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
@@ -315,7 +315,7 @@ function parseFeedUrlFilters(search: string): {
   category: FeedCategoryFilter | null;
   read: 'unread' | 'read' | 'all';
   readSort: 'read-time' | 'rank';
-  time: 'all' | '24h' | '3d' | '7d';
+  time: FeedTimeRange;
   pinned: boolean;
   saved: boolean;
   sensitive: boolean;
@@ -328,8 +328,7 @@ function parseFeedUrlFilters(search: string): {
   const rawRead = p.get('read');
   const read = rawRead === 'read' || rawRead === 'all' ? rawRead : 'unread';
   const readSort = p.get('rsort') === 'rank' ? 'rank' : 'read-time';
-  const rawTime = p.get('time');
-  const time = rawTime === '24h' || rawTime === '3d' || rawTime === '7d' ? rawTime : 'all';
+  const time = parseFeedTimeRange(p.get('time'));
   const pinned = p.get('pinned') === '1';
   const saved = p.get('saved') === '1';
   const sensitive = p.get('sensitive') === '1';
@@ -441,7 +440,7 @@ function JournalStream() {
     [updateFeedQueryParams],
   );
   const setFeedTimeRange = useCallback(
-    (next: 'all' | '24h' | '3d' | '7d') => updateFeedQueryParams({ time: next === 'all' ? null : next }),
+    (next: FeedTimeRange) => updateFeedQueryParams({ time: next === 'all' ? null : next }),
     [updateFeedQueryParams],
   );
   const setFeedPinnedOnly = useCallback(
@@ -785,6 +784,13 @@ function JournalStream() {
     );
   }, [inFeedSpace, effectiveFeedShowSensitive, pinnedEntries, vaultById, vault?.chat?.feed]);
 
+  const [feedTimeTick, setFeedTimeTick] = useState(0);
+  useEffect(() => {
+    if (!inFeedSpace || feedTimeRange === 'all') return;
+    const timer = window.setInterval(() => setFeedTimeTick((t) => t + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, [inFeedSpace, feedTimeRange]);
+
   const { feedFilteredItems, feedReadCount, feedReadHiddenCount, feedPendingReadSweepCount, feedSensitiveHiddenCount } = useMemo(() => {
     if (!showFeedNewsroom) {
       return {
@@ -795,14 +801,8 @@ function JournalStream() {
         feedSensitiveHiddenCount: 0,
       };
     }
-    const cutoff =
-      inFeedSpace && feedTimeRange === '24h'
-        ? Date.now() - 86_400_000
-        : inFeedSpace && feedTimeRange === '3d'
-          ? Date.now() - 3 * 86_400_000
-          : inFeedSpace && feedTimeRange === '7d'
-            ? Date.now() - 7 * 86_400_000
-            : 0;
+    const timeMs = inFeedSpace ? feedTimeRangeMs(feedTimeRange) : 0;
+    const cutoff = timeMs > 0 ? Date.now() - timeMs : 0;
     let sensitiveHidden = 0;
     let preRead = items;
     if (
@@ -910,6 +910,8 @@ function JournalStream() {
     feedTopicFilter,
     feedGenderFilter,
     feedTimeRange,
+    feedTimeTick,
+    feedRefreshSeq,
     feedPinnedOnly,
     feedSavedOnly,
     savedFeedMap,

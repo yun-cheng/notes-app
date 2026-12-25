@@ -271,7 +271,7 @@ export function parseDcardPostUrl(raw: string | null | undefined): ParsedDcardPo
     const u = new URL(trimmed);
     if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
     if (!DCARD_HOSTS.has(u.hostname.toLowerCase())) return null;
-    const withForum = u.pathname.match(/^\/f\/([a-z0-9_]{1,40})\/p\/(\d{6,15})(?:\/|$)/i);
+    const withForum = u.pathname.match(/^\/f\/([a-z0-9_]{1,40})\/p\/(\d{6,15})(?:[-/]|$)/i);
     if (withForum) {
       const forum = withForum[1].toLowerCase();
       const postId = withForum[2];
@@ -281,7 +281,7 @@ export function parseDcardPostUrl(raw: string | null | undefined): ParsedDcardPo
         canonicalUrl: `https://www.dcard.tw/f/${forum}/p/${postId}`,
       };
     }
-    const bare = u.pathname.match(/^\/p\/(\d{6,15})(?:\/|$)/i);
+    const bare = u.pathname.match(/^\/p\/(\d{6,15})(?:[-/]|$)/i);
     if (bare) {
       const postId = bare[1];
       return {

@@ -14,19 +14,136 @@ import { cleanHttpUrl, safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
-import { isShortMediaHostedUrl, parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
-import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard } from '../domain/types';
+import {
+  isShortMediaDestructiveUrl,
+  isShortMediaHostedUrl,
+  parseShortMediaLink,
+  type ParsedShortMediaLink,
+} from '../domain/shortMediaLink';
+import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard, Vault } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
-import { AttachedPhotos } from './Attachments';
+import { AttachedPhotos, LinkCard } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
+import { previewFor, useDisplayPrefs } from './displayPrefs';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
 import { cardPath, sheetState } from './paths';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
-import { canProxyFeedImageForVault, useFeedImageSrc } from './useFeedImageSrc';
+import { canProxyFeedImageForVault, isPublicFeedImageUrl, useFeedImageSrc } from './useFeedImageSrc';
+import { useViewOnly } from './viewOnly';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
+
+export const MAX_FEED_LINKS = 4;
+
+/** Canonical deduplication key for comparing feed links (ignores scheme, leading `www.`, trailing slash, and `#hash`). */
+export function normalizeFeedLinkKey(raw: string): string | null {
+  const safe = safeHttpHref(raw);
+  if (!safe) return null;
+  try {
+    const u = new URL(safe);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const path = u.pathname.replace(/\/+$/, '') || '/';
+    return `${host}${u.port ? `:${u.port}` : ''}${path}${u.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fail-closed gate for sending feed post URLs to `/api/unfurl`: matches normal-space `Attachments.tsx`
+ * plus `viewOnly` and hidden/PIN guards so private, encrypted, locked, withheld, or anonymous views never leak URLs.
+ */
+export function canUnfurlFeedLinksForVault(
+  vault: Vault | null | undefined,
+  opts: { viewOnly?: boolean; isVaultLocked?: boolean; isKeyringEncrypted?: boolean } = {},
+): boolean {
+  if (opts.viewOnly || opts.isVaultLocked || opts.isKeyringEncrypted || !vault) return false;
+  if (vault.encryption || vault.withheld || vault.hidden || vault.lock === 'pin' || vault.pin || vault.members_need_pin) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true when a feed link is safe and eligible for `/api/unfurl` previewing (public `http(s)` host,
+ * default port only, <=2048 encoded chars, never short-media, destructive, or IANA special-purpose IPv6).
+ */
+export function isPreviewableFeedLinkUrl(raw: string): boolean {
+  const safe = safeHttpHref(raw);
+  if (!safe || safe.length > 2048 || !isPublicFeedImageUrl(safe)) return false;
+  if (isShortMediaHostedUrl(safe) || isShortMediaDestructiveUrl(safe)) return false;
+  try {
+    const parsed = new URL(safe);
+    // Match `server/unfurl.ts:isPublicWebUrl` which rejects explicit non-default ports and IANA special-purpose IPv6 ranges with HTTP 400.
+    if (parsed.port) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host.includes(':') && /^(?:2001:0?0?0?2:|2001:0?0?(?:1[0-9a-f]|2[0-9a-f]):)/i.test(host)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Extracts ordinary public web URLs from a feed post body for `<LinkCard>` unfurl previews,
+ * skipping URLs already rendered inline as images, YouTube videos, Dcard quoted posts, or short-media cards,
+ * as well as code blocks, non-public/non-default-port URLs, and the post's own canonical `selfUrl`.
+ */
+export function extractFeedPreviewLinks(
+  content: JSONNode | undefined | null,
+  opts: {
+    feedImageSet?: ReadonlySet<string>;
+    quotedPostById?: ReadonlyMap<string, DcardQuotedPost>;
+    selfUrl?: string | null;
+  } = {},
+): string[] {
+  if (!content) return [];
+  const feedImageSet = opts.feedImageSet ?? new Set<string>();
+  const quotedPostById = opts.quotedPostById ?? new Map<string, DcardQuotedPost>();
+  const selfKey = opts.selfUrl ? normalizeFeedLinkKey(opts.selfUrl) : null;
+  const selfDcardPostId = opts.selfUrl ? (parseDcardPostUrl(opts.selfUrl)?.postId ?? null) : null;
+  const seenKeys = new Set<string>();
+  const out: string[] = [];
+
+  const consider = (raw: string) => {
+    if (!raw) return;
+    if (resolveInlineImageUrl(raw, feedImageSet)) return;
+    if (parseYouTubeEmbed(raw)) return;
+    const parsedDcard = parseDcardPostUrl(raw);
+    if (parsedDcard && (quotedPostById.has(parsedDcard.postId) || (selfDcardPostId && parsedDcard.postId === selfDcardPostId))) {
+      return;
+    }
+    if (parseShortMediaLink(raw)) return;
+    const safe = safeHttpHref(raw);
+    if (!safe || !isPreviewableFeedLinkUrl(safe)) return;
+    const key = normalizeFeedLinkKey(safe);
+    if (!key || key === selfKey || seenKeys.has(key)) return;
+    seenKeys.add(key);
+    out.push(safe);
+  };
+
+  const walk = (node: JSONNode | undefined) => {
+    if (!node || node.type === 'codeBlock') return;
+    if (node.type === 'text' && typeof node.text === 'string') {
+      const linkMark = (node.marks ?? []).find((m) => m.type === 'link' && typeof m.attrs?.href === 'string');
+      if (linkMark) {
+        consider(String(linkMark.attrs?.href ?? ''));
+      } else {
+        for (const part of splitLinks(node.text)) {
+          if (part.href) consider(part.href);
+        }
+      }
+      return;
+    }
+    if (node.content?.length) {
+      for (const child of node.content) walk(child);
+    }
+  };
+  walk(content);
+  return out;
+}
 
 /**
  * Returns the set of `dcardQuotedPosts` post IDs whose URL appears inline inside `content`
@@ -614,13 +731,31 @@ export function FeedReaderBody({
   autoLoadShortMedia?: boolean;
 }) {
   const { keyring } = useServices();
-  const homeVault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const viewOnly = useViewOnly();
+  const displayPrefs = useDisplayPrefs();
+  const linkStyle = previewFor(card.preview, displayPrefs).links;
+  const { homeVault, isVaultLocked } = useCardsSelect(
+    (v) => ({
+      homeVault: v.vaults.find((x) => x.id === card.vaultId),
+      isVaultLocked: v.locked.has(card.vaultId),
+    }),
+    (a, b) => a.homeVault === b.homeVault && a.isVaultLocked === b.isVaultLocked,
+  );
   const allowHttpProxy = canProxyFeedImageForVault(homeVault, keyring.isEncrypted(card.vaultId));
+  const allowLinkPreviews = canUnfurlFeedLinksForVault(homeVault, {
+    viewOnly,
+    isVaultLocked,
+    isKeyringEncrypted: keyring.isEncrypted(card.vaultId),
+  });
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
-  const { renderedBlocks, embeddedUrls, embeddedKeys } = useMemo(() => {
+  const { renderedBlocks, embeddedUrls, embeddedKeys, previewLinks } = useMemo(() => {
     const rawFeedImages = card.feed?.images ?? [];
+    const rawArchivedImages = card.feed?.archivedImages ?? [];
     const feedImageSet = new Set(
-      rawFeedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean),
+      [...rawFeedImages, ...rawArchivedImages]
+        .filter((u): u is string => typeof u === 'string' && !!u)
+        .map((u) => normalizePttImageUrl(u) ?? u)
+        .filter(Boolean),
     );
     const effectiveContent =
       card.feed?.platform === 'ptt' && !preserveLineBreaks
@@ -658,6 +793,11 @@ export function FeedReaderBody({
       onOpenImage: setViewingUrl,
     };
     const blocks = (effectiveContent.content ?? []).map((node, idx) => renderBlock(node, idx, ctx));
+    const links = extractFeedPreviewLinks(effectiveContent, {
+      feedImageSet,
+      quotedPostById,
+      selfUrl: card.feed?.url,
+    });
     const excluded = new Set<string>(seen);
     for (const raw of rawFeedImages) {
       const norm = normalizePttImageUrl(raw) ?? raw;
@@ -667,13 +807,14 @@ export function FeedReaderBody({
         excluded.add(norm);
       }
     }
-    return { renderedBlocks: blocks, embeddedUrls: excluded, embeddedKeys: seenKeys };
+    return { renderedBlocks: blocks, embeddedUrls: excluded, embeddedKeys: seenKeys, previewLinks: links };
   }, [
     content,
     card.vaultId,
     card.createdAt,
     allowHttpProxy,
     card.feed?.platform,
+    card.feed?.url,
     card.feed?.images,
     card.feed?.archivedImages,
     card.feed?.dcardQuotedPosts,
@@ -682,9 +823,24 @@ export function FeedReaderBody({
     autoLoadShortMedia,
   ]);
 
+  const shownPreviewLinks = linkStyle === 'off' ? [] : previewLinks.slice(0, MAX_FEED_LINKS);
+  const extraLinkCount = linkStyle === 'off' ? 0 : Math.max(0, previewLinks.length - MAX_FEED_LINKS);
+
   return (
     <div className="note-sheet__feed-body">
       <div className="feed-reader-prose">{renderedBlocks}</div>
+      {shownPreviewLinks.length > 0 && (
+        <div className="feed-reader-links" aria-label="Link previews">
+          {shownPreviewLinks.map((url) => (
+            <LinkCard key={url} url={url} preview={allowLinkPreviews} compact={linkStyle === 'compact'} />
+          ))}
+          {extraLinkCount > 0 && (
+            <span className="attachments__more">
+              and {extraLinkCount} more {extraLinkCount === 1 ? 'link' : 'links'}
+            </span>
+          )}
+        </div>
+      )}
       <FeedMedia card={card} excludeUrls={embeddedUrls} excludeKeys={embeddedKeys} />
       <AttachedPhotos card={card} includePureMedia />
       {viewingUrl && (

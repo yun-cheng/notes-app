@@ -39,6 +39,7 @@ import { cardPath, entryLink, mapFocusPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
+import { BUILTIN_ALL } from '../domain/chatFolders';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { formatFeedAuthor, isGenericAnonymousAuthor } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
@@ -62,7 +63,9 @@ import {
   type StickerCollection,
 } from '../domain/stickers';
 import { saveStickerCollections, saveStickerFavorites } from '../state/stickerSync';
+import { SpaceAvatar } from './Avatar';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
+import { buildSpacePickerFolders, filterSpacePickerDestinations } from './SpacePickerDialog';
 import { authorForVault, isOwnAuthor } from './spaceMembers';
 import { formatSeenBy, seenByForEntry, useSpacePresenceContext } from './spacePresence';
 
@@ -637,7 +640,7 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
 function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
-  const { repo, drafts, index, vaults, locked, accountId } = useCards();
+  const { repo, drafts, index, vaults, chatFolders, locked, accountId } = useCards();
   const author = useAuthor();
   const toast = useToast();
   const [panel, setPanel] = useState<'tags' | 'due' | 'remind' | 'schedule' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
@@ -646,6 +649,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const cardReminders = useCardReminders(card.id);
   const activeReminder = cardReminders.find((r) => r.userId === accountId && r.scope === 'me') ?? cardReminders[0] ?? null;
   const [forwardQuery, setForwardQuery] = useState('');
+  const [forwardFolder, setForwardFolder] = useState<string>(BUILTIN_ALL);
   const [newStickerCol, setNewStickerCol] = useState('');
   const [newStickerColOpen, setNewStickerColOpen] = useState(false);
   const forwardTo = useForwardEntries();
@@ -777,8 +781,9 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const canForward = !viewOnly && forwardable.length > 0 && forwardSpaces.length > 0;
 
   if (panel === 'forward') {
-    const q = forwardQuery.trim().toLowerCase();
-    const shownSpaces = q ? forwardSpaces.filter((v) => v.name.toLowerCase().includes(q)) : forwardSpaces;
+    const folderTabs = buildSpacePickerFolders(forwardSpaces, chatFolders);
+    const activeFolderId = folderTabs.some((t) => t.id === forwardFolder) ? forwardFolder : BUILTIN_ALL;
+    const shownSpaces = filterSpacePickerDestinations(forwardSpaces, activeFolderId, chatFolders, forwardQuery);
     const allFeed = forwardable.every((c) => !!c.feed);
     const panelTitle = allFeed
       ? several
@@ -788,34 +793,61 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
         ? `Forward ${entries(forwardable.length)} to`
         : 'Forward to';
     return (
-      <ContextMenu at={at} label={allFeed ? 'Save to Space' : 'Forward to'} onClose={onClose} layout={panel}>
-        <PanelHeader title={panelTitle} onBack={() => setPanel(null)} />
-        {forwardSpaces.length >= 8 && (
-          <div className="style-menu__search">
-            <input
-              type="search"
-              className="pick-menu__search"
-              placeholder="Find a space…"
-              aria-label="Filter spaces"
-              value={forwardQuery}
-              onChange={(e) => setForwardQuery(e.target.value)}
-              autoFocus
-            />
+      <ContextMenu at={at} label={allFeed ? 'Save to Space' : 'Forward to'} onClose={onClose} layout={panel} wide>
+        <PanelHeader
+          title={panelTitle}
+          onBack={() => {
+            setForwardQuery('');
+            setForwardFolder(BUILTIN_ALL);
+            setPanel(null);
+          }}
+        />
+        <div className="style-menu__search">
+          <input
+            type="search"
+            className="pick-menu__search"
+            placeholder="Search spaces…"
+            aria-label="Filter spaces"
+            value={forwardQuery}
+            onChange={(e) => setForwardQuery(e.target.value)}
+            autoFocus={!phone}
+          />
+        </div>
+        {folderTabs.length > 1 && (
+          <div className="space-picker__folders style-menu__folders" role="tablist" aria-label="Filter spaces by folder">
+            {folderTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={tab.id === activeFolderId}
+                className={`space-picker__folder${tab.id === activeFolderId ? ' is-active' : ''}`}
+                onClick={() => setForwardFolder(tab.id)}
+              >
+                <span>{tab.label}</span>
+              </button>
+            ))}
           </div>
         )}
         <div className="style-menu__group style-menu__scroll">
           {shownSpaces.map((dest) => (
-            <Item
+            <button
               key={dest.id}
-              icon={forwardSpaceIcon(dest)}
-              hint={dest.id === card.vaultId && !several ? 'Here' : undefined}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="context-menu__item style-menu__space-item"
               onClick={run(() => {
                 if (several) selection!.clear();
                 return forwardTo(forwardable, dest);
               })}
             >
-              {dest.name}
-            </Item>
+              <span className="style-menu__space-avatar" aria-hidden="true">
+                <SpaceAvatar vault={dest} fallbackIcon={forwardSpaceIcon(dest)} size={22} />
+              </span>
+              <span className="style-menu__space-name">{dest.name}</span>
+              {dest.id === card.vaultId && !several && <span className="context-menu__hint">Here</span>}
+            </button>
           ))}
           {shownSpaces.length === 0 && <span className="style-menu__label">No matching spaces</span>}
         </div>
@@ -1641,6 +1673,10 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
   }, []);
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
+    const activeTag = document.activeElement?.tagName;
+    if ((activeTag === 'INPUT' || activeTag === 'TEXTAREA') && (e.key === 'Home' || e.key === 'End')) {
+      return;
+    }
     const items = [...(ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
     if (!items.length) return;
     const i = items.indexOf(document.activeElement as HTMLElement);

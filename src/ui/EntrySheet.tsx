@@ -23,7 +23,7 @@ import { isFeedSpace, isVaultAdmin } from '../domain/chatSettings';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel, parseDcardPostUrl } from '../domain/dcardParser';
 import { canRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
-import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
+import { forwardDestinations, useForwardEntries } from './forwardEntry';
 import { ReminderDialog } from './ReminderPicker';
 import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
 import { StyleMenu } from './EntryStyle';
@@ -37,6 +37,7 @@ import { AddToStack, FeedSourceHead } from './bubbles';
 import { extractShortMediaLinksFromDocs } from '../domain/shortMediaLink';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { ShortMediaGroupProvider } from './shortMediaStore';
+import { SpacePickerDialog } from './SpacePickerDialog';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { normalizeFeedTopic } from './feedQuickFilter';
 import { FeedAvatar } from './FeedAvatar';
@@ -46,14 +47,14 @@ import { collectInlineDcardQuotedPostIds, FeedReaderBody } from './FeedReaderBod
 import { FeedPostAiSummary } from './FeedPostAiSummary';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
 import { DcardComments, isDcardArticleCard } from './DcardComments';
+import { clearCachedCommentSummaryForCard, clearCachedPttCommentsForCard } from './feedCommentsCache';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
-import { useEscapeToClose } from './useEscapeToClose';
 import { composing } from './composing';
 import { usePopover } from './usePopover';
-import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
+import { afterClosing, dismissOverlaysHere } from './backStack';
 import { currentHistoryIdx, getActiveSpaceHistory, hasPendingSpaceSwitch } from './spaceHistory';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
@@ -606,6 +607,11 @@ function EntryDetail({
     setPostRefetching(true);
     try {
       const res = await refetchFeedCard(targetCard.vaultId, targetCard.id);
+      if (isPttArticleCard(targetCard)) {
+        // Evict cached PTT comments immediately even if the user switched Spaces before refetch completed.
+        clearCachedPttCommentsForCard(accountId, targetId);
+        clearCachedCommentSummaryForCard(accountId, targetId);
+      }
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       setOptimisticSyncedAt({ cardId: targetId, at: res.syncedAt });
       await engine.sync().catch(() => undefined);
@@ -932,7 +938,7 @@ function EntryDetail({
     <>
       {sharing && createPortal(<ShareDialog card={card} onClose={() => setSharing(false)} />, document.body)}
       {savingToSpace && (
-        <SaveToSpaceDialog
+        <SpacePickerDialog
           destinations={saveDestinations}
           onClose={() => setSavingToSpace(false)}
           onPick={(dest) => {
@@ -1075,6 +1081,8 @@ function EntryDetail({
           removePage={removePage}
           onAddTitle={() => setTitled(true)}
           onShare={() => setSharing(true)}
+          canSaveToSpace={!viewOnly && !card.deleted && !card.viewOnce && saveDestinations.length > 0}
+          onSaveToSpace={() => setSavingToSpace(true)}
           onSchedule={() => setScheduling(true)}
           onRemind={() => setReminding(true)}
           activeReminderLabel={activeReminder ? formatReminderTime(activeReminder.remindAt) : undefined}
@@ -1251,39 +1259,29 @@ function EntryDetail({
                 );
               })()}
               {isStack(card) && !onLaterPage && <StackList stack={card} />}
-              {(canInteractFeed || (!viewOnly && saveDestinations.length > 0)) && (
+              {canInteractFeed && (
                 <div className="feed-post-page__actions">
                   <div className="feed-post-page__actions-left">
-                    {canInteractFeed && (
-                      <button
-                        type="button"
-                        className={`btn btn--quiet feed-post-page__like${isFeedLiked ? ' is-active is-liked' : ''}`}
-                        aria-pressed={isFeedLiked}
-                        title={isFeedLiked ? 'Liked · boosts similar posts in For You' : 'Like · boosts similar posts in For You'}
-                        onClick={() => void handleToggleFeedLike()}
-                      >
-                        <Icon name="heart" size={14} />
-                        <span>{isFeedLiked ? 'Liked' : 'Like'}</span>
-                      </button>
-                    )}
-                    {canInteractFeed && (
-                      <button
-                        type="button"
-                        className={`btn btn--quiet feed-post-page__save${isFeedSaved ? ' is-active is-saved' : ''}`}
-                        aria-pressed={isFeedSaved}
-                        title={isFeedSaved ? 'Saved in your feed bookmarks' : 'Save to your feed bookmarks'}
-                        onClick={() => void handleToggleFeedSave()}
-                      >
-                        <Icon name="bookmark" size={14} />
-                        <span>{isFeedSaved ? 'Saved' : 'Save'}</span>
-                      </button>
-                    )}
-                    {!viewOnly && saveDestinations.length > 0 && (
-                      <button type="button" className="btn btn--quiet" onClick={() => setSavingToSpace(true)}>
-                        <Icon name="forward" size={14} />
-                        <span>Save to Space…</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className={`btn btn--quiet feed-post-page__like${isFeedLiked ? ' is-active is-liked' : ''}`}
+                      aria-pressed={isFeedLiked}
+                      title={isFeedLiked ? 'Liked · boosts similar posts in For You' : 'Like · boosts similar posts in For You'}
+                      onClick={() => void handleToggleFeedLike()}
+                    >
+                      <Icon name="heart" size={14} />
+                      <span>{isFeedLiked ? 'Liked' : 'Like'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn--quiet feed-post-page__save${isFeedSaved ? ' is-active is-saved' : ''}`}
+                      aria-pressed={isFeedSaved}
+                      title={isFeedSaved ? 'Saved in your feed bookmarks' : 'Save to your feed bookmarks'}
+                      onClick={() => void handleToggleFeedSave()}
+                    >
+                      <Icon name="bookmark" size={14} />
+                      <span>{isFeedSaved ? 'Saved' : 'Save'}</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -1528,6 +1526,7 @@ function EntrySheetHeader({
   can,
   isFeedReader,
   safeFeedUrl,
+  canSaveToSpace,
   preserveLineBreaks,
   onTogglePreserveLineBreaks,
   canRefetchFeedPost,
@@ -1547,6 +1546,7 @@ function EntrySheetHeader({
   onSchedule,
   onRemind,
   activeReminderLabel,
+  onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
 }: {
@@ -1555,6 +1555,7 @@ function EntrySheetHeader({
   can: Permissions;
   isFeedReader: boolean;
   safeFeedUrl?: string;
+  canSaveToSpace?: boolean;
   preserveLineBreaks?: boolean;
   onTogglePreserveLineBreaks?: () => void;
   canRefetchFeedPost?: boolean;
@@ -1574,6 +1575,7 @@ function EntrySheetHeader({
   onSchedule: () => void;
   onRemind: () => void;
   activeReminderLabel?: string;
+  onSaveToSpace?: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
 }) {
@@ -1620,6 +1622,7 @@ function EntrySheetHeader({
           can={can}
           isFeedReader={isFeedReader}
           safeFeedUrl={safeFeedUrl}
+          canSaveToSpace={canSaveToSpace}
           preserveLineBreaks={preserveLineBreaks}
           onTogglePreserveLineBreaks={onTogglePreserveLineBreaks}
           page={page}
@@ -1637,6 +1640,7 @@ function EntrySheetHeader({
           onSchedule={onSchedule}
           onRemind={onRemind}
           activeReminderLabel={activeReminderLabel}
+          onSaveToSpace={onSaveToSpace}
           onClose={onClose}
           onCloseWithoutSaving={onCloseWithoutSaving}
         />
@@ -1745,6 +1749,7 @@ function EntryOverflowMenu({
   can,
   isFeedReader,
   safeFeedUrl,
+  canSaveToSpace,
   preserveLineBreaks,
   onTogglePreserveLineBreaks,
   page,
@@ -1762,6 +1767,7 @@ function EntryOverflowMenu({
   onSchedule,
   onRemind,
   activeReminderLabel,
+  onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
 }: {
@@ -1770,6 +1776,7 @@ function EntryOverflowMenu({
   can: Permissions;
   isFeedReader: boolean;
   safeFeedUrl?: string;
+  canSaveToSpace?: boolean;
   preserveLineBreaks?: boolean;
   onTogglePreserveLineBreaks?: () => void;
   page: number;
@@ -1787,6 +1794,7 @@ function EntryOverflowMenu({
   onSchedule: () => void;
   onRemind: () => void;
   activeReminderLabel?: string;
+  onSaveToSpace?: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
 }) {
@@ -1845,12 +1853,19 @@ function EntryOverflowMenu({
 
   if (isFeedReader) {
     const showLineBreakToggle = card.feed?.platform === 'ptt' && !!onTogglePreserveLineBreaks;
+    const showSaveToSpace = !!canSaveToSpace && !!onSaveToSpace;
     const showRemind = !viewOnly && !card.archived;
-    const hasPrimaryGroup = showLineBreakToggle || canPin || showRemind;
+    const hasPrimaryGroup = showSaveToSpace || showLineBreakToggle || canPin || showRemind;
     return (
       <div ref={ref} className="style-menu context-menu note-sheet__menu" role="menu" aria-label="More options" style={style} onKeyDown={onKeyDown}>
         {hasPrimaryGroup && (
           <div className="style-menu__group">
+            {showSaveToSpace &&
+              item({
+                icon: 'forward',
+                label: 'Save to Space…',
+                onSelect: () => afterClosing(onSaveToSpace),
+              })}
             {showLineBreakToggle &&
               item({
                 icon: 'note',
@@ -2005,47 +2020,6 @@ function OverflowMenuItem({ icon, label, onSelect, danger, checked, disabled, ti
         </span>
       )}
     </button>
-  );
-}
-
-/** Compact picker dialog to save an editable copy of a read-only feed post into a note/chat Space. */
-function SaveToSpaceDialog({
-  destinations,
-  onPick,
-  onClose,
-}: {
-  destinations: readonly Vault[];
-  onPick: (dest: Vault) => void;
-  onClose: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  const backdrop = useBackdropClose(() => closeRef.current());
-  useDialogFocus(ref);
-  useBackToClose(() => closeRef.current());
-  useEscapeToClose(() => closeRef.current());
-  return createPortal(
-    <div className="dialog-backdrop" {...backdrop}>
-      <div ref={ref} tabIndex={-1} className="dialog dialog--narrow" role="dialog" aria-modal="true" aria-label="Save to Space">
-        <div className="dialog__head">
-          <h2>Save to Space</h2>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="close" size={16} />
-          </button>
-        </div>
-        <p className="prose-note">Save an editable copy of this feed post into one of your note spaces.</p>
-        <div className="note-sheet__save-list" role="menu" aria-label="Spaces">
-          {destinations.map((dest) => (
-            <button key={dest.id} type="button" role="menuitem" className="context-menu__item" onClick={() => onPick(dest)}>
-              <Icon name={forwardSpaceIcon(dest)} size={15} />
-              <span>{dest.name}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>,
-    document.body,
   );
 }
 

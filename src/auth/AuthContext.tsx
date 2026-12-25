@@ -19,6 +19,7 @@ import { resetIncomingNotifyState } from '../ui/incomingTranslate';
 import { resetShortMediaCache } from '../ui/shortMediaStore';
 import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
+import { clearFeedCommentsCache } from '../ui/feedCommentsCache';
 import { clearFeedDigestCache } from '../ui/feedDigestCache';
 import { resetFeedSpaceSession } from '../ui/feedSpaceSession';
 import { resetSpaceHistory } from '../ui/spaceHistory';
@@ -199,6 +200,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     // Once its notes are closed, which opening another account does.
     if (leaving) {
       clearFeedAutoSummarizePrefsCache(leaving);
+      clearFeedCommentsCache(leaving);
       clearFeedDigestCache(leaving);
       resetFeedSpaceSession(leaving);
       resetSpaceHistory();
@@ -234,6 +236,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // Once its notes are closed, which opening another account does.
       forgetFeaturesCache(account.id);
       clearFeedAutoSummarizePrefsCache(account.id);
+      clearFeedCommentsCache(account.id);
       clearFeedDigestCache(account.id);
       resetFeedSpaceSession(account.id);
       resetSpaceHistory();

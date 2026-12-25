@@ -273,15 +273,31 @@ struct JournalView: View {
         )))
     }
 
-    private func computeFeedFilterMeta(from base: [StreamItem]) -> (
-        sourceOptions: [(key: String, label: String, sensitive: Bool)],
-        topicOptions: [(key: String, label: String, count: Int)],
-        hasDcard: Bool,
-        hasPinned: Bool,
-        hasSaved: Bool,
-        sensitiveHiddenCount: Int,
-        hasSensitiveBoards: Bool
-    ) {
+    private struct FeedSourceOption: Identifiable {
+        let key: String
+        let label: String
+        let sensitive: Bool
+        var id: String { key }
+    }
+
+    private struct FeedTopicOption: Identifiable {
+        let key: String
+        let label: String
+        let count: Int
+        var id: String { key }
+    }
+
+    private struct FeedFilterMeta {
+        let sourceOptions: [FeedSourceOption]
+        let topicOptions: [FeedTopicOption]
+        let hasDcard: Bool
+        let hasPinned: Bool
+        let hasSaved: Bool
+        let sensitiveHiddenCount: Int
+        let hasSensitiveBoards: Bool
+    }
+
+    private func computeFeedFilterMeta(from base: [StreamItem]) -> FeedFilterMeta {
         let settings = openReadableVault?.chat?.feed
         let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
         var sourceSet = Set<String>()
@@ -319,21 +335,33 @@ struct JournalView: View {
             }
         }
         if let selected = feedSourceFilter, !selected.isEmpty { sourceSet.insert(selected) }
-        let options = sourceSet.sorted().map { key -> (key: String, label: String, sensitive: Bool) in
+        let options: [FeedSourceOption] = sourceSet.sorted().map { key in
             let label = FeedDigest.formatSourceKeyLabel(key)
             let sens = isSourceKeySensitiveInCurrentScope(key)
-            return (key, label.isEmpty ? key : label, sens)
+            return FeedSourceOption(key: key, label: label.isEmpty ? key : label, sensitive: sens)
         }
-        let topics = topicCounts
-            .map { (key: $0.key, label: $0.value.label, count: $0.value.count) }
-            .sorted { a, b in a.count != b.count ? a.count > b.count : a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending }
-            .prefix(24)
+        var topicList: [FeedTopicOption] = topicCounts.map { entry in
+            FeedTopicOption(key: entry.key, label: entry.value.label, count: entry.value.count)
+        }
+        topicList.sort { a, b in
+            if a.count != b.count { return a.count > b.count }
+            return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
+        }
+        let topics = Array(topicList.prefix(24))
         let hasSensitiveBoards: Bool = {
             if let settings { return !(settings.sensitiveSources ?? []).isEmpty }
             guard filter.feeds else { return false }
             return openVisibleFeedVaults.contains { !($0.chat?.feed?.sensitiveSources ?? []).isEmpty }
         }()
-        return (options, Array(topics), hasDcard, hasPinned, hasSaved, sensitiveHiddenCount, hasSensitiveBoards)
+        return FeedFilterMeta(
+            sourceOptions: options,
+            topicOptions: topics,
+            hasDcard: hasDcard,
+            hasPinned: hasPinned,
+            hasSaved: hasSaved,
+            sensitiveHiddenCount: sensitiveHiddenCount,
+            hasSensitiveBoards: hasSensitiveBoards
+        )
     }
 
     private var hasActiveFeedFilters: Bool {
@@ -363,351 +391,27 @@ struct JournalView: View {
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                // 1. View mode (For You / Latest)
-                Menu {
-                    ForEach(FeedViewMode.allCases, id: \.self) { mode in
-                        Button {
-                            feedModeVaultId = openReadableVault?.id
-                            feedViewMode = mode
-                        } label: {
-                            if activeViewMode == mode {
-                                Label(mode.rawValue, systemImage: "checkmark")
-                            } else {
-                                Text(mode.rawValue)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(activeViewMode.rawValue)
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Theme.accentSoft, in: Capsule())
-                    .foregroundStyle(Theme.accent)
-                }
-                .menuStyle(.borderlessButton)
-
-                // 2. Source / Board picker
+                feedViewModeMenu(activeViewMode: activeViewMode)
                 if meta.sourceOptions.count > 1 || feedSourceFilter != nil {
-                    let currentLabel: String = {
-                        guard let src = feedSourceFilter else { return "Source" }
-                        let formatted = FeedDigest.formatSourceKeyLabel(src)
-                        return formatted.isEmpty ? src : formatted
-                    }()
-                    Menu {
-                        Button {
-                            feedSourceFilter = nil
-                        } label: {
-                            if feedSourceFilter == nil {
-                                Label("All sources", systemImage: "checkmark")
-                            } else {
-                                Text("All sources")
-                            }
-                        }
-                        ForEach(meta.sourceOptions, id: \.key) { opt in
-                            Button {
-                                feedSourceFilter = opt.key
-                            } label: {
-                                let title = opt.sensitive ? "\(opt.label) · Sensitive" : opt.label
-                                if feedSourceFilter == opt.key {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(title)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(currentLabel).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.caption.weight(feedSourceFilter != nil ? .semibold : .regular))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(feedSourceFilter != nil ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                        .foregroundStyle(feedSourceFilter != nil ? Theme.accent : Theme.text)
-                    }
-                    .menuStyle(.borderlessButton)
+                    feedSourceMenu(options: meta.sourceOptions)
                 }
-
-                // 3. Compact Gender icon chip (Dcard spaces)
                 if showGenderChip {
-                    let activeGender = feedGenderFilter != .all
-                    Menu {
-                        ForEach(FeedGenderFilter.allCases, id: \.self) { opt in
-                            Button {
-                                feedGenderFilter = opt
-                            } label: {
-                                if feedGenderFilter == opt {
-                                    Label(opt.menuLabel, systemImage: "checkmark")
-                                } else {
-                                    Text(opt.menuLabel)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            switch feedGenderFilter {
-                            case .all:
-                                Image(systemName: "person.2")
-                                    .font(.caption.weight(.medium))
-                            case .male:
-                                Text("♂")
-                                    .font(.caption.weight(.bold))
-                            case .female:
-                                Text("♀")
-                                    .font(.caption.weight(.bold))
-                            case .other:
-                                Image(systemName: "person.2")
-                                    .font(.caption.weight(.medium))
-                                Text("Other")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(activeGender ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                        .foregroundStyle(activeGender ? Theme.accent : Theme.text)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .accessibilityLabel("Author gender filter: \(feedGenderFilter.menuLabel)")
-                    .help(feedGenderFilter.menuLabel)
+                    feedGenderMenu
                 }
-
-                // 4. Read status picker (defaults to Unread per spec/ui-visibility.json)
-                Menu {
-                    ForEach(FeedReadFilter.allCases, id: \.self) { mode in
-                        Button {
-                            feedReadFilter = mode
-                        } label: {
-                            if feedReadFilter == mode {
-                                Label(mode.label, systemImage: "checkmark")
-                            } else {
-                                Text(mode.label)
-                            }
-                        }
-                    }
-                } label: {
-                    let isNonDefault = feedReadFilter != chrome.defaultFeedReadFilter
-                    HStack(spacing: 4) {
-                        Text(feedReadFilter.label)
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.caption.weight(isNonDefault ? .semibold : .regular))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(isNonDefault ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                    .foregroundStyle(isNonDefault ? Theme.accent : Theme.text)
-                }
-                .menuStyle(.borderlessButton)
-                .accessibilityLabel("Read status: \(feedReadFilter.label)")
-
-                // 5. Time range picker (1h / 3h / 6h / 12h / 24h / 3d / 7d / All time)
-                Menu {
-                    ForEach(FeedTimeRange.allCases, id: \.self) { range in
-                        Button {
-                            feedTimeRange = range
-                        } label: {
-                            if feedTimeRange == range {
-                                Label(range.label, systemImage: "checkmark")
-                            } else {
-                                Text(range.label)
-                            }
-                        }
-                    }
-                } label: {
-                    let isSet = feedTimeRange != .all
-                    HStack(spacing: 4) {
-                        Text(feedTimeRange.shortLabel)
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.caption.weight(isSet ? .semibold : .regular))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(isSet ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                    .foregroundStyle(isSet ? Theme.accent : Theme.text)
-                }
-                .menuStyle(.borderlessButton)
-                .accessibilityLabel("Time filter: \(feedTimeRange.label)")
-
-                // 6. Topic picker (AI labels + Dcard topics)
+                feedReadStatusMenu(defaultFilter: chrome.defaultFeedReadFilter)
+                feedTimeRangeMenu
                 if !meta.topicOptions.isEmpty || feedLabelFilter != nil {
-                    let activeLabel = feedLabelFilter
-                    Menu {
-                        Button {
-                            feedLabelFilter = nil
-                        } label: {
-                            if activeLabel == nil {
-                                Label("All topics", systemImage: "checkmark")
-                            } else {
-                                Text("All topics")
-                            }
-                        }
-                        ForEach(meta.topicOptions, id: \.key) { opt in
-                            Button {
-                                feedLabelFilter = opt.label
-                            } label: {
-                                let title = "#\(opt.label) (\(opt.count))"
-                                if let activeLabel, FeedDigest.feedLabelKey(activeLabel) == opt.key {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(title)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(activeLabel.map { "#\($0)" } ?? "Topic").lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.caption.weight(activeLabel != nil ? .semibold : .regular))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(activeLabel != nil ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                        .foregroundStyle(activeLabel != nil ? Theme.accent : Theme.text)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .accessibilityLabel("Topic filter: \(activeLabel ?? "All topics")")
+                    feedTopicMenu(options: meta.topicOptions)
                 }
-
-                // 7. Sort picker (Latest mode)
                 if activeViewMode == .latest {
-                    Menu {
-                        ForEach(FeedStreamSortMode.allCases, id: \.self) { mode in
-                            Button {
-                                feedSortMode = mode
-                            } label: {
-                                if feedSortMode == mode {
-                                    Label(mode.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(mode.rawValue)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label(feedSortMode.rawValue, systemImage: "arrow.up.arrow.down")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Theme.sunken, in: Capsule())
-                            .foregroundStyle(Theme.text)
-                    }
-                    .menuStyle(.borderlessButton)
+                    feedSortMenu
                 }
-
-                // 8. Active Category & #Topic pills
-                if let cat = feedCategoryFilter {
-                    Button { feedCategoryFilter = nil } label: {
-                        Label("[\(cat)]", systemImage: "xmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Theme.accentSoft, in: Capsule())
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let topic = feedTopicFilter {
-                    Button { feedTopicFilter = nil } label: {
-                        Label("#\(topic)", systemImage: "xmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Theme.accentSoft, in: Capsule())
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                // 9. Pinned toggle chip
-                if meta.hasPinned || feedPinnedOnly {
-                    Button {
-                        feedPinnedOnly.toggle()
-                    } label: {
-                        Label("Pinned", systemImage: feedPinnedOnly ? "pin.fill" : "pin")
-                            .font(.caption.weight(feedPinnedOnly ? .semibold : .regular))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(feedPinnedOnly ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                            .foregroundStyle(feedPinnedOnly ? Theme.accent : Theme.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(feedPinnedOnly ? .isSelected : [])
-                }
-
-                // 10. Saved bookmark toggle chip (distinct from Save to Space)
-                if meta.hasSaved || feedSavedOnly {
-                    Button {
-                        feedSavedOnly.toggle()
-                    } label: {
-                        Label("Saved", systemImage: feedSavedOnly ? "bookmark.fill" : "bookmark")
-                            .font(.caption.weight(feedSavedOnly ? .semibold : .regular))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(feedSavedOnly ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                            .foregroundStyle(feedSavedOnly ? Theme.accent : Theme.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(feedSavedOnly ? .isSelected : [])
-                }
-
-                // 11. Opt-in Sensitive toggle chip (no count; hidden when filtering directly into a sensitive board)
-                if showSensitiveChip {
-                    Button {
-                        feedShowSensitive.toggle()
-                    } label: {
-                        Text("Sensitive")
-                            .font(.caption.weight(feedShowSensitive ? .semibold : .regular))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(feedShowSensitive ? Theme.alert.opacity(0.16) : Theme.sunken, in: Capsule())
-                            .foregroundStyle(feedShowSensitive ? Theme.alert : Theme.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(feedShowSensitive ? .isSelected : [])
-                }
-
-                // 12. On-demand AI Briefing & Ask My Feed trigger (fail-closed on locked/encrypted/Cloud-AI-off spaces)
-                if let vault = openReadableVault,
-                   !model.viewOnly,
-                   !model.repo.keyring.isEncrypted(vault.id),
-                   model.repo.keyring.key(vault.id) == nil,
-                   FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) {
-                    Button {
-                        feedBriefingTarget = FeedBriefingTarget(vaultId: vault.id)
-                    } label: {
-                        Label("Briefing & Ask", systemImage: "sparkles")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Theme.sunken, in: Capsule())
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open AI Briefing and Ask My Feed")
-                }
-
-                if hasActiveFilter {
-                    Button("Clear all") {
-                        feedReadFilter = chrome.defaultFeedReadFilter
-                        feedTimeRange = .all
-                        feedSourceFilter = nil
-                        feedCategoryFilter = nil
-                        feedTopicFilter = nil
-                        feedLabelFilter = nil
-                        feedGenderFilter = .all
-                        feedPinnedOnly = false
-                        feedSavedOnly = false
-                        feedShowSensitive = false
-                    }
-                    .font(.caption)
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(Theme.muted)
-                }
+                feedSecondaryChips(
+                    meta: meta,
+                    showSensitiveChip: showSensitiveChip,
+                    hasActiveFilter: hasActiveFilter,
+                    defaultReadFilter: chrome.defaultFeedReadFilter
+                )
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
@@ -776,6 +480,349 @@ struct JournalView: View {
                     }
                 )
             }
+        }
+    }
+
+    private func feedViewModeMenu(activeViewMode: FeedViewMode) -> some View {
+        Menu {
+            ForEach(FeedViewMode.allCases, id: \.self) { mode in
+                Button {
+                    feedModeVaultId = openReadableVault?.id
+                    feedViewMode = mode
+                } label: {
+                    if activeViewMode == mode {
+                        Label(mode.rawValue, systemImage: "checkmark")
+                    } else {
+                        Text(mode.rawValue)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(activeViewMode.rawValue)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Theme.accentSoft, in: Capsule())
+            .foregroundStyle(Theme.accent)
+        }
+        .menuStyle(.borderlessButton)
+    }
+
+    private func feedSourceMenu(options: [FeedSourceOption]) -> some View {
+        let currentLabel: String = {
+            guard let src = feedSourceFilter else { return "Source" }
+            let formatted = FeedDigest.formatSourceKeyLabel(src)
+            return formatted.isEmpty ? src : formatted
+        }()
+        return Menu {
+            Button {
+                feedSourceFilter = nil
+            } label: {
+                if feedSourceFilter == nil {
+                    Label("All sources", systemImage: "checkmark")
+                } else {
+                    Text("All sources")
+                }
+            }
+            ForEach(options) { opt in
+                Button {
+                    feedSourceFilter = opt.key
+                } label: {
+                    let title = opt.sensitive ? "\(opt.label) · Sensitive" : opt.label
+                    if feedSourceFilter == opt.key {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(currentLabel).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.caption.weight(feedSourceFilter != nil ? .semibold : .regular))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(feedSourceFilter != nil ? Theme.accentSoft : Theme.sunken, in: Capsule())
+            .foregroundStyle(feedSourceFilter != nil ? Theme.accent : Theme.text)
+        }
+        .menuStyle(.borderlessButton)
+    }
+
+    private var feedGenderMenu: some View {
+        let activeGender = feedGenderFilter != .all
+        return Menu {
+            ForEach(FeedGenderFilter.allCases, id: \.self) { opt in
+                Button {
+                    feedGenderFilter = opt
+                } label: {
+                    if feedGenderFilter == opt {
+                        Label(opt.menuLabel, systemImage: "checkmark")
+                    } else {
+                        Text(opt.menuLabel)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                switch feedGenderFilter {
+                case .all:
+                    Image(systemName: "person.2")
+                        .font(.caption.weight(.medium))
+                case .male:
+                    Text("♂")
+                        .font(.caption.weight(.bold))
+                case .female:
+                    Text("♀")
+                        .font(.caption.weight(.bold))
+                case .other:
+                    Image(systemName: "person.2")
+                        .font(.caption.weight(.medium))
+                    Text("Other")
+                        .font(.caption.weight(.semibold))
+                }
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(activeGender ? Theme.accentSoft : Theme.sunken, in: Capsule())
+            .foregroundStyle(activeGender ? Theme.accent : Theme.text)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Author gender filter: \(feedGenderFilter.menuLabel)")
+        .help(feedGenderFilter.menuLabel)
+    }
+
+    private func feedReadStatusMenu(defaultFilter: FeedReadFilter) -> some View {
+        let isNonDefault = feedReadFilter != defaultFilter
+        return Menu {
+            ForEach(FeedReadFilter.allCases, id: \.self) { mode in
+                Button {
+                    feedReadFilter = mode
+                } label: {
+                    if feedReadFilter == mode {
+                        Label(mode.label, systemImage: "checkmark")
+                    } else {
+                        Text(mode.label)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(feedReadFilter.label)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.caption.weight(isNonDefault ? .semibold : .regular))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(isNonDefault ? Theme.accentSoft : Theme.sunken, in: Capsule())
+            .foregroundStyle(isNonDefault ? Theme.accent : Theme.text)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Read status: \(feedReadFilter.label)")
+    }
+
+    private var feedTimeRangeMenu: some View {
+        let isSet = feedTimeRange != .all
+        return Menu {
+            ForEach(FeedTimeRange.allCases, id: \.self) { range in
+                Button {
+                    feedTimeRange = range
+                } label: {
+                    if feedTimeRange == range {
+                        Label(range.label, systemImage: "checkmark")
+                    } else {
+                        Text(range.label)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(feedTimeRange.shortLabel)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.caption.weight(isSet ? .semibold : .regular))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(isSet ? Theme.accentSoft : Theme.sunken, in: Capsule())
+            .foregroundStyle(isSet ? Theme.accent : Theme.text)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Time filter: \(feedTimeRange.label)")
+    }
+
+    private func feedTopicMenu(options: [FeedTopicOption]) -> some View {
+        let activeLabel = feedLabelFilter
+        return Menu {
+            Button {
+                feedLabelFilter = nil
+            } label: {
+                if activeLabel == nil {
+                    Label("All topics", systemImage: "checkmark")
+                } else {
+                    Text("All topics")
+                }
+            }
+            ForEach(options) { opt in
+                Button {
+                    feedLabelFilter = opt.label
+                } label: {
+                    let title = "#\(opt.label) (\(opt.count))"
+                    if let activeLabel, FeedDigest.feedLabelKey(activeLabel) == opt.key {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(activeLabel.map { "#\($0)" } ?? "Topic").lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.caption.weight(activeLabel != nil ? .semibold : .regular))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(activeLabel != nil ? Theme.accentSoft : Theme.sunken, in: Capsule())
+            .foregroundStyle(activeLabel != nil ? Theme.accent : Theme.text)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Topic filter: \(activeLabel ?? "All topics")")
+    }
+
+    private var feedSortMenu: some View {
+        Menu {
+            ForEach(FeedStreamSortMode.allCases, id: \.self) { mode in
+                Button {
+                    feedSortMode = mode
+                } label: {
+                    if feedSortMode == mode {
+                        Label(mode.rawValue, systemImage: "checkmark")
+                    } else {
+                        Text(mode.rawValue)
+                    }
+                }
+            }
+        } label: {
+            Label(feedSortMode.rawValue, systemImage: "arrow.up.arrow.down")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Theme.sunken, in: Capsule())
+                .foregroundStyle(Theme.text)
+        }
+        .menuStyle(.borderlessButton)
+    }
+
+    @ViewBuilder
+    private func feedSecondaryChips(
+        meta: FeedFilterMeta,
+        showSensitiveChip: Bool,
+        hasActiveFilter: Bool,
+        defaultReadFilter: FeedReadFilter
+    ) -> some View {
+        if let cat = feedCategoryFilter {
+            Button { feedCategoryFilter = nil } label: {
+                Label("[\(cat)]", systemImage: "xmark.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Theme.accentSoft, in: Capsule())
+                    .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+        }
+        if let topic = feedTopicFilter {
+            Button { feedTopicFilter = nil } label: {
+                Label("#\(topic)", systemImage: "xmark.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Theme.accentSoft, in: Capsule())
+                    .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+        }
+        if meta.hasPinned || feedPinnedOnly {
+            Button {
+                feedPinnedOnly.toggle()
+            } label: {
+                Label("Pinned", systemImage: feedPinnedOnly ? "pin.fill" : "pin")
+                    .font(.caption.weight(feedPinnedOnly ? .semibold : .regular))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(feedPinnedOnly ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                    .foregroundStyle(feedPinnedOnly ? Theme.accent : Theme.muted)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(feedPinnedOnly ? .isSelected : [])
+        }
+        if meta.hasSaved || feedSavedOnly {
+            Button {
+                feedSavedOnly.toggle()
+            } label: {
+                Label("Saved", systemImage: feedSavedOnly ? "bookmark.fill" : "bookmark")
+                    .font(.caption.weight(feedSavedOnly ? .semibold : .regular))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(feedSavedOnly ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                    .foregroundStyle(feedSavedOnly ? Theme.accent : Theme.muted)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(feedSavedOnly ? .isSelected : [])
+        }
+        if showSensitiveChip {
+            Button {
+                feedShowSensitive.toggle()
+            } label: {
+                Text("Sensitive")
+                    .font(.caption.weight(feedShowSensitive ? .semibold : .regular))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(feedShowSensitive ? Theme.alert.opacity(0.16) : Theme.sunken, in: Capsule())
+                    .foregroundStyle(feedShowSensitive ? Theme.alert : Theme.muted)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(feedShowSensitive ? .isSelected : [])
+        }
+        if let vault = openReadableVault,
+           !model.viewOnly,
+           !model.repo.keyring.isEncrypted(vault.id),
+           model.repo.keyring.key(vault.id) == nil,
+           FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) {
+            Button {
+                feedBriefingTarget = FeedBriefingTarget(vaultId: vault.id)
+            } label: {
+                Label("Briefing & Ask", systemImage: "sparkles")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Theme.sunken, in: Capsule())
+                    .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open AI Briefing and Ask My Feed")
+        }
+        if hasActiveFilter {
+            Button("Clear all") {
+                feedReadFilter = defaultReadFilter
+                feedTimeRange = .all
+                feedSourceFilter = nil
+                feedCategoryFilter = nil
+                feedTopicFilter = nil
+                feedLabelFilter = nil
+                feedGenderFilter = .all
+                feedPinnedOnly = false
+                feedSavedOnly = false
+                feedShowSensitive = false
+            }
+            .font(.caption)
+            .buttonStyle(.borderless)
+            .foregroundStyle(Theme.muted)
         }
     }
 

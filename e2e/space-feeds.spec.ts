@@ -1641,8 +1641,39 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
       });
     });
 
+    const previewArticleUrl = `https://preview-news.example/distributed-systems-${stamp}`;
+    const previewImgUrl = `https://preview-cdn.example/og-${stamp}.png`;
+    const unfurlRequestedUrls: string[] = [];
+    const TINY_PREVIEW_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    await page.route(previewImgUrl, (route) =>
+      route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PREVIEW_PNG }),
+    );
+    await page.route('**/api/unfurl', async (route) => {
+      const body = route.request().postDataJSON() as { url?: string } | null;
+      const reqUrl = body?.url ?? '';
+      unfurlRequestedUrls.push(reqUrl);
+      if (reqUrl === previewArticleUrl) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            url: previewArticleUrl,
+            title: `Distributed Systems Architecture Guide ${stamp}`,
+            description: 'Deep dive on consensus, partitioning, and low-latency replication.',
+            image: previewImgUrl,
+            site: 'Preview News',
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: reqUrl }) });
+    });
+
     await page.evaluate(
-      async ({ vid, sTitle, stTitle, s }) => {
+      async ({ vid, sTitle, stTitle, s, refUrl }) => {
         const createRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -1650,6 +1681,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
         });
         if (!createRes.ok) throw new Error(`push bridge create failed: ${createRes.status}`);
         const { token } = (await createRes.json()) as { token: string };
+        const selfSoftUrl = `https://www.ptt.cc/bbs/Soft_Job/M.1766001111.A.${s}.html`;
         const pushRes = await fetch('/api/feeds/push', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -1661,8 +1693,8 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
                 pttBoard: 'Soft_Job',
                 author: 'sysdev',
                 title: sTitle,
-                text: '\x1b[1;33m分散式系統架構筆記重點摘要。\x1b[m\n第二行實務建議：保留換行讓閱讀更清楚。',
-                url: `https://www.ptt.cc/bbs/Soft_Job/M.1766001111.A.${s}.html`,
+                text: `\x1b[1;33m分散式系統架構筆記重點摘要。\x1b[m\n第二行實務建議：保留換行讓閱讀更清楚。\n參考文章 ${refUrl}\n${selfSoftUrl}`,
+                url: selfSoftUrl,
                 publishedAt: Date.now() - 120_000,
                 pttPushLabel: '25',
                 pttPushScore: 25,
@@ -1689,7 +1721,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
                 title: `[新聞] 八卦板同分類新聞 ${s}`,
                 text: '這是八卦板的新聞，不該和股板新聞混在一起。',
                 url: `https://www.ptt.cc/bbs/Gossiping/M.1766001113.A.${s}.html`,
-                publishedAt: Date.now() - 30_000,
+                publishedAt: Date.now() - 4 * 3_600_000,
                 pttPushLabel: '18',
                 pttPushScore: 18,
                 pttCommentCount: 18,
@@ -1699,7 +1731,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
         });
         if (!pushRes.ok) throw new Error(`push failed: ${pushRes.status}`);
       },
-      { vid: feedVaultId, sTitle: postSoft, stTitle: postStock, s: stamp },
+      { vid: feedVaultId, sTitle: postSoft, stTitle: postStock, s: stamp, refUrl: previewArticleUrl },
     );
 
     // 3. Open the Feed Space -> single unified FilterBar row PINNED inside `.page__head` (For You dropdown, Source dropdown, Read status, Time dropdown),
@@ -1762,6 +1794,26 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await pickMenu(page, /^Filter by source/, 'All sources');
     await expect(page.locator('.newsroom-card')).toHaveCount(3);
 
+    // Sub-24h Time filter options (Last 1h / Last 3h / Last 6h / Last 12h / Last 24h) filter accurately and survive reload!
+    await page.getByRole('button', { name: /^Filter by time/ }).click();
+    const timeMenu = page.getByRole('menu', { name: 'Filter by time' });
+    await expect(timeMenu.getByRole('menuitemradio', { name: 'Last 1h' })).toBeVisible();
+    await expect(timeMenu.getByRole('menuitemradio', { name: 'Last 3h' })).toBeVisible();
+    await expect(timeMenu.getByRole('menuitemradio', { name: 'Last 6h' })).toBeVisible();
+    await expect(timeMenu.getByRole('menuitemradio', { name: 'Last 12h' })).toBeVisible();
+    await timeMenu.getByRole('menuitemradio', { name: 'Last 1h' }).click();
+    await expect(page).toHaveURL(/time=1h/);
+    await expect(page.locator('.newsroom-card')).toHaveCount(2);
+    await expect(page.locator('.newsroom-card', { hasText: '八卦板同分類新聞' })).toHaveCount(0);
+    await page.reload();
+    await expect(page).toHaveURL(/time=1h/);
+    await expect(page.locator('.newsroom-card')).toHaveCount(2, { timeout: 15_000 });
+    await pickMenu(page, /^Filter by time/, 'Last 6h');
+    await expect(page).toHaveURL(/time=6h/);
+    await expect(page.locator('.newsroom-card')).toHaveCount(3);
+    await pickMenu(page, /^Filter by time/, 'All time');
+    await expect(page.locator('.newsroom-card')).toHaveCount(3);
+
     // Space menu (⋯) hides View only, History, and Calls.
     await page.getByRole('button', { name: `More in ${feedSpaceName}` }).click();
     await expect(page.getByRole('menuitemradio', { name: 'Space settings' })).toBeVisible();
@@ -1776,6 +1828,27 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
     await expect(postPage.locator('.note-sheet__feed-title')).toHaveText(postSoftClean);
     await expect(postPage.locator('.note-sheet__feed-body')).toBeVisible();
+    // Feed post fetches and displays rich link preview card (image + title + description + site) via /api/unfurl, skipping self-link!
+    const linkCards = postPage.locator('.feed-reader-links .link-card');
+    await expect(linkCards).toHaveCount(1, { timeout: 10_000 });
+    const richCard = linkCards.first();
+    await expect(richCard).toHaveClass(/link-card--rich/);
+    await expect(richCard).toContainText(`Distributed Systems Architecture Guide ${stamp}`);
+    await expect(richCard).toContainText('Deep dive on consensus, partitioning, and low-latency replication.');
+    await expect(richCard).toContainText('Preview News');
+    await expect(richCard.locator('img.link-card__image')).toBeVisible();
+    await expect
+      .poll(() => richCard.locator('img.link-card__image').evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBeGreaterThan(0);
+    expect(unfurlRequestedUrls).toContain(previewArticleUrl);
+    expect(unfurlRequestedUrls.some((u) => u.includes('M.1766001111'))).toBe(false);
+    // Verify rich link preview card layout invariants on Desktop Light and Mobile 390px Dark!
+    await assertLayoutInvariants(page, 'Feed Post Link Preview Desktop Light');
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(page, 'Feed Post Link Preview Mobile 390px Dark', { expectDark: true });
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.setViewportSize({ width: 1280, height: 800 });
     await expect(postPage.locator('[contenteditable="true"]')).toHaveCount(0);
     await expect(postPage.getByRole('button', { name: 'Formatting' })).toHaveCount(0);
     await expect(postPage.getByRole('button', { name: 'Tags' })).toHaveCount(0);
@@ -1847,7 +1920,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await pickMenu(page, /^Feed view/, 'Latest');
     const bubble = page.locator('.bubble--feed', { hasText: postSoftClean }).first();
     await expect(bubble).toBeVisible({ timeout: 10_000 });
-    await bubble.click({ button: 'right' });
+    await bubble.locator('.bubble__title').click({ button: 'right' });
     const ctxMenu = page.getByRole('menu', { name: 'Feed post' });
     await expect(ctxMenu).toBeVisible();
     await expect(ctxMenu.getByRole('menuitem', { name: /^Open(\s+Enter)?$/ })).toBeVisible();

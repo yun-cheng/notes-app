@@ -951,3 +951,35 @@ export function effectiveFeedCommentCount(feed: CardFeedSource | undefined | nul
   }
   return 0;
 }
+
+export type FeedTimeRange = 'all' | '1h' | '3h' | '6h' | '12h' | '24h' | '3d' | '7d';
+
+export interface FeedTimeOption {
+  readonly key: FeedTimeRange;
+  readonly label: string;
+  readonly short: string;
+  readonly ms: number;
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+export const FEED_TIME_OPTIONS: readonly FeedTimeOption[] = [
+  { key: 'all', label: 'All time', short: 'Time', ms: 0 },
+  { key: '1h', label: 'Last 1h', short: '1h', ms: HOUR_MS },
+  { key: '3h', label: 'Last 3h', short: '3h', ms: 3 * HOUR_MS },
+  { key: '6h', label: 'Last 6h', short: '6h', ms: 6 * HOUR_MS },
+  { key: '12h', label: 'Last 12h', short: '12h', ms: 12 * HOUR_MS },
+  { key: '24h', label: 'Last 24h', short: '24h', ms: DAY_MS },
+  { key: '3d', label: 'Last 3 days', short: '3d', ms: 3 * DAY_MS },
+  { key: '7d', label: 'Last 7 days', short: '7d', ms: 7 * DAY_MS },
+];
+
+export function parseFeedTimeRange(raw: string | null | undefined): FeedTimeRange {
+  const hit = FEED_TIME_OPTIONS.find((opt) => opt.key === raw);
+  return hit ? hit.key : 'all';
+}
+
+export function feedTimeRangeMs(range: FeedTimeRange): number {
+  return FEED_TIME_OPTIONS.find((opt) => opt.key === range)?.ms ?? 0;
+}

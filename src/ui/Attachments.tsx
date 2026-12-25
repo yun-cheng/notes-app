@@ -333,9 +333,11 @@ export function LinkCard({ url, preview: allowed, compact = false, address = fal
       </a>
     );
   }
+  const hasPreviewImage = !!(safePreviewImage && failedImageSrc !== safePreviewImage);
+  const isRich = !!(preview?.title || preview?.description || hasPreviewImage);
   return (
-    <a className={`link-card${preview?.title ? ' link-card--rich' : ''}`} href={safeHref} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-      {safePreviewImage && failedImageSrc !== safePreviewImage ? (
+    <a className={`link-card${isRich ? ' link-card--rich' : ''}`} href={safeHref} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+      {hasPreviewImage ? (
         <img
           className="link-card__image"
           src={safePreviewImage}

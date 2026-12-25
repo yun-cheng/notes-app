@@ -4,9 +4,11 @@ import {
   canonicalFeedImageUrl,
   collectFeedEntryPhotoUrls,
   effectiveFeedCommentCount,
+  FEED_TIME_OPTIONS,
   feedAvatarInitial,
   feedImageDedupeKey,
   feedPreviewExcerpt,
+  feedTimeRangeMs,
   formatFeedAuthor,
   formatFeedHeader,
   formatFeedSourceLabel,
@@ -16,6 +18,7 @@ import {
   isFeedSourceRedundant,
   joinSplitPttCommentLines,
   mergePttComments,
+  parseFeedTimeRange,
   parseFeedTitle,
   resolveInlineImageUrl,
   stripImageUrlsFromExcerpt,
@@ -476,5 +479,27 @@ describe('feedDisplay', () => {
     // When inline text has a megapx URL but feedImageSet contains the sticker-assets variant for the same UUID, prefer sticker-assets.
     expect(resolveInlineImageUrl(megapxDup, new Set([stickerOrig, megapxDup]))).toBe(stickerOrig);
     expect(resolveInlineImageUrl(`https://sticker-assets.dcard.tw/images/${uuid}`)).toBe(stickerOrig);
+  });
+
+  it('supports sub-24h feed time ranges (1h, 3h, 6h, 12h) alongside 24h, 3d, 7d, and all', () => {
+    expect(FEED_TIME_OPTIONS.map((o) => o.key)).toEqual(['all', '1h', '3h', '6h', '12h', '24h', '3d', '7d']);
+    expect(parseFeedTimeRange('1h')).toBe('1h');
+    expect(parseFeedTimeRange('3h')).toBe('3h');
+    expect(parseFeedTimeRange('6h')).toBe('6h');
+    expect(parseFeedTimeRange('12h')).toBe('12h');
+    expect(parseFeedTimeRange('24h')).toBe('24h');
+    expect(parseFeedTimeRange('3d')).toBe('3d');
+    expect(parseFeedTimeRange('7d')).toBe('7d');
+    expect(parseFeedTimeRange('99h')).toBe('all');
+    expect(parseFeedTimeRange(null)).toBe('all');
+
+    expect(feedTimeRangeMs('all')).toBe(0);
+    expect(feedTimeRangeMs('1h')).toBe(3_600_000);
+    expect(feedTimeRangeMs('3h')).toBe(3 * 3_600_000);
+    expect(feedTimeRangeMs('6h')).toBe(6 * 3_600_000);
+    expect(feedTimeRangeMs('12h')).toBe(12 * 3_600_000);
+    expect(feedTimeRangeMs('24h')).toBe(86_400_000);
+    expect(feedTimeRangeMs('3d')).toBe(3 * 86_400_000);
+    expect(feedTimeRangeMs('7d')).toBe(7 * 86_400_000);
   });
 });

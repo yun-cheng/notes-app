@@ -359,9 +359,9 @@ export function JournalBox({
     }
     const st = typingRef.current;
     if (st.timer !== undefined) window.clearTimeout(st.timer);
-    st.timer = window.setTimeout(() => stopTyping(), 4_500);
+    st.timer = window.setTimeout(() => stopTyping(), 6_500);
     const now = Date.now();
-    if (!st.active || st.vaultId !== target || st.mode !== mode || now - st.lastSent >= 3_500) {
+    if (!st.active || st.vaultId !== target || st.mode !== mode || now - st.lastSent >= 5_000) {
       if (st.active && st.vaultId && st.mode && (st.vaultId !== target || st.mode !== mode)) {
         sendTypingSignal(st.vaultId, st.mode, false);
       }

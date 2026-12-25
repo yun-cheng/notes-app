@@ -27,10 +27,10 @@ final class PresenceService {
     @ObservationIgnored private var appActive = true
 
     private static let onlinePollInterval: Duration = .seconds(90)
-    private static let spacePollInterval: Duration = .milliseconds(7500)
+    private static let spacePollInterval: Duration = .milliseconds(5000)
     /// Typing is sent again at most this often while typing, and cleared after this long idle.
-    private static let typingResendInterval: TimeInterval = 3.5
-    private static let typingIdleTimeout: Duration = .milliseconds(4500)
+    private static let typingResendInterval: TimeInterval = 5.0
+    private static let typingIdleTimeout: Duration = .milliseconds(6500)
 
     func presence(for vaultId: String) -> SpacePresenceResponse? {
         byVault[vaultId]

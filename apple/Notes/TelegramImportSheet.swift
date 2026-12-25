@@ -627,7 +627,7 @@ struct TelegramImportSheet: View {
 
     private func resolveVault(for chat: TelegramImport.Chat, me: String?) async -> String? {
         if let existing = existingVault(forChatId: chat.id) {
-            if model.lockedVaults.contains(existing.id) || !existing.canPost {
+            if !isWriteOrImportTarget(existing, lockedVaults: model.lockedVaults) {
                 failedCount += chat.messages.count
                 model.say("Unlock \(existing.name) first to import into it.")
                 return nil

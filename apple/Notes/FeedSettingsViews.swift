@@ -2019,7 +2019,13 @@ struct FeedReaderSettingsView: View {
 
 struct FeedAlgorithmSettingsView: View {
     @Environment(AppModel.self) private var model
-    let vaultId: String
+    let vaultId: String?
+    var showSettingsBack: Bool = false
+
+    init(vaultId: String? = nil, showSettingsBack: Bool = false) {
+        self.vaultId = vaultId
+        self.showSettingsBack = showSettingsBack
+    }
 
     private enum WeightBucket { case sources, kinds, labels, authors }
     private enum BoardAiKind: String { case digest, post, comments }
@@ -2050,10 +2056,12 @@ struct FeedAlgorithmSettingsView: View {
     @State private var profileSeq = 0
     @State private var mutationQueue: Task<Void, Never>?
 
-    private var vault: Vault? { model.vault(vaultId) }
+    private var vault: Vault? { vaultId.flatMap { model.vault($0) } }
 
     private var spaceCloudAiAllowed: Bool {
-        guard let v = vault else { return false }
+        guard !model.viewOnly else { return false }
+        guard let vaultId else { return true }
+        guard let v = model.vault(vaultId) else { return false }
         return !v.isEncrypted
             && v.lock != .pin
             && v.pin == nil
@@ -2064,7 +2072,7 @@ struct FeedAlgorithmSettingsView: View {
     }
 
     private var cloudAiDisabledMessage: String? {
-        guard let v = vault else { return nil }
+        guard let vaultId, let v = model.vault(vaultId) else { return nil }
         if v.isEncrypted {
             return "End-to-end encrypted spaces do not use Cloud AI summaries."
         }
@@ -2079,30 +2087,33 @@ struct FeedAlgorithmSettingsView: View {
 
     var body: some View {
         Group {
-            if let vault {
-                if model.lockedVaults.contains(vault.id) {
-                    if vault.hidden {
-                        ContentUnavailableView("Space locked", systemImage: "lock")
+            if let vaultId {
+                if let vault = model.vault(vaultId) {
+                    if model.lockedVaults.contains(vault.id) {
+                        if vault.hidden {
+                            ContentUnavailableView("Space locked", systemImage: "lock")
+                        } else {
+                            UnlockView(vault: vault)
+                        }
+                    } else if vault.isWithheld || model.viewOnly {
+                        ContentUnavailableView("Feed algorithm unavailable", systemImage: "lock")
                     } else {
-                        UnlockView(vault: vault)
+                        algorithmForm
                     }
-                } else if vault.isWithheld || model.viewOnly {
-                    ContentUnavailableView("Feed algorithm unavailable", systemImage: "lock")
                 } else {
-                    algorithmForm
+                    ContentUnavailableView("Space not found", systemImage: "questionmark.folder")
                 }
+            } else if model.viewOnly {
+                ContentUnavailableView("Feed algorithm unavailable", systemImage: "lock")
             } else {
-                ContentUnavailableView("Space not found", systemImage: "questionmark.folder")
+                algorithmForm
             }
         }
-        .navigationTitle("Feed algorithm")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .macSerifTitle(vaultId == nil ? "Feeds" : "Feed algorithm", showSettingsBack: showSettingsBack)
         .onChange(of: vaultId) { _, _ in resetTransientState() }
         .onChange(of: model.accountId) { _, _ in resetTransientState() }
         .onChange(of: model.lockedVaults) { _, locked in
-            if locked.contains(vaultId) { resetTransientState() }
+            if let vaultId, locked.contains(vaultId) { resetTransientState() }
         }
         .onDisappear {
             mutationQueue?.cancel()
@@ -2128,6 +2139,7 @@ struct FeedAlgorithmSettingsView: View {
     }
 
     private var spacePlatforms: [String] {
+        guard let vaultId else { return [] }
         var set = Set<String>()
         for sf in spaceFeeds where !sf.platform.isEmpty { set.insert(sf.platform.lowercased()) }
         if !(vault?.chat?.feed?.dcardBoards ?? []).isEmpty { set.insert("dcard") }
@@ -2308,7 +2320,7 @@ struct FeedAlgorithmSettingsView: View {
             }
         }
         .themedForm()
-        .task(id: "\(model.accountId):\(vaultId)") { await loadState() }
+        .task(id: "\(model.accountId):\(vaultId ?? "__global__")") { await loadState() }
     }
 
     private func normalizedSourceMap(_ raw: [String: Double], allowed: Set<String>) -> [String: Double] {
@@ -2323,9 +2335,17 @@ struct FeedAlgorithmSettingsView: View {
         return out
     }
 
-    /// Boards belonging strictly to THIS Space (never leaking boards from other Spaces).
+    /// Open, non-encrypted, non-PIN, Cloud-AI-allowed Feed Spaces eligible for global `Settings → Feeds` aggregation.
+    private func openGlobalCloudAiFeedVaults() -> [Vault] {
+        model.vaults.filter { v in
+            v.isFeedSpace && !v.isEncrypted && !v.isWithheld && !v.hidden
+                && v.lock != .pin && v.pin == nil && v.members_need_pin != true
+                && !model.lockedVaults.contains(v.id) && v.allowsCloudTranslate
+        }
+    }
+
+    /// Boards belonging strictly to THIS Space (or across all open Feed Spaces when `vaultId == nil`).
     private func scopedSpaceSourceKeys() -> [String] {
-        guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
         var seen = Set<String>()
         var ordered: [String] = []
         func add(_ raw: String) {
@@ -2333,18 +2353,35 @@ struct FeedAlgorithmSettingsView: View {
             guard !k.isEmpty, seen.insert(k).inserted else { return }
             ordered.append(k)
         }
+        guard let targetVaultId = vaultId else {
+            let openFeedVaults = openGlobalCloudAiFeedVaults()
+            let openIds = Set(openFeedVaults.map(\.id))
+            for cs in configuredSources where openIds.contains(cs.vaultId) {
+                add(cs.key)
+            }
+            for v in openFeedVaults {
+                for alias in v.chat?.feed?.dcardBoards ?? [] {
+                    add("dcard:\(alias)")
+                }
+            }
+            for c in model.index.live where openIds.contains(c.vaultId) && c.type != .tag && !c.deleted && !c.archived && !c.template {
+                if let feed = c.feed { add(FeedDigest.feedSourceKey(feed)) }
+            }
+            return Array(ordered.prefix(48))
+        }
+        guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
         let hasDcardBoards = !(v.chat?.feed?.dcardBoards ?? []).isEmpty
         for sf in spaceFeeds {
             if sf.kind == "push" && sf.platform.lowercased() == "dcard" && hasDcardBoards { continue }
             add(FeedDigest.spaceFeedSourceKey(sf))
         }
-        for cs in configuredSources where cs.vaultId == vaultId {
+        for cs in configuredSources where cs.vaultId == targetVaultId {
             add(cs.key)
         }
         for alias in v.chat?.feed?.dcardBoards ?? [] {
             add("dcard:\(alias)")
         }
-        for c in model.index.live where c.vaultId == vaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
+        for c in model.index.live where c.vaultId == targetVaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
             guard let feed = c.feed else { continue }
             add(FeedDigest.feedSourceKey(feed))
         }
@@ -2384,15 +2421,31 @@ struct FeedAlgorithmSettingsView: View {
     }
 
     private func scopedSpaceLabelKeys() -> Set<String> {
-        guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
         var out = Set<String>()
-        for e in enrichments where e.vaultId == vaultId {
+        if let targetVaultId = vaultId {
+            guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
+            for e in enrichments where e.vaultId == targetVaultId {
+                for label in e.labels {
+                    let k = FeedDigest.feedLabelKey(label)
+                    if !k.isEmpty { out.insert(k) }
+                }
+            }
+            for c in model.index.live where c.vaultId == targetVaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
+                for label in FeedDigest.inferDeterministicFeedLabels(c) {
+                    let k = FeedDigest.feedLabelKey(label)
+                    if !k.isEmpty { out.insert(k) }
+                }
+            }
+            return out
+        }
+        let openIds = Set(openGlobalCloudAiFeedVaults().map(\.id))
+        for e in enrichments where openIds.contains(e.vaultId) {
             for label in e.labels {
                 let k = FeedDigest.feedLabelKey(label)
                 if !k.isEmpty { out.insert(k) }
             }
         }
-        for c in model.index.live where c.vaultId == vaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
+        for c in model.index.live where openIds.contains(c.vaultId) && c.type != .tag && !c.deleted && !c.archived && !c.template {
             for label in FeedDigest.inferDeterministicFeedLabels(c) {
                 let k = FeedDigest.feedLabelKey(label)
                 if !k.isEmpty { out.insert(k) }
@@ -2402,9 +2455,18 @@ struct FeedAlgorithmSettingsView: View {
     }
 
     private func scopedSpaceAuthorKeys() -> Set<String> {
-        guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
         var out = Set<String>()
-        for c in model.index.live where c.vaultId == vaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
+        if let targetVaultId = vaultId {
+            guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
+            for c in model.index.live where c.vaultId == targetVaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
+                if let author = c.feed?.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
+                    out.insert(author.lowercased())
+                }
+            }
+            return out
+        }
+        let openIds = Set(openGlobalCloudAiFeedVaults().map(\.id))
+        for c in model.index.live where openIds.contains(c.vaultId) && c.type != .tag && !c.deleted && !c.archived && !c.template {
             if let author = c.feed?.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
                 out.insert(author.lowercased())
             }
@@ -2433,7 +2495,7 @@ struct FeedAlgorithmSettingsView: View {
                         FeedDigest.isSourceAutoSummarizeEnabled(enabled: profile.autoSummarizeComments, selectedSources: profile.autoSummarizeSources, sourceKey: $0)
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("All in this space (\(items.count))")
+                        Text(vaultId == nil ? "All boards (\(items.count))" : "All in this space (\(items.count))")
                             .font(.subheadline.weight(.semibold))
                         FlowLayout(spacing: 6, fits: true) {
                             aiTogglePill(
@@ -2648,9 +2710,14 @@ struct FeedAlgorithmSettingsView: View {
         }
     }
 
-    private static func fetchSpaceFeedsForScope(api: ServerAPI, vaultId targetVaultId: String, allowed: Bool) async -> [SpaceFeedItem] {
-        guard allowed else { return [] }
+    private static func fetchSpaceFeedsForScope(api: ServerAPI, vaultId targetVaultId: String?, allowed: Bool) async -> [SpaceFeedItem] {
+        guard allowed, let targetVaultId else { return [] }
         return (try? await api.listSpaceFeeds(vaultId: targetVaultId)) ?? []
+    }
+
+    private func isTargetUnlocked(_ targetVaultId: String?) -> Bool {
+        guard let targetVaultId else { return true }
+        return !model.lockedVaults.contains(targetVaultId)
     }
 
     @MainActor
@@ -2658,14 +2725,14 @@ struct FeedAlgorithmSettingsView: View {
         let expectedAccount = model.accountId
         let targetVaultId = vaultId
         let api = model.api
-        let canLoadFeeds = !model.viewOnly && (vault?.isEncrypted == false) && (vault?.isAdmin == true)
+        let canLoadFeeds = !model.viewOnly && targetVaultId != nil && (vault?.isEncrypted == false) && (vault?.isAdmin == true)
         loading = true
         loadError = nil
         async let feedsResult = Self.fetchSpaceFeedsForScope(api: api, vaultId: targetVaultId, allowed: canLoadFeeds)
         do {
             let res = try await api.fetchFeedDigest(vaultId: targetVaultId, limit: 100)
             let loadedFeeds = await feedsResult
-            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, !model.lockedVaults.contains(targetVaultId) else { return }
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
             profile = res.profile
             lastConfirmedProfile = res.profile
             enrichments = res.enrichments
@@ -2774,7 +2841,7 @@ struct FeedAlgorithmSettingsView: View {
                   model.accountId == expectedAccount,
                   vaultId == targetVaultId,
                   spaceCloudAiAllowed,
-                  !model.lockedVaults.contains(targetVaultId),
+                  isTargetUnlocked(targetVaultId),
                   let latest = profile else { return }
             let patch = FeedTasteProfilePatch(
                 autoDigest: latest.autoDigest,
@@ -2789,7 +2856,7 @@ struct FeedAlgorithmSettingsView: View {
                 guard !Task.isCancelled,
                       model.accountId == expectedAccount,
                       vaultId == targetVaultId,
-                      !model.lockedVaults.contains(targetVaultId) else { return }
+                      isTargetUnlocked(targetVaultId) else { return }
                 lastConfirmedProfile = saved
                 if seq == profileSeq {
                     profile = saved
@@ -2829,7 +2896,7 @@ struct FeedAlgorithmSettingsView: View {
         mutationQueue = Task { @MainActor in
             await prevTask?.value
             defer { if model.accountId == expectedAccount && vaultId == targetVaultId { saving = false } }
-            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, !model.lockedVaults.contains(targetVaultId) else { return }
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
             let includeBriefing = spaceCloudAiAllowed && aiAvailable
             let patch = FeedTasteProfilePatch(
                 lang: langCopy,
@@ -2842,7 +2909,7 @@ struct FeedAlgorithmSettingsView: View {
             )
             do {
                 let saved = try await model.api.saveFeedTasteProfile(patch)
-                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, !model.lockedVaults.contains(targetVaultId) else { return }
+                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
                 lastConfirmedProfile = saved
                 if seq == profileSeq {
                     profile = saved
@@ -2871,10 +2938,10 @@ struct FeedAlgorithmSettingsView: View {
         mutationQueue = Task { @MainActor in
             await prevTask?.value
             defer { if model.accountId == expectedAccount && vaultId == targetVaultId { resetting = false } }
-            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, !model.lockedVaults.contains(targetVaultId) else { return }
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
             do {
                 let saved = try await model.api.saveFeedTasteProfile(FeedTasteProfilePatch(resetLearned: true))
-                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, !model.lockedVaults.contains(targetVaultId) else { return }
+                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
                 lastConfirmedProfile = saved
                 if seq == profileSeq {
                     profile = saved
@@ -2901,7 +2968,7 @@ struct FeedAlgorithmSettingsView: View {
         let prevTask = mutationQueue
         mutationQueue = Task { @MainActor in
             await prevTask?.value
-            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, !model.lockedVaults.contains(targetVaultId) else { return }
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
             guard let previousProfile = profile else { return }
             var cur = previousProfile
             var dict: [String: Double]
@@ -2940,7 +3007,7 @@ struct FeedAlgorithmSettingsView: View {
             FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: cur)
             do {
                 let updated = try await model.api.saveFeedTasteProfile(patch)
-                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, !model.lockedVaults.contains(targetVaultId) else { return }
+                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
                 lastConfirmedProfile = updated
                 if seq == profileSeq {
                     profile = updated

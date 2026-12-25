@@ -59,9 +59,7 @@ enum CalendarSyncEngine {
             throw IntegrationAPIError(message: "This device is in view-only mode.")
         }
         guard let vault = model.vault(vaultId),
-              !vault.isWithheld,
-              !model.lockedVaults.contains(vault.id),
-              vault.canPost else {
+              isWriteOrImportTarget(vault, lockedVaults: model.lockedVaults) else {
             throw IntegrationAPIError(message: "Unlock “\(model.vault(vaultId)?.name ?? "the destination space")” first.")
         }
         let repo = model.repo
@@ -255,7 +253,7 @@ final class CalendarAutoSyncService {
               lease.isLeader else { return }
         for src in links {
             guard self.accountId == expectedAccount, !model.viewOnly else { return }
-            guard let vault = model.vault(src.vaultId), !vault.isWithheld, !model.lockedVaults.contains(vault.id), vault.canPost else {
+            guard let vault = model.vault(src.vaultId), isWriteOrImportTarget(vault, lockedVaults: model.lockedVaults) else {
                 continue
             }
             if (try? await CalendarSyncEngine.syncSource(model: model, source: src)) != nil {
@@ -301,7 +299,7 @@ struct CalendarConnectSheet: View {
     @State private var errorMessage: String?
 
     private var writableVaults: [Vault] {
-        model.vaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) && $0.canPost }
+        model.vaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
     }
 
     var body: some View {

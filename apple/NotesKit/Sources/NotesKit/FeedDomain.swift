@@ -3206,4 +3206,74 @@ public enum FeedDigest {
         }
         return canon.isEmpty ? "Auto" : canon
     }
+
+    /// Display label for an AI content-kind badge (`FEED_KIND_LABELS` in `src/domain/feedDigest.ts`).
+    public static func kindLabel(_ kind: String) -> String? {
+        switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "news": return "News"
+        case "deep-dive": return "Deep dive"
+        case "opinion": return "Opinion"
+        case "launch": return "Launch"
+        case "visual": return "Visual"
+        case "personal": return "Personal"
+        case "promo": return "Promo"
+        default: return nil
+        }
+    }
+}
+
+/// Time-range filter for Feed Spaces and All Feeds (`FEED_TIME_OPTIONS` in `src/domain/feedDisplay.ts`).
+public enum FeedTimeRange: String, Codable, Sendable, CaseIterable, Hashable {
+    case all = "all"
+    case h1 = "1h"
+    case h3 = "3h"
+    case h6 = "6h"
+    case h12 = "12h"
+    case h24 = "24h"
+    case d3 = "3d"
+    case d7 = "7d"
+
+    public var label: String {
+        switch self {
+        case .all: "All time"
+        case .h1: "Last 1h"
+        case .h3: "Last 3h"
+        case .h6: "Last 6h"
+        case .h12: "Last 12h"
+        case .h24: "Last 24h"
+        case .d3: "Last 3 days"
+        case .d7: "Last 7 days"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .all: "Time"
+        case .h1: "1h"
+        case .h3: "3h"
+        case .h6: "6h"
+        case .h12: "12h"
+        case .h24: "24h"
+        case .d3: "3d"
+        case .d7: "7d"
+        }
+    }
+
+    public var durationMs: Int64 {
+        switch self {
+        case .all: 0
+        case .h1: 3_600_000
+        case .h3: 3 * 3_600_000
+        case .h6: 6 * 3_600_000
+        case .h12: 12 * 3_600_000
+        case .h24: 86_400_000
+        case .d3: 3 * 86_400_000
+        case .d7: 7 * 86_400_000
+        }
+    }
+
+    public static func parse(_ raw: String?) -> FeedTimeRange {
+        guard let raw else { return .all }
+        return FeedTimeRange(rawValue: raw) ?? .all
+    }
 }

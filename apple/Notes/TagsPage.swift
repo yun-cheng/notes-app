@@ -106,9 +106,9 @@ struct TagsPage: View {
 }
 
 enum TagEdits {
-    /// The vaults a tag can be kept to: open here, not withheld, and changeable.
+    /// The vaults a tag can be kept to: open here, not withheld, not a feed space, and changeable.
     @MainActor static func homes(_ model: AppModel) -> [Vault] {
-        model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld && $0.role != .viewer }
+        model.vaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
     }
 
     /// Sets the vaults a tag is offered in (nil: every vault): it lives in one of them and is in the others besides,

@@ -1360,6 +1360,8 @@ struct SpaceMenuButton: View {
     var includeCalls = false
     var onNotify: (() -> Void)? = nil
     var onRoomInfo: (() -> Void)? = nil
+    var onSyncFeeds: (() -> Void)? = nil
+    var syncingFeeds = false
 
     #if !os(macOS)
     @State private var open = false
@@ -1368,7 +1370,15 @@ struct SpaceMenuButton: View {
     #endif
 
     var body: some View {
-        if let vault = model.vault(vaultId), !vault.isWithheld, !model.lockedVaults.contains(vault.id) {
+        if let vault = model.vault(vaultId),
+           resolveSpaceChromeVisibility(
+               SpaceChromeInput(
+                   hasSpace: true,
+                   isFeedSpace: vault.isFeedSpace,
+                   isLocked: model.lockedVaults.contains(vault.id),
+                   isWithheld: vault.isWithheld
+               )
+           ).showHeaderSpaceMenu {
             #if os(macOS)
             let items = buildItems(for: vault)
             Menu {
@@ -1423,7 +1433,9 @@ struct SpaceMenuButton: View {
             here: here,
             includeCalls: includeCalls,
             onNotify: notifyAction,
-            onRoomInfo: roomInfoAction
+            onRoomInfo: roomInfoAction,
+            onSyncFeeds: onSyncFeeds,
+            syncingFeeds: syncingFeeds
         )
     }
 
@@ -1441,10 +1453,46 @@ struct SpaceMenuButton: View {
         here: SpacePlace? = nil,
         includeCalls: Bool = false,
         onNotify: (() -> Void)? = nil,
-        onRoomInfo: (() -> Void)? = nil
+        onRoomInfo: (() -> Void)? = nil,
+        onSyncFeeds: (() -> Void)? = nil,
+        syncingFeeds: Bool = false
     ) -> [FilterPickItem] {
+        let hasArchivedInFeedSpace = vault.isFeedSpace && model.index.live.contains {
+            $0.isEntry && $0.archived && $0.vaultId == vault.id
+        }
+        let session = vault.aiSession()
+        let chrome = resolveSpaceChromeVisibility(
+            SpaceChromeInput(
+                hasSpace: true,
+                isFeedSpace: vault.isFeedSpace,
+                isLocked: model.lockedVaults.contains(vault.id),
+                isWithheld: vault.isWithheld,
+                isArchivedView: here == .archive,
+                viewOnly: model.viewOnly,
+                canPost: vault.canPost,
+                isAdmin: vault.isAdmin,
+                isSharedSpace: (vault.members ?? 1) > 1,
+                hasPinLock: vault.isPrivate,
+                hasArchivedInFeedSpace: hasArchivedInFeedSpace,
+                feedDefaultMode: vault.chat?.feed?.defaultMode == "latest" ? .latest : .forYou,
+                aiMcpEnabled: model.isFeatureEnabled(FeatureFlags.aiMcp),
+                canOpenAiSession: session != nil || vault.canOpenTempAi
+            )
+        )
+        guard chrome.showHeaderSpaceMenu else { return [] }
+
         var items: [FilterPickItem] = []
-        let showCalls = includeCalls && model.isFeatureEnabled(FeatureFlags.calls)
+        if chrome.showSpaceMenuSyncFeeds, let onSyncFeeds {
+            items.append(FilterPickItem(
+                id: "sync-feeds",
+                label: syncingFeeds ? "Syncing feeds…" : "Sync feeds",
+                icon: "arrow.triangle.2.circlepath",
+                checked: false
+            ) {
+                if !syncingFeeds { onSyncFeeds() }
+            })
+        }
+        let showCalls = chrome.showSpaceMenuCalls && includeCalls && !model.viewOnly && vault.canPost && model.isFeatureEnabled(FeatureFlags.calls)
         if showCalls {
             if model.calls.canShowVoiceRoom(for: vault, meetingsEnabled: model.isFeatureEnabled(FeatureFlags.meetings)) {
                 items.append(FilterPickItem(id: "call-room", label: "Voice room", icon: "headphones", headingId: "calls", headingTitle: "Call", checked: false) {
@@ -1460,39 +1508,44 @@ struct SpaceMenuButton: View {
         }
         let spaceHeadingId = showCalls ? "space" : nil
         let spaceHeadingTitle = showCalls ? "Space" : nil
-        if let onNotify {
+        if chrome.showSpaceMenuNotify, let onNotify {
             let silenced = vault.notify?.isMuted() ?? false
             items.append(FilterPickItem(id: "notify", label: "Notifications", icon: silenced ? "bell.slash" : "bell", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false, onPick: onNotify))
         }
-        if let onRoomInfo {
+        if chrome.showSpaceMenuRoomInfo, let onRoomInfo {
             items.append(FilterPickItem(id: "room-info", label: "About this space", icon: "info.circle", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: false, onPick: onRoomInfo))
         }
         let translateEnabled = Translations.shared.configFor(vault.id).enabled
-        items.append(contentsOf: [
-            FilterPickItem(id: "translate-space", label: "Translate space", icon: "translate", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: translateEnabled) {
-                Translations.shared.updateSpaceConfig(vault.id) { $0.enabled.toggle() }
-            },
-            FilterPickItem(id: "view-only", label: "View only", icon: model.viewOnly ? "eye.fill" : "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: model.viewOnly) {
+        items.append(FilterPickItem(id: "translate-space", label: "Translate space", icon: "translate", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: translateEnabled) {
+            Translations.shared.updateSpaceConfig(vault.id) { $0.enabled.toggle() }
+        })
+        if chrome.showSpaceMenuViewOnly {
+            items.append(FilterPickItem(id: "view-only", label: "View only", icon: model.viewOnly ? "eye.fill" : "eye", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: model.viewOnly) {
                 model.viewOnly.toggle()
-            },
-            FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .archive) {
+            })
+        }
+        if chrome.showSpaceMenuArchive || here == .archive {
+            items.append(FilterPickItem(id: "archive", label: "Archive", icon: "archivebox", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .archive) {
                 if here != .archive { window.page = .journal(StreamFilter(vaultId: vault.id, archived: true, across: false)) }
-            },
-            FilterPickItem(id: "trash", label: "Trash", icon: "trash", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .trash) {
+            })
+        }
+        if chrome.showSpaceMenuTrash {
+            items.append(FilterPickItem(id: "trash", label: "Trash", icon: "trash", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .trash) {
                 if here != .trash { window.page = .trash(StreamFilter(vaultId: vault.id, across: false)) }
-            },
-            FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .history) {
+            })
+        }
+        if chrome.showSpaceMenuHistory {
+            items.append(FilterPickItem(id: "history", label: "History", icon: "clock.arrow.circlepath", headingId: spaceHeadingId, headingTitle: spaceHeadingTitle, checked: here == .history) {
                 if here != .history { window.page = .history(StreamFilter(vaultId: vault.id, across: false)) }
-            },
-        ])
-        if vault.isPrivate {
+            })
+        }
+        if chrome.showHeaderLockButton {
             items.append(FilterPickItem(id: "lock-now", label: "Lock now", icon: "lock", headingId: "settings", headingTitle: "Settings", checked: false) {
                 model.lockNow(vault.id)
                 model.say("Space locked")
             })
         }
-        let session = vault.aiSession()
-        if model.isFeatureEnabled(FeatureFlags.aiMcp), session != nil || vault.canOpenTempAi {
+        if chrome.showSpaceMenuAiSession {
             let access: Vault.AIAccess? = session == nil ? .write : nil
             items.append(FilterPickItem(
                 id: "ai-temp-session",
@@ -1525,6 +1578,8 @@ struct SpaceBackButton: View {
         Button {
             if let last = window.trail.last, last.place == "space:\(vaultId)" {
                 window.back()
+            } else if let vault = model.vault(vaultId) {
+                window.page = Page.forSpace(vault, locked: model.lockedVaults.contains(vaultId))
             } else {
                 window.page = .journal(StreamFilter(vaultId: vaultId))
             }

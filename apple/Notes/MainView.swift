@@ -681,7 +681,7 @@ struct Sidebar: View {
             } else {
                 List {
                     if tab == "views" {
-                        let primary = ["today", "reminders", "history"]
+                        let primary = ["today", "reminders", "feeds", "history"]
                         let layouts = (model.isFeatureEnabled(FeatureFlags.planning) ? ["calendar", "timeline"] : []) + ["map", "photos", "links", "files"]
                         let rest = ["archive", "trash"]
                         Section {

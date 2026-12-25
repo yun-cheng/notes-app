@@ -350,7 +350,7 @@ struct FilesPage: View {
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
     private var canUpload: Bool {
         guard let vid = inSpace, let v = model.vault(vid) else { return false }
-        return !model.lockedVaults.contains(vid) && v.withheld != true && !model.viewOnly && v.canPost
+        return !model.viewOnly && isWriteOrImportTarget(v, lockedVaults: model.lockedVaults)
     }
 
     var body: some View {
@@ -1250,7 +1250,7 @@ struct CommandPalette: View {
         .buttonStyle(.plain)
     }
 
-    private static let homeJumpKeys = ["today", "upcoming", "calendar", "timeline", "photos", "links", "files", "map", "archive", "templates"]
+    private static let homeJumpKeys = ["today", "upcoming", "feeds", "calendar", "timeline", "photos", "links", "files", "map", "archive", "templates"]
 
     private func homeDestinations() -> [Page.Destination] {
         let planningOn = model.isFeatureEnabled(FeatureFlags.planning)

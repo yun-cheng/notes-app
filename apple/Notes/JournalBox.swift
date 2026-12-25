@@ -1541,7 +1541,7 @@ struct BatchBar: View {
         let open = todos.filter { !$0.isDone }
         let waiting = !open.isEmpty && open.allSatisfy(\.waiting)
         let archiving = movable.contains { !$0.archived }
-        let targets = model.vaults.filter { !model.lockedVaults.contains($0.id) && !$0.isWithheld && $0.role != .viewer }
+        let targets = model.vaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
         let none = cards.isEmpty
         let forwardable = Forwarding.forwardableCards(cards)
         let forwardSpaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)

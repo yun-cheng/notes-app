@@ -92,6 +92,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
       {panel === 'due' && todos.length > 0 && <BatchDue onPick={(due) => void apply({ kind: 'due', due }, (n) => `Changed the due date of ${count(n, 'todo')}`)} />}
       <div className="batch__bar">
         <span className="batch__count">{none ? 'Pick entries' : `${cards.length} selected`}</span>
+        <div className="batch__actions">
         {editable.length > 0 && (
           <button type="button" className={`icon-btn${panel === 'tags' ? ' is-active' : ''}`} disabled={none} aria-label="Tags" title="Add or remove tags" onClick={() => toggle('tags')}>
             <Icon name="tag" />
@@ -183,7 +184,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
         <button type="button" className="icon-btn" disabled={!manageable.length} aria-label="Move to Trash" title="Move to Trash (Delete)" onClick={trash}>
           <Icon name="trash" />
         </button>
-        <span className="note-sheet__spacer" />
+        </div>
         <button type="button" className="icon-btn batch__close" aria-label="Stop selecting" title="Stop selecting (Esc)" onClick={selection.clear}>
           ×
         </button>

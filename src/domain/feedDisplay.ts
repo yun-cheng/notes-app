@@ -268,8 +268,19 @@ export function isDcardStickerUrl(raw: string | null | undefined): boolean {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     const h = u.hostname.toLowerCase().replace(/\.+$/, '');
-    if (h === 'sticker-assets.dcard.tw') return true;
-    return (h === 'dcard.tw' || h.endsWith('.dcard.tw')) && /\/stickers?\//i.test(u.pathname);
+    if (h === 'sticker-assets.dcard.tw' || h.endsWith('.sticker-assets.dcard.tw')) return true;
+    if (h !== 'dcard.tw' && !h.endsWith('.dcard.tw')) return false;
+    let decoded = u.pathname;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const next = decodeURIComponent(decoded);
+        if (next === decoded) break;
+        decoded = next;
+      } catch {
+        break;
+      }
+    }
+    return /\/stickers?\//i.test(u.pathname) || /\/stickers?\//i.test(decoded);
   } catch {
     return false;
   }

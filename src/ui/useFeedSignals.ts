@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { FeedFeedbackSignal, FeedTasteProfile } from '../domain/feedDigest';
+import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import { sendFeedFeedbackBatch } from '../sync/http';
 
 /**
@@ -31,6 +32,13 @@ const profileListeners = new Set<(profile: FeedTasteProfile) => void>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let flushingGen: number | null = null;
 let lifecycleHooked = false;
+
+// Purge queued signals and session card-ID sets immediately whenever private spaces lock.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener(BEFORE_LOCK_EVENT, () => {
+    resetFeedSignalsSession();
+  });
+}
 
 function clearPendingTimer(): void {
   if (flushTimer !== null) {
@@ -74,22 +82,25 @@ function scheduleFlush(): void {
 }
 
 export async function flushFeedSignals(opts: { keepalive?: boolean } = {}): Promise<void> {
-  if (!pendingQueue.length || !activeAccountId) return;
+  if (!pendingQueue.length || !activeAccountId || activeAccountId === 'local') return;
   const gen = accountGeneration;
+  const targetAccountId = activeAccountId;
   if (opts.keepalive) {
     // On pagehide / visibilitychange, bypass any in-flight non-keepalive flush with a single bounded keepalive batch
     // (avoids concurrent server CAS races while staying well inside the 64KB keepalive budget).
     clearPendingTimer();
     const batch = pendingQueue.splice(0, 20);
     try {
-      const res = await sendFeedFeedbackBatch(batch, opts);
+      const res = await sendFeedFeedbackBatch(batch, opts, targetAccountId);
       if (gen === accountGeneration && res?.profile) {
         for (const listener of profileListeners) listener(res.profile);
       }
     } catch {
       // Best-effort during unload.
     }
-    if (pendingQueue.length > 0 && activeAccountId) scheduleFlush();
+    if (gen === accountGeneration && pendingQueue.length > 0 && activeAccountId && activeAccountId !== 'local') {
+      scheduleFlush();
+    }
     return;
   }
   if (flushingGen === gen) return;
@@ -97,7 +108,7 @@ export async function flushFeedSignals(opts: { keepalive?: boolean } = {}): Prom
   flushingGen = gen;
   const batch = pendingQueue.splice(0, 20);
   try {
-    const res = await sendFeedFeedbackBatch(batch, opts);
+    const res = await sendFeedFeedbackBatch(batch, opts, targetAccountId);
     if (gen === accountGeneration && res?.profile) {
       for (const listener of profileListeners) listener(res.profile);
     }
@@ -105,7 +116,9 @@ export async function flushFeedSignals(opts: { keepalive?: boolean } = {}): Prom
     // Implicit signals are best-effort; drop silently on offline / transient errors so we never spam retries.
   } finally {
     if (flushingGen === gen) flushingGen = null;
-    if (pendingQueue.length > 0 && activeAccountId) scheduleFlush();
+    if (gen === accountGeneration && pendingQueue.length > 0 && activeAccountId && activeAccountId !== 'local') {
+      scheduleFlush();
+    }
   }
 }
 
@@ -146,7 +159,7 @@ export function markFeedCardEngaged(cardId: string): void {
 
 /** Queues an implicit feed signal (`open`, `dwell`, `skip`, etc.) deduplicated for this session. */
 export function queueFeedSignal(cardId: string, signal: FeedFeedbackSignal): void {
-  if (!cardId || !activeAccountId) return;
+  if (!cardId || !activeAccountId || activeAccountId === 'local') return;
   if (signal === 'skip' && engagedCards.has(cardId)) return;
   if (signal !== 'skip' && signal !== 'dismiss' && signal !== 'vote_down') {
     recordEngagedCard(cardId);

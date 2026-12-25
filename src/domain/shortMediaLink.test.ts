@@ -320,5 +320,18 @@ describe('shortMediaLink', () => {
     expect(parseShortMediaLink('https://drrop.cc/v/AbCd123》')?.canonicalUrl).toBe('https://drrop.cc/v/AbCd123');
     expect(parseShortMediaLink('https://oktw.cc/OkDemo1”')?.canonicalUrl).toBe('https://oktw.cc/OkDemo1');
     expect(parseShortMediaLink('https://drrop.cc/v/AbCd123}…')?.canonicalUrl).toBe('https://drrop.cc/v/AbCd123');
+
+    // Percent-encoded site assets on exempted hosts and meee.com.tw homepage/reserved/multi-segment routes stay suppressed.
+    expect(isShortMediaHostedUrl('https://ppt.cc/%69mages/og.jpg')).toBe(true);
+    expect(isShortMediaHostedUrl('https://i.meee.com.tw/%6fg.png')).toBe(true);
+    expect(isShortMediaHostedUrl('https://duk.tw/%61ssets/banner.png')).toBe(true);
+    expect(isShortMediaHostedUrl('https://meee.com.tw/')).toBe(true);
+    expect(isShortMediaHostedUrl('https://www.meee.com.tw/about')).toBe(true);
+    expect(isShortMediaHostedUrl('https://meee.com.tw/upload')).toBe(true);
+    expect(isShortMediaHostedUrl('https://meee.com.tw/foo/bar/baz')).toBe(true);
+    // Direct single-segment image IDs and non-asset raster URLs remain allowed.
+    expect(isShortMediaHostedUrl('https://meee.com.tw/AbCd123')).toBe(false);
+    expect(isShortMediaHostedUrl('https://i.meee.com.tw/AbCd123.jpg')).toBe(false);
+    expect(isShortMediaHostedUrl('https://ppt.cc/fAb12x@.jpg')).toBe(false);
   });
 });

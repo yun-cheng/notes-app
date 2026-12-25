@@ -1,5 +1,5 @@
 import { photoIds, plainText } from './content';
-import { extractShortMediaLinksFromDocs } from './shortMediaLink';
+import { extractShortMediaLinksFromDocs, isShortMediaHostedUrl } from './shortMediaLink';
 import {
   buildSourceVelocityBaselines,
   computeAdaptiveReadingPace,
@@ -20,7 +20,7 @@ import {
 } from './feedAdaptive';
 import { parseDcardRssHubForum } from './dcardParser';
 import { isGenericAnonymousAuthor } from './feedDisplay';
-import { isFeedPlatform } from './feedParser';
+import { isFeedPlatform, safeHttpHref } from './feedParser';
 import { decodeEmbedding } from './photoVision';
 import { normalizePttSeriesKey, parsePttBoardUrl } from './pttParser';
 import { canonicalFeedLang, FEED_SUMMARY_LANG_AUTO } from './translatePieces';
@@ -588,7 +588,9 @@ export function effectiveFeedCardSignals(
 /** Returns true when a feed card has visual media suitable for the Visual Wall mood. */
 export function hasVisualFeedMedia(card: NoteCard | TodoCard, ai?: FeedCardAi): boolean {
   if (!card.feed || card.deleted || card.archived || card.template) return false;
-  if (card.feed.images && card.feed.images.length > 0) return true;
+  if (card.feed.images?.some((u) => typeof u === 'string' && !!safeHttpHref(u) && !isShortMediaHostedUrl(u))) {
+    return true;
+  }
   if (photoIds(card.content).length > 0) return true;
   if (extractShortMediaLinksFromDocs([card.content], 1, [card.title]).length > 0) return true;
   return ai?.kind === 'visual';

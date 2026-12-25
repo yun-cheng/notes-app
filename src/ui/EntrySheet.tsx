@@ -188,7 +188,7 @@ export function EntrySheet() {
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(close);
-  useDialogFocus(dialogRef, !isFeedPage);
+  useDialogFocus(dialogRef, !isFeedPage, { initialFocus: 'container' });
 
   useEffect(() => {
     if (!isFeedPage) return;
@@ -589,7 +589,7 @@ function EntryDetail({
     !card.template &&
     card.seq > 0 &&
     (isDcardArticleCard(card)
-      ? canSyncDcardPost
+      ? canSyncDcardPost && (dcardExtReady || !!spaceDcardVerify)
       : isPttArticleCard(card)
         ? homeVault.role !== 'viewer'
         : isVaultAdmin(homeVault.role));
@@ -722,7 +722,9 @@ function EntryDetail({
           setDcardSyncNeedsVerify(true);
           setDcardSyncNotice('Dcard needs browser verification before syncing this post.');
         } else if (manual) {
-          setDcardSyncNotice(res.error || 'Could not sync this Dcard post.');
+          const msg = res.error || 'Could not sync this Dcard post.';
+          setDcardSyncNotice(msg);
+          toast(msg);
         }
         return;
       }

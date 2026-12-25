@@ -465,6 +465,12 @@ export function PttComments({
   useEffect(() => {
     if (refreshSeq <= 0 || refreshSeq === lastRefreshSeqRef.current) return;
     lastRefreshSeqRef.current = refreshSeq;
+    summarySeqRef.current++;
+    summarizingRef.current = false;
+    setSummary(null);
+    setSummaryError(null);
+    setSummarizing(false);
+    autoSummarizedForRef.current = null;
     setCollapsed(false);
     // Uses the freshly populated server cache from `refetchFeedCard` instead of double-fetching www.ptt.cc.
     void load(false);

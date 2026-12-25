@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import {
   flushFeedSignals,
   markFeedCardEngaged,
@@ -32,7 +33,7 @@ describe('useFeedSignals expand_summary & anti-skip behavior', () => {
 
     await flushFeedSignals();
     expect(sendFeedFeedbackBatch).toHaveBeenCalledTimes(1);
-    expect(sendFeedFeedbackBatch).toHaveBeenCalledWith([{ cardId: 'card-1', signal: 'expand_summary' }], {});
+    expect(sendFeedFeedbackBatch).toHaveBeenCalledWith([{ cardId: 'card-1', signal: 'expand_summary' }], {}, 'acct-1');
 
     // Re-expanding the same card after flush stays deduplicated for the session.
     queueFeedSignal('card-1', 'expand_summary');
@@ -47,7 +48,7 @@ describe('useFeedSignals expand_summary & anti-skip behavior', () => {
 
     await flushFeedSignals();
     expect(sendFeedFeedbackBatch).toHaveBeenCalledTimes(1);
-    expect(sendFeedFeedbackBatch).toHaveBeenCalledWith([{ cardId: 'card-2', signal: 'expand_summary' }], {});
+    expect(sendFeedFeedbackBatch).toHaveBeenCalledWith([{ cardId: 'card-2', signal: 'expand_summary' }], {}, 'acct-1');
 
     // Direct engagement (e.g. Like/Save/Open) also strips an unsent queued skip and cancels the idle timer.
     queueFeedSignal('card-2b', 'skip');
@@ -68,6 +69,7 @@ describe('useFeedSignals expand_summary & anti-skip behavior', () => {
         { cardId: 'card-4', signal: 'open' },
       ],
       {},
+      'acct-1',
     );
   });
 
@@ -81,6 +83,26 @@ describe('useFeedSignals expand_summary & anti-skip behavior', () => {
     queueFeedSignal('card-3', 'expand_summary');
     await flushFeedSignals();
     expect(sendFeedFeedbackBatch).toHaveBeenCalledTimes(1);
-    expect(sendFeedFeedbackBatch).toHaveBeenCalledWith([{ cardId: 'card-3', signal: 'expand_summary' }], {});
+    expect(sendFeedFeedbackBatch).toHaveBeenCalledWith([{ cardId: 'card-3', signal: 'expand_summary' }], {}, 'acct-2');
+  });
+
+  it('ignores local account and purges queued signals & timers immediately on BEFORE_LOCK_EVENT', async () => {
+    vi.useFakeTimers();
+    setFeedSignalsAccount('local');
+    queueFeedSignal('card-local', 'expand_summary');
+    await flushFeedSignals();
+    expect(sendFeedFeedbackBatch).not.toHaveBeenCalled();
+
+    // Switch to a real account, queue a signal, and lock vaults before the debounce timer fires.
+    setFeedSignalsAccount('acct-1');
+    queueFeedSignal('card-priv', 'expand_summary');
+    // Simulate lock via resetFeedSignalsSession / BEFORE_LOCK_EVENT.
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(BEFORE_LOCK_EVENT));
+    } else {
+      resetFeedSignalsSession();
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sendFeedFeedbackBatch).not.toHaveBeenCalled();
   });
 });

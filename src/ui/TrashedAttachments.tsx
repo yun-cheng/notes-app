@@ -143,7 +143,15 @@ function TrashedVideo({ item, still }: { item: StoredAttachment; still: string }
 
 function TrashedPhoto({ id }: { id: string }) {
   const { url } = usePhotoUrl(id, 400);
-  return url ? <img src={url} alt="" draggable={false} /> : <Icon name="image" size={20} />;
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [url]);
+  return url && !broken ? (
+    <img src={url} alt="" draggable={false} onError={() => setBroken(true)} />
+  ) : (
+    <Icon name="image" size={20} />
+  );
 }
 
 /** Delete forever, pressed twice: the first press asks, for a few seconds; it can't be undone. */

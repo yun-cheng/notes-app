@@ -206,7 +206,12 @@ export class AttachmentKeeper {
       let view = this.view?.();
       if (!view) return;
       if (!view.ready) return this.show(stored);
-      if (await this.dropReplaced(view, stored)) {
+      // Surface currently trashed items right away on first load so Trash thumbnails begin hydrating
+      // immediately instead of waiting for IDB holder reads + full-vault sweep over thousands of cards.
+      const showedInitial = this.state.trash === null;
+      if (showedInitial) this.show(stored);
+      const dropped = await this.dropReplaced(view, stored);
+      if (dropped) {
         stored = await this.api.list();
         view = this.view?.();
         if (!view?.ready) return this.show(stored);
@@ -233,7 +238,12 @@ export class AttachmentKeeper {
         if (result === 'ok' || result === 'gone') await this.forget(id);
       }
       await this.meta.set(HOLDERS, Object.fromEntries(plan.holders));
-      this.show(plan.trash.length || plan.keep.length || plan.remove.length ? await this.api.list() : stored);
+      const changed = plan.trash.length > 0 || plan.keep.length > 0 || plan.remove.length > 0;
+      if (changed) {
+        this.show(await this.api.list());
+      } else if (!showedInitial || dropped) {
+        this.show(stored);
+      }
     } catch (err) {
       this.publish({ problem: err instanceof SyncOffline ? 'offline' : 'error' });
       if (!(err instanceof SyncOffline)) console.error('Checking photos and files failed', err);

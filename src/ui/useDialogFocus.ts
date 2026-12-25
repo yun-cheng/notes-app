@@ -23,9 +23,15 @@ function focusableIn(root: HTMLElement): HTMLElement[] {
 /**
  * Traps Tab/Shift+Tab focus inside a modal dialog, moves focus into the dialog on open if nothing inside it has
  * `autoFocus`, and restores focus to the trigger element when closed. Safe with nested dialogs (only the topmost
- * dialog traps Tab).
+ * dialog traps Tab). Pass `{ initialFocus: 'container' }` when opening a modal shouldn't show an immediate focus
+ * ring on the first header button or dropdown (e.g. EntrySheet, ShareDialog).
  */
-export function useDialogFocus(ref: RefObject<HTMLElement | null>, active = true) {
+export function useDialogFocus(
+  ref: RefObject<HTMLElement | null>,
+  active = true,
+  options?: { initialFocus?: 'first' | 'container' },
+) {
+  const initialFocus = options?.initialFocus ?? 'first';
   useEffect(() => {
     if (!active) return;
     const el = ref.current;
@@ -34,9 +40,13 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active = true
     dialogStack.push(el);
 
     if (!el.contains(document.activeElement)) {
-      const first = focusableIn(el)[0];
-      if (first) first.focus({ preventScroll: true });
-      else el.focus({ preventScroll: true });
+      if (initialFocus === 'container') {
+        el.focus({ preventScroll: true });
+      } else {
+        const first = focusableIn(el)[0];
+        if (first) first.focus({ preventScroll: true });
+        else el.focus({ preventScroll: true });
+      }
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -51,7 +61,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active = true
       const first = items[0];
       const last = items[items.length - 1];
       const current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (!current || !el.contains(current)) {
+      if (!current || !el.contains(current) || current === el) {
         e.preventDefault();
         (e.shiftKey ? last : first).focus();
       } else if (e.shiftKey && current === first) {
@@ -73,5 +83,5 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active = true
         previous.focus({ preventScroll: true });
       }
     };
-  }, [ref, active]);
+  }, [ref, active, initialFocus]);
 }

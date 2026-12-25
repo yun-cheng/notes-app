@@ -15,6 +15,7 @@ import {
   putCachedFeedCardAiBatch,
   useFeedAutoSummarizePrefs,
 } from './feedAutoSummarizePrefs';
+import { isVaultFeedCacheEligible, patchFeedDigestCacheEnrichments } from './feedDigestCache';
 import { defaultTargetLanguage, sameLanguageCode } from './translate';
 
 function canonicalBrowserLang(): string {
@@ -134,8 +135,18 @@ export function FeedPostAiSummary({
   // Cancel stale in-flight requests and drop mismatched summaries when AI language changes.
   useEffect(() => {
     const prevLang = prevLangRef.current;
+    if (!resolvedLang) {
+      // If an explicit language was cleared while account prefs are still loading, cancel any in-flight
+      // request for the old language and preserve `prevLangRef` so a subsequent resolved lang is still detected.
+      if (prevLang && summarizingRef.current) {
+        reqSeqRef.current++;
+        summarizingRef.current = false;
+        autoSummarizedForRef.current = null;
+        setSummarizing(false);
+      }
+      return;
+    }
     prevLangRef.current = resolvedLang;
-    if (!resolvedLang) return;
     const langChanged = !!prevLang && !sameLanguageCode(prevLang, resolvedLang);
     if (langChanged && summarizingRef.current) {
       reqSeqRef.current++;
@@ -151,6 +162,7 @@ export function FeedPostAiSummary({
       aiSourceKeyRef.current = match?.verified ? sourceKeyRef.current : null;
       setAi(match?.ai ?? null);
       setCached(match !== null);
+      setError(null);
       if (!match) autoSummarizedForRef.current = null;
     }
   }, [resolvedLang, ai, accountId, card.id, dcardDetailSyncedAt]);
@@ -239,6 +251,7 @@ export function FeedPostAiSummary({
         const match = res.enriched.find((e) => e.cardId === targetCardId) ?? null;
         if (match?.summary) {
           if (match.lang && expectedLang && !sameLanguageCode(match.lang, expectedLang)) {
+            autoSummarizedForRef.current = null;
             return;
           }
           if (reqSourceKey !== sourceKeyRef.current) {
@@ -263,6 +276,16 @@ export function FeedPostAiSummary({
               notify: true,
               sourceKeys: new Map([[targetCardId, reqSourceKey]]),
             });
+            // Also patch `feedDigestCache` directly so posts summarized while `FeedNewsroom` is unmounted
+            // (deep link, Cmd+K, reload) appear immediately upon returning to the Space.
+            if (isVaultFeedCacheEligible(homeVault)) {
+              const persistableVaultIds = new Set(
+                latest()
+                  .vaults.filter((v) => isVaultFeedCacheEligible(v))
+                  .map((v) => v.id),
+              );
+              patchFeedDigestCacheEnrichments(targetAccountId, [match], { persistableVaultIds });
+            }
           }
         } else {
           setError('Could not generate a summary for this post.');

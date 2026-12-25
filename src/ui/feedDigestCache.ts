@@ -14,7 +14,12 @@ import type { Vault } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { fetchFeedDigestState, getRequestAccount } from '../sync/http';
 import type { FeedDigestStateResponse } from '../sync/protocol';
-import { clearCachedFeedCardAiForVault, putCachedFeedCardAiBatch, updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import {
+  clearCachedFeedCardAiForVault,
+  getFeedAutoSummarizePrefsVersion,
+  putCachedFeedCardAiBatch,
+  updateFeedAutoSummarizePrefs,
+} from './feedAutoSummarizePrefs';
 import {
   captureFeedInteractionsHydrationToken,
   hydrateFeedInteractions,
@@ -87,9 +92,11 @@ const ramByAccount = new Map<string, Map<string, FeedDigestCacheEntry>>();
 const warmedAccounts = new Set<string>();
 const inflightWarmup = new Set<string>();
 const hydratedAccounts = new Set<string>();
+let cacheGeneration = 0;
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener(BEFORE_LOCK_EVENT, () => {
+    cacheGeneration++;
     ramByAccount.clear();
     warmedAccounts.clear();
     inflightWarmup.clear();
@@ -247,7 +254,11 @@ export function getFeedDigestCacheEntry(
   const map = ramByAccount.get(accountId);
   const hit = map?.get(scopeKey) ?? null;
   if (!hit) return null;
-  if (opts?.expectedSpaceSummaryLang !== undefined && (hit.spaceSummaryLang ?? '') !== opts.expectedSpaceSummaryLang) {
+  if (
+    opts?.expectedSpaceSummaryLang !== undefined &&
+    hit.spaceSummaryLang !== undefined &&
+    hit.spaceSummaryLang !== opts.expectedSpaceSummaryLang
+  ) {
     return null;
   }
   if (expectedLang && hit.lang && !sameLanguageCode(hit.lang, expectedLang)) {
@@ -300,11 +311,11 @@ export function putFeedDigestCacheEntry(
       ? prev.rankingSnapshot
       : { profile, votes: new Map(voteMap), now };
 
-  const spaceSummaryLang = opts.spaceSummaryLang ?? '';
+  const spaceSummaryLang = opts.spaceSummaryLang;
   const entry: FeedDigestCacheEntry = {
     scopeKey,
     lang: opts.lang,
-    spaceSummaryLang,
+    ...(spaceSummaryLang !== undefined ? { spaceSummaryLang } : {}),
     fetchedAt: now,
     aiAvailable: res.aiAvailable,
     profile,
@@ -356,13 +367,34 @@ export function persistFeedDigestScopeIfEligible(
 ): void {
   if (!accountId || accountId === 'local' || !vaultId) return;
   const scopeKey = feedDigestScopeKey(vaultId);
-  const entry = ramByAccount.get(accountId)?.get(scopeKey);
+  const map = ramByAccount.get(accountId);
+  const entry = map?.get(scopeKey);
   if (!entry || entry.enrichments.size === 0) return;
-  if (expectedSpaceSummaryLang !== undefined && (entry.spaceSummaryLang ?? '') !== expectedSpaceSummaryLang) return;
+  if (
+    expectedSpaceSummaryLang !== undefined &&
+    entry.spaceSummaryLang !== undefined &&
+    entry.spaceSummaryLang !== expectedSpaceSummaryLang
+  ) {
+    return;
+  }
+  const promoted: FeedDigestCacheEntry =
+    expectedSpaceSummaryLang !== undefined && entry.spaceSummaryLang === undefined
+      ? { ...entry, spaceSummaryLang: expectedSpaceSummaryLang }
+      : entry;
+  if (promoted !== entry && map) {
+    map.set(scopeKey, promoted);
+  }
   const persisted = readPersisted(accountId);
   const existing = persisted?.scopes[scopeKey];
-  if (existing && existing.fetchedAt >= entry.fetchedAt && existing.enrichments.length >= entry.enrichments.size) return;
-  persistScopeEntry(accountId, entry);
+  if (
+    existing &&
+    existing.fetchedAt >= promoted.fetchedAt &&
+    existing.enrichments.length >= promoted.enrichments.size &&
+    (existing.spaceSummaryLang ?? '') === (promoted.spaceSummaryLang ?? '')
+  ) {
+    return;
+  }
+  persistScopeEntry(accountId, promoted);
 }
 
 /**
@@ -432,11 +464,16 @@ export function seedFeedDigestCacheFromGlobal(
   for (const [vid, items] of byVault) {
     const nextSpaceLang = opts.spaceSummaryLangByVault?.get(vid) ?? '';
     const existing = ramByAccount.get(accountId)?.get(vid);
-    const existingMatchesSpaceLang = (existing?.spaceSummaryLang ?? '') === nextSpaceLang;
-    // Don't downgrade a fresher direct per-space fetch with a global slice (unless its spaceSummaryLang changed).
+    const existingMatchesSpaceLang =
+      existing?.spaceSummaryLang !== undefined && existing.spaceSummaryLang === nextSpaceLang;
+    const existingMatchesProfileLang =
+      nextSpaceLang !== '' || (existing?.profile.lang || '') === (res.profile.lang || '');
+    const existingMatchesLang = !existing?.lang || sameLanguageCode(existing.lang, lang);
+    const existingLangCompatible = existingMatchesSpaceLang && existingMatchesProfileLang && existingMatchesLang;
+    // Don't downgrade a fresher direct per-space fetch with a global slice (unless its effective language changed).
     if (
       existing &&
-      existingMatchesSpaceLang &&
+      existingLangCompatible &&
       !existing.seededFromGlobal &&
       existing.fetchedAt > 0 &&
       now - existing.fetchedAt < FEED_DIGEST_FRESH_MS
@@ -449,10 +486,10 @@ export function seedFeedDigestCacheFromGlobal(
       if (filteredEmbeddings[item.cardId]) scopedEmbeddings[item.cardId] = filteredEmbeddings[item.cardId];
       if (filteredVotes[item.cardId] !== undefined) scopedVotes[item.cardId] = filteredVotes[item.cardId];
     }
-    // Preserve any existing space-specific enrichments not included in the global top-300 cap ONLY when both
-    // spaceSummaryLang and global lang match (never merge stale wrong-language items across a language change).
+    // Preserve any existing space-specific enrichments not included in the global top-300 cap ONLY when
+    // spaceSummaryLang, inherited profile.lang, and resolved lang all match.
     const mergedEnrichments = [...items];
-    if (existing && existingMatchesSpaceLang && (!existing.lang || sameLanguageCode(existing.lang, lang))) {
+    if (existing && existingLangCompatible) {
       const seen = new Set(items.map((x) => x.cardId));
       for (const oldItem of existing.enrichments.values()) {
         if (!seen.has(oldItem.cardId)) mergedEnrichments.push(oldItem);
@@ -488,6 +525,7 @@ export function patchFeedDigestCacheEnrichments(
   opts?: { persistableVaultIds?: ReadonlySet<string> },
 ): void {
   if (!accountId || accountId === 'local' || items.length === 0) return;
+  ensureHydratedFromStorage(accountId);
   const map = ramByAccount.get(accountId);
   if (!map) return;
   const persisted = readPersisted(accountId);
@@ -582,6 +620,7 @@ export function patchFeedDigestCacheProfile(
   opts?: { rerankScopeKey?: string; rerankAll?: boolean },
 ): void {
   if (!accountId || accountId === 'local') return;
+  cacheGeneration++;
   const clean: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...profile };
   const map = ramByAccount.get(accountId);
   const now = Date.now();
@@ -625,6 +664,7 @@ export function patchFeedDigestCacheProfile(
 
 export function clearFeedDigestCacheForVault(accountId: string | undefined | null, vaultId: string): void {
   if (!accountId || accountId === 'local' || !vaultId) return;
+  cacheGeneration++;
   const map = ramByAccount.get(accountId);
   if (map) {
     map.delete(vaultId);
@@ -634,7 +674,9 @@ export function clearFeedDigestCacheForVault(accountId: string | undefined | nul
       for (const [k, v] of globalEntry.enrichments) {
         if (v.vaultId !== vaultId) next.set(k, v);
       }
-      map.set('__all__', { ...globalEntry, enrichments: next });
+      // Mark `__all__` stale (`fetchedAt: 0`) so SWR still paints remaining Spaces at t=0ms
+      // while forcing immediate background revalidation to fetch `vaultId`'s new-language summaries.
+      map.set('__all__', { ...globalEntry, enrichments: next, fetchedAt: 0 });
     }
   }
   const persisted = readPersisted(accountId);
@@ -653,6 +695,7 @@ export function clearFeedDigestCacheForVault(accountId: string | undefined | nul
 }
 
 export function clearFeedDigestCache(accountId?: string): void {
+  cacheGeneration++;
   if (accountId) {
     ramByAccount.delete(accountId);
     warmedAccounts.delete(accountId);
@@ -716,7 +759,8 @@ export function useFeedDigestWarmup(): void {
       const lang = v.chat?.feed?.summaryLang ?? '';
       next.set(v.id, lang);
       const cachedEntry = map?.get(v.id);
-      const storedMismatch = !!cachedEntry && (cachedEntry.spaceSummaryLang ?? '') !== lang;
+      const storedMismatch =
+        !!cachedEntry && cachedEntry.spaceSummaryLang !== undefined && cachedEntry.spaceSummaryLang !== lang;
       if ((prev.has(v.id) && prev.get(v.id) !== lang) || storedMismatch) {
         clearFeedDigestCacheForVault(accountId, v.id);
         clearCachedFeedCardAiForVault(accountId, v.id);
@@ -742,6 +786,12 @@ export function useFeedDigestWarmup(): void {
       if (cancelled || warmedAccounts.has(accountId) || inflightWarmup.has(accountId)) return;
       if (getRequestAccount() && getRequestAccount() !== accountId) return;
       inflightWarmup.add(accountId);
+      const startedGen = cacheGeneration;
+      const startedPrefsVersion = getFeedAutoSummarizePrefsVersion();
+      const startedSpaceLangs = new Map<string, string>();
+      for (const v of vaultsRef.current) {
+        if (isFeedSpace(v)) startedSpaceLangs.set(v.id, v.chat?.feed?.summaryLang ?? '');
+      }
       const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
       const startedToken = captureFeedInteractionsHydrationToken(accountId);
       const reqPromise = fetchFeedDigestState({ limit: 300, lang: browserLang }, accountId);
@@ -757,21 +807,30 @@ export function useFeedDigestWarmup(): void {
             startedToken,
           });
           if (getRequestAccount() && getRequestAccount() !== accountId) return;
-          const eligibleIds = new Set(
-            vaultsRef.current.filter((v) => isFeedSpace(v) && isVaultFeedCacheEligible(v)).map((v) => v.id),
-          );
-          if (eligibleIds.size === 0) return;
-          const skipVaultIds = new Set(vaultsRef.current.filter((v) => !isVaultFeedCacheEligible(v)).map((v) => v.id));
+          if (cacheGeneration !== startedGen) return;
+          const eligibleIds = new Set<string>();
+          const skipVaultIds = new Set<string>();
           const spaceSummaryLangByVault = new Map<string, string>();
           for (const v of vaultsRef.current) {
-            if (isFeedSpace(v) && v.chat?.feed?.summaryLang) {
-              spaceSummaryLangByVault.set(v.id, v.chat.feed.summaryLang);
+            const currentSpaceLang = v.chat?.feed?.summaryLang ?? '';
+            const langChangedInFlight =
+              isFeedSpace(v) && startedSpaceLangs.has(v.id) && startedSpaceLangs.get(v.id) !== currentSpaceLang;
+            if (!isVaultFeedCacheEligible(v) || langChangedInFlight) {
+              skipVaultIds.add(v.id);
+              continue;
+            }
+            if (isFeedSpace(v)) {
+              eligibleIds.add(v.id);
+              if (currentSpaceLang) spaceSummaryLangByVault.set(v.id, currentSpaceLang);
             }
           }
+          if (eligibleIds.size === 0) return;
           const resolvedLang = res.profile.lang || browserLang;
           seedFeedDigestCacheFromGlobal(accountId, res, eligibleIds, resolvedLang, { spaceSummaryLangByVault });
           putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
-          updateFeedAutoSummarizePrefs(accountId, res.profile);
+          if (getFeedAutoSummarizePrefsVersion() === startedPrefsVersion) {
+            updateFeedAutoSummarizePrefs(accountId, res.profile);
+          }
         })
         .catch(() => undefined)
         .finally(() => {

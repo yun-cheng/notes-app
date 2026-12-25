@@ -312,34 +312,33 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
     const h = u.hostname.toLowerCase().replace(/\.+$/, '');
     if (!isShortMediaHostFamily(h)) return false;
 
+    const rawPath = u.pathname;
+    const decodedPath = safeDecodePercent(rawPath);
+    const isSiteAsset = SITE_ASSET_PATH_RE.test(rawPath) || SITE_ASSET_PATH_RE.test(decodedPath);
+    const isDirectRaster = RASTER_EXT_RE.test(rawPath) && RASTER_EXT_RE.test(decodedPath);
+
     if (h === 'ppt.cc' || h.endsWith('.ppt.cc')) {
-      const path = u.pathname.toLowerCase();
       // Keep direct raster images (`https://ppt.cc/<id>@.jpg`) inline; suppress share pages & site assets.
-      if (RASTER_EXT_RE.test(path)) {
-        return SITE_ASSET_PATH_RE.test(path);
-      }
-      return true;
+      return isDirectRaster ? isSiteAsset : true;
     }
     if (h === 'meee.com.tw' || h.endsWith('.meee.com.tw')) {
       if (h === 'i.meee.com.tw') {
         // Direct CDN raster images (`i.meee.com.tw/<id>.jpg`) stay inline unless under a site-asset path.
-        return RASTER_EXT_RE.test(u.pathname) ? SITE_ASSET_PATH_RE.test(u.pathname) : true;
+        return isDirectRaster ? isSiteAsset : true;
       }
       if (h !== 'meee.com.tw' && h !== 'www.meee.com.tw') {
         // Non-CDN subdomains (`assets.meee.com.tw`, etc.) default-suppress.
         return true;
       }
-      const segs = u.pathname.split('/').filter(Boolean);
-      // Keep single-segment `meee.com.tw/<id>` direct image links untouched; only flag album/video/share pages or site assets.
-      if (segs.length === 2 && MEEE_SUBPATH_PREFIXES.has(segs[0].toLowerCase())) return true;
-      return SITE_ASSET_PATH_RE.test(u.pathname);
+      if (isSiteAsset) return true;
+      const segs = decodedPath.split('/').filter(Boolean);
+      // Only allow single-segment non-reserved image IDs (`meee.com.tw/<id>` or `meee.com.tw/<id>.jpg`)
+      // and non-site-asset direct raster URLs; suppress homepage, reserved routes, album/video pages, and multi-segment paths.
+      if (segs.length === 1 && !RESERVED_PATHS.has(segs[0].toLowerCase())) return false;
+      return !isDirectRaster || segs.length === 0 || MEEE_SUBPATH_PREFIXES.has(segs[0].toLowerCase());
     }
     if (h === 'duk.tw' || h.endsWith('.duk.tw')) {
-      const path = u.pathname.toLowerCase();
-      if (RASTER_EXT_RE.test(path)) {
-        return SITE_ASSET_PATH_RE.test(path);
-      }
-      return true;
+      return isDirectRaster ? isSiteAsset : true;
     }
     // All other allowlisted short-media hosts (`lurl.cc`, `myppt.cc`, `risu.io`, `drrop.cc`, `oktw.cc`, and any future host)
     // suppress all hosted URLs/subdomains from raw feed photos so link-card/OG graphics never leak.

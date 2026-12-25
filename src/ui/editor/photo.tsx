@@ -30,6 +30,7 @@ export function usePhotoUrl(id: string, edge?: number): { url: string | null; st
 
   useEffect(() => {
     if (!id) return setResult({ url: null, state: 'waiting' });
+    setResult({ url: null, state: 'loading' });
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const attempt = () => {

@@ -361,7 +361,7 @@ export default function FeedNewsroom({
       initialVault && !isVaultFeedCacheEligible(initialVault)
         ? null
         : getFeedDigestCacheEntry(accountId, vaultId, undefined, {
-            expectedSpaceSummaryLang: vaultId ? (initialVault?.chat?.feed?.summaryLang ?? '') : undefined,
+            expectedSpaceSummaryLang: initialVault ? (initialVault.chat?.feed?.summaryLang ?? '') : undefined,
           }),
     // Initializer read only; subsequent vaultId/accountId transitions hydrate synchronously below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -487,7 +487,7 @@ export default function FeedNewsroom({
     const eligible = !targetVault || isVaultFeedCacheEligible(targetVault);
     const hit = eligible
       ? getFeedDigestCacheEntry(accountId, vaultId, undefined, {
-          expectedSpaceSummaryLang: vaultId ? (targetVault?.chat?.feed?.summaryLang ?? '') : undefined,
+          expectedSpaceSummaryLang: targetVault ? (targetVault.chat?.feed?.summaryLang ?? '') : undefined,
         })
       : null;
     if (hit) {
@@ -707,7 +707,7 @@ export default function FeedNewsroom({
         return;
       }
       const cacheEligible = !targetVault || isVaultFeedCacheEligible(targetVault);
-      const expectedSpaceSummaryLang = vaultId ? (targetVault?.chat?.feed?.summaryLang ?? '') : undefined;
+      const expectedSpaceSummaryLang = targetVault ? (targetVault.chat?.feed?.summaryLang ?? '') : undefined;
       const cached = cacheEligible
         ? getFeedDigestCacheEntry(targetAccountId, vaultId, undefined, { expectedSpaceSummaryLang })
         : null;
@@ -766,7 +766,8 @@ export default function FeedNewsroom({
             spaceSummaryLangByVault.set(v.id, v.chat.feed.summaryLang);
           }
         }
-        const targetSpaceLang = vaultId ? (allVaults.find((v) => v.id === vaultId)?.chat?.feed?.summaryLang ?? '') : '';
+        const resolvedTargetVault = vaultId ? allVaults.find((v) => v.id === vaultId) : undefined;
+        const targetSpaceLang = resolvedTargetVault ? (resolvedTargetVault.chat?.feed?.summaryLang ?? '') : undefined;
 
         const cacheEntry = !vaultId
           ? (seedFeedDigestCacheFromGlobal(targetAccountId, res, eligibleFeedIds, resolvedLang, {
@@ -776,7 +777,7 @@ export default function FeedNewsroom({
             getFeedDigestCacheEntry(targetAccountId, undefined, resolvedLang))
           : putFeedDigestCacheEntry(targetAccountId, vaultId, res, {
               lang: resolvedLang,
-              spaceSummaryLang: targetSpaceLang,
+              ...(targetSpaceLang !== undefined ? { spaceSummaryLang: targetSpaceLang } : {}),
               persistable,
               preserveRankingSnapshot: preserveRanking,
             });
@@ -1346,7 +1347,12 @@ export default function FeedNewsroom({
       vaultAllowsCloudTranslate(currentVault));
   useFeedScrollSkipObserver(
     storyListRef,
-    !viewOnly && currentVaultTrackable && (mode === 'for-you' || mode === 'high-signal' || mode === 'explore'),
+    !viewOnly &&
+      currentVaultTrackable &&
+      readFilter !== 'read' &&
+      !savedOnly &&
+      !pinnedOnly &&
+      (mode === 'for-you' || mode === 'high-signal' || mode === 'explore'),
     `${mode}:${skipTrackKey}`,
   );
 
@@ -1471,7 +1477,8 @@ export default function FeedNewsroom({
   };
 
   const handleExpandLegacyDetail = async (card: NoteCard | TodoCard) => {
-    if (!cloudAiAllowed || viewOnly || expandingDetailIds.has(card.id)) return;
+    const cardVault = latest().vaults.find((v) => v.id === card.vaultId);
+    if (!aiAvailable || !isVaultCloudAiAllowed(cardVault) || viewOnly || expandingDetailIds.has(card.id)) return;
     const targetAccountId = accountId;
     setExpandingDetailIds((cur) => {
       const next = new Set(cur);
@@ -1827,7 +1834,7 @@ export default function FeedNewsroom({
                           ) : (
                             <div className="newsroom-card__tldr-detail-empty">
                               <span>Full breakdown not generated for this older summary yet.</span>
-                              {cloudAiAllowed && !viewOnly && (
+                              {aiAvailable && isVaultCloudAiAllowed(vaultById.get(card.vaultId)) && !viewOnly && (
                                 <button
                                   type="button"
                                   className="btn btn--quiet newsroom-card__tldr-more"
@@ -2937,11 +2944,18 @@ export default function FeedNewsroom({
                   {visibleClusters.map((cluster: FeedStoryCluster) => {
                     const isOpen = expandedClusters.has(cluster.id);
                     const headlineSuffix = cluster.headline ? ` on “${cluster.headline.slice(0, 60)}”` : '';
+                    const primaryCard = cluster.primary.card;
+                    const skipTrackable =
+                      canTrackCardSignals(primaryCard) &&
+                      !readFeedIds.has(primaryCard.id) &&
+                      !sharedSaved.has(primaryCard.id) &&
+                      (sharedVotes.get(primaryCard.id) ?? 0) !== 1 &&
+                      !primaryCard.pinnedAt;
                     return (
                       <article
                         key={cluster.id}
-                        data-feed-anchor-id={cluster.primary.card.id}
-                        data-feed-card-id={canTrackCardSignals(cluster.primary.card) ? cluster.primary.card.id : undefined}
+                        data-feed-anchor-id={primaryCard.id}
+                        data-feed-card-id={skipTrackable ? primaryCard.id : undefined}
                         className={`newsroom-card${cluster.exploratory ? ' newsroom-card--explore' : ''}`}
                       >
                         {(cluster.related.length > 0 || cluster.exploratory) && (

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { isVaultAdmin, parseVaultChatSettings, type SpaceFeedSettings } from '../domain/chatSettings';
+import { isFeedSpace, isVaultAdmin, parseVaultChatSettings, type SpaceFeedSettings } from '../domain/chatSettings';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
   computeAdaptiveReadingPace,
@@ -576,7 +576,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   }, [langDraft]);
 
   const currentSpaceSummaryLang = canonicalFeedLang(currentVault?.chat?.feed?.summaryLang);
-  const canEditSpaceSettings = !!vaultId && !!currentVault && !viewOnly && isVaultAdmin(currentVault.role);
+  const isCurrentFeedSpace = !!vaultId && !!currentVault && isFeedSpace(currentVault);
+  const canEditSpaceSettings = isCurrentFeedSpace && !viewOnly && isVaultAdmin(currentVault.role);
   const resolvedSpaceAutoLangLabel = useMemo(() => {
     const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
     const spacePlatforms = knownSources.map((s) => s.key.split(':')[0] ?? '').filter(Boolean);
@@ -607,7 +608,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   }, [profile.lang, resolvedSpaceAutoLangLabel, currentSpaceSummaryLang]);
 
   const handleSpaceSummaryLangChange = async (nextVal: string) => {
-    if (!vaultId || !currentVault || !canEditSpaceSettings || savingSpaceLang) return;
+    if (!vaultId || !currentVault || !isCurrentFeedSpace || !canEditSpaceSettings || savingSpaceLang) return;
     const clean = canonicalFeedLang(nextVal);
     if (clean === currentSpaceSummaryLang) return;
     const targetAccountId = accountId;
@@ -624,17 +625,17 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     setSavingSpaceLang(true);
     try {
       const ok = await saveVault(vaultId, { chat: nextChat });
-      if (!mountedRef.current) return;
       if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
       if (!ok) {
-        toast('Could not save summary language.');
+        if (mountedRef.current) toast('Could not save summary language.');
         return;
       }
+      // Invalidate caches even if the user already navigated back to the Space while `saveVault` synced.
       clearFeedDigestCacheForVault(targetAccountId, vaultId);
       clearCachedFeedCardAiForVault(targetAccountId, vaultId);
+      if (!mountedRef.current) return;
       const label = spaceLangOptions.find((o) => o.code === clean)?.label ?? (clean || 'Auto');
       toast(`Summary language set to ${label}`);
-      void load();
     } finally {
       if (mountedRef.current) setSavingSpaceLang(false);
     }
@@ -909,7 +910,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
         {aiAvailable && spaceCloudAiAllowed ? (
           <div className="newsroom-taste__automation">
-            {vaultId && currentVault && (
+            {isCurrentFeedSpace && (
               <div className="newsroom-taste__space-lang">
                 <label className="feed-cfg__mute-field">
                   <span>AI summary language (this space)</span>

@@ -39,6 +39,11 @@ const listeners = new Set<() => void>();
 const cardAiListeners = new Set<(accountId: string, items: readonly FeedCardAi[]) => void>();
 let mutationVersion = 0;
 
+/** Monotonic counter incremented whenever prefs are explicitly updated or cleared, for stale-warmup guards. */
+export function getFeedAutoSummarizePrefsVersion(): number {
+  return mutationVersion;
+}
+
 // Purge cached summaries from RAM whenever private spaces lock so locked content never lingers in memory.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener(BEFORE_LOCK_EVENT, () => {

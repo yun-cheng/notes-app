@@ -124,14 +124,15 @@ export function TrashPage() {
             <div className="batch" role="toolbar" aria-label="Selected entries in the Trash">
               <div className="batch__bar">
                 <span className="batch__count">{selection.ids.length} selected</span>
-                <button type="button" className="btn btn--primary" disabled={!picked.length} onClick={() => (selection.clear(), void restore(picked))}>
-                  <Icon name="undo" size={16} />
-                  Restore
-                </button>
-                <button type="button" className="icon-btn" aria-label="Copy" title={`Copy (${MOD}C)`} onClick={() => copy(selection.ids)}>
-                  <Icon name="copy" />
-                </button>
-                <span className="note-sheet__spacer" />
+                <div className="batch__actions">
+                  <button type="button" className="btn btn--primary" disabled={!picked.length} onClick={() => (selection.clear(), void restore(picked))}>
+                    <Icon name="undo" size={16} />
+                    Restore
+                  </button>
+                  <button type="button" className="icon-btn" aria-label="Copy" title={`Copy (${MOD}C)`} onClick={() => copy(selection.ids)}>
+                    <Icon name="copy" />
+                  </button>
+                </div>
                 <button type="button" className="icon-btn batch__close" aria-label="Stop selecting" title="Stop selecting (Esc)" onClick={selection.clear}>
                   ×
                 </button>

@@ -244,4 +244,86 @@ describe('feedDigestCache', () => {
     if (savedBlob) storage.set('notes.feedDigestCache.v1:acct-1', savedBlob);
     expect(getFeedDigestCacheEntry('acct-1', 'v-new', undefined, { expectedSpaceSummaryLang: '' })?.enrichments.get('n1')?.summary).toBe('Fresh summary');
   });
+
+  it('marks global __all__ stale on clearFeedDigestCacheForVault and never merges stale items across Auto <-> en profile.lang flips', () => {
+    const t0 = Date.now();
+    // 1. Seed fresh global cache with two spaces, then invalidate v-1 -> __all__ stays SWR-readable for v-2 but stale (`fetchedAt === 0`).
+    seedFeedDigestCacheFromGlobal(
+      'acct-1',
+      mkRes([mkAi('c1', 'v-1', 'Old V1', 'zh-Hant'), mkAi('c2', 'v-2', 'Keep V2', 'zh-Hant')]),
+      new Set(['v-1', 'v-2']),
+      'zh-Hant',
+      { now: t0 },
+    );
+    expect(isFeedDigestCacheFresh(getFeedDigestCacheEntry('acct-1', undefined), t0 + 1000)).toBe(true);
+
+    clearFeedDigestCacheForVault('acct-1', 'v-1');
+    const globalAfter = getFeedDigestCacheEntry('acct-1', undefined);
+    expect(globalAfter?.enrichments.has('c1')).toBe(false);
+    expect(globalAfter?.enrichments.get('c2')?.summary).toBe('Keep V2');
+    expect(globalAfter?.fetchedAt).toBe(0);
+    expect(isFeedDigestCacheFresh(globalAfter, t0 + 1000)).toBe(false);
+
+    // After reload, persisted `__all__` must NOT be dropped as expired (7-day TTL) and still serves v-2 for SWR!
+    const savedAfterClear = storage.get('notes.feedDigestCache.v1:acct-1');
+    clearFeedDigestCache('acct-1');
+    if (savedAfterClear) storage.set('notes.feedDigestCache.v1:acct-1', savedAfterClear);
+    const reloadedGlobal = getFeedDigestCacheEntry('acct-1', undefined);
+    expect(reloadedGlobal?.enrichments.get('c2')?.summary).toBe('Keep V2');
+    expect(reloadedGlobal?.enrichments.has('c1')).toBe(false);
+    expect(reloadedGlobal?.fetchedAt).toBe(0);
+
+    // Cold-reload patchFeedDigestCacheEnrichments hydrates from storage first and preserves other Spaces in `__all__`.
+    clearFeedDigestCache('acct-1');
+    if (savedAfterClear) storage.set('notes.feedDigestCache.v1:acct-1', savedAfterClear);
+    patchFeedDigestCacheEnrichments('acct-1', [mkAi('c3', 'v-2', 'Cold patched V2', 'zh-Hant')], {
+      persistableVaultIds: new Set(['v-1', 'v-2']),
+    });
+    const patchedReload = getFeedDigestCacheEntry('acct-1', undefined);
+    expect(patchedReload?.enrichments.get('c2')?.summary).toBe('Keep V2');
+    expect(patchedReload?.enrichments.get('c3')?.summary).toBe('Cold patched V2');
+
+    // 2. Existing per-space entry under profile.lang='' (Auto on an English browser -> lang='en') must NOT merge stale items
+    // when profile.lang changes to explicit 'en' (still lang='en'!).
+    const resAuto = {
+      ...mkRes([mkAi('old-1', 'v-ptt', 'Old Auto zh-Hant summary', 'zh-Hant')]),
+      profile: { ...DEFAULT_FEED_TASTE_PROFILE, lang: '' },
+    };
+    putFeedDigestCacheEntry('acct-1', 'v-ptt', resAuto, {
+      lang: 'en',
+      spaceSummaryLang: '',
+      persistable: true,
+      now: t0,
+    });
+    const resForcedEn = {
+      ...mkRes([mkAi('new-1', 'v-ptt', 'New forced EN summary', 'en')]),
+      profile: { ...DEFAULT_FEED_TASTE_PROFILE, lang: 'en' },
+    };
+    seedFeedDigestCacheFromGlobal('acct-1', resForcedEn, new Set(['v-ptt']), 'en', {
+      now: t0 + 500,
+    });
+    const updated = getFeedDigestCacheEntry('acct-1', 'v-ptt');
+    expect(updated?.enrichments.get('new-1')?.summary).toBe('New forced EN summary');
+    expect(updated?.enrichments.has('old-1')).toBe(false);
+  });
+
+  it('promotes an unknown-spaceSummaryLang RAM entry once the vault loads from Dexie', () => {
+    const t0 = Date.now();
+    // Cold load before Dexie populated vaults leaves `spaceSummaryLang` undefined.
+    putFeedDigestCacheEntry('acct-1', 'v-en', mkRes([mkAi('e1', 'v-en', 'English summary', 'en')]), {
+      lang: 'en',
+      persistable: false,
+      now: t0,
+    });
+    expect(getFeedDigestCacheEntry('acct-1', 'v-en', undefined, { expectedSpaceSummaryLang: 'en' })?.enrichments.get('e1')?.summary).toBe('English summary');
+
+    // Promoting once Dexie confirms `summaryLang: 'en'` stamps and persists `spaceSummaryLang: 'en'`.
+    persistFeedDigestScopeIfEligible('acct-1', 'v-en', 'en');
+    const savedBlob = storage.get('notes.feedDigestCache.v1:acct-1');
+    expect(savedBlob).toBeTruthy();
+    clearFeedDigestCache('acct-1');
+    if (savedBlob) storage.set('notes.feedDigestCache.v1:acct-1', savedBlob);
+    expect(getFeedDigestCacheEntry('acct-1', 'v-en', undefined, { expectedSpaceSummaryLang: 'en' })?.enrichments.get('e1')?.summary).toBe('English summary');
+    expect(getFeedDigestCacheEntry('acct-1', 'v-en', undefined, { expectedSpaceSummaryLang: 'ja' })).toBeNull();
+  });
 });

@@ -702,4 +702,34 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     expect(afterExpand.sourceStats?.['ptt:stock']?.a ?? 0).toBeGreaterThan(DEFAULT_FEED_TASTE_PROFILE.sourceStats?.['ptt:stock']?.a ?? 1);
     expect(afterExpand.learnedKeywords?.tsmc ?? 0).toBeGreaterThan(0);
   });
+
+  it('excludes cards whose feed.images only hold suppressed short-media host URLs from hasVisualFeedMedia', () => {
+    const base: NoteCard = {
+      id: 'c-oktw',
+      type: 'note',
+      vaultId: 'v-feed',
+      title: 'Post with site OG graphic only',
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Plain text' }] }] },
+      tags: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+      deleted: false,
+      seq: 1,
+      feed: {
+        platform: 'ptt',
+        url: 'https://www.ptt.cc/bbs/Gossiping/M.123.A.123.html',
+        images: ['https://oktw.cc/img/og.png', 'https://drrop.cc/assets/logo.png', 'javascript:alert(1)'],
+      },
+    };
+    expect(hasVisualFeedMedia(base)).toBe(false);
+
+    const withRealImg: NoteCard = {
+      ...base,
+      feed: {
+        ...base.feed!,
+        images: ['https://oktw.cc/img/og.png', 'https://i.imgur.com/realphoto.jpg'],
+      },
+    };
+    expect(hasVisualFeedMedia(withRealImg)).toBe(true);
+  });
 });

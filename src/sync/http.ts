@@ -1620,12 +1620,17 @@ export const sendFeedFeedback = (cardId: string, signal: FeedFeedbackSignal, acc
 export const sendFeedFeedbackBatch = (
   events: { cardId: string; signal: FeedFeedbackSignal }[],
   opts: { keepalive?: boolean } = {},
+  accountId?: string | null,
 ) =>
-  jsonApiRequest<FeedFeedbackBatchResponse>('/feeds/feedback/batch', {
-    method: 'POST',
-    body: JSON.stringify({ events }),
-    ...(opts.keepalive ? { keepalive: true } : {}),
-  });
+  jsonApiRequest<FeedFeedbackBatchResponse>(
+    '/feeds/feedback/batch',
+    {
+      method: 'POST',
+      body: JSON.stringify({ events }),
+      ...(opts.keepalive ? { keepalive: true } : {}),
+    },
+    accountId,
+  );
 
 export const fetchFeedBriefing = (body: {
   windowKey?: FeedBriefingWindow;

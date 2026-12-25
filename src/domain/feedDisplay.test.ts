@@ -441,8 +441,11 @@ describe('feedDisplay', () => {
 
   it('detects Dcard built-in sticker URLs so stickers render at compact native size instead of full post width', () => {
     expect(isDcardStickerUrl('https://sticker-assets.dcard.tw/images/abc-123/orig.png')).toBe(true);
+    expect(isDcardStickerUrl('https://cdn.sticker-assets.dcard.tw/images/abc-123/orig.png')).toBe(true);
     expect(isDcardStickerUrl('https://STICKER-ASSETS.DCARD.TW./images/xyz/full.webp')).toBe(true);
     expect(isDcardStickerUrl('https://megapx-assets.dcard.tw/stickers/pack1/01.png')).toBe(true);
+    expect(isDcardStickerUrl('https://megapx-assets.dcard.tw/%73tickers/pack1/01.png')).toBe(true);
+    expect(isDcardStickerUrl('https://megapx-assets.dcard.tw/stickers%2Fpack1/01.png')).toBe(true);
     expect(isDcardStickerUrl('https://megapx-assets.dcard.tw/images/f59a4724-e40d-4ee9-b4fd-87062dbfa076/full.jpeg')).toBe(false);
     expect(isDcardStickerUrl('https://evil-sticker-assets.dcard.tw.example/a.png')).toBe(false);
     expect(isDcardStickerUrl('javascript:alert(1)')).toBe(false);

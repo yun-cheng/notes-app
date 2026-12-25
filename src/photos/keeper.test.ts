@@ -191,4 +191,32 @@ describe('AttachmentKeeper', () => {
     await t.keeper.sweep(true);
     expect(batchSizes).toEqual([500, 120]);
   });
+
+  it('publishes initial trashed items immediately after api.list() before meta/planSweep finish', async () => {
+    const clock = { now: DAY };
+    const rows = [{ ...row('t1'), trashed_at: DAY - 1000, trashed_from: 'card-1' }];
+    const server = fakeServer(rows, clock);
+    let releaseMeta!: () => void;
+    const metaBlocked = new Promise<void>((r) => {
+      releaseMeta = r;
+    });
+    const keeper = new AttachmentKeeper(
+      server.api,
+      {
+        get: async () => {
+          await metaBlocked;
+          return undefined;
+        },
+        set: async () => undefined,
+      },
+      async () => undefined,
+      () => clock.now,
+    );
+    keeper.watch(() => ({ ready: true, cards: () => [], fresh: async () => [], judges: () => true, mayDelete: true }));
+    const sweepPromise = keeper.sweep(true);
+    await vi.waitFor(() => expect(keeper.getState().trash?.map((a) => a.id)).toEqual(['t1']));
+    releaseMeta();
+    await sweepPromise;
+    expect(keeper.getState().trash?.map((a) => a.id)).toEqual(['t1']);
+  });
 });

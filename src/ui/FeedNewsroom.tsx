@@ -82,10 +82,14 @@ import {
 } from './feedQuickFilter';
 import { useReadFeedIds, useReadFeedTimes } from './feedReadState';
 import {
+  applyFrozenFeedClusterOrder,
   captureFeedListScroll,
+  clearRememberedFeedOrder,
   consumePendingFeedScrollRestore,
+  getRememberedFeedOrder,
   getRememberedFeedScroll,
   hasPendingFeedScrollRestore,
+  rememberFeedOrder,
   rememberFeedScroll,
   rememberFeedTopPost,
   restoreFeedListScroll,
@@ -324,7 +328,7 @@ export default function FeedNewsroom({
   onClearAllFilters,
   refreshSeq = 0,
 }: FeedNewsroomProps) {
-  const { repo, engine, accountId, latest } = useServices();
+  const { repo, engine, accountId, latest, keyring } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
   const may = usePermissions();
   const viewOnly = useViewOnly();
@@ -415,6 +419,8 @@ export default function FeedNewsroom({
   const lastScopeKeyRef = useRef(`${accountId}::${feedDigestScopeKey(vaultId)}`);
   const lastAccountIdRef = useRef(accountId);
   const lastRefreshSeqRef = useRef(refreshSeq);
+  const [orderEpoch, setOrderEpoch] = useState(0);
+  const [forceReloading, setForceReloading] = useState(false);
 
   const [savingCheckIn, setSavingCheckIn] = useState(false);
   const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(
@@ -467,6 +473,7 @@ export default function FeedNewsroom({
     const accountChanged = lastAccountIdRef.current !== accountId;
     lastScopeKeyRef.current = scopeKey;
     lastAccountIdRef.current = accountId;
+    lastRefreshSeqRef.current = refreshSeq;
     // Invalidate any in-flight `loadState` from the previous Space or Account before hydrating the new Space!
     stateReqRef.current++;
     profileSeqRef.current++;
@@ -505,6 +512,7 @@ export default function FeedNewsroom({
       setAiAvailable(hit.aiAvailable);
       setProfileLoaded(true);
       setLoading(false);
+      setForceReloading(false);
     } else {
       loadedVaultKeyRef.current = null;
       setEnrichments(new Map());
@@ -521,6 +529,7 @@ export default function FeedNewsroom({
         setProfileLoaded(false);
       }
       setLoading(true);
+      setForceReloading(true);
     }
   }, [accountId, vaultId, latest]);
 
@@ -680,6 +689,8 @@ export default function FeedNewsroom({
         rerankScopeKey: opts.rerank ? feedDigestScopeKey(vaultId) : undefined,
       });
       if (opts.rerank) {
+        clearRememberedFeedOrder(accountId, feedDigestScopeKey(vaultId));
+        setOrderEpoch((n) => n + 1);
         setRankingProfile(p);
         setRankingNow(Date.now());
       }
@@ -702,6 +713,7 @@ export default function FeedNewsroom({
         setLatestMorningBriefing(null);
         setLoadError(null);
         setLoading(false);
+        setForceReloading(false);
         setProfileLoaded(false);
         loadedVaultKeyRef.current = targetKey;
         return;
@@ -715,11 +727,13 @@ export default function FeedNewsroom({
         loadedVaultKeyRef.current = targetKey;
         setProfileLoaded(true);
         setLoading(false);
+        setForceReloading(false);
         return;
       }
 
       const hadCache = !!cached;
       if (!hadCache) setLoading(true);
+      if (opts.force || !hadCache) setForceReloading(true);
       setLoadError(null);
       const interactionScopeKey = vaultId ? `vault:${vaultId}` : 'all';
       const startedToken = captureFeedInteractionsHydrationToken(targetAccountId);
@@ -825,7 +839,10 @@ export default function FeedNewsroom({
           }
         }
       } finally {
-        if (mountedRef.current && reqId === stateReqRef.current) setLoading(false);
+        if (mountedRef.current && reqId === stateReqRef.current) {
+          setLoading(false);
+          setForceReloading(false);
+        }
       }
     },
     [vaultId, accountId, latest, isVaultCloudAiAllowed],
@@ -848,15 +865,21 @@ export default function FeedNewsroom({
   }, [vaultId, currentSpaceSummaryLang, allSpacesSummaryLangSig, loadState]);
 
   useEffect(() => {
-    if (refreshSeq <= 0 || refreshSeq === lastRefreshSeqRef.current) return;
+    if (refreshSeq <= 0) {
+      lastRefreshSeqRef.current = 0;
+      return;
+    }
+    if (refreshSeq === lastRefreshSeqRef.current) return;
     lastRefreshSeqRef.current = refreshSeq;
+    clearRememberedFeedOrder(accountId, feedDigestScopeKey(vaultId));
+    setOrderEpoch((n) => n + 1);
     const nowMs = Date.now();
     setRankingProfile(latestLiveRef.current.profile);
     setRankingVotes(new Map(latestLiveRef.current.votes));
     setRankingNow(nowMs);
     setNowTick(nowMs);
     void loadState({ force: true });
-  }, [refreshSeq, loadState]);
+  }, [refreshSeq, loadState, accountId, vaultId]);
 
   // Background implicit signal batches update learned state silently without changing displayed scores or list order!
   useFeedSignalProfileUpdates((updatedProfile) => {
@@ -1268,6 +1291,8 @@ export default function FeedNewsroom({
   const needsClusters = mode !== 'stream' && mode !== 'briefing';
   const highSignalOnly = mode === 'high-signal';
   const exploreMode = mode === 'explore';
+  const orderScopeKey = feedDigestScopeKey(vaultId);
+  const orderViewKey = `${orderScopeKey}|${mode}|${sourceFilter ?? ''}|${categoryFilter ? `${categoryFilter.sourceKey ?? ''}:${categoryFilter.category}` : ''}|${dcardTopicFilter ?? ''}|${genderFilter ?? ''}|${selectedLabel}|${readFilter}|${readSort}|${timeRange ?? ''}|${pinnedOnly ? '1' : '0'}|${savedOnly ? '1' : '0'}|${showSensitive ? '1' : '0'}|${searchWords ?? ''}`;
   const clusters = useMemo(() => {
     if (!needsClusters) return [] as FeedStoryCluster[];
     const ranked = groupAndRankFeedCards(unmutedCards, enrichments, rankingProfile, rankingVotes, rankingNow, {
@@ -1276,23 +1301,30 @@ export default function FeedNewsroom({
       exploreMode,
       embeddingsByCard,
     });
-    if (readFilter === 'read' && readSort === 'read-time') {
-      const clusterReadAt = (c: FeedStoryCluster) => {
-        let best = readFeedTimes.get(c.primary.card.id) ?? 0;
-        for (const rel of c.related) {
-          const ts = readFeedTimes.get(rel.card.id) ?? 0;
-          if (ts > best) best = ts;
-        }
-        return best;
-      };
-      return [...ranked].sort(
-        (a, b) =>
-          clusterReadAt(b) - clusterReadAt(a) ||
-          b.score - a.score ||
-          b.primary.card.createdAt - a.primary.card.createdAt,
-      );
+    const ordered =
+      readFilter === 'read' && readSort === 'read-time'
+        ? (() => {
+            const clusterReadAt = (c: FeedStoryCluster) => {
+              let best = readFeedTimes.get(c.primary.card.id) ?? 0;
+              for (const rel of c.related) {
+                const ts = readFeedTimes.get(rel.card.id) ?? 0;
+                if (ts > best) best = ts;
+              }
+              return best;
+            };
+            return [...ranked].sort(
+              (a, b) =>
+                clusterReadAt(b) - clusterReadAt(a) ||
+                b.score - a.score ||
+                b.primary.card.createdAt - a.primary.card.createdAt,
+            );
+          })()
+        : ranked;
+    const savedOrder = getRememberedFeedOrder(accountId, orderScopeKey);
+    if (savedOrder && savedOrder.viewKey === orderViewKey) {
+      return applyFrozenFeedClusterOrder(ordered, savedOrder.ids);
     }
-    return ranked;
+    return ordered;
   }, [
     needsClusters,
     unmutedCards,
@@ -1307,6 +1339,35 @@ export default function FeedNewsroom({
     readFilter,
     readSort,
     readFeedTimes,
+    accountId,
+    orderScopeKey,
+    orderViewKey,
+    orderEpoch,
+  ]);
+
+  // Freeze the displayed post order once loaded for this Space + filter combination so opening a post,
+  // syncing its details/AI summary, liking it, or clicking Back never reshuffles the feed list until refresh or filter change.
+  useEffect(() => {
+    if (!needsClusters || clusters.length === 0) return;
+    if (cloudAiAllowed && (loading || forceReloading || loadedVaultKeyRef.current !== orderScopeKey)) return;
+    const saved = getRememberedFeedOrder(accountId, orderScopeKey);
+    if (saved && saved.viewKey === orderViewKey) return;
+    rememberFeedOrder(
+      accountId,
+      orderScopeKey,
+      orderViewKey,
+      clusters.map((c) => c.primary.card.id),
+    );
+  }, [
+    needsClusters,
+    clusters,
+    loading,
+    forceReloading,
+    cloudAiAllowed,
+    accountId,
+    orderScopeKey,
+    orderViewKey,
+    orderEpoch,
   ]);
 
   const savedAnchorCardId = getRememberedFeedScroll(accountId, feedScrollPath)?.anchorCardId;
@@ -1664,6 +1725,17 @@ export default function FeedNewsroom({
         {({ onContextMenu, openFromButton }) => (
           <div
             className={`${isRelated ? 'newsroom-related__item' : 'newsroom-card__inner'}${isRead ? ' is-read' : ''}`}
+            data-dcard-link-scope={
+              (() => {
+                const v = vaultById.get(card.vaultId);
+                return !!v &&
+                  !v.encryption &&
+                  !keyring.isEncrypted(card.vaultId) &&
+                  (card.feed?.platform === 'dcard' || isDcardArticleCard(card))
+                  ? '1'
+                  : undefined;
+              })()
+            }
             onClick={(e) => handleCardSurfaceClick(e, card)}
             onContextMenu={onContextMenu}
           >

@@ -19,12 +19,19 @@ export interface RememberedFeedPost {
   anchorTop?: number;
 }
 
+export interface SavedFeedOrder {
+  viewKey: string;
+  ids: readonly string[];
+}
+
 const MAX_REMEMBERED_POSTS = 64;
 const MAX_REMEMBERED_SCROLLS = 128;
+const MAX_REMEMBERED_ORDERS = 64;
 
 const rememberedPosts = new Map<string, RememberedFeedPost>();
 const rememberedScrolls = new Map<string, SavedFeedScroll>();
 const rememberedSpaceViews = new Map<string, string>();
+const rememberedOrders = new Map<string, SavedFeedOrder>();
 const rememberedTopPosts = new Map<string, Map<string, string>>(); // accountId -> (vaultId -> cardId)
 const topPostListeners = new Set<() => void>();
 const EMPTY_TOP_POSTS: ReadonlyMap<string, string> = new Map();
@@ -145,6 +152,60 @@ export function getRememberedSpaceViewPath(accountId: string, vaultId: string): 
   return getLru(rememberedSpaceViews, postKey(accountId, vaultId));
 }
 
+/**
+ * Remembers the displayed ranked post order for a Space (or All Feeds) under a specific filter signature
+ * so opening a post, syncing its details/AI summary, or clicking Back never reshuffles the feed list
+ * until the user explicitly refreshes or changes a filter.
+ */
+export function rememberFeedOrder(accountId: string, scopeKey: string, viewKey: string, ids: readonly string[]): void {
+  if (!accountId || !scopeKey || !viewKey || ids.length === 0) return;
+  setLru(rememberedOrders, postKey(accountId, scopeKey), { viewKey, ids: [...ids] }, MAX_REMEMBERED_ORDERS);
+}
+
+export function getRememberedFeedOrder(accountId: string, scopeKey: string): SavedFeedOrder | undefined {
+  if (!accountId || !scopeKey) return undefined;
+  return getLru(rememberedOrders, postKey(accountId, scopeKey));
+}
+
+export function clearRememberedFeedOrder(accountId: string, scopeKey: string): void {
+  if (!accountId || !scopeKey) return;
+  rememberedOrders.delete(postKey(accountId, scopeKey));
+}
+
+/**
+ * Applies a previously frozen post order (`frozenIds`) to a freshly ranked cluster list so existing items
+ * stay at their exact positions while retaining up-to-date metadata, AI summaries, and counts.
+ * Any newly arrived clusters not present in `frozenIds` are appended cleanly at the end in ranked order.
+ */
+export function applyFrozenFeedClusterOrder<T extends { primary: { card: { id: string } }; related: readonly { card: { id: string } }[] }>(
+  ranked: readonly T[],
+  frozenIds: readonly string[] | undefined,
+): T[] {
+  if (!frozenIds?.length || ranked.length <= 1) return [...ranked];
+  const rankById = new Map<string, number>();
+  for (let i = 0; i < frozenIds.length; i++) rankById.set(frozenIds[i], i);
+  let matched = 0;
+  const keyed = ranked.map((cluster, idx) => {
+    let pos = rankById.get(cluster.primary.card.id);
+    if (pos === undefined) {
+      for (const rel of cluster.related) {
+        const relPos = rankById.get(rel.card.id);
+        if (relPos !== undefined && (pos === undefined || relPos < pos)) pos = relPos;
+      }
+    }
+    if (pos !== undefined) matched++;
+    return { cluster, pos, idx };
+  });
+  if (matched === 0) return [...ranked];
+  keyed.sort((a, b) => {
+    if (a.pos !== undefined && b.pos !== undefined) return a.pos - b.pos || a.idx - b.idx;
+    if (a.pos !== undefined) return -1;
+    if (b.pos !== undefined) return 1;
+    return a.idx - b.idx;
+  });
+  return keyed.map((k) => k.cluster);
+}
+
 export function rememberFeedTopPost(accountId: string, vaultId: string, cardId: string | null): void {
   if (!accountId || !vaultId) return;
   const cur = rememberedTopPosts.get(accountId);
@@ -183,6 +244,7 @@ export function resetFeedSpaceSession(accountId?: string): void {
     rememberedPosts.clear();
     rememberedScrolls.clear();
     rememberedSpaceViews.clear();
+    rememberedOrders.clear();
     if (rememberedTopPosts.size > 0) {
       rememberedTopPosts.clear();
       for (const fn of topPostListeners) fn();
@@ -194,6 +256,7 @@ export function resetFeedSpaceSession(accountId?: string): void {
   for (const k of [...rememberedPosts.keys()]) if (k.startsWith(prefix)) rememberedPosts.delete(k);
   for (const k of [...rememberedScrolls.keys()]) if (k.startsWith(prefix)) rememberedScrolls.delete(k);
   for (const k of [...rememberedSpaceViews.keys()]) if (k.startsWith(prefix)) rememberedSpaceViews.delete(k);
+  for (const k of [...rememberedOrders.keys()]) if (k.startsWith(prefix)) rememberedOrders.delete(k);
   if (rememberedTopPosts.delete(accountId)) {
     for (const fn of topPostListeners) fn();
   }

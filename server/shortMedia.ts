@@ -80,6 +80,8 @@ const ALLOWED_SHORT_MEDIA_HOSTS = new Set<ShortMediaHost>([
   'meee.com.tw',
   'drrop.cc',
   'oktw.cc',
+  'liurl.cc',
+  'urlo.cc',
 ]);
 
 /** Defensive runtime allowlist check (guards against prototype property lookups like `constructor` / `__proto__`). */
@@ -280,8 +282,8 @@ const NON_CONTENT_IMG_ATTR_RE =
 const SITE_DECOR_IMG_ATTR_RE =
   /(?:^|[\s_-])(?:hero|mascot|illustration|share|tutorial|guide|howto|steps?)(?:[\s_-]|$)/i;
 
-const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|ppt\.cc|meee|duk\.tw|圖鴨|risu|drrop|oktw|短網址|縮網址)/i;
-const BRAND_IMG_PATH_RE = /(?:^|[/_.-])(?:myppt|lurl|pptcc|meee|duk|risu|drrop|oktw)(?:[/_.-]|$)/i;
+const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|liurl|urlo|ppt\.cc|meee|duk\.tw|圖鴨|risu|drrop|oktw|短網址|縮網址)/i;
+const BRAND_IMG_PATH_RE = /(?:^|[/_.-])(?:myppt|lurl|liurl|urlo|pptcc|meee|duk|risu|drrop|oktw)(?:[/_.-]|$)/i;
 const ROOT_HOST_SITE_IMG_DIR_RE = /^\/(?:img|images)\//i;
 const ROOT_HOST_SITE_DECOR_PATH_RE = /(?:^|[/_.-])(?:hero|mascot|illustration|res)(?:[/_.-]|$)/i;
 const TINY_TW_SIZE_CLASS_RE = /(?:^|[\s:])(?:size|w|h)-(?:[1-9](?:\.5)?|1[0-6]|px)(?=\s|$)/i;
@@ -340,6 +342,8 @@ export function allowlistedShortMediaReferer(imageUrl: string): string | null {
     if (h === 'risu.io' || h.endsWith('.risu.io')) return 'https://risu.io/';
     if (h === 'drrop.cc' || h.endsWith('.drrop.cc')) return 'https://drrop.cc/';
     if (h === 'oktw.cc' || h.endsWith('.oktw.cc')) return 'https://oktw.cc/';
+    if (h === 'liurl.cc' || h.endsWith('.liurl.cc')) return 'https://liurl.cc/';
+    if (h === 'urlo.cc' || h.endsWith('.urlo.cc')) return 'https://urlo.cc/';
     return null;
   } catch {
     return null;
@@ -951,6 +955,26 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
         totalChars += delta;
       }
     }
+    // Also capture the first non-destructive named `<button type="submit">` so PHP `isset($_POST['submit'])` checks pass.
+    for (const btn of extractPairedTagBlocks(fm.inner, 'button', 8)) {
+      if (fieldCount >= MAX_FORM_FIELDS) break;
+      const bAttrs = parseTagAttrs(btn.openAttrs);
+      const bType = (bAttrs.get('type') ?? 'submit').toLowerCase();
+      if (bType !== 'submit') continue;
+      const name = (bAttrs.get('name') ?? '').trim();
+      if (!name || name === passwordFieldName || name.length > MAX_FORM_FIELD_NAME || FORBIDDEN_FORM_KEYS.has(name)) continue;
+      if (Object.hasOwn(hiddenFields, name)) continue;
+      if (HONEYPOT_FIELD_RE.test(`${name} ${bAttrs.get('id') ?? ''}`)) continue;
+      const val = bAttrs.get('value') ?? '1';
+      if (val.length > MAX_FORM_FIELD_VALUE) continue;
+      if (isDestructiveFormField(name, val)) continue;
+      const delta = name.length + val.length;
+      if (totalChars + delta > MAX_FORM_TOTAL_CHARS) continue;
+      fieldCount++;
+      hiddenFields[name] = val;
+      totalChars += delta;
+      break;
+    }
     return {
       actionUrl,
       method,
@@ -1245,14 +1269,82 @@ export function extractUploadDateMmdd(html: string): string | null {
     if (mmdd) return mmdd;
   }
 
-  // Priority 2: explicit YYYY-MM-DD HH:MM or YYYY/MM/DD timestamp in page copy.
-  const fullTs = text.match(/\b20\d{2}[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2})?/);
-  if (fullTs) {
+  // Priority 2: explicit YYYY-MM-DD HH:MM or YYYY/MM/DD timestamp in page copy (skipping leading or trailing expiry dates, scoped per block/line).
+  const lineText = decodeEntities(
+    cleanHtml
+      .replace(/<(?:br|hr)\b[^<>]*>/gi, '\n')
+      .replace(/<\/(?:div|p|li|tr|td|th|section|article|header|footer|h[1-6]|span)\b[^<>]*>/gi, '\n')
+      .replace(/<[^<>]+>/g, ' '),
+  )
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n+/g, '\n');
+  for (const fullTs of lineText.matchAll(/\b20\d{2}[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2})?/g)) {
+    const idx = fullTs.index ?? 0;
+    const lineStart = lineText.lastIndexOf('\n', idx) + 1;
+    const rawLineEnd = lineText.indexOf('\n', idx + fullTs[0].length);
+    const lineEnd = rawLineEnd === -1 ? lineText.length : rawLineEnd;
+    const before = lineText
+      .slice(Math.max(lineStart, idx - 24), idx)
+      .replace(/^.*20\d{2}[/-]\d{1,2}[/-]\d{1,2}/, '');
+    if (/(?:到期|過期|失效|保留至|有效期限|expir)/i.test(before)) continue;
+    const after = lineText.slice(idx + fullTs[0].length, Math.min(lineEnd, idx + fullTs[0].length + 14));
+    if (/^\s*(?:到期|過期|失效|自動刪除|刪除|expir)/i.test(after)) continue;
     const mmdd = validate(fullTs[1], fullTs[2]);
     if (mmdd) return mmdd;
   }
 
   return null;
+}
+
+const IGNORED_SCRIPT_COOKIE_RE =
+  /(?:^|[_-])(?:over18|is_over18|over18_years|age_sync|age_verify|adult|ga|gid|gat|fbp|fbc|cf|phpsessid|jsessionid|csrftoken|csrf|xsrf|token|theme|lang|locale|darkmode|consent|cookie|notice|banner|popup|ad|session|sess)(?:$|[_-])/i;
+const PASSWORD_COOKIE_HINT_RE = /(?:^|[_-])(?:psc|pwd|pass|passwd|password|lurl|liurl|urlo|unlock|key|code)(?:$|[_-])/i;
+
+/**
+ * Extracts dynamic password-cookie names written by inline JS on JS-driven lock pages
+ * (e.g. `document.cookie = "psc_AbC12=" + pwd` or `setCookie("pwd_AbC12", ...)`),
+ * skipping constant-literal UI/consent cookies and session/CSRF cookie names.
+ */
+function extractScriptPasswordCookieNames(html: string, codes: readonly string[]): string[] {
+  const prioritized: string[] = [];
+  const fallback: string[] = [];
+  const lowerCodes = codes.map((c) => c.toLowerCase()).filter(Boolean);
+  const push = (raw: string | undefined) => {
+    if (!raw) return;
+    const name = raw.trim();
+    if (!name || name.length > 64 || !COOKIE_NAME_RE.test(name)) return;
+    const isPasswordLike =
+      PASSWORD_COOKIE_HINT_RE.test(name) || lowerCodes.some((c) => name.toLowerCase().includes(c));
+    if (!isPasswordLike && IGNORED_SCRIPT_COOKIE_RE.test(name)) return;
+    const bucket = isPasswordLike ? prioritized : fallback;
+    if (!prioritized.includes(name) && !fallback.includes(name) && bucket.length < 6) {
+      bucket.push(name);
+    }
+  };
+  for (const scriptBody of extractScriptBlocks(html)) {
+    // Match `document.cookie = "name=" + expr` (dynamic value; skips static literals like `"notice=1; path=/"`).
+    for (const m of scriptBody.matchAll(/document\.cookie\s*=\s*['"]([A-Za-z0-9_-]{2,64})=['"]\s*\+/g)) {
+      push(m[1]);
+    }
+    for (const m of scriptBody.matchAll(/document\.cookie\s*=\s*`([A-Za-z0-9_-]{2,64})=\$\{/g)) {
+      push(m[1]);
+    }
+    for (const m of scriptBody.matchAll(/document\.cookie\s*=\s*['"]([A-Za-z0-9_-]{2,24}_)['"]\s*\+/g)) {
+      for (const c of codes) push(`${m[1]}${c}`);
+    }
+    // Match `setCookie("name", variableOrCall)` (skips constant string/boolean/number literals like `setCookie("age_sync", "true")`).
+    for (const m of scriptBody.matchAll(
+      /(?:setCookie|set_cookie|\$\.cookie|Cookies\.set)\s*\(\s*['"]([A-Za-z0-9_-]{2,64})['"]\s*,\s*(?!['"`]|true\b|false\b|\d+(?:\s*[,)]))/g,
+    )) {
+      push(m[1]);
+    }
+    for (const m of scriptBody.matchAll(
+      /(?:setCookie|set_cookie|\$\.cookie|Cookies\.set)\s*\(\s*['"]([A-Za-z0-9_-]{2,24}_)['"]\s*\+/g,
+    )) {
+      for (const c of codes) push(`${m[1]}${c}`);
+    }
+  }
+  return [...prioritized, ...fallback].slice(0, 6);
 }
 
 function extractRawTitleFromClean(cleanHtml: string): string | undefined {
@@ -1266,16 +1358,16 @@ function extractRawTitle(html: string): string | undefined {
 }
 
 const GENERIC_SITE_TITLE_RE =
-  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|ppt(?:\.cc)?|meee(?:\.com\.tw)?|duk(?:\.tw)?|圖鴨上床|risu(?:\.io)?|drrop(?:\.cc)?|oktw(?:\.cc)?|短網址|縮網址|免費縮網址|免費圖床|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址|ppt\s*縮網址|drrop(?:\.cc)?\s*[縮短]網址|oktw(?:\.cc)?\s*[縮短]網址)$/i;
+  /^(?:lurl(?:\.cc)?|liurl(?:\.cc)?|urlo(?:\.cc)?|myppt(?:\.cc)?|ppt(?:\.cc)?|meee(?:\.com\.tw)?|duk(?:\.tw)?|圖鴨上床|risu(?:\.io)?|drrop(?:\.cc)?|oktw(?:\.cc)?|短網址|縮網址|免費縮網址|免費圖床|圖片分享|影片分享|lurl\s*縮網址|liurl\s*縮網址|urlo\s*縮網址|myppt\s*縮網址|ppt\s*縮網址|drrop(?:\.cc)?\s*[縮短]網址|oktw(?:\.cc)?\s*[縮短]網址|liurl(?:\.cc)?\s*[縮短]網址|urlo(?:\.cc)?\s*[縮短]網址)$/i;
 
 const GENERIC_SITE_DESC_RE =
-  /(?:免費縮網址|短網址產生器|縮短網址|免費圖床|lurl\.cc|myppt\.cc|ppt\.cc|meee\.com\.tw|duk\.tw|risu\.io|drrop\.cc|oktw\.cc|free url shortener|shorten your url)/i;
+  /(?:免費縮網址|短網址產生器|縮短網址|免費圖床|lurl\.cc|liurl\.cc|urlo\.cc|myppt\.cc|ppt\.cc|meee\.com\.tw|duk\.tw|risu\.io|drrop\.cc|oktw\.cc|free url shortener|shorten your url)/i;
 
 function cleanPageTitle(cleanHtml: string): string | undefined {
   const raw = extractRawTitleFromClean(cleanHtml);
   if (!raw) return undefined;
   const stripped = raw
-    .replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|PPT\.cc|Meee|duk\.tw|圖鴨上床|Risu|drrop(?:\.cc)?|oktw(?:\.cc)?|短網址|縮網址).*$/i, '')
+    .replace(/\s*[-–—|｜]\s*(?:LURL|LIURL|URLO|MyPPT|PPT\.cc|Meee|duk\.tw|圖鴨上床|Risu|drrop(?:\.cc)?|oktw(?:\.cc)?|liurl(?:\.cc)?|urlo(?:\.cc)?|短網址|縮網址).*$/i, '')
     .trim();
   const candidate = (stripped || raw).slice(0, 120).trim();
   if (!candidate || GENERIC_SITE_TITLE_RE.test(candidate)) return undefined;
@@ -2128,6 +2220,22 @@ export async function resolveShortMediaLink(
   const initialMeta = extractShortMediaPageMeta(initial.html);
   const initialLockedMedia = extractShortMediaFromHtml(initial.html, initial.url);
   const initialLockedImageSet = new Set(initialLockedMedia.images);
+  const initialLockedVideoSet = new Set(initialLockedMedia.videos);
+  const initialHasWrongPwdText = WRONG_PASSWORD_RE.test(extractVisibleText(initial.html));
+  let resolvedUrlCode: string | null = null;
+  try {
+    const segs = new URL(initial.url).pathname.split('/').filter(Boolean);
+    const lastSeg = segs[segs.length - 1] ?? '';
+    if (lastSeg && lastSeg !== parsed.code && /^[A-Za-z0-9_-]{3,40}$/.test(lastSeg)) {
+      resolvedUrlCode = lastSeg;
+    }
+  } catch {
+    // ignore
+  }
+  const scriptPasswordCookies = extractScriptPasswordCookieNames(
+    initial.html,
+    resolvedUrlCode ? [parsed.code, resolvedUrlCode] : [parsed.code],
+  );
 
   const buildOkResult = (
     media: ReturnType<typeof extractShortMediaFromHtml>,
@@ -2280,21 +2388,27 @@ export async function resolveShortMediaLink(
     if (RATE_LIMIT_TEXT_RE.test(stepVisibleText)) {
       return 'rate_limited';
     }
-    const isWrongPwd = WRONG_PASSWORD_RE.test(stepVisibleText);
-    if (isWrongPwd) sawWrongPassword = true;
     const media = extractShortMediaFromHtml(step.html, step.url);
     const newlyAppearedImages = media.images.filter((u) => !initialLockedImageSet.has(u));
+    const newlyAppearedVideos = media.videos.filter((u) => !initialLockedVideoSet.has(u));
     const hasUploadedPreload =
-      media.hasPreloadMedia === true && media.images.some((u) => UPLOADED_MEDIA_HINT_RE.test(u));
+      media.hasPreloadMedia === true &&
+      (media.images.some((u) => UPLOADED_MEDIA_HINT_RE.test(u)) || media.videos.length > 0);
     const hasNewUploadedImage =
       newlyAppearedImages.length > 0 &&
       (newlyAppearedImages.some((u) => UPLOADED_MEDIA_HINT_RE.test(u) || hasDirectRasterPathname(u, step.url)) || !stillLocked);
+    const hasNewMedia = hasUploadedPreload || hasNewUploadedImage || newlyAppearedVideos.length > 0;
+    const rawWrongPwd = WRONG_PASSWORD_RE.test(stepVisibleText);
+    // Do not let static pre-existing error text or stale error banners veto genuinely newly revealed media.
+    const isWrongPwd = rawWrongPwd && !hasNewMedia && (!initialHasWrongPwdText || stillLocked);
+    if (isWrongPwd) sawWrongPassword = true;
     const unlockedByMedia =
-      !isWrongPwd &&
-      ((!stillLocked && (media.images.length > 0 || media.videos.length > 0)) ||
-        (stillLocked &&
-          (hasUploadedPreload || hasNewUploadedImage || media.videos.length > 0) &&
-          (media.images.length > 0 || media.videos.length > 0)));
+      hasNewMedia ||
+      (!isWrongPwd &&
+        ((!stillLocked && (media.images.length > 0 || media.videos.length > 0)) ||
+          (stillLocked &&
+            (hasUploadedPreload || hasNewUploadedImage || media.videos.length > 0) &&
+            (media.images.length > 0 || media.videos.length > 0))));
     if (unlockedByMedia) {
       const effectiveMedia =
         newlyAppearedImages.length > 0 && newlyAppearedImages.length < media.images.length
@@ -2329,13 +2443,29 @@ export async function resolveShortMediaLink(
     return isWrongPwd ? 'wrong_password' : 'continue';
   };
 
+  const seedPasswordCookies = (targetJar: Map<string, string>, candidate: string) => {
+    const encoded = encodeURIComponent(candidate);
+    targetJar.set(`psc_${parsed.code}`, encoded);
+    if (resolvedUrlCode) targetJar.set(`psc_${resolvedUrlCode}`, encoded);
+    if (parsed.host === 'lurl.cc') {
+      targetJar.set(`lurl_${parsed.code}`, encoded);
+      if (resolvedUrlCode) targetJar.set(`lurl_${resolvedUrlCode}`, encoded);
+    } else if (parsed.host === 'liurl.cc') {
+      targetJar.set(`liurl_${parsed.code}`, encoded);
+      if (resolvedUrlCode) targetJar.set(`liurl_${resolvedUrlCode}`, encoded);
+    }
+    for (const cookieName of scriptPasswordCookies) {
+      // Never clobber an existing server-issued cookie (e.g. session/CSRF) already present in `jar`.
+      if (!targetJar.has(cookieName)) {
+        targetJar.set(cookieName, encoded);
+      }
+    }
+  };
+
   const runCookieGetAttempt = async (candidate: string): Promise<FetchStepResult | null> => {
     const attemptJar = new Map(jar);
     seedAgeCookies(attemptJar);
-    attemptJar.set(`psc_${parsed.code}`, encodeURIComponent(candidate));
-    if (parsed.host === 'lurl.cc') {
-      attemptJar.set(`lurl_${parsed.code}`, encodeURIComponent(candidate));
-    }
+    seedPasswordCookies(attemptJar, candidate);
     return fetchAllowlistedStep(initial.url, parsed.host, fetcher, attemptJar, {
       method: 'GET',
       referer: initial.url,
@@ -2346,34 +2476,61 @@ export async function resolveShortMediaLink(
   const runFormAttempt = async (candidate: string): Promise<FetchStepResult | null> => {
     const attemptJar = new Map(jar);
     seedAgeCookies(attemptJar);
-    attemptJar.set(`psc_${parsed.code}`, encodeURIComponent(candidate));
-    if (parsed.host === 'lurl.cc') {
-      attemptJar.set(`lurl_${parsed.code}`, encodeURIComponent(candidate));
-    }
+    seedPasswordCookies(attemptJar, candidate);
+    const beforeSnapshot = new Map(attemptJar);
+    let step: FetchStepResult | null;
     if (pwdForm.method === 'GET') {
       const u = new URL(pwdForm.actionUrl);
       for (const [k, v] of Object.entries(pwdForm.hiddenFields)) u.searchParams.set(k, v);
       u.searchParams.set(pwdForm.passwordFieldName, candidate);
-      return fetchAllowlistedStep(u.href, parsed.host, fetcher, attemptJar, {
+      step = await fetchAllowlistedStep(u.href, parsed.host, fetcher, attemptJar, {
         method: 'GET',
         referer: initial.url,
         signal: sharedDeadline,
       });
+    } else {
+      const params = new URLSearchParams();
+      for (const [k, v] of Object.entries(pwdForm.hiddenFields)) params.set(k, v);
+      params.set(pwdForm.passwordFieldName, candidate);
+      if (!pwdForm.hasExplicitForm) {
+        const legacyKey = parsed.host === 'lurl.cc' ? `lurl_${parsed.code}` : 'password';
+        attemptJar.set(legacyKey, encodeURIComponent(candidate));
+      }
+      step = await fetchAllowlistedStep(pwdForm.actionUrl, parsed.host, fetcher, attemptJar, {
+        method: 'POST',
+        body: params.toString(),
+        contentType: 'application/x-www-form-urlencoded',
+        referer: initial.url,
+        signal: sharedDeadline,
+      });
     }
-    const params = new URLSearchParams();
-    for (const [k, v] of Object.entries(pwdForm.hiddenFields)) params.set(k, v);
-    params.set(pwdForm.passwordFieldName, candidate);
-    if (!pwdForm.hasExplicitForm) {
-      const legacyKey = parsed.host === 'lurl.cc' ? `lurl_${parsed.code}` : 'password';
-      attemptJar.set(legacyKey, encodeURIComponent(candidate));
+    if (!step || step.isRasterImage || step.isDirectVideo || step.status >= 400 || isChallengeResponse(step)) {
+      return step;
     }
-    return fetchAllowlistedStep(pwdForm.actionUrl, parsed.host, fetcher, attemptJar, {
-      method: 'POST',
-      body: params.toString(),
-      contentType: 'application/x-www-form-urlencoded',
-      referer: initial.url,
-      signal: sharedDeadline,
-    });
+    // If POST/GET returned a 2xx acknowledgement that updated cookies or issued a JS/meta reload instead of a 302,
+    // perform one follow-up GET with the updated cookie jar so the unlocked page renders.
+    const cookiesChanged = [...attemptJar.entries()].some(([k, v]) => beforeSnapshot.get(k) !== v);
+    const looksLikeReload =
+      /(?:location\.reload|window\.location|location\.href\s*=|http-equiv\s*=\s*["']refresh["'])/i.test(step.html);
+    if (cookiesChanged || looksLikeReload) {
+      const stepVis = extractVisibleText(step.html);
+      const stepMedia = extractShortMediaFromHtml(step.html, step.url);
+      const stepHasNewMedia =
+        stepMedia.images.some((u) => !initialLockedImageSet.has(u)) ||
+        stepMedia.videos.some((u) => !initialLockedVideoSet.has(u)) ||
+        (stepMedia.hasPreloadMedia === true && (stepMedia.images.length > 0 || stepMedia.videos.length > 0));
+      const freshWrongWithoutCookie =
+        !cookiesChanged && WRONG_PASSWORD_RE.test(stepVis) && !initialHasWrongPwdText;
+      if (!stepHasNewMedia && !RATE_LIMIT_TEXT_RE.test(stepVis) && !freshWrongWithoutCookie) {
+        const reloaded = await fetchAllowlistedStep(initial.url, parsed.host, fetcher, attemptJar, {
+          method: 'GET',
+          referer: step.url || initial.url,
+          signal: sharedDeadline,
+        });
+        if (reloaded) return reloaded;
+      }
+    }
+    return step;
   };
 
   for (const candidate of candidates) {
@@ -2381,14 +2538,20 @@ export async function resolveShortMediaLink(
     // Real `lurl.cc` JS-driven pages (without an explicit form action) unlock via `Cookie: psc_<code>=<MMDD>` + `GET`;
     // explicit `<form action="...">` pages (including `myppt.cc`'s `#form_paskznblsword`) submit the form first (also carrying `psc_<code>`).
     const preferCookieFirst = !pwdForm.hasExplicitAction;
-    const strategies: Array<() => Promise<FetchStepResult | null>> = preferCookieFirst
-      ? [() => runCookieGetAttempt(candidate), () => runFormAttempt(candidate)]
-      : [() => runFormAttempt(candidate), () => runCookieGetAttempt(candidate)];
+    const strategies: Array<{ kind: 'cookie' | 'form'; run: () => Promise<FetchStepResult | null> }> = preferCookieFirst
+      ? [
+          { kind: 'cookie', run: () => runCookieGetAttempt(candidate) },
+          { kind: 'form', run: () => runFormAttempt(candidate) },
+        ]
+      : [
+          { kind: 'form', run: () => runFormAttempt(candidate) },
+          { kind: 'cookie', run: () => runCookieGetAttempt(candidate) },
+        ];
 
     for (const strategy of strategies) {
       let step: FetchStepResult | null = null;
       try {
-        step = await strategy();
+        step = await strategy.run();
       } catch {
         if (sharedDeadline.aborted) {
           return {
@@ -2412,7 +2575,11 @@ export async function resolveShortMediaLink(
           message: `${parsed.label} temporarily rate-limited password checks — try opening directly.`,
         };
       }
-      if (outcome === 'wrong_password') break;
+      if (outcome === 'wrong_password') {
+        // If a passive cookie-GET failed first on a page that actually expects a form POST, still try the form strategy.
+        if (strategy.kind === 'cookie' && preferCookieFirst) continue;
+        break;
+      }
       if (outcome !== 'continue') return outcome;
     }
   }

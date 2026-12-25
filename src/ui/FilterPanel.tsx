@@ -1111,16 +1111,28 @@ export function SpaceMenuFor({
   filter,
   onNotify,
   onRoomInfo,
+  onSyncFeeds,
+  syncingFeeds,
 }: {
   filter: StreamFilter;
   onNotify?: () => void;
   onRoomInfo?: () => void;
+  onSyncFeeds?: () => void;
+  syncingFeeds?: boolean;
 }) {
   const vault = useCardsSelect((v) => {
     const found = filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId) : undefined;
     return found && !found.withheld && !v.locked.has(found.id) ? found : undefined;
   });
-  return vault ? <SpaceMenu vault={vault} onNotify={onNotify} onRoomInfo={onRoomInfo} /> : null;
+  return vault ? (
+    <SpaceMenu
+      vault={vault}
+      onNotify={onNotify}
+      onRoomInfo={onRoomInfo}
+      onSyncFeeds={onSyncFeeds}
+      syncingFeeds={syncingFeeds}
+    />
+  ) : null;
 }
 
 /**
@@ -1176,10 +1188,14 @@ export function SpaceMenu({
   vault,
   onNotify,
   onRoomInfo,
+  onSyncFeeds,
+  syncingFeeds = false,
 }: {
   vault: Vault;
   onNotify?: () => void;
   onRoomInfo?: () => void;
+  onSyncFeeds?: () => void;
+  syncingFeeds?: boolean;
 }) {
   const navigate = useNavigate();
   const { locked, locks } = useCards();
@@ -1273,6 +1289,22 @@ export function SpaceMenu({
   };
   const body = (
     <div className="pick-menu__list">
+      {feedSpace && onSyncFeeds && (
+        <span className="style-menu__group">
+          <button
+            type="button"
+            role="menuitem"
+            disabled={syncingFeeds}
+            onClick={() => {
+              close();
+              onSyncFeeds();
+            }}
+          >
+            <Icon name="download" size={14} />
+            <span className="pick-menu__name">{syncingFeeds ? 'Syncing feeds…' : 'Sync feeds'}</span>
+          </button>
+        </span>
+      )}
       {canCall && (
         <span className="style-menu__group">
           {showRoom && (

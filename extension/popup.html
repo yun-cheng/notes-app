@@ -10,98 +10,231 @@
     <header class="head">
       <div class="head__title">
         <strong>Notes Feed Bridge</strong>
-        <span id="platformBadge" class="badge">Ready</span>
+        <button id="platformBadge" type="button" class="badge badge--btn" title="Current tab status">Ready</button>
       </div>
-      <button id="toggleSettings" type="button" class="btn btn--quiet">Manual setup</button>
+      <button id="headerNotesBtn" type="button" class="btn btn--quiet head__link" title="Open Notes Space settings">
+        Notes ↗
+      </button>
     </header>
 
-    <div id="syncPanel" class="stack">
-      <section id="dcardBgCard" class="card">
-        <div class="card__head">
-          <strong id="dcardSpaceTitle">Dcard sync</strong>
-          <span id="dcardBgBadge" class="badge">Not connected</span>
+    <nav class="tabs" role="tablist" aria-label="Extension sections">
+      <button
+        id="tab-logs"
+        type="button"
+        role="tab"
+        class="tabs__btn is-active"
+        aria-selected="true"
+        aria-controls="panel-logs"
+        data-tab="logs"
+      >
+        Logs
+      </button>
+      <button
+        id="tab-features"
+        type="button"
+        role="tab"
+        class="tabs__btn"
+        aria-selected="false"
+        aria-controls="panel-features"
+        tabindex="-1"
+        data-tab="features"
+      >
+        Features
+      </button>
+      <button
+        id="tab-settings"
+        type="button"
+        role="tab"
+        class="tabs__btn"
+        aria-selected="false"
+        aria-controls="panel-settings"
+        tabindex="-1"
+        data-tab="settings"
+      >
+        Settings
+      </button>
+    </nav>
+
+    <main>
+      <!-- Tab 1: Fetch Logs (default) -->
+      <section id="panel-logs" class="stack" role="tabpanel" aria-labelledby="tab-logs">
+        <div class="conn-bar">
+          <div class="conn-bar__info">
+            <strong id="dcardSpaceTitle" class="conn-bar__name">Dcard</strong>
+            <span id="dcardBgBadge" class="badge">Not connected</span>
+          </div>
+          <button id="openNotesBtn" type="button" class="btn btn--compact">Settings in Notes ↗</button>
         </div>
-        <p id="dcardBgSummary" class="muted">
-          Connect from your Dcard Space in Notes — boards, schedule, and tokens sync automatically.
-        </p>
-        <div id="dcardBoardChips" class="chips" hidden></div>
-        <div class="actions">
-          <button id="syncDcardBgBtn" type="button" class="btn btn--primary" hidden>Sync Dcard now</button>
-          <button id="openNotesBtn" type="button" class="btn">Manage in Notes ↗</button>
+
+        <div id="dcardAlertBar" class="alert-bar" role="status" hidden>
+          <span id="dcardAlertText" class="alert-bar__text"></span>
+          <button id="openDcardVerifyBtn" type="button" class="btn btn--compact">Open Dcard ↗</button>
         </div>
-        <p id="dcardBgMsg" class="status" hidden></p>
+
+        <section class="card card--logs">
+          <div class="log-title-row">
+            <strong class="log-title">Fetch log</strong>
+            <div class="log-actions">
+              <button id="refreshLogsBtn" type="button" class="btn btn--quiet btn--xs" title="Refresh fetch logs">
+                Refresh
+              </button>
+              <button id="clearLogsBtn" type="button" class="btn btn--quiet btn--xs" hidden>Clear</button>
+            </div>
+          </div>
+          <div class="log-filters" role="group" aria-label="Filter fetch logs">
+            <button type="button" class="filter-pill is-active" aria-pressed="true" data-log-kind="all">
+              All
+            </button>
+            <button type="button" class="filter-pill" aria-pressed="false" data-log-kind="board">
+              Boards
+            </button>
+            <button type="button" class="filter-pill" aria-pressed="false" data-log-kind="post">
+              Posts
+            </button>
+            <button type="button" class="filter-pill" aria-pressed="false" data-log-kind="comments">
+              Comments
+            </button>
+            <button type="button" class="filter-pill" aria-pressed="false" data-log-kind="topic">
+              Topics
+            </button>
+          </div>
+
+          <p id="fetchLogEmpty" class="muted empty-note">
+            No fetch activity yet. Browse Dcard or sync from your Space settings in Notes to see live logs here.
+          </p>
+          <ul id="fetchLogList" class="log-list" aria-label="Recent fetch logs" hidden></ul>
+        </section>
       </section>
 
-      <section id="tabSyncCard" class="card">
-        <p id="tabStatus" class="muted">Open Instagram, Threads, X, Facebook, or Dcard to sync visible posts from this tab.</p>
-        <div class="actions">
-          <button id="syncBtn" type="button" class="btn btn--primary" disabled>Sync visible posts</button>
-        </div>
-        <label id="autoWrap" class="toggle" hidden>
-          <input id="autoCheck" type="checkbox" />
-          <span>Auto-capture while scrolling this site</span>
-        </label>
-        <p id="resultMsg" class="status" hidden></p>
+      <!-- Tab 2: Features (scalable list of extension capabilities) -->
+      <section id="panel-features" class="stack" role="tabpanel" aria-labelledby="tab-features" hidden>
+        <section id="shortMediaCard" class="card">
+          <div class="card__head">
+            <strong>Image &amp; video links</strong>
+            <span id="shortMediaBadge" class="badge is-live">Active</span>
+          </div>
+          <p class="muted">
+            Works on lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, drrop.cc, oktw.cc, liurl.cc, urlo.cc, and meee.com.tw in any tab.
+          </p>
+          <label class="toggle">
+            <input id="shortMediaAutoUnlockCheck" type="checkbox" checked />
+            <span>Auto-try date password when opening links</span>
+          </label>
+          <label class="toggle">
+            <input id="shortMediaBlockPopupsCheck" type="checkbox" checked />
+            <span>Block &amp; close ad popup tabs</span>
+          </label>
+          <p id="shortMediaStatus" class="status" hidden></p>
+        </section>
+
+        <section id="tabSyncCard" class="card">
+          <div class="card__head">
+            <strong>Current tab capture</strong>
+            <span id="tabFeatureBadge" class="badge">Idle</span>
+          </div>
+          <p id="tabStatus" class="muted">
+            Open Instagram, Threads, X, Facebook, or Dcard to sync visible posts from the current tab.
+          </p>
+          <div class="actions">
+            <button id="syncBtn" type="button" class="btn btn--primary" disabled>Sync visible posts</button>
+          </div>
+          <label id="autoWrap" class="toggle" hidden>
+            <input id="autoCheck" type="checkbox" />
+            <span>Auto-capture while scrolling this site</span>
+          </label>
+          <p id="resultMsg" class="status" hidden></p>
+        </section>
+
+        <section id="devLinkTrackerCard" class="card">
+          <div class="card__head">
+            <strong>Developer · Dcard link tracker</strong>
+            <span id="devTrackLinksBadge" class="badge">Off</span>
+          </div>
+          <label class="toggle">
+            <input id="devTrackLinksCheck" type="checkbox" />
+            <span>Track external link domains opened from Dcard Space</span>
+          </label>
+          <p class="muted">
+            Stores only hostnames locally (never full URLs or passwords) so you can spot new image/video sites to support next.
+          </p>
+          <div id="devLinkListWrap" class="dev-links" hidden>
+            <div class="dev-links__bar">
+              <span id="devLinkSummary" class="muted"></span>
+              <div class="log-actions">
+                <button id="copyDevLinksBtn" type="button" class="btn btn--quiet btn--xs">Copy unsupported</button>
+                <button id="clearDevLinksBtn" type="button" class="btn btn--quiet btn--xs">Clear</button>
+              </div>
+            </div>
+            <ul id="devLinkList" class="dev-link-list" aria-label="Tracked external Dcard link domains"></ul>
+          </div>
+          <p id="devLinkStatus" class="status" hidden></p>
+        </section>
       </section>
 
-      <section id="shortMediaCard" class="card">
-        <div class="card__head">
-          <strong>Image &amp; video links</strong>
-          <span id="shortMediaBadge" class="badge is-live">Active</span>
-        </div>
-        <p class="muted">
-          Works on lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, drrop.cc, oktw.cc, and meee.com.tw in any tab.
-        </p>
-        <label class="toggle">
-          <input id="shortMediaAutoUnlockCheck" type="checkbox" checked />
-          <span>Auto-try date password when opening links</span>
-        </label>
-        <label class="toggle">
-          <input id="shortMediaBlockPopupsCheck" type="checkbox" checked />
-          <span>Block &amp; close ad popup tabs</span>
-        </label>
-        <p id="shortMediaStatus" class="status" hidden></p>
+      <!-- Tab 3: Settings (Notes app link + manual tokens & pairing) -->
+      <section id="panel-settings" class="stack" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <section class="card">
+          <div class="card__head">
+            <strong>Notes Space settings</strong>
+            <span id="settingsDcardBadge" class="badge">Not connected</span>
+          </div>
+          <p id="settingsDcardSummary" class="muted">
+            Boards, sync schedule, and Dcard controls are managed inside your Space settings in Notes.
+          </p>
+          <div class="actions">
+            <button id="openNotesSettingsBtn" type="button" class="btn btn--primary">Open Space settings in Notes ↗</button>
+          </div>
+          <div id="resetDcardWrap" class="actions" hidden>
+            <button id="resetDcardPairingBtn" type="button" class="btn btn--quiet">Reset Dcard pairing</button>
+          </div>
+          <p id="dcardSettingsMsg" class="status" hidden></p>
+        </section>
+
+        <section class="card">
+          <div class="card__head">
+            <strong>Manual setup &amp; tokens</strong>
+          </div>
+          <form id="settingsForm" class="form">
+            <p class="hint">
+              Dcard pairs automatically from Notes. Use these fields for Instagram, Threads, X, Facebook, or a self-hosted server:
+            </p>
+            <label class="field">
+              <span>Notes Push URL</span>
+              <input id="pushUrl" type="url" placeholder="https://notes-app.yuncheng-dev.workers.dev/api/feeds/push" required />
+            </label>
+            <label class="field">
+              <span>Instagram token</span>
+              <input id="tok-instagram" type="password" autocomplete="off" placeholder="Paste Instagram Space token" />
+            </label>
+            <label class="field">
+              <span>Threads token</span>
+              <input id="tok-threads" type="password" autocomplete="off" placeholder="Paste Threads Space token" />
+            </label>
+            <label class="field">
+              <span>X (Twitter) token</span>
+              <input id="tok-x" type="password" autocomplete="off" placeholder="Paste X Space token" />
+            </label>
+            <label class="field">
+              <span>Facebook token</span>
+              <input id="tok-facebook" type="password" autocomplete="off" placeholder="Paste Facebook Space token" />
+            </label>
+            <label class="field">
+              <span>Dcard token (auto-filled by Notes)</span>
+              <input id="tok-dcard" type="password" autocomplete="off" placeholder="Auto-filled when paired from Notes" />
+            </label>
+            <div class="actions">
+              <button type="submit" class="btn btn--primary">Save settings</button>
+            </div>
+            <p id="saveMsg" class="status" hidden></p>
+          </form>
+        </section>
       </section>
-    </div>
+    </main>
 
-    <section id="settingsPanel" class="card" hidden>
-      <form id="settingsForm" class="form">
-        <p class="hint">
-          Dcard connects automatically from your Notes Space (no copy-paste needed). Use these fields only for Instagram, Threads, X, Facebook, or manual self-hosted setup:
-        </p>
-        <label class="field">
-          <span>Notes Push URL</span>
-          <input id="pushUrl" type="url" placeholder="https://notes-app.yuncheng-dev.workers.dev/api/feeds/push" required />
-        </label>
-        <label class="field">
-          <span>Instagram token</span>
-          <input id="tok-instagram" type="password" autocomplete="off" placeholder="Paste Instagram Space token" />
-        </label>
-        <label class="field">
-          <span>Threads token</span>
-          <input id="tok-threads" type="password" autocomplete="off" placeholder="Paste Threads Space token" />
-        </label>
-        <label class="field">
-          <span>X (Twitter) token</span>
-          <input id="tok-x" type="password" autocomplete="off" placeholder="Paste X Space token" />
-        </label>
-        <label class="field">
-          <span>Facebook token</span>
-          <input id="tok-facebook" type="password" autocomplete="off" placeholder="Paste Facebook Space token" />
-        </label>
-        <label class="field">
-          <span>Dcard token (auto-filled by Notes)</span>
-          <input id="tok-dcard" type="password" autocomplete="off" placeholder="Auto-filled when paired from Notes" />
-        </label>
-        <div class="actions">
-          <button type="submit" class="btn btn--primary">Save settings</button>
-          <button id="resetDcardPairingBtn" type="button" class="btn btn--quiet">Reset Dcard pairing</button>
-        </div>
-        <p id="saveMsg" class="status" hidden></p>
-      </form>
-    </section>
-
-    <footer id="statsFooter" class="footer"></footer>
+    <footer class="footer">
+      <span id="statsFooter" class="footer__stats"></span>
+      <span id="versionFooter" class="footer__ver"></span>
+    </footer>
     <script src="extractors.js"></script>
     <script src="popup.js"></script>
   </body>

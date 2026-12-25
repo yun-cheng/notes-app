@@ -334,4 +334,49 @@ describe('shortMediaLink', () => {
     expect(isShortMediaHostedUrl('https://i.meee.com.tw/AbCd123.jpg')).toBe(false);
     expect(isShortMediaHostedUrl('https://ppt.cc/fAb12x@.jpg')).toBe(false);
   });
+
+  it('supports liurl.cc and urlo.cc share links while refusing destructive routes and suppressing hosted assets', () => {
+    expect(parseShortMediaLink('https://liurl.cc/LiDemo1')).toEqual({
+      host: 'liurl.cc',
+      label: 'liurl.cc',
+      code: 'LiDemo1',
+      canonicalUrl: 'https://liurl.cc/LiDemo1',
+    });
+    expect(parseShortMediaLink('https://www.liurl.cc/v/LiVid99')).toEqual({
+      host: 'liurl.cc',
+      label: 'liurl.cc',
+      code: 'LiVid99',
+      canonicalUrl: 'https://liurl.cc/v/LiVid99',
+    });
+    expect(parseShortMediaLink('https://urlo.cc/UrlDemo2')).toEqual({
+      host: 'urlo.cc',
+      label: 'urlo.cc',
+      code: 'UrlDemo2',
+      canonicalUrl: 'https://urlo.cc/UrlDemo2',
+    });
+    expect(parseShortMediaLink('http://www.urlo.cc/i/UrlPic8）')).toEqual({
+      host: 'urlo.cc',
+      label: 'urlo.cc',
+      code: 'UrlPic8',
+      canonicalUrl: 'https://urlo.cc/i/UrlPic8',
+    });
+
+    // Destructive routes fail closed on both hosts.
+    for (const bad of [
+      'https://liurl.cc/d/SecretDel1',
+      'https://urlo.cc/d/SecretDel2',
+      'https://liurl.cc/delete/Abc123',
+      'https://urlo.cc/UrlDemo2?action=delete',
+    ]) {
+      expect(isShortMediaDestructiveUrl(bad)).toBe(true);
+      expect(parseShortMediaLink(bad)).toBeNull();
+    }
+
+    // Hosted URLs & site link-card assets are default-suppressed from raw feed photos.
+    expect(isShortMediaHostedUrl('https://liurl.cc/img/og.png')).toBe(true);
+    expect(isShortMediaHostedUrl('https://cdn.liurl.cc/share.jpg')).toBe(true);
+    expect(isShortMediaHostedUrl('https://urlo.cc/assets/card.png')).toBe(true);
+    expect(resolveInlineImageUrl('https://liurl.cc/LiDemo1')).toBeNull();
+    expect(resolveInlineImageUrl('https://urlo.cc/UrlDemo2')).toBeNull();
+  });
 });

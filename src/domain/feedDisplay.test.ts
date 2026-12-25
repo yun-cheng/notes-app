@@ -5,6 +5,7 @@ import {
   collectFeedEntryPhotoUrls,
   effectiveFeedCommentCount,
   feedAvatarInitial,
+  feedImageDedupeKey,
   feedPreviewExcerpt,
   formatFeedAuthor,
   formatFeedHeader,
@@ -16,6 +17,7 @@ import {
   joinSplitPttCommentLines,
   mergePttComments,
   parseFeedTitle,
+  resolveInlineImageUrl,
   stripImageUrlsFromExcerpt,
 } from './feedDisplay';
 
@@ -449,5 +451,30 @@ describe('feedDisplay', () => {
     expect(isDcardStickerUrl('https://megapx-assets.dcard.tw/images/f59a4724-e40d-4ee9-b4fd-87062dbfa076/full.jpeg')).toBe(false);
     expect(isDcardStickerUrl('https://evil-sticker-assets.dcard.tw.example/a.png')).toBe(false);
     expect(isDcardStickerUrl('javascript:alert(1)')).toBe(false);
+
+    // Unified UUID dedupe key collapses sticker-assets & megapx-assets duplicates into 1 image so a sticker never renders a second full-width image.
+    const uuid = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    const stickerOrig = `https://sticker-assets.dcard.tw/images/${uuid}/orig.png`;
+    const stickerFull = `https://sticker-assets.dcard.tw/images/${uuid}/full.png`;
+    const megapxDup = `https://megapx-assets.dcard.tw/images/${uuid}/full.jpeg`;
+    expect(feedImageDedupeKey(stickerOrig)).toBe(`dcard-megapx:${uuid}`);
+    expect(feedImageDedupeKey(stickerFull)).toBe(`dcard-megapx:${uuid}`);
+    expect(feedImageDedupeKey(megapxDup)).toBe(`dcard-megapx:${uuid}`);
+
+    const urls = collectFeedEntryPhotoUrls({
+      content: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: stickerOrig }] }],
+      },
+      feed: {
+        platform: 'dcard',
+        images: [megapxDup, stickerFull],
+      },
+    });
+    expect(urls).toEqual([stickerOrig]);
+
+    // When inline text has a megapx URL but feedImageSet contains the sticker-assets variant for the same UUID, prefer sticker-assets.
+    expect(resolveInlineImageUrl(megapxDup, new Set([stickerOrig, megapxDup]))).toBe(stickerOrig);
+    expect(resolveInlineImageUrl(`https://sticker-assets.dcard.tw/images/${uuid}`)).toBe(stickerOrig);
   });
 });

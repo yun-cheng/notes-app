@@ -465,21 +465,25 @@ function JournalStream() {
   const readFeedIds = useReadFeedIds();
   const readFeedTimes = useReadFeedTimes();
   const [syncingFeeds, setSyncingFeeds] = useState(false);
+  const [refreshingFeed, setRefreshingFeed] = useState(false);
   const [feedRefreshSeq, setFeedRefreshSeq] = useState(0);
   const feedSyncMountedRef = useRef(true);
   const feedSyncGenRef = useRef(0);
+  const feedRefreshGenRef = useRef(0);
   useEffect(() => {
     feedSyncMountedRef.current = true;
     return () => {
       feedSyncMountedRef.current = false;
       feedSyncGenRef.current++;
+      feedRefreshGenRef.current++;
     };
   }, []);
   useEffect(() => {
     feedSyncGenRef.current++;
+    feedRefreshGenRef.current++;
     setSessionReadSnapshot(getReadFeedIdsSnapshot());
     setSyncingFeeds(false);
-    setFeedRefreshSeq(0);
+    setRefreshingFeed(false);
   }, [openReadableVaultId, filter.feeds, accountId]);
 
   const handleFeedReadFilterChange = useCallback(
@@ -1428,14 +1432,10 @@ function JournalStream() {
   }, [openReadableVaultId, syncingFeeds, viewOnly, engine, toast, vault, index]);
 
   const handleRefreshFeedView = useCallback(async () => {
-    if (inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role)) {
-      await handleSyncFeedSpace();
-      return;
-    }
-    if (syncingFeeds) return;
-    const gen = ++feedSyncGenRef.current;
-    const isStale = () => !feedSyncMountedRef.current || gen !== feedSyncGenRef.current;
-    setSyncingFeeds(true);
+    if (refreshingFeed) return;
+    const gen = ++feedRefreshGenRef.current;
+    const isStale = () => !feedSyncMountedRef.current || gen !== feedRefreshGenRef.current;
+    setRefreshingFeed(true);
     try {
       await engine.sync().catch(() => undefined);
       if (isStale()) return;
@@ -1448,9 +1448,9 @@ function JournalStream() {
           : 'Feed refreshed',
       );
     } finally {
-      if (!isStale()) setSyncingFeeds(false);
+      if (!isStale()) setRefreshingFeed(false);
     }
-  }, [inFeedSpace, viewOnly, vault, handleSyncFeedSpace, syncingFeeds, engine, toast, feedPendingReadSweepCount]);
+  }, [refreshingFeed, engine, toast, feedPendingReadSweepCount]);
 
   const newTemplate = useCallback(async () => {
     if (viewOnly) return;
@@ -1471,14 +1471,14 @@ function JournalStream() {
           <span className="template-new-btn__label">New template</span>
         </button>
       )}
-      {inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role) && (
+      {showFeedNewsroom && !selecting && !vaultLocked && (
         <button
           type="button"
-          className={`icon-btn${syncingFeeds ? ' is-spinning' : ''}`}
-          aria-label="Sync feeds"
-          title="Sync feeds now"
-          disabled={syncingFeeds}
-          onClick={() => void handleSyncFeedSpace()}
+          className={`icon-btn${refreshingFeed ? ' is-spinning' : ''}`}
+          aria-label="Refresh feed"
+          title="Refresh feed"
+          disabled={refreshingFeed}
+          onClick={() => void handleRefreshFeedView()}
         >
           <Icon name="sync" />
         </button>
@@ -1527,6 +1527,10 @@ function JournalStream() {
           filter={filter}
           onNotify={inSharedSpaceStream && !feedSpace ? () => setNotifyOpen(true) : undefined}
           onRoomInfo={inSharedSpaceStream ? openRoomInfoFromMenu : undefined}
+          onSyncFeeds={
+            inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role) ? () => void handleSyncFeedSpace() : undefined
+          }
+          syncingFeeds={syncingFeeds}
         />
       )}
     </>
@@ -1998,7 +2002,7 @@ function JournalStream() {
                   to="top"
                   floating
                   onRefresh={() => void handleRefreshFeedView()}
-                  refreshing={syncingFeeds}
+                  refreshing={refreshingFeed}
                   refreshBadge={feedPendingReadSweepCount}
                 />
               )}

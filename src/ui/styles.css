@@ -12199,8 +12199,8 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.short-media-card__url:hover,
-.feed-reader-prose .short-media-card__url:hover {
+a.short-media-card__url:hover,
+.feed-reader-prose a.short-media-card__url:hover {
   color: var(--text);
   text-decoration: underline;
 }
@@ -12334,27 +12334,30 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .short-media-card__img-btn {
   display: block;
   width: 100%;
+  max-width: 100%;
   padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: zoom-in;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  cursor: zoom-in;
+  font: inherit;
   text-align: left;
 }
 .short-media-card__img {
   display: block;
   max-width: 100%;
-  max-height: 520px;
   width: auto;
+  max-height: 620px;
   height: auto;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  margin: 0 auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   object-fit: contain;
 }
 .short-media-card--compact .short-media-card__img {
-  max-height: 300px;
+  max-height: 420px;
 }
 .short-media-card__img-fallback {
   margin: 0;
@@ -12427,7 +12430,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   display: block;
   width: 100%;
   max-height: 480px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--line);
   background: #000;
 }

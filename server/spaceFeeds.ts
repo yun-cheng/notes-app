@@ -4303,7 +4303,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const rawUrl = typeof body?.url === 'string' ? body.url.trim() : '';
     const parsedShort = isPublicWebUrl(rawUrl) ? parseShortMediaLink(rawUrl) : null;
     if (!parsedShort || !isAllowedShortMediaHost(parsedShort.host)) {
-      return c.json({ error: 'Only lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, drrop.cc, oktw.cc, and meee.com.tw share links are supported.' }, 400);
+      return c.json({ error: 'Only lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, drrop.cc, oktw.cc, liurl.cc, urlo.cc, and meee.com.tw share links are supported.' }, 400);
     }
     let password: string | undefined;
     if (body?.password !== undefined && body.password !== null) {
@@ -4322,7 +4322,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       now: now(),
     });
     if (!result) {
-      return c.json({ error: 'Only lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, drrop.cc, oktw.cc, and meee.com.tw share links are supported.' }, 400);
+      return c.json({ error: 'Only lurl.cc, myppt.cc, ppt.cc, duk.tw, risu.io, drrop.cc, oktw.cc, liurl.cc, urlo.cc, and meee.com.tw share links are supported.' }, 400);
     }
     return c.json(result);
   });

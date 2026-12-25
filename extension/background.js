@@ -329,7 +329,7 @@ async function getDcardFetchLog(vaultId, limit = 80) {
     const maxItems = Math.max(1, Math.min(MAX_FETCH_LOG_ENTRIES, Number(limit) || 80));
     const filtered = list
       .map(sanitizeFetchLogEntry)
-      .filter((e) => e && (!vaultId || e.vaultId === vaultId))
+      .filter((e) => e && (vaultId ? e.vaultId === vaultId : !e.vaultId))
       .slice(0, maxItems);
     return filtered;
   } catch {
@@ -340,17 +340,94 @@ async function getDcardFetchLog(vaultId, limit = 80) {
 function clearDcardFetchLog(vaultId) {
   fetchLogQueue = fetchLogQueue
     .then(async () => {
-      if (!vaultId) {
-        await chrome.storage.local.set({ [FETCH_LOG_STORAGE_KEY]: [] });
-        return;
-      }
       const data = await chrome.storage.local.get([FETCH_LOG_STORAGE_KEY]);
       const list = Array.isArray(data[FETCH_LOG_STORAGE_KEY]) ? data[FETCH_LOG_STORAGE_KEY] : [];
-      const kept = list.filter((e) => !e || e.vaultId !== vaultId);
+      const kept = list.filter((e) => e && (vaultId ? e.vaultId !== vaultId : Boolean(e.vaultId)));
       await chrome.storage.local.set({ [FETCH_LOG_STORAGE_KEY]: kept });
     })
     .catch(() => undefined);
   return fetchLogQueue;
+}
+
+const DEV_LINK_HOSTS_STORAGE_KEY = 'devDcardLinkHosts';
+const MAX_DEV_LINK_HOSTS = 100;
+const DEV_LINK_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+let devLinkQueue = Promise.resolve();
+
+function normalizeDevLinkHost(rawHost, senderHostname = '') {
+  if (typeof rawHost !== 'string') return null;
+  let h = rawHost.trim().toLowerCase().replace(/\.+$/, '');
+  if (h.startsWith('www.')) h = h.slice(4);
+  if (!h || h.length > 253) return null;
+  if (!DEV_LINK_HOST_RE.test(h)) return null;
+  if (/^[\d.]+$/.test(h)) return null;
+  if (h === 'localhost' || h.endsWith('.localhost')) return null;
+  if (h === 'dcard.tw' || h.endsWith('.dcard.tw')) return null;
+  const normSender = String(senderHostname || '').trim().toLowerCase().replace(/^www\./, '').replace(/\.+$/, '');
+  if (normSender && h === normSender) return null;
+  return h;
+}
+
+function sanitizeDevLinkHostEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const host = normalizeDevLinkHost(raw.host);
+  if (!host) return null;
+  const count = typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count >= 1 ? Math.round(raw.count) : 1;
+  const lastAt = typeof raw.lastAt === 'number' && Number.isFinite(raw.lastAt) && raw.lastAt > 0 ? Math.round(raw.lastAt) : Date.now();
+  return { host, count, lastAt };
+}
+
+function recordDevDcardLinkHost(rawHost, senderHostname = '') {
+  const host = normalizeDevLinkHost(rawHost, senderHostname);
+  if (!host) return Promise.resolve({ recorded: false });
+  let outcome = { recorded: false };
+  devLinkQueue = devLinkQueue
+    .then(async () => {
+      const data = await chrome.storage.local.get(['devTrackDcardLinks', DEV_LINK_HOSTS_STORAGE_KEY]);
+      if (data.devTrackDcardLinks !== true) {
+        outcome = { recorded: false };
+        return;
+      }
+      const list = Array.isArray(data[DEV_LINK_HOSTS_STORAGE_KEY])
+        ? data[DEV_LINK_HOSTS_STORAGE_KEY].map(sanitizeDevLinkHostEntry).filter(Boolean)
+        : [];
+      const now = Date.now();
+      const idx = list.findIndex((item) => item.host === host);
+      if (idx >= 0) {
+        list[idx] = { host, count: list[idx].count + 1, lastAt: now };
+      } else {
+        list.unshift({ host, count: 1, lastAt: now });
+      }
+      list.sort((a, b) => b.lastAt - a.lastAt);
+      await chrome.storage.local.set({ [DEV_LINK_HOSTS_STORAGE_KEY]: list.slice(0, MAX_DEV_LINK_HOSTS) });
+      outcome = { recorded: true, host };
+    })
+    .catch(() => {
+      outcome = { recorded: false };
+    });
+  return devLinkQueue.then(() => outcome);
+}
+
+async function getDevDcardLinkHosts() {
+  try {
+    await devLinkQueue;
+    const data = await chrome.storage.local.get(['devTrackDcardLinks', DEV_LINK_HOSTS_STORAGE_KEY]);
+    const list = Array.isArray(data[DEV_LINK_HOSTS_STORAGE_KEY])
+      ? data[DEV_LINK_HOSTS_STORAGE_KEY].map(sanitizeDevLinkHostEntry).filter(Boolean)
+      : [];
+    return { enabled: data.devTrackDcardLinks === true, hosts: list };
+  } catch {
+    return { enabled: false, hosts: [] };
+  }
+}
+
+function clearDevDcardLinkHosts() {
+  devLinkQueue = devLinkQueue
+    .then(async () => {
+      await chrome.storage.local.set({ [DEV_LINK_HOSTS_STORAGE_KEY]: [] });
+    })
+    .catch(() => undefined);
+  return devLinkQueue;
 }
 
 function originOf(url) {
@@ -2950,6 +3027,10 @@ const ALLOWED_SHORT_MEDIA_HOSTS = new Map([
   ['www.drrop.cc', 'drrop.cc'],
   ['oktw.cc', 'oktw.cc'],
   ['www.oktw.cc', 'oktw.cc'],
+  ['liurl.cc', 'liurl.cc'],
+  ['www.liurl.cc', 'liurl.cc'],
+  ['urlo.cc', 'urlo.cc'],
+  ['www.urlo.cc', 'urlo.cc'],
 ]);
 const SHORT_MEDIA_CODE_RE = /^[A-Za-z0-9_-]{3,40}$/;
 
@@ -3014,7 +3095,7 @@ function parseAllowedShortMediaUrl(raw) {
     }
     return { host, code, canonicalUrl: `https://${host}/${prefix}/${code}` };
   }
-  if (host === 'drrop.cc' && segs.length === 2) {
+  if ((host === 'drrop.cc' || host === 'liurl.cc' || host === 'urlo.cc') && segs.length === 2) {
     const prefix = (segs[0] || '').toLowerCase();
     const code = segs[1] || '';
     if (
@@ -3071,6 +3152,10 @@ const SHORT_MEDIA_HOST_PATTERNS = [
   'https://www.drrop.cc/*',
   'https://oktw.cc/*',
   'https://www.oktw.cc/*',
+  'https://liurl.cc/*',
+  'https://www.liurl.cc/*',
+  'https://urlo.cc/*',
+  'https://www.urlo.cc/*',
 ];
 const SHORT_MEDIA_ROOT_HOSTS = [
   'myppt.cc',
@@ -3081,6 +3166,8 @@ const SHORT_MEDIA_ROOT_HOSTS = [
   'risu.io',
   'drrop.cc',
   'oktw.cc',
+  'liurl.cc',
+  'urlo.cc',
 ];
 const SHORT_MEDIA_TRUSTED_CHILD_ROOTS = [
   'dcard.tw',
@@ -3589,6 +3676,7 @@ async function runShortMediaAutoUnlockOnTab(tabId, parsed, fallbackCandidates, o
         try {
           document.cookie = `psc_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
           document.cookie = `lurl_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
+          document.cookie = `liurl_${code}=${encodeURIComponent(nextPwd)}; path=/; SameSite=Lax`;
         } catch {
           // ignore
         }
@@ -4479,6 +4567,77 @@ export function handleExtensionRuntimeMessage(msg, sender, sendResponse) {
       return false;
     }
     void syncDcardAlarm(msg.autoSyncMinutes)
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_DCARD_GET_FETCH_LOG') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    void getConfig()
+      .then(({ dcardConfig }) => getDcardFetchLog(dcardConfig?.vaultId || '', msg.limit || 80))
+      .then((logs) => sendResponse({ ok: true, logs }))
+      .catch(() => sendResponse({ ok: false, logs: [] }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_DCARD_CLEAR_FETCH_LOG') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    void getConfig()
+      .then(({ dcardConfig }) => clearDcardFetchLog(dcardConfig?.vaultId || ''))
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_DEV_RECORD_DCARD_LINK_HOST') {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    if (!sender?.tab) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const senderUrl = sender?.url || sender?.tab?.url || '';
+    let senderOrigin = '';
+    let senderHostname = '';
+    try {
+      const parsed = new URL(senderUrl);
+      senderOrigin = parsed.origin;
+      senderHostname = parsed.hostname;
+    } catch {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void isTrustedBridgeOrigin(senderOrigin)
+      .then((trusted) => {
+        if (!trusted) return { ok: false };
+        return recordDevDcardLinkHost(msg.host, senderHostname).then((r) => ({ ok: true, ...r }));
+      })
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_DEV_GET_DCARD_LINK_HOSTS') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    void getDevDcardLinkHosts()
+      .then(({ enabled, hosts }) => sendResponse({ ok: true, enabled, hosts }))
+      .catch(() => sendResponse({ ok: false, enabled: false, hosts: [] }));
+    return true;
+  }
+  if (msg?.type === 'NOTES_DEV_CLEAR_DCARD_LINK_HOSTS') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    void clearDevDcardLinkHosts()
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
     return true;

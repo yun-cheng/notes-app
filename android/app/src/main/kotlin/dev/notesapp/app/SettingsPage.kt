@@ -549,8 +549,11 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
     var lead by remember { mutableIntStateOf(Reminders.lead(context)) }
     var openVaultId by remember { mutableStateOf<String?>(null) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults) }
-        else model.say("Notifications are off for this app. Turn them on in Android's settings.")
+        if (granted) {
+            Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context)
+            Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults)
+            model.entryReminders.rescheduleOsAlarms()
+        } else model.say("Notifications are off for this app. Turn them on in Android's settings.")
     }
 
     openVaultId?.let { vid ->
@@ -570,13 +573,20 @@ private fun SettingsNotificationsPage(back: () -> Unit) {
                     if (remindersOn) {
                         TextButton(onClick = { Reminders.test(context); model.say("Sent a test reminder") }) { Text("Send a test") }
                         OutlinedButton(onClick = {
-                            Reminders.set(context, on = false); remindersOn = false; BackgroundSync.plan(context); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults)
+                            Reminders.set(context, on = false); remindersOn = false; BackgroundSync.plan(context)
+                            Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults)
+                            model.entryReminders.rescheduleOsAlarms()
                             model.say("Reminders are off on this device")
                         }) { Text("Turn off") }
                     } else Button(onClick = {
                         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else { Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context); Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults); model.say("Reminders are on on this device") }
+                        } else {
+                            Reminders.set(context, on = true); remindersOn = true; BackgroundSync.plan(context)
+                            Reminders.reschedule(context, model.index, model.vaults, model.lockedVaults)
+                            model.entryReminders.rescheduleOsAlarms()
+                            model.say("Reminders are on on this device")
+                        }
                     }) { Text("Turn on reminders") }
                 }
                 val leads = listOf(0 to "At the due time", 5 to "5 minutes before", 10 to "10 minutes before", 15 to "15 minutes before", 30 to "30 minutes before", 60 to "1 hour before", 120 to "2 hours before")

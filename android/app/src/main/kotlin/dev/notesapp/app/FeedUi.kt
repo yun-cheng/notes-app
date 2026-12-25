@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -115,12 +117,21 @@ data class FeedQuickFilter(
 ) {
     enum class Kind { SOURCE, CATEGORY, TOPIC }
 
-    fun matches(card: Card, currentSpaceName: String?): Boolean {
+    fun matches(card: Card, currentSpaceName: String?, aiLabels: List<String> = emptyList()): Boolean {
         val feed = card.feed ?: return false
         return when (kind) {
             Kind.SOURCE -> FeedDisplay.formatFeedSourceLabel(feed).equals(value, ignoreCase = true)
             Kind.CATEGORY -> FeedDisplay.parseFeedTitle(feed, card.title).first?.equals(value, ignoreCase = true) == true
-            Kind.TOPIC -> feed.dcardTopics.any { it.equals(value, ignoreCase = true) }
+            Kind.TOPIC -> {
+                val targetKey = dev.notesapp.core.FeedDigest.feedLabelKey(value)
+                feed.dcardTopics.any {
+                    it.equals(value, ignoreCase = true) ||
+                        (targetKey.isNotEmpty() && dev.notesapp.core.FeedDigest.feedLabelKey(it) == targetKey)
+                } || aiLabels.any {
+                    it.equals(value, ignoreCase = true) ||
+                        (targetKey.isNotEmpty() && dev.notesapp.core.FeedDigest.feedLabelKey(it) == targetKey)
+                }
+            }
         }
     }
 }
@@ -342,6 +353,7 @@ fun FeedRemoteImage(
     allowProxy: Boolean = false,
     maxDim: Int = 1080,
     showBrokenLink: Boolean = true,
+    isSticker: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val model = LocalModel.current
@@ -362,22 +374,31 @@ fun FeedRemoteImage(
 
     val bitmap = bmp
     if (bitmap != null) {
+        val frameMod = if (isSticker) {
+            modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        } else {
+            modifier
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        }
         Image(
             bitmap = bitmap,
             contentDescription = contentDescription,
-            contentScale = contentScale,
-            modifier = modifier
-                .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
-                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            contentScale = if (isSticker) ContentScale.Fit else contentScale,
+            modifier = frameMod,
         )
     } else if (!resolved) {
-        Box(
-            modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(Theme.sunken)
-                .border(1.dp, Theme.line, RoundedCornerShape(8.dp)),
-        )
+        if (isSticker) {
+            Box(modifier)
+        } else {
+            Box(
+                modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Theme.sunken)
+                    .border(1.dp, Theme.line, RoundedCornerShape(8.dp)),
+            )
+        }
     } else if (showBrokenLink) {
         val safe = PttFeeds.safeHttpUrl(url)
         if (safe != null) {
@@ -538,6 +559,8 @@ fun FeedSpaceFilterBar(
     showSensitiveChip: Boolean,
     showSensitive: Boolean,
     onToggleSensitive: () -> Unit,
+    showNewsroomButton: Boolean = false,
+    onOpenNewsroom: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var boardMenuOpen by remember { mutableStateOf(false) }
@@ -766,6 +789,23 @@ fun FeedSpaceFilterBar(
                 )
             }
         }
+
+        // Interactive Newsroom (On-demand AI Briefing & Ask My Feed)
+        if (showNewsroomButton && onOpenNewsroom != null) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Theme.accentSoft)
+                    .border(1.dp, Theme.accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                    .clickable(onClick = onOpenNewsroom)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(13.dp), tint = Theme.accent)
+                Text("Briefing & Ask", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+            }
+        }
     }
 }
 
@@ -817,6 +857,7 @@ fun FeedPostCard(
     onFilterTopic: (String) -> Unit,
     aiSummary: FeedCardAi? = null,
     allowAiExpand: Boolean = false,
+    onExpandSummary: (() -> Unit)? = null,
 ) {
     val feed = card.feed ?: return
     val model = LocalModel.current
@@ -1098,12 +1139,13 @@ fun FeedPostCard(
                     )
                 }
 
-                // Expandable 2-tier AI summary (1-line TL;DR -> inline fuller detailSummary + Read full post)
+                // Expandable 2-tier AI summary (unclamped summary -> inline fuller detailSummary, steady typography, expand_summary signal)
                 if (allowAiExpand && aiSummary != null && aiSummary.summary.isNotBlank()) {
                     FeedCardExpandableAiSummary(
                         card = card,
                         ai = aiSummary,
-                        onOpenFullPost = onOpen,
+                        spaceSummaryLang = homeVault?.chat?.feed?.summaryLang,
+                        onExpand = onExpandSummary,
                     )
                 }
 
@@ -1119,22 +1161,31 @@ fun FeedPostCard(
                     )
                 }
 
-                // Compact preview thumbnails
+                // Compact preview thumbnails (Dcard stickers render compact, borderless, max 140dp)
                 if (previewImages.isNotEmpty()) {
+                    val allStickers = previewImages.all { FeedDisplay.isDcardStickerUrl(it) }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         for (imgUrl in previewImages) {
+                            val isSticker = FeedDisplay.isDcardStickerUrl(imgUrl)
                             FeedRemoteImage(
                                 url = imgUrl,
-                                contentDescription = "Post image",
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(if (previewImages.size == 1) 150.dp else 96.dp),
+                                contentDescription = if (isSticker) "View sticker" else "Post image",
+                                modifier = if (isSticker || allStickers) {
+                                    Modifier.widthIn(max = 140.dp).heightIn(max = 140.dp)
+                                } else {
+                                    Modifier
+                                        .weight(1f)
+                                        .height(if (previewImages.size == 1) 150.dp else 96.dp)
+                                },
+                                contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
                                 allowProxy = allowImageProxy,
                                 maxDim = 480,
                                 showBrokenLink = false,
+                                isSticker = isSticker,
                                 onClick = onOpen,
                             )
                         }
@@ -1170,22 +1221,24 @@ fun FeedPostCard(
 }
 
 /**
- * Expandable 2-tier AI summary bar on Feed cards, matching Web PR #130 (`FeedNewsroom.tsx`):
- * - Collapsed: 1-line `ai.summary` clickable toggle with expand/collapse chevron (does not open post).
- * - Expanded: reveals richer `ai.detailSummary` inline (or a "Generate fuller summary" fallback for legacy rows)
- *   plus a `"Read full post →"` action.
+ * Expandable 2-tier AI summary bar on Feed cards, matching Web PRs #130/#136/#142 (`FeedNewsroom.tsx`):
+ * - Collapsed: unclamped `ai.summary` clickable toggle with expand/collapse chevron (steady normal font weight).
+ * - Expanded: reveals richer `ai.detailSummary` inline (selectable, non-navigating; no redundant "Read full post →")
+ *   and emits `expand_summary` signal once on expand.
  */
 @Composable
 private fun FeedCardExpandableAiSummary(
     card: Card,
     ai: FeedCardAi,
-    onOpenFullPost: () -> Unit,
+    spaceSummaryLang: String? = null,
+    onExpand: (() -> Unit)? = null,
 ) {
     val model = LocalModel.current
     var expanded by remember(card.id) { mutableStateOf(false) }
     var loadingDetail by remember(card.id) { mutableStateOf(false) }
     var detailError by remember(card.id) { mutableStateOf<String?>(null) }
     val detailText = ai.detailSummary.trim()
+    val stopPropInteraction = remember { MutableInteractionSource() }
 
     Column(
         modifier = Modifier
@@ -1204,20 +1257,22 @@ private fun FeedCardExpandableAiSummary(
                 .semantics {
                     contentDescription = if (expanded) "Collapse AI summary" else "Expand AI summary"
                 }
-                .clickable(role = Role.Button) { expanded = !expanded }
+                .clickable(role = Role.Button) {
+                    val opening = !expanded
+                    expanded = opening
+                    if (opening) onExpand?.invoke()
+                }
                 .padding(horizontal = 9.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
-            Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(13.5.dp), tint = Theme.accent)
+            Icon(Icons.Outlined.AutoAwesome, null, Modifier.padding(top = 2.dp).size(13.5.dp), tint = Theme.accent)
             Text(
                 text = ai.summary,
                 fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                fontWeight = FontWeight.Medium,
+                lineHeight = 17.5.sp,
+                fontWeight = FontWeight.Normal,
                 color = Theme.text,
-                maxLines = if (expanded) 4 else 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Icon(
@@ -1232,16 +1287,20 @@ private fun FeedCardExpandableAiSummary(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable(interactionSource = stopPropInteraction, indication = null) {}
                     .padding(horizontal = 9.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (detailText.isNotEmpty()) {
-                    Text(
-                        text = detailText,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        color = Theme.text,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = detailText,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = Theme.text,
+                        )
+                    }
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1249,7 +1308,7 @@ private fun FeedCardExpandableAiSummary(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = if (loadingDetail) "Generating fuller summary…" else "Fuller summary not generated yet.",
+                            text = if (loadingDetail) "Generating fuller summary…" else "Full breakdown not generated for this older summary yet.",
                             fontSize = 12.sp,
                             color = Theme.muted,
                             modifier = Modifier.weight(1f),
@@ -1266,9 +1325,14 @@ private fun FeedCardExpandableAiSummary(
                                         val accId = model.accountId
                                         val api = model.api
                                         if (model.viewOnly || card.vaultId in model.lockedVaults || model.vault(card.vaultId)?.allowsOpenCloudAi != true) return@clickable
-                                        val targetLang = FeedAutoSummarizeCache.peekPrefs(accId)?.lang?.takeIf { it.isNotBlank() }
+                                        val profileLang = FeedAutoSummarizeCache.peekPrefs(accId)?.lang?.takeIf { it.isNotBlank() }
                                             ?: FeedInteractionsStore.profileOf(accId).lang.trim().takeIf { it.isNotBlank() }
-                                            ?: FeedAutoSummarizeCache.canonicalDeviceLang()
+                                        val targetLang = dev.notesapp.core.FeedDigest.resolveFeedCardSummaryLang(
+                                            spaceSummaryLang = spaceSummaryLang,
+                                            profileLang = profileLang,
+                                            deviceLang = FeedAutoSummarizeCache.canonicalDeviceLang(),
+                                            card = card,
+                                        )
                                         loadingDetail = true
                                         detailError = null
                                         model.scope.launch {
@@ -1312,20 +1376,6 @@ private fun FeedCardExpandableAiSummary(
                     }
                 }
                 detailError?.let { Text(it, fontSize = 11.5.sp, color = Theme.alert) }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    Text(
-                        text = "Read full post →",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Theme.accent,
-                        modifier = Modifier
-                            .clickable(onClick = onOpenFullPost)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
             }
         }
     }

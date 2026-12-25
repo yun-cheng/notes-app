@@ -28,7 +28,10 @@ class BackgroundSync(context: Context, params: WorkerParameters) : CoroutineWork
         runCatching {
             sync.sync()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                if (model.sync === sync) model.refresh()
+                if (model.sync === sync) {
+                    model.refresh()
+                    model.entryReminders.refreshNow()
+                }
             }
         }
         return Result.success()

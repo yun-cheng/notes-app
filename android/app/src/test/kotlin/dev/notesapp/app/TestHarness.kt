@@ -161,6 +161,13 @@ class FakeNotesHttpServer : AutoCloseable {
     val enrichRequests = CopyOnWriteArrayList<JsonObject>()
     val tasteRequests = CopyOnWriteArrayList<JsonObject>()
     val feedbackRequests = CopyOnWriteArrayList<JsonObject>()
+    val feedbackBatchRequests = CopyOnWriteArrayList<JsonObject>()
+    val refetchCardRequests = CopyOnWriteArrayList<Pair<String, JsonObject>>()
+    val askFeedRequests = CopyOnWriteArrayList<JsonObject>()
+    val briefingRequests = CopyOnWriteArrayList<JsonObject>()
+    val feedLogsByVault = java.util.concurrent.ConcurrentHashMap<String, MutableList<dev.notesapp.core.FeedFetchLogEntry>>()
+    var feedAskResponse: dev.notesapp.core.FeedAskResponse? = null
+    var feedBriefingResponse: dev.notesapp.core.FeedBriefingResponse? = null
     var feedCardAiByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.FeedCardAi>()
     var feedVotesByCard = java.util.concurrent.ConcurrentHashMap<String, Int>()
     var feedSavedByCard = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -709,6 +716,79 @@ class FakeNotesHttpServer : AutoCloseable {
                         )
                         Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedFeedbackResponse.serializer(), resp))
                     }
+                }
+                purePath == "/api/feeds/feedback/batch" && method == "POST" -> {
+                    val o = parseJson(body).obj ?: jobj()
+                    feedbackBatchRequests.add(o)
+                    val evs = o["events"]?.arr.orEmpty()
+                    val resp = dev.notesapp.core.FeedFeedbackBatchResponse(
+                        profile = feedTasteProfile,
+                        processed = evs.size,
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedFeedbackBatchResponse.serializer(), resp))
+                }
+                purePath == "/api/feeds/ask" && method == "POST" -> {
+                    val o = parseJson(body).obj ?: jobj()
+                    askFeedRequests.add(o)
+                    val resp = feedAskResponse ?: dev.notesapp.core.FeedAskResponse(
+                        answer = "Answer for: ${o["question"].str.orEmpty()}",
+                        citations = records.keys.take(1).map { dev.notesapp.core.FeedAskCitation(it, "Key citation") },
+                        cardCount = records.size,
+                        usage = dev.notesapp.core.FeedAiUsage(used = 3, limit = 100, remaining = 97),
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedAskResponse.serializer(), resp))
+                }
+                purePath == "/api/feeds/briefing" && method == "POST" -> {
+                    val o = parseJson(body).obj ?: jobj()
+                    briefingRequests.add(o)
+                    val wk = o["windowKey"].str ?: "7d"
+                    val resp = feedBriefingResponse ?: dev.notesapp.core.FeedBriefingResponse(
+                        briefing = dev.notesapp.core.FeedBriefing(
+                            windowKey = wk,
+                            lang = o["lang"].str ?: "en",
+                            headline = "Weekly AI Engineering Roundup",
+                            summary = "Strong focus on local models and inference speedups.",
+                            highlights = listOf(
+                                dev.notesapp.core.FeedBriefingHighlight(
+                                    title = "Fast on-device inference",
+                                    summary = "New quantization results cut latency by 40%.",
+                                    cardIds = records.keys.take(1).toList(),
+                                    labels = listOf("AI"),
+                                ),
+                            ),
+                            contrarian = "Some engineers argue benchmarks overstate real-world gains.",
+                            cardCount = records.size.coerceAtLeast(1),
+                            generatedAt = System.currentTimeMillis(),
+                            cached = false,
+                        ),
+                        usage = dev.notesapp.core.FeedAiUsage(used = 4, limit = 100, remaining = 96),
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedBriefingResponse.serializer(), resp))
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds/refetch-card") && method == "POST" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/feeds/refetch-card")
+                    val o = parseJson(body).obj ?: jobj()
+                    refetchCardRequests.add(vid to o)
+                    val resp = dev.notesapp.core.FeedRefetchCardResponse(
+                        ok = true,
+                        syncedAt = System.currentTimeMillis(),
+                        updated = true,
+                        commentCount = 12,
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedRefetchCardResponse.serializer(), resp))
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds/logs") && method == "GET" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/feeds/logs")
+                    val kind = query.split('&').firstOrNull { it.startsWith("kind=") }?.removePrefix("kind=")
+                    val allLogs = feedLogsByVault[vid].orEmpty()
+                    val filtered = if (kind.isNullOrBlank()) allLogs else allLogs.filter { it.kind == kind }
+                    val resp = dev.notesapp.core.FeedFetchLogsResponse(logs = filtered)
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedFetchLogsResponse.serializer(), resp))
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds/logs") && method == "DELETE" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/feeds/logs")
+                    feedLogsByVault[vid]?.clear()
+                    Triple(200, "application/json", """{"ok":true}""")
                 }
                 purePath == "/api/feeds/taste" && method == "PUT" -> {
                     val o = parseJson(body).obj ?: jobj()

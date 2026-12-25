@@ -12,8 +12,11 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.CardIndex
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
+import dev.notesapp.core.EntryReminderItem
 import dev.notesapp.core.TimeKey
 import dev.notesapp.core.Vault
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.delay
@@ -31,6 +34,7 @@ object Reminders {
     private const val MESSAGES_CHANNEL = "messages"
     /** What's scheduled now; null until this run of the app first schedules, so what an earlier run left is cleared. */
     private var scheduled: String? = null
+    private var scheduledEntryReminders: String? = null
 
     private fun prefs(c: Context) = c.getSharedPreferences("reminders", Context.MODE_PRIVATE)
     fun on(c: Context) = prefs(c).getBoolean("on", false)
@@ -39,6 +43,7 @@ object Reminders {
     fun set(c: Context, on: Boolean? = null, at: String? = null, lead: Int? = null) {
         prefs(c).edit().apply { on?.let { putBoolean("on", it) }; at?.let { putString("at", it) }; lead?.let { putInt("lead", it) } }.apply()
         scheduled = "-"
+        scheduledEntryReminders = "-"
     }
 
     /** When a todo reminds, in milliseconds, or null. */
@@ -139,6 +144,303 @@ object Reminders {
     }
 
     private fun scheduledEntries(c: Context): Set<String> = prefs(c).getStringSet("ids", null) ?: emptySet()
+    private fun scheduledEntryReminderEntries(c: Context): Set<String> = prefs(c).getStringSet("erem_ids", null) ?: emptySet()
+
+    private fun pendingEntryReminder(
+        c: Context,
+        reminderId: String,
+        cardId: String = "",
+        vaultId: String = "",
+        title: String? = null,
+        body: String? = null,
+        isPrivate: Boolean = false,
+    ): PendingIntent {
+        val intent = Intent(c, ReminderReceiver::class.java)
+            .setAction("erem:$reminderId")
+            .putExtra("reminderId", reminderId)
+            .putExtra("vaultId", vaultId)
+        if (isPrivate) {
+            intent.putExtra("title", "Private reminder")
+            intent.putExtra("body", "Entry reminder")
+            intent.putExtra("private", true)
+        } else {
+            if (cardId.isNotEmpty()) intent.putExtra("cardId", cardId)
+            intent.putExtra("title", title?.trim()?.ifEmpty { null } ?: "Entry reminder")
+            intent.putExtra("body", body?.trim()?.ifEmpty { null } ?: "Reminder")
+            intent.putExtra("private", false)
+        }
+        return PendingIntent.getBroadcast(
+            c,
+            ("erem:$reminderId").hashCode(),
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
+    /** True when a card must suppress reminders (deleted, view-once, or disappearing timer expired). */
+    fun isEntryReminderCardSuppressed(card: Card?, vault: Vault?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (card == null) return false
+        if (card.deleted || card.viewOnce) return true
+        return card.isExpired(vault?.chat, nowMs)
+    }
+
+    /**
+     * Schedules native OS AlarmManager notifications for upcoming server-backed `entry_reminders`, matching
+     * Todo due-date alarms:
+     * - Suppresses deleted, view-once, and expired disappearing cards, plus hidden locked vaults.
+     * - Masks private and encrypted vaults (`"Private reminder"`, `VISIBILITY_PRIVATE`, no `cardId` extra on click,
+     *   never persisting plaintext title to SharedPreferences).
+     * - Preserves already-masked alarms for non-hidden locked vaults across lock/boot boundaries.
+     */
+    fun rescheduleEntryReminders(
+        c: Context,
+        reminders: List<EntryReminderItem>,
+        cardsById: Map<String, Card>,
+        vaults: List<Vault> = emptyList(),
+        locked: Set<String> = emptySet(),
+        clockOffsetMs: Long = 0L,
+        forceReRegister: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val vaultById = vaults.associateBy { it.id }
+        val enabled = on(c)
+        data class Planned(
+            val id: String,
+            val cardId: String,
+            val vaultId: String,
+            val triggerAt: Long,
+            val isPrivate: Boolean,
+            val title: String,
+            val body: String,
+            val scope: String,
+        )
+        val serverNow = nowMs + clockOffsetMs
+        val planned = if (enabled) {
+            reminders.mapNotNull { r ->
+                val v = vaultById[r.vaultId]
+                val isLocked = r.vaultId in locked
+                if (v != null && v.hidden && isLocked) return@mapNotNull null
+                val card = cardsById[r.cardId]
+                if (isEntryReminderCardSuppressed(card, v, serverNow)) return@mapNotNull null
+                val triggerAt = r.remindAt - clockOffsetMs
+                if (triggerAt <= nowMs) return@mapNotNull null
+                val isPrivate = isLocked || v == null || v.isPrivate || v.isEncrypted
+                val safeTitle = if (isPrivate) {
+                    ""
+                } else {
+                    card?.displayTitle?.trim()?.ifEmpty { null }
+                        ?: r.title.trim().ifEmpty { null }
+                        ?: "Entry reminder"
+                }
+                val body = if (isPrivate) "Entry reminder" else if (r.scope == "everyone") "Shared reminder" else "Reminder"
+                Planned(r.id, r.cardId, r.vaultId, triggerAt, isPrivate, safeTitle, body, r.scope)
+            }.sortedBy { it.triggerAt }.take(MOST)
+        } else emptyList()
+
+        val signature = buildString {
+            append(enabled).append(';')
+            append(locked.sorted().joinToString(",")).append(';')
+            append(vaults.filter { it.hidden }.map { it.id }.sorted().joinToString(",")).append(';')
+            append(vaults.filter { it.isPrivate || it.isEncrypted }.map { it.id }.sorted().joinToString(",")).append(';')
+            append(planned.joinToString(",") { p ->
+                "${p.id}|${p.cardId}|${if (p.isPrivate) "p" else p.title}|${p.triggerAt}|${p.scope}"
+            })
+        }
+        if (!forceReRegister && signature == scheduledEntryReminders) return
+        scheduledEntryReminders = signature
+
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        val previous = scheduledEntryReminderEntries(c)
+        val plannedIds = planned.mapTo(HashSet()) { it.id }
+        val keptLocked = HashSet<String>()
+        for (entry in previous) {
+            val parts = entry.split('|')
+            val rid = parts.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: continue
+            val vid = parts.getOrNull(2).orEmpty()
+            val alreadyMasked = parts.getOrNull(3) == "p"
+            val savedAt = parts.getOrNull(4)?.toLongOrNull()
+            val isHiddenLocked = vid.isNotEmpty() && vid in locked && vaultById[vid]?.hidden == true
+            val preserveLocked = enabled &&
+                rid !in plannedIds &&
+                vid.isNotEmpty() &&
+                vid in locked &&
+                alreadyMasked &&
+                !isHiddenLocked &&
+                savedAt != null &&
+                savedAt > nowMs
+            if (preserveLocked) {
+                keptLocked.add(entry)
+                if (forceReRegister) {
+                    runCatching {
+                        alarms.setAndAllowWhileIdle(
+                            AlarmManager.RTC_WAKEUP,
+                            savedAt!!,
+                            pendingEntryReminder(c, rid, vaultId = vid, isPrivate = true),
+                        )
+                    }
+                }
+            } else {
+                runCatching { alarms.cancel(pendingEntryReminder(c, rid)) }
+            }
+        }
+
+        val nextEntries = HashSet(keptLocked)
+        for (p in planned) {
+            runCatching {
+                alarms.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    p.triggerAt,
+                    pendingEntryReminder(
+                        c = c,
+                        reminderId = p.id,
+                        cardId = if (p.isPrivate) "" else p.cardId,
+                        vaultId = p.vaultId,
+                        title = if (p.isPrivate) null else p.title,
+                        body = p.body,
+                        isPrivate = p.isPrivate,
+                    ),
+                )
+            }
+            val encodedTitle = if (p.isPrivate) "" else runCatching {
+                URLEncoder.encode(p.title.take(120), "UTF-8")
+            }.getOrDefault("")
+            val safeCardId = if (p.isPrivate) "" else p.cardId
+            nextEntries.add("${p.id}|$safeCardId|${p.vaultId}|${if (p.isPrivate) "p" else "o"}|${p.triggerAt}|${p.scope}|$encodedTitle")
+        }
+        prefs(c).edit().putStringSet("erem_ids", nextEntries).apply()
+    }
+
+    /** Re-arms (or prunes) persisted entry-reminder alarms before server `/api/entry-reminders` finishes loading (e.g. cold boot or offline launch). */
+    fun reregisterPersistedEntryReminders(
+        c: Context,
+        vaults: List<Vault> = emptyList(),
+        locked: Set<String> = emptySet(),
+        cardsById: Map<String, Card> = emptyMap(),
+        reRegisterAlarms: Boolean = true,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (!on(c)) return
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        val vaultById = vaults.associateBy { it.id }
+        val kept = HashSet<String>()
+        for (entry in scheduledEntryReminderEntries(c)) {
+            val parts = entry.split('|')
+            val rid = parts.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: continue
+            val cid = parts.getOrNull(1).orEmpty()
+            val vid = parts.getOrNull(2).orEmpty()
+            val masked = parts.getOrNull(3) == "p"
+            val triggerAt = parts.getOrNull(4)?.toLongOrNull() ?: continue
+            val scope = parts.getOrNull(5).orEmpty()
+            val encodedTitle = parts.getOrNull(6).orEmpty()
+            if (triggerAt <= nowMs) {
+                runCatching { alarms.cancel(pendingEntryReminder(c, rid)) }
+                continue
+            }
+            val v = vaultById[vid]
+            if (v != null && v.hidden && vid in locked) {
+                runCatching { alarms.cancel(pendingEntryReminder(c, rid)) }
+                continue
+            }
+            val card = cid.takeIf { it.isNotEmpty() }?.let { cardsById[it] }
+            if (isEntryReminderCardSuppressed(card, v, nowMs)) {
+                runCatching { alarms.cancel(pendingEntryReminder(c, rid)) }
+                continue
+            }
+            val isPrivate = masked || vid in locked || (v != null && (v.isPrivate || v.isEncrypted))
+            val upgradedToPrivate = isPrivate && !masked
+            val title = if (isPrivate) null else runCatching { URLDecoder.decode(encodedTitle, "UTF-8") }.getOrNull()
+            val body = if (isPrivate) "Entry reminder" else if (scope == "everyone") "Shared reminder" else "Reminder"
+            if (reRegisterAlarms || upgradedToPrivate) {
+                runCatching {
+                    alarms.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAt,
+                        pendingEntryReminder(
+                            c = c,
+                            reminderId = rid,
+                            cardId = if (isPrivate) "" else cid,
+                            vaultId = vid,
+                            title = title,
+                            body = body,
+                            isPrivate = isPrivate,
+                        ),
+                    )
+                }
+            }
+            if (upgradedToPrivate) {
+                kept.add("$rid||$vid|p|$triggerAt|$scope|")
+            } else {
+                kept.add(entry)
+            }
+        }
+        prefs(c).edit().putStringSet("erem_ids", kept).apply()
+    }
+
+    /** Upserts a single entry-reminder OS alarm without wiping other persisted alarms before the full server snapshot loads. */
+    fun upsertEntryReminder(
+        c: Context,
+        reminder: EntryReminderItem,
+        card: Card?,
+        vault: Vault?,
+        isLocked: Boolean,
+        clockOffsetMs: Long = 0L,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (!on(c)) return
+        if (vault != null && vault.hidden && isLocked) return
+        val serverNow = nowMs + clockOffsetMs
+        if (isEntryReminderCardSuppressed(card, vault, serverNow)) return
+        val triggerAt = reminder.remindAt - clockOffsetMs
+        if (triggerAt <= nowMs) return
+        val isPrivate = isLocked || vault == null || vault.isPrivate || vault.isEncrypted
+        val safeTitle = if (isPrivate) {
+            ""
+        } else {
+            card?.displayTitle?.trim()?.ifEmpty { null }
+                ?: reminder.title.trim().ifEmpty { null }
+                ?: "Entry reminder"
+        }
+        val body = if (isPrivate) "Entry reminder" else if (reminder.scope == "everyone") "Shared reminder" else "Reminder"
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        runCatching {
+            alarms.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt,
+                pendingEntryReminder(
+                    c = c,
+                    reminderId = reminder.id,
+                    cardId = if (isPrivate) "" else reminder.cardId,
+                    vaultId = reminder.vaultId,
+                    title = if (isPrivate) null else safeTitle,
+                    body = body,
+                    isPrivate = isPrivate,
+                ),
+            )
+        }
+        val encodedTitle = if (isPrivate) "" else runCatching {
+            URLEncoder.encode(safeTitle.take(120), "UTF-8")
+        }.getOrDefault("")
+        val safeCardId = if (isPrivate) "" else reminder.cardId
+        val next = scheduledEntryReminderEntries(c)
+            .filterNot { it.substringBefore('|') == reminder.id }
+            .toMutableSet()
+        next.add("${reminder.id}|$safeCardId|${reminder.vaultId}|${if (isPrivate) "p" else "o"}|$triggerAt|${reminder.scope}|$encodedTitle")
+        prefs(c).edit().putStringSet("erem_ids", next).apply()
+        scheduledEntryReminders = "-"
+    }
+
+    /** Cancels a single entry-reminder OS alarm (e.g. when already delivered in the foreground). */
+    fun cancelEntryReminder(c: Context, reminderId: String) {
+        if (reminderId.isBlank()) return
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        runCatching { alarms.cancel(pendingEntryReminder(c, reminderId)) }
+        val existing = scheduledEntryReminderEntries(c)
+        val next = existing.filterNot { it.substringBefore('|') == reminderId }.toSet()
+        if (next.size != existing.size) {
+            prefs(c).edit().putStringSet("erem_ids", next).apply()
+            scheduledEntryReminders = "-"
+        }
+    }
 
     /** Cancels every reminder and active notification this device set, as an account signs out or switches. */
     fun cancelAll(c: Context) {
@@ -147,9 +449,14 @@ object Reminders {
             val id = entry.substringBefore('|')
             runCatching { alarms.cancel(pending(c, id)) }
         }
+        for (entry in scheduledEntryReminderEntries(c)) {
+            val rid = entry.substringBefore('|')
+            if (rid.isNotEmpty()) runCatching { alarms.cancel(pendingEntryReminder(c, rid)) }
+        }
         runCatching { c.getSystemService(NotificationManager::class.java).cancelAll() }
-        prefs(c).edit().remove("ids").apply()
+        prefs(c).edit().remove("ids").remove("erem_ids").apply()
         scheduled = null
+        scheduledEntryReminders = null
     }
 
     fun channel(c: Context) {
@@ -205,6 +512,19 @@ object Reminders {
                     }
                     if (app.model.loaded) {
                         reschedule(c.applicationContext, app.model.index, app.model.vaults, app.model.lockedVaults, forceReRegister = isBoot)
+                        if (app.model.entryReminders.hasServerSnapshot) {
+                            app.model.entryReminders.rescheduleOsAlarms(forceReRegister = isBoot)
+                        } else {
+                            reregisterPersistedEntryReminders(
+                                c = c.applicationContext,
+                                vaults = app.model.vaults,
+                                locked = app.model.lockedVaults,
+                                cardsById = app.model.index.byId,
+                                reRegisterAlarms = isBoot,
+                            )
+                        }
+                    } else if (isBoot) {
+                        reregisterPersistedEntryReminders(c.applicationContext, reRegisterAlarms = true)
                     }
                 } finally {
                     pendingResult.finish()
@@ -215,25 +535,49 @@ object Reminders {
 
     class ReminderReceiver : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
-            val id = intent.getStringExtra("cardId") ?: return
+            if (!on(c)) return
+            val reminderId = intent.getStringExtra("reminderId")?.takeIf { it.isNotEmpty() }
+            val cardId = intent.getStringExtra("cardId")?.takeIf { it.isNotEmpty() }
+            val vaultId = intent.getStringExtra("vaultId")?.takeIf { it.isNotEmpty() }
+            val isEntryReminder = reminderId != null || intent.action?.startsWith("erem:") == true
+            val notifKey = if (isEntryReminder) "erem:${reminderId ?: cardId ?: return}" else (cardId ?: return)
+            var isPrivate = intent.getBooleanExtra("private", false)
+
+            // Defense in depth: if the app process is loaded, suppress deleted / view-once / expired / hidden-locked cards
+            // and upgrade privacy masking if the space was locked or encrypted after the alarm was armed.
+            val app = c.applicationContext as? NotesApplication
+            if (app != null && app.model.loaded) {
+                val m = app.model
+                val card = cardId?.let { m.index.byId[it] }
+                val vid = vaultId ?: card?.vaultId ?: cardId?.let { m.index.lockedCards[it] }
+                val vault = vid?.let { m.vault(it) }
+                val isLocked = vid != null && vid in m.lockedVaults
+                if (vault != null && vault.hidden && isLocked) return
+                if (isEntryReminder && isEntryReminderCardSuppressed(card, vault)) return
+                if (isLocked || (vault != null && (vault.isPrivate || vault.isEncrypted))) isPrivate = true
+            }
+
             channel(c)
-            val isPrivate = intent.getBooleanExtra("private", false)
             val openIntent = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).apply {
-                if (!isPrivate) putExtra("cardId", id)
+                if (!isPrivate && !cardId.isNullOrEmpty()) putExtra("cardId", cardId)
             }
             val open = PendingIntent.getActivity(
-                c, id.hashCode(), openIntent,
+                c, notifKey.hashCode(), openIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
+            val title = if (isPrivate) "Private reminder" else (intent.getStringExtra("title") ?: if (isEntryReminder) "Entry reminder" else "Todo")
+            val body = if (isPrivate) {
+                if (isEntryReminder) "Entry reminder" else "Due reminder"
+            } else intent.getStringExtra("body")
             val n = Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                .setContentTitle(intent.getStringExtra("title") ?: "Todo")
-                .setContentText(intent.getStringExtra("body"))
+                .setContentTitle(title)
+                .setContentText(body)
                 .setVisibility(if (isPrivate) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
-            runCatching { c.getSystemService(NotificationManager::class.java).notify(id.hashCode(), n) }
+            runCatching { c.getSystemService(NotificationManager::class.java).notify(notifKey.hashCode(), n) }
         }
     }
 }

@@ -263,7 +263,7 @@ data class UploadState(
 private const val PREVIEW_SIZE = 300
 
 /** Everything the app's screens read: the account, its vaults and cards, and sync. As the web app's `CardsContext`. */
-class AppModel(private val context: Context, val site: String) {
+class AppModel(internal val context: Context, val site: String) {
     enum class Phase { loading, signedOut, signedIn }
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -1707,7 +1707,7 @@ class AppModel(private val context: Context, val site: String) {
         Settings.bindAccount(account.id)
         LinkPreviews.switchAccount(account.id)
         hydrateReadFeedIds(account.id)
-        PhotoPeopleStore.switchAccount(account.id)
+        PhotoPeopleStore.switchAccount(account.id, this)
         ViewOnceState.switchAccount(account.id)
         TelegramLiveService.bindAccount(this)
         askedQuickNotes = false
@@ -2026,10 +2026,10 @@ class AppModel(private val context: Context, val site: String) {
         val currentVaultIds = vaults.mapTo(HashSet()) { it.id }
         var reopenedCloudAi = false
         for (v in vaults) {
-            if (v.isEncrypted) PhotoPeopleStore.purgeVault(v.id)
             if (!v.allowsOpenCloudAi && v.id in prevOpen) closedCloudAiVaults.add(v.id)
             if (v.allowsOpenCloudAi && v.id in prevKnown && v.id !in prevOpen) reopenedCloudAi = true
         }
+        PhotoPeopleStore.reconcileVaults(this)
         for (id in prevOpen) {
             if (id !in currentVaultIds) closedCloudAiVaults.add(id)
         }
@@ -2205,6 +2205,7 @@ class AppModel(private val context: Context, val site: String) {
     suspend fun openVault(vaultId: String) {
         openVaults = openVaults + vaultId
         touchVaults()
+        PhotoPeopleStore.onVaultUnlocked(vaultId, this)
         runCatching { repo.drainPendingConflicts(vaultId) }
         sync?.schedule(scope, 200)
         refresh()
@@ -2238,7 +2239,7 @@ class AppModel(private val context: Context, val site: String) {
         FeedInteractionsStore.evictVaults(accountId, lockedIds) { cid ->
             index.byId[cid]?.vaultId ?: index.lockedCards[cid]
         }
-        PhotoPeopleStore.evictAvatars()
+        PhotoPeopleStore.onVaultsLocked(lockedIds)
         if (feedQuickFilter?.vaultId in lockedIds) feedQuickFilter = null
         if (liveFeedCommentCounts.isNotEmpty()) {
             liveFeedCommentCounts = liveFeedCommentCounts.filterKeys { cid ->

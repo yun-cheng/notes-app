@@ -269,6 +269,20 @@ object FeedDisplay {
         return first.uppercase(Locale.ROOT)
     }
 
+    private val DCARD_STICKER_PATH_RE = Regex("/stickers?/", RegexOption.IGNORE_CASE)
+
+    /** True when [raw] points to a Dcard sticker image (`sticker-assets.dcard.tw` or `*.dcard.tw/stickers/`). */
+    fun isDcardStickerUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        if (host == "sticker-assets.dcard.tw") return true
+        return (host == "dcard.tw" || host.endsWith(".dcard.tw")) &&
+            DCARD_STICKER_PATH_RE.containsMatchIn(uri.rawPath.orEmpty())
+    }
+
     /** Deduplication key for feed images across inline body & bottom media strip. */
     fun feedImageDedupeKey(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -387,16 +401,17 @@ object FeedDisplay {
         return total.takeIf { it > 0 }
     }
 
-    /** Multi-line preview excerpt from a feed card's TipTap doc with image URLs stripped and PTT reflow applied. */
+    /** Multi-line preview excerpt from a feed card's TipTap doc with image URLs stripped; preserves original line breaks by default (`reflowPtt = false`). */
     fun feedPreviewExcerpt(
         content: JsonElement?,
         feedImages: List<String> = emptyList(),
         maxChars: Int = 360,
         platform: String? = null,
+        reflowPtt: Boolean = false,
     ): String {
         if (content == null) return ""
         val imgSet = feedImages.mapTo(HashSet()) { PttFeeds.normalizeImageUrl(it) ?: it }
-        val effective = if (platform.equals("ptt", ignoreCase = true)) {
+        val effective = if (reflowPtt && platform.equals("ptt", ignoreCase = true)) {
             PttReflow.reflowDoc(content) { raw -> resolveInlineImageUrl(raw, imgSet) != null }
         } else content
 

@@ -1366,29 +1366,30 @@ private fun DrawScope.drawDustLayer(rect: Rect, tileW: Float, tileH: Float, dots
     }
 }
 
+internal fun highlightCode(text: String, language: String?, palette: Palette): AnnotatedString =
+    buildAnnotatedString {
+        for (token in CodeHighlight.tokenize(text, language)) {
+            val style = when (token.role) {
+                CodeHighlight.Role.KEYWORD -> SpanStyle(color = palette.codeKeyword)
+                CodeHighlight.Role.STRING -> SpanStyle(color = palette.codeString)
+                CodeHighlight.Role.NUMBER -> SpanStyle(color = palette.codeNumber)
+                CodeHighlight.Role.COMMENT -> SpanStyle(color = palette.codeComment, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                CodeHighlight.Role.TITLE -> SpanStyle(color = palette.codeTitle)
+                CodeHighlight.Role.TYPE -> SpanStyle(color = palette.codeType)
+                CodeHighlight.Role.META -> SpanStyle(color = palette.codeMeta)
+                CodeHighlight.Role.PLAIN -> SpanStyle(color = palette.text)
+            }
+            withStyle(style) { append(token.text) }
+        }
+    }
+
 /** A code block in a bubble: in a code font, kept as typed, colored by its language, its language named over it, with a copy button. */
 @Composable
-private fun CodeSnippet(text: String, language: String?) {
+internal fun CodeSnippet(text: String, language: String?) {
     val context = LocalContext.current
     val palette = Theme.p
     val label = remember(language) { CodeHighlight.languageLabel(language) }
-    val styled = remember(text, language, palette) {
-        buildAnnotatedString {
-            for (token in CodeHighlight.tokenize(text, language)) {
-                val style = when (token.role) {
-                    CodeHighlight.Role.KEYWORD -> SpanStyle(color = palette.codeKeyword)
-                    CodeHighlight.Role.STRING -> SpanStyle(color = palette.codeString)
-                    CodeHighlight.Role.NUMBER -> SpanStyle(color = palette.codeNumber)
-                    CodeHighlight.Role.COMMENT -> SpanStyle(color = palette.codeComment, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
-                    CodeHighlight.Role.TITLE -> SpanStyle(color = palette.codeTitle)
-                    CodeHighlight.Role.TYPE -> SpanStyle(color = palette.codeType)
-                    CodeHighlight.Role.META -> SpanStyle(color = palette.codeMeta)
-                    CodeHighlight.Role.PLAIN -> SpanStyle(color = palette.text)
-                }
-                withStyle(style) { append(token.text) }
-            }
-        }
-    }
+    val styled = remember(text, language, palette) { highlightCode(text, language, palette) }
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Theme.sunken)) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             if (label != null) Text(label, fontSize = 11.sp, color = Theme.muted)

@@ -186,6 +186,7 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
         )
 
         var opened = 0
+        var expandedCount = 0
         composeRule.setContent {
             NotesTheme(syncActivityBars = false) {
                 CompositionLocalProvider(LocalModel provides model!!) {
@@ -201,25 +202,32 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                         onFilterTopic = {},
                         aiSummary = ai,
                         allowAiExpand = true,
+                        onExpandSummary = { expandedCount++ },
                     )
                 }
             }
         }
         composeRule.waitForIdle()
 
-        // Collapsed state shows only 1-line TL;DR.
+        // Collapsed state shows full unclamped summary and no redundant "Read full post →".
         composeRule.onNodeWithText("Concise one-line TL;DR").assertIsDisplayed()
         composeRule.onNodeWithText("Read full post →").assertDoesNotExist()
 
-        // Tap TL;DR expands detailSummary inline WITHOUT navigating into the full post.
+        // Tap summary expands detailSummary inline WITHOUT navigating into the full post and emits expand_summary once.
         composeRule.onNodeWithContentDescription("Expand AI summary").performClick()
         composeRule.waitForIdle()
         assertEquals(0, opened)
+        assertEquals(1, expandedCount)
         composeRule.onNodeWithText("Key takeaway 1: faster attention.", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Read full post →").assertIsDisplayed()
+        composeRule.onNodeWithText("Read full post →").assertDoesNotExist()
 
-        // Tap "Read full post →" opens the post.
-        composeRule.onNodeWithText("Read full post →").performClick()
+        // Collapsing does not emit expand_summary again.
+        composeRule.onNodeWithContentDescription("Collapse AI summary").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, expandedCount)
+
+        // Tapping the post title (unmerged bounds so we don't click the center of the card over the summary row) opens the full post.
+        composeRule.onNodeWithText("Gemma 4 architecture deep dive", useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
         assertEquals(1, opened)
     }

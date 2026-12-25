@@ -98,11 +98,12 @@ class Parity130135CoreTest {
         assertNull(ShortMediaLink.parse("https://meee.com.tw/a/admin"))
         assertNull(ShortMediaLink.parse("https://oktw.cc/dashboard"))
 
-        // Direct CDN raster images remain inline; share pages & static OG paths are hosted-suppressed.
-        assertFalse(ShortMediaLink.isHostedUrl("https://cdn.drrop.cc/images/a.jpg"))
-        assertFalse(ShortMediaLink.isHostedUrl("https://i.oktw.cc/a.webp"))
+        // PR #140 default-suppress: drrop/oktw subdomains are hosted-suppressed; narrow direct-raster exemptions kept for ppt/meee/duk.
+        assertTrue(ShortMediaLink.isHostedUrl("https://cdn.drrop.cc/images/a.jpg"))
+        assertTrue(ShortMediaLink.isHostedUrl("https://i.oktw.cc/a.webp"))
         assertFalse(ShortMediaLink.isHostedUrl("https://ppt.cc/fAbCd@.jpg"))
         assertFalse(ShortMediaLink.isHostedUrl("https://i.meee.com.tw/abc123.jpg"))
+        assertFalse(ShortMediaLink.isHostedUrl("https://duk.tw/Abc123.jpg"))
         assertTrue(ShortMediaLink.isHostedUrl("https://drrop.cc/images/og.png"))
         assertTrue(ShortMediaLink.isHostedUrl("https://drrop.cc/v/abc123"))
         assertTrue(ShortMediaLink.isHostedUrl("https://oktw.cc/abc123"))

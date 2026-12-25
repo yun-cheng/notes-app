@@ -65,6 +65,7 @@ import dev.notesapp.core.DcardParser
 import dev.notesapp.core.FeedAiUsage
 import dev.notesapp.core.FeedDigest
 import dev.notesapp.core.FeedDisplay
+import dev.notesapp.core.FeedFetchLogEntry
 import dev.notesapp.core.FeedTasteProfile
 import dev.notesapp.core.FeedTasteProfilePatch
 import dev.notesapp.core.OpmlFeedEntry
@@ -1514,6 +1515,11 @@ fun FeedSourcesSection(vault: Vault) {
         }
     }
 
+    // Feed Fetch Logs viewer (admin-only on non-encrypted Feed Spaces)
+    if (vault.isAdmin && !vault.isEncrypted && !vault.isWithheld && (feeds.isNotEmpty() || vault.isFeedSpace)) {
+        FeedFetchLogsSection(vault = vault)
+    }
+
     // OPML export shortcut & Refetch / Clear section
     FormSection("Refetch & maintenance") {
         val rssCount = feeds.count { it.kind == "rss" && !it.url.isNullOrBlank() }
@@ -1698,14 +1704,231 @@ fun FeedReaderPrefsSection(
     }
 }
 
-private val FEED_AI_LANGUAGES = listOf(
-    "" to "Follow device language",
-    "zh-Hant" to "繁體中文",
-    "zh-Hans" to "简体中文",
-    "en" to "English",
-    "ja" to "日本語",
-    "ko" to "한국어",
-)
+private val FEED_AI_LANGUAGES: List<Pair<String, String>> =
+    listOf("" to "Auto (follow post / browser language)") + SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FeedFetchLogsSection(vault: Vault) {
+    val model = LocalModel.current
+    val scope = rememberCoroutineScope()
+    var kindFilter by remember(vault.id) { mutableStateOf("all") }
+    var logs by remember(vault.id) { mutableStateOf<List<FeedFetchLogEntry>>(emptyList()) }
+    var loading by remember(vault.id) { mutableStateOf(false) }
+    var clearing by remember(vault.id) { mutableStateOf(false) }
+    var error by remember(vault.id) { mutableStateOf<String?>(null) }
+    var reqSeq by remember(vault.id) { mutableIntStateOf(0) }
+    val currentVaultId by rememberUpdatedState(vault.id)
+    val currentAccountId by rememberUpdatedState(model.accountId)
+
+    suspend fun loadLogs(targetVaultId: String, targetAccountId: String, kind: String) {
+        val seq = ++reqSeq
+        loading = true
+        error = null
+        try {
+            val res = model.api.listFeedLogs(targetVaultId, kind = kind.takeIf { it != "all" }, limit = 80)
+            if (seq == reqSeq && targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
+                logs = res.logs
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (seq == reqSeq && targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
+                error = PttFeeds.friendlyError(e, "Could not load fetch log.")
+            }
+        } finally {
+            if (seq == reqSeq && targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(vault.id, model.accountId, kindFilter) {
+        loadLogs(vault.id, model.accountId, kindFilter)
+    }
+
+    val kindTabs = listOf("all" to "All", "board" to "Boards", "post" to "Posts", "comments" to "Comments")
+
+    fun kindLabel(kind: String): String = when (kind.lowercase()) {
+        "board" -> "Board"
+        "post" -> "Post"
+        "comments" -> "Comments"
+        "topic" -> "Topic"
+        else -> kind.ifBlank { "Fetch" }
+    }
+
+    fun statusLabel(status: String): String = when (status.lowercase()) {
+        "ok" -> "OK"
+        "rate_limited" -> "Rate limited"
+        "verify" -> "Verify"
+        "error" -> "Error"
+        else -> status.ifBlank { "OK" }
+    }
+
+    fun sourceLabel(source: String): String = when (source.lowercase()) {
+        "passive" -> "Passive"
+        "spa-passive", "spa-click" -> "SPA click"
+        "board-sync" -> "Board sync"
+        "auto" -> "Auto"
+        "api" -> "Extension"
+        "dom" -> "DOM"
+        "push" -> "Bridge"
+        "refetch" -> "Refetch"
+        "server", "" -> "Server"
+        else -> source
+    }
+
+    fun formatCounts(entry: FeedFetchLogEntry): String {
+        val parts = mutableListOf<String>()
+        if (entry.imported > 0) parts.add("+${entry.imported} new")
+        if (entry.updated > 0) parts.add("${entry.updated} updated")
+        if (parts.isEmpty() && entry.count > 0) {
+            parts.add(if (entry.kind == "comments") "${entry.count} comments" else "${entry.count} items")
+        }
+        return parts.joinToString(", ")
+    }
+
+    fun formatLogTime(at: Long): String {
+        if (at <= 0L) return ""
+        val fmt = java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.getDefault())
+        return fmt.format(java.util.Date(at))
+    }
+
+    FormSection("Fetch log", "Recent board syncs, post refetches, and comment fetches for this space.") {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for ((k, label) in kindTabs) {
+                    val active = kindFilter == k
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) Theme.accent else Theme.muted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (active) Theme.accentSoft else Theme.sunken)
+                            .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                            .clickable { kindFilter = k }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    enabled = !loading && !clearing,
+                    onClick = {
+                        val vid = vault.id
+                        val aid = model.accountId
+                        val k = kindFilter
+                        scope.launch { loadLogs(vid, aid, k) }
+                    },
+                ) { Text(if (loading) "Loading…" else "Refresh", fontSize = 12.5.sp) }
+                if (logs.isNotEmpty()) {
+                    TextButton(
+                        enabled = !clearing && !loading,
+                        onClick = {
+                            val vid = vault.id
+                            val aid = model.accountId
+                            clearing = true
+                            scope.launch {
+                                try {
+                                    model.api.clearFeedLogs(vid)
+                                    if (vid == currentVaultId && aid == currentAccountId) {
+                                        logs = emptyList()
+                                        model.say("Fetch log cleared")
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (vid == currentVaultId && aid == currentAccountId) {
+                                        model.say(PttFeeds.friendlyError(e, "Could not clear fetch log."))
+                                    }
+                                } finally {
+                                    if (vid == currentVaultId && aid == currentAccountId) clearing = false
+                                }
+                            }
+                        },
+                    ) { Text(if (clearing) "Clearing…" else "Clear", fontSize = 12.5.sp, color = Theme.alert) }
+                }
+            }
+        }
+        error?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.5.sp, color = Theme.alert)
+        }
+        if (!loading && logs.isEmpty() && error == null) {
+            val kindHint = if (kindFilter == "all") "" else "${kindFilter} "
+            FormText("No ${kindHint}fetch activity recorded yet. Sync a board, refetch a post, or browse Dcard to see recent fetches here.")
+        } else {
+            for ((idx, entry) in logs.take(40).withIndex()) {
+                if (idx > 0) FormDivider()
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = kindLabel(entry.kind),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Theme.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Theme.accentSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                        Text(
+                            text = entry.target.ifBlank { entry.platform.ifBlank { "Feed" } },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Theme.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val isErrorStatus = entry.status == "error" || entry.status == "rate_limited" || entry.status == "verify"
+                        Text(
+                            text = statusLabel(entry.status),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isErrorStatus) Theme.alert else Theme.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isErrorStatus) Theme.alert.copy(alpha = 0.14f) else Theme.accentSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    val metaParts = buildList {
+                        add(sourceLabel(entry.source))
+                        val counts = formatCounts(entry)
+                        if (counts.isNotEmpty()) add(counts)
+                        entry.message?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                        val ts = formatLogTime(entry.at)
+                        if (ts.isNotEmpty()) add(ts)
+                    }
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        fontSize = 12.sp,
+                        color = Theme.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
 
 private fun formatBriefingHour(hour: Int?): String {
     if (hour == null || hour !in 0..23) return "Off"
@@ -1991,6 +2214,7 @@ fun FeedAlgorithmSection(
                     syncDrafts(res.profile)
                     FeedAutoSummarizeCache.updatePrefs(targetAccountId, res.profile)
                     FeedInteractionsStore.updateProfile(targetAccountId, res.profile)
+                    FeedSignalCollector.reset(targetAccountId)
                     model.say("Learned signals reset")
                 }
             } catch (e: CancellationException) {
@@ -2098,6 +2322,45 @@ fun FeedAlgorithmSection(
     }
 
     val activeProfile = profile ?: return
+    val spaceCloudAiAllowed = vault.allowsOpenCloudAi
+    val currentSpaceSummaryLang = SpaceFeedSettings.canonicalFeedLang(vault.chat?.feed?.summaryLang)
+    var savingSpaceLang by remember(vault.id) { mutableStateOf(false) }
+    val spacePlatforms = remember(vault.id, model.shown.live) {
+        model.shown.live.asSequence()
+            .filter { it.vaultId == vault.id }
+            .mapNotNull { it.feed?.platform?.trim()?.lowercase()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .toList()
+    }
+
+    fun saveSpaceSummaryLang(nextLang: String) {
+        if (!vault.isAdmin || savingSpaceLang) return
+        val targetVaultId = vault.id
+        val targetAccountId = model.accountId
+        val normNext = SpaceFeedSettings.canonicalFeedLang(nextLang).takeIf { it.isNotEmpty() }
+        savingSpaceLang = true
+        scope.launch {
+            try {
+                val fresh = model.vault(targetVaultId) ?: vault
+                val curChat = fresh.chat ?: VaultChatSettings()
+                val curFeed = curChat.feed ?: SpaceFeedSettings(enabled = true)
+                val nextChat = curChat.copy(feed = curFeed.copy(enabled = true, summaryLang = normNext)).normalized()
+                VaultEncryption(model).save(fresh, VaultChanges(chat = nextChat))
+                FeedInteractionsStore.invalidateSpaceSummaryLang(targetAccountId, targetVaultId, normNext)
+                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
+                    model.say("Space AI summary language updated")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
+                    model.say(PttFeeds.friendlyError(e, "Could not update space summary language."))
+                }
+            } finally {
+                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) savingSpaceLang = false
+            }
+        }
+    }
 
     FormSection("Personalization") {
         FormField(
@@ -2105,11 +2368,64 @@ fun FeedAlgorithmSection(
             set = { interestPrompt = it.take(500) },
             placeholder = "Describe topics or styles you want prioritized (e.g. More engineering; less gossip)…",
         )
+        if (aiAvailable && spaceCloudAiAllowed) {
+            FormDivider()
+            val inheritedResolved = FeedDigest.resolveFeedSpaceDefaultLang(
+                spaceSummaryLang = "",
+                profileLang = activeProfile.lang,
+                deviceLang = FeedAutoSummarizeCache.canonicalDeviceLang(),
+                platforms = spacePlatforms,
+            )
+            val inheritedResolvedLabel = SpaceFeedSettings.feedLanguageLabel(inheritedResolved).ifBlank { inheritedResolved }
+            val inheritOptionLabel = if (activeProfile.lang.isNotBlank()) {
+                "Account default ($inheritedResolvedLabel)"
+            } else {
+                "Auto ($inheritedResolvedLabel)"
+            }
+            val currentSpaceLangLabel = when {
+                currentSpaceSummaryLang.isEmpty() -> inheritOptionLabel
+                currentSpaceSummaryLang == SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO -> "Match each post's language"
+                else -> SpaceFeedSettings.feedLanguageLabel(currentSpaceSummaryLang).ifBlank { currentSpaceSummaryLang }
+            }
+            if (vault.isAdmin) {
+                val customSpaceCode = currentSpaceSummaryLang.takeIf { code ->
+                    code.isNotEmpty() &&
+                        code != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO &&
+                        SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES.none { it.first.equals(code, ignoreCase = true) }
+                }
+                ChoiceRow(
+                    label = "AI summary language (this space)",
+                    value = if (savingSpaceLang) "Saving…" else currentSpaceLangLabel,
+                ) { close ->
+                    MenuCheck(inheritOptionLabel, currentSpaceSummaryLang.isEmpty()) {
+                        close()
+                        saveSpaceSummaryLang("")
+                    }
+                    MenuCheck("Match each post's language", currentSpaceSummaryLang == SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) {
+                        close()
+                        saveSpaceSummaryLang(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO)
+                    }
+                    if (customSpaceCode != null) {
+                        MenuCheck(customSpaceCode, true) { close() }
+                    }
+                    for ((code, lbl) in SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES) {
+                        MenuCheck(lbl, currentSpaceSummaryLang.equals(code, ignoreCase = true)) {
+                            close()
+                            saveSpaceSummaryLang(code)
+                        }
+                    }
+                }
+            } else {
+                FormRow("AI summary language (this space)", currentSpaceLangLabel)
+                FormText("Only space admins can change this space's AI summary language.")
+            }
+        }
         FormDivider()
-        val langLabel = FEED_AI_LANGUAGES.firstOrNull { it.first == aiLang }?.second ?: aiLang.ifBlank { "Follow device language" }
-        ChoiceRow("AI labels & summaries language", langLabel) { close ->
+        val langLabel = FEED_AI_LANGUAGES.firstOrNull { it.first.equals(aiLang, ignoreCase = true) }?.second
+            ?: aiLang.ifBlank { "Auto (follow post / browser language)" }
+        ChoiceRow("Default AI summary language (all Feed Spaces)", langLabel) { close ->
             for ((code, lbl) in FEED_AI_LANGUAGES) {
-                MenuCheck(lbl, aiLang == code) {
+                MenuCheck(lbl, aiLang.equals(code, ignoreCase = true)) {
                     aiLang = code
                     close()
                 }

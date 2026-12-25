@@ -45,8 +45,10 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -59,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -75,6 +78,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -207,20 +214,89 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
         !card.template &&
         card.seq > 0L
     val canInteract = FeedInteractionsStore.canInteractWithFeedCard(card, vault, model.viewOnly)
-    LaunchedEffect(card.id, model.accountId, canInteract) {
+    val spaceSummaryLang = vault?.chat?.feed?.summaryLang
+    LaunchedEffect(card.id, model.accountId, canInteract, spaceSummaryLang) {
         if (canInteract) {
             FeedInteractionsStore.ensureHydrated(
                 accountId = model.accountId,
                 api = model.api,
                 vaultId = card.vaultId,
+                spaceSummaryLang = spaceSummaryLang,
                 vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
                 isVaultAllowed = { vid -> model.vault(vid)?.allowsOpenCloudAi == true },
             )
         }
     }
+
+    // Batched implicit signals (`open` immediately + `dwell` after 6s visible foreground, flushed on exit/pause).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner, card.id, model.accountId) {
+        val accId = model.accountId
+        val api = model.api
+        val obs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isResumed = false
+                    model.scope.launch { FeedSignalCollector.flushNow(accId, api) }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            model.scope.launch { FeedSignalCollector.flushNow(accId, api) }
+        }
+    }
+    LaunchedEffect(card.id, model.accountId, canInteract) {
+        if (canInteract) {
+            FeedSignalCollector.track(
+                accountId = model.accountId,
+                card = card,
+                vault = vault,
+                viewOnly = model.viewOnly,
+                signal = "open",
+                api = model.api,
+                scope = model.scope,
+            )
+        }
+    }
+    var dwellTracked by remember(card.id, model.accountId) { mutableStateOf(false) }
+    var dwellAccumMs by remember(card.id, model.accountId) { mutableStateOf(0L) }
+    LaunchedEffect(card.id, model.accountId, canInteract, isResumed, dwellTracked) {
+        if (!canInteract || !isResumed || dwellTracked) return@LaunchedEffect
+        val remaining = (FeedSignalCollector.DWELL_THRESHOLD_MS - dwellAccumMs).coerceAtLeast(0L)
+        val started = System.currentTimeMillis()
+        try {
+            if (remaining > 0L) delay(remaining)
+            dwellAccumMs = FeedSignalCollector.DWELL_THRESHOLD_MS
+            dwellTracked = true
+            FeedSignalCollector.track(
+                accountId = model.accountId,
+                card = card,
+                vault = vault,
+                viewOnly = model.viewOnly,
+                signal = "dwell",
+                api = model.api,
+                scope = model.scope,
+            )
+        } catch (e: CancellationException) {
+            dwellAccumMs = (dwellAccumMs + (System.currentTimeMillis() - started).coerceAtLeast(0L))
+                .coerceAtMost(FeedSignalCollector.DWELL_THRESHOLD_MS)
+            throw e
+        }
+    }
+
     var postSummaryHasSummary by remember(card.id) { mutableStateOf(false) }
     var postSummaryRunning by remember(card.id) { mutableStateOf(false) }
     var postSummaryTriggerSeq by remember(card.id) { mutableIntStateOf(0) }
+    var refetching by remember(card.id) { mutableStateOf(false) }
+    var pttCommentsRefreshSeq by remember(card.id) { mutableIntStateOf(0) }
+    val refetchScope = rememberCoroutineScope()
     LaunchedEffect(feedPostAiAllowed) {
         if (!feedPostAiAllowed) {
             postSummaryHasSummary = false
@@ -232,6 +308,48 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
 
     val canManage = model.canManage(card) && !card.deleted
     val canPin = model.canPin(card)
+    val canRefetchCard = feed != null &&
+        !isDcard &&
+        !model.viewOnly &&
+        vault != null &&
+        !vault.isEncrypted &&
+        !vault.isWithheld &&
+        vault.id !in model.lockedVaults &&
+        !card.deleted &&
+        !card.archived &&
+        !card.template &&
+        card.seq > 0L &&
+        if (isPtt) vault.role != "viewer" else vault.isAdmin
+
+    fun runRefetchCard() {
+        if (!canRefetchCard || refetching) return
+        val targetVaultId = card.vaultId
+        val targetCardId = card.id
+        val targetAccountId = model.accountId
+        refetching = true
+        refetchScope.launch {
+            try {
+                val res = model.api.refetchFeedCard(targetVaultId, targetCardId)
+                if (model.accountId != targetAccountId) return@launch
+                runCatching { model.sync?.sync() }
+                if (isPtt) pttCommentsRefreshSeq++
+                val toast = when {
+                    isPtt && res.commentCount != null -> "Refetched post · ${res.commentCount} comments"
+                    isPtt -> "Refetched latest PTT post"
+                    else -> "Refetched latest post"
+                }
+                model.say(toast)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (model.accountId == targetAccountId) {
+                    model.say(PttFeeds.friendlyError(e, "Could not refetch post."))
+                }
+            } finally {
+                if (model.accountId == targetAccountId) refetching = false
+            }
+        }
+    }
 
     fun applyQuickFilterAndReturn(qf: FeedQuickFilter) {
         model.feedQuickFilter = qf
@@ -240,12 +358,36 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
-            title = header?.sourceLabel ?: (vault?.name ?: "Feed post"),
+            title = vault?.name?.ifBlank { null } ?: header?.sourceLabel ?: "Post",
             openDrawer = null,
             filters = false,
             eye = false,
             back = back,
         ) {
+            if (feedPostAiAllowed && !postSummaryHasSummary) {
+                IconButton(
+                    onClick = { if (!postSummaryRunning) postSummaryTriggerSeq++ },
+                    enabled = !postSummaryRunning,
+                ) {
+                    Icon(
+                        Icons.Outlined.AutoAwesome,
+                        contentDescription = if (postSummaryRunning) "Summarizing…" else "Summarize",
+                        tint = if (postSummaryRunning) Theme.muted else Theme.accent,
+                    )
+                }
+            }
+            if (canRefetchCard) {
+                IconButton(
+                    onClick = { runRefetchCard() },
+                    enabled = !refetching,
+                ) {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = if (refetching) "Refetching…" else "Refetch",
+                        tint = if (refetching) Theme.muted else Theme.text,
+                    )
+                }
+            }
             if (safeUrl != null) {
                 IconButton(onClick = { runCatching { uriHandler.openUri(safeUrl) } }) {
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, "Open original", tint = Theme.text)
@@ -260,7 +402,9 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     onDismissRequest = { menuOpen = false },
                     containerColor = Theme.raised,
                 ) {
+                    var hasGroup1 = false
                     if (isPtt) {
+                        hasGroup1 = true
                         DropdownMenuItem(
                             text = { Text("Original line breaks") },
                             trailingIcon = {
@@ -271,25 +415,45 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                 menuOpen = false
                             },
                         )
-                        HorizontalDivider(color = Theme.line)
-                    }
-                    if (safeUrl != null) {
-                        DropdownMenuItem(
-                            text = { Text("Copy link") },
-                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)) },
-                            onClick = {
-                                menuOpen = false
-                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                cm?.setPrimaryClip(ClipData.newPlainText("Post link", safeUrl))
-                                model.say("Link copied")
-                            },
-                        )
                     }
                     if (canPin) {
+                        hasGroup1 = true
                         DropdownMenuItem(
                             text = { Text(if (card.pinnedAt != null) "Unpin" else "Pin") },
                             leadingIcon = { Icon(Icons.Outlined.PushPin, null, Modifier.size(18.dp)) },
                             onClick = { menuOpen = false; model.togglePin(card, card.pinnedAt == null) },
+                        )
+                    }
+                    if (!model.viewOnly && !card.archived && !card.deleted) {
+                        hasGroup1 = true
+                        DropdownMenuItem(
+                            text = { Text("Remind…") },
+                            leadingIcon = { Icon(Icons.Outlined.Notifications, null, Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; model.panel = EntryPanel.Remind(card.id) },
+                        )
+                    }
+                    if (hasGroup1) HorizontalDivider(color = Theme.line)
+                    DropdownMenuItem(
+                        text = { Text("Copy") },
+                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)) },
+                        onClick = {
+                            menuOpen = false
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            val plain = listOf(card.displayTitle, Doc.plainText(card.content)).filter { it.isNotBlank() }.joinToString("\n\n")
+                            cm?.setPrimaryClip(ClipData.newPlainText("Post", plain))
+                            model.say("Copied")
+                        },
+                    )
+                    if (safeUrl != null) {
+                        DropdownMenuItem(
+                            text = { Text("Copy original link") },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)) },
+                            onClick = {
+                                menuOpen = false
+                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("Original link", safeUrl))
+                                model.say("Link copied")
+                            },
                         )
                     }
                     DropdownMenuItem(
@@ -422,42 +586,8 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     }
                 }
 
-                // Stats strip + interactive Like/Save + manual "Summarize post" trigger
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FeedStatsStrip(card = card, commentCount = commentCount, vault = vault, interactive = true)
-                    if (feedPostAiAllowed && !postSummaryHasSummary) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Theme.surface)
-                                .border(1.dp, Theme.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                .clickable(enabled = !postSummaryRunning) {
-                                    postSummaryTriggerSeq++
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Outlined.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = if (postSummaryRunning) Theme.muted else Theme.accent,
-                            )
-                            Text(
-                                text = if (postSummaryRunning) "Summarizing…" else "Summarize post",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (postSummaryRunning) Theme.muted else Theme.accent,
-                            )
-                        }
-                    }
-                }
+                // Stats strip + interactive Like/Save (Summarize/Refetch/Original live in the sticky top bar)
+                FeedStatsStrip(card = card, commentCount = commentCount, vault = vault, interactive = true)
 
                 // Dcard clickable #topic chips
                 if (feed != null && feed.dcardTopics.isNotEmpty()) {
@@ -488,6 +618,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     FeedPostAiSummary(
                         card = card,
                         cloudAiAllowed = feedPostAiAllowed,
+                        spaceSummaryLang = spaceSummaryLang,
                         manualTriggerSeq = postSummaryTriggerSeq,
                         onStatusChange = { hasSummary, running ->
                             postSummaryHasSummary = hasSummary
@@ -525,6 +656,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                         card = card,
                         compact = false,
                         allowShortMediaPreview = allowShortMediaPreview,
+                        refreshSeq = pttCommentsRefreshSeq,
                         onOpenImage = { lightboxUrl = it },
                     )
                 }
@@ -970,14 +1102,22 @@ fun FeedReaderBody(
                 )
             }
             ReaderBlockModel.Rule -> HorizontalDivider(color = Theme.line)
-            is ReaderBlockModel.StandaloneImage -> FeedRemoteImage(
-                url = block.url,
-                contentDescription = "Post image",
-                contentScale = ContentScale.FillWidth,
-                allowProxy = allowShortMediaPreview,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 460.dp),
-                onClick = { onOpenImage(block.url) },
-            )
+            is ReaderBlockModel.StandaloneImage -> {
+                val isSticker = FeedDisplay.isDcardStickerUrl(block.url)
+                FeedRemoteImage(
+                    url = block.url,
+                    contentDescription = if (isSticker) "View sticker" else "Post image",
+                    contentScale = if (isSticker) ContentScale.Fit else ContentScale.FillWidth,
+                    allowProxy = allowShortMediaPreview,
+                    isSticker = isSticker,
+                    modifier = if (isSticker) {
+                        Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp)
+                    } else {
+                        Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 460.dp)
+                    },
+                    onClick = { onOpenImage(block.url) },
+                )
+            }
             is ReaderBlockModel.StandaloneShortMedia -> ShortMediaLinkCard(block.match, card.createdAt, allowShortMediaPreview, onOpenImage)
         }
     }
@@ -994,12 +1134,18 @@ fun FeedReaderBody(
         if (prepared.remainingImages.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (imgUrl in prepared.remainingImages) {
+                    val isSticker = FeedDisplay.isDcardStickerUrl(imgUrl)
                     FeedRemoteImage(
                         url = imgUrl,
-                        contentDescription = "Feed attachment image",
-                        contentScale = ContentScale.FillWidth,
+                        contentDescription = if (isSticker) "View sticker" else "Feed attachment image",
+                        contentScale = if (isSticker) ContentScale.Fit else ContentScale.FillWidth,
                         allowProxy = allowShortMediaPreview,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 460.dp),
+                        isSticker = isSticker,
+                        modifier = if (isSticker) {
+                            Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp)
+                        } else {
+                            Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 460.dp)
+                        },
                         onClick = { onOpenImage(imgUrl) },
                     )
                 }
@@ -1440,7 +1586,7 @@ fun DcardCommentsSection(
         card.seq > 0L
     val canBlockAuthors = !model.viewOnly && vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted
     val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
-    val resolvedLang = FeedAutoSummarizeCache.resolvedLang(autoSummarizePrefs)
+    val spaceSummaryLang = vault?.chat?.feed?.summaryLang.orEmpty()
 
     var sortMode by remember(card.id) { mutableStateOf("dcard") }
     var filterMode by remember(card.id) { mutableStateOf(DcardCommentFilter.ALL) }
@@ -1505,13 +1651,13 @@ fun DcardCommentsSection(
         val seq = ++summarySeq
         val targetId = card.id
         val targetAccountId = model.accountId
-        val targetLang = resolvedLang
         autoSummarizedFor = targetId
         summarizing = true
         summaryError = null
         scope.launch {
             try {
-                val res = model.api.summarizeDcardComments(targetId, lang = targetLang, force = force)
+                // Omit `lang` so server resolves `vault.chat.feed.summaryLang` -> `profile.lang` -> `zh-Hant` (PR #136).
+                val res = model.api.summarizeDcardComments(targetId, lang = null, force = force)
                 if (seq == summarySeq && model.accountId == targetAccountId) summary = res
             } catch (e: CancellationException) {
                 throw e
@@ -1523,6 +1669,16 @@ fun DcardCommentsSection(
                 if (seq == summarySeq && model.accountId == targetAccountId) summarizing = false
             }
         }
+    }
+
+    val normSpaceLang = SpaceFeedSettings.canonicalFeedLang(spaceSummaryLang)
+    val normProfileLang = SpaceFeedSettings.canonicalFeedLang(autoSummarizePrefs?.lang)
+    LaunchedEffect(normSpaceLang, normProfileLang) {
+        summarySeq++
+        summary = null
+        summarizing = false
+        summaryError = null
+        autoSummarizedFor = null
     }
 
     LaunchedEffect(cloudAiAllowed) {
@@ -2091,11 +2247,18 @@ internal fun CommentBodyWithMedia(
         ) {
             if (showImages) {
                 for (img in imgs) {
+                    val isSticker = FeedDisplay.isDcardStickerUrl(img)
                     FeedRemoteImage(
                         url = img,
-                        contentDescription = "Comment image",
+                        contentDescription = if (isSticker) "View sticker" else "Comment image",
+                        contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
                         allowProxy = allowImageProxy,
-                        modifier = Modifier.widthIn(max = 160.dp).heightIn(max = 120.dp),
+                        isSticker = isSticker,
+                        modifier = if (isSticker) {
+                            Modifier.widthIn(max = 120.dp).heightIn(max = 120.dp)
+                        } else {
+                            Modifier.widthIn(max = 160.dp).heightIn(max = 120.dp)
+                        },
                         maxDim = 480,
                         showBrokenLink = false,
                         onClick = { onOpenImage(img) },
@@ -2190,6 +2353,7 @@ internal fun FeedCommentSummaryBox(
 fun FeedPostAiSummary(
     card: Card,
     cloudAiAllowed: Boolean,
+    spaceSummaryLang: String? = null,
     manualTriggerSeq: Int = 0,
     onStatusChange: (hasSummary: Boolean, summarizing: Boolean) -> Unit = { _, _ -> },
 ) {
@@ -2197,8 +2361,15 @@ fun FeedPostAiSummary(
     val accountId = model.accountId
     val scope = rememberCoroutineScope()
     val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
-    val resolvedLang = FeedAutoSummarizeCache.resolvedLang(autoSummarizePrefs)
     val interactRev = FeedInteractionsStore.version
+    val profileLang = autoSummarizePrefs?.lang?.takeIf { it.isNotBlank() }
+        ?: FeedInteractionsStore.profileOf(accountId).lang.trim().takeIf { it.isNotBlank() }
+    val resolvedLang = dev.notesapp.core.FeedDigest.resolveFeedCardSummaryLang(
+        spaceSummaryLang = spaceSummaryLang,
+        profileLang = profileLang,
+        deviceLang = FeedAutoSummarizeCache.canonicalDeviceLang(),
+        card = card,
+    )
 
     fun lookupCachedAi(): dev.notesapp.core.FeedCardAi? {
         val fromAuto = FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang)

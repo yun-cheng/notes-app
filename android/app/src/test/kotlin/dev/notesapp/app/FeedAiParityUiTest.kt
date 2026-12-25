@@ -113,16 +113,16 @@ class FeedAiParityUiTest {
             }
         }
 
-        // Manual button shown when auto-summarize is off
-        composeRule.onNodeWithText("Summarize post").assertIsDisplayed().performClick()
+        // Manual Summarize action lives in the sticky TopBar when auto-summarize is off (PR #136)
+        composeRule.onNodeWithContentDescription("Summarize").assertIsDisplayed().performClick()
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("AI post summary").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Concise AI summary for c-post-1.").assertIsDisplayed()
         composeRule.onNodeWithText("#Engineering").assertIsDisplayed()
-        // Manual button dismissed once summary exists
-        assertTrue(composeRule.onAllNodesWithText("Summarize post").fetchSemanticsNodes().isEmpty())
+        // Manual Summarize button dismissed once summary exists
+        assertTrue(composeRule.onAllNodesWithContentDescription("Summarize").fetchSemanticsNodes().isEmpty())
         assertEquals(1, server.enrichRequests.size)
         assertFalse(server.enrichRequests[0]["force"]?.bool == true)
 

@@ -7,49 +7,48 @@ package dev.notesapp.core
 object CodeHighlight {
     enum class Role { KEYWORD, STRING, NUMBER, COMMENT, TITLE, TYPE, META, PLAIN }
     data class Token(val text: String, val role: Role)
+    data class Language(val id: String, val label: String, val aliases: List<String> = emptyList())
 
-    private data class LangMeta(val id: String, val label: String, val aliases: List<String> = emptyList())
-
-    private val LANGUAGES = listOf(
-        LangMeta("c", "C", listOf("h")),
-        LangMeta("csharp", "C#", listOf("cs", "c#")),
-        LangMeta("cpp", "C++", listOf("c++", "cc", "hpp", "cxx")),
-        LangMeta("css", "CSS"),
-        LangMeta("diff", "Diff", listOf("patch")),
-        LangMeta("go", "Go", listOf("golang")),
-        LangMeta("graphql", "GraphQL", listOf("gql")),
-        LangMeta("html", "HTML", listOf("xhtml")),
-        LangMeta("java", "Java"),
-        LangMeta("javascript", "JavaScript", listOf("js", "jsx", "mjs", "cjs")),
-        LangMeta("json", "JSON", listOf("jsonc")),
-        LangMeta("kotlin", "Kotlin", listOf("kt", "kts")),
-        LangMeta("lua", "Lua"),
-        LangMeta("markdown", "Markdown", listOf("md")),
-        LangMeta("php", "PHP"),
-        LangMeta("plaintext", "Plain text", listOf("text", "txt", "plain")),
-        LangMeta("python", "Python", listOf("py")),
-        LangMeta("r", "R"),
-        LangMeta("ruby", "Ruby", listOf("rb")),
-        LangMeta("rust", "Rust", listOf("rs")),
-        LangMeta("bash", "Shell", listOf("sh", "shell", "zsh", "console")),
-        LangMeta("sql", "SQL"),
-        LangMeta("swift", "Swift"),
-        LangMeta("typescript", "TypeScript", listOf("ts", "tsx", "mts")),
-        LangMeta("xml", "XML", listOf("svg")),
-        LangMeta("yaml", "YAML", listOf("yml")),
+    val allLanguages: List<Language> = listOf(
+        Language("c", "C", listOf("h")),
+        Language("csharp", "C#", listOf("cs", "c#")),
+        Language("cpp", "C++", listOf("c++", "cc", "hpp", "cxx")),
+        Language("css", "CSS"),
+        Language("diff", "Diff", listOf("patch")),
+        Language("go", "Go", listOf("golang")),
+        Language("graphql", "GraphQL", listOf("gql")),
+        Language("html", "HTML", listOf("xhtml")),
+        Language("java", "Java"),
+        Language("javascript", "JavaScript", listOf("js", "jsx", "mjs", "cjs")),
+        Language("json", "JSON", listOf("jsonc")),
+        Language("kotlin", "Kotlin", listOf("kt", "kts")),
+        Language("lua", "Lua"),
+        Language("markdown", "Markdown", listOf("md")),
+        Language("php", "PHP"),
+        Language("plaintext", "Plain text", listOf("text", "txt", "plain")),
+        Language("python", "Python", listOf("py")),
+        Language("r", "R"),
+        Language("ruby", "Ruby", listOf("rb")),
+        Language("rust", "Rust", listOf("rs")),
+        Language("bash", "Shell", listOf("sh", "shell", "zsh", "console")),
+        Language("sql", "SQL"),
+        Language("swift", "Swift"),
+        Language("typescript", "TypeScript", listOf("ts", "tsx", "mts")),
+        Language("xml", "XML", listOf("svg")),
+        Language("yaml", "YAML", listOf("yml")),
     )
 
     /** Canonical highlight language id (e.g. `"js"` -> `"javascript"`), or null when unknown or absent. */
-    private fun canonicalLanguage(language: String?): String? {
+    fun canonicalLanguage(language: String?): String? {
         val raw = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
-        return LANGUAGES.firstOrNull { it.id == raw || raw in it.aliases }?.id
+        return allLanguages.firstOrNull { it.id == raw || raw in it.aliases }?.id
     }
 
     /** Display label for a code block's language, as the web app's `languageLabel`. */
     fun languageLabel(language: String?): String? {
         val trimmed = language?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val lower = trimmed.lowercase()
-        return LANGUAGES.firstOrNull { it.id == lower || lower in it.aliases }?.label ?: trimmed
+        return allLanguages.firstOrNull { it.id == lower || lower in it.aliases }?.label ?: trimmed
     }
 
     /** Splits `code` into adjacent colored tokens for `language` (or a generic code pass when `language` is null). */

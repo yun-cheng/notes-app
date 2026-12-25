@@ -17,12 +17,19 @@ import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardComment, DcardSubComment, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
-import { summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
+import { getRequestAccount, summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
 import { fetchDcardSubcommentsViaExtension } from './dcardExtensionBridge';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { FeedAvatar } from './FeedAvatar';
+import {
+  clearCachedCommentSummaryForCard,
+  commentSummaryCacheKey,
+  getCachedCommentSummary,
+  isVaultFeedCommentsCacheEligible,
+  putCachedCommentSummary,
+} from './feedCommentsCache';
 import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { jumpToFeedCommentsInstant } from './feedSpaceSession';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
@@ -369,15 +376,45 @@ export function DcardComments({
   }, []);
 
   const viewOnly = useViewOnly();
-  const { keyring } = useServices();
+  const { accountId, keyring } = useServices();
   const homeVault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const spaceSummaryLang = homeVault?.chat?.feed?.summaryLang ?? '';
   const allowHttpProxy = canProxyFeedImageForVault(homeVault, keyring.isEncrypted(card.vaultId));
   const comments: readonly DcardComment[] = card.feed?.dcardComments ?? [];
   const totalCount = Math.max(card.feed?.dcardCommentCount ?? 0, comments.length);
   const safePostUrl = card.feed?.url ? safeHttpHref(card.feed.url) : null;
   const verifyDcardUrl = parseDcardPostUrl(card.feed?.url)?.canonicalUrl ?? 'https://www.dcard.tw/f';
+  const canAiSummarize =
+    !viewOnly &&
+    aiAvailable &&
+    comments.length > 0 &&
+    !card.deleted &&
+    card.seq > 0 &&
+    !!homeVault &&
+    !homeVault.encryption &&
+    homeVault.lock !== 'pin' &&
+    !homeVault.pin &&
+    !homeVault.hidden &&
+    !homeVault.members_need_pin &&
+    !homeVault.withheld &&
+    vaultAllowsCloudTranslate(homeVault);
 
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const autoSummarizePrefs = useFeedAutoSummarizePrefs(canAiSummarize && !collapsed);
+  const summaryLangKey = commentSummaryCacheKey(spaceSummaryLang, autoSummarizePrefs?.lang ?? '');
+  const summaryCacheEligible =
+    isVaultFeedCommentsCacheEligible(homeVault) &&
+    !keyring.isEncrypted(card.vaultId) &&
+    canAiSummarize;
+  const initialCachedSummary = useMemo(
+    () => (summaryCacheEligible ? getCachedCommentSummary(accountId, card.id, summaryLangKey) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const summaryCacheEligibleRef = useRef(summaryCacheEligible);
+  summaryCacheEligibleRef.current = summaryCacheEligible;
+  const summaryLangKeyRef = useRef(summaryLangKey);
+  summaryLangKeyRef.current = summaryLangKey;
   const [filterMode, setFilterMode] = useState<DcardFilterMode>('all');
   const [sortMode, setSortMode] = useState<DcardSortMode>('dcard');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -391,7 +428,7 @@ export function DcardComments({
   const [replyErrorByFloor, setReplyErrorByFloor] = useState<Record<number, string>>({});
   const [showAll, setShowAll] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
-  const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
+  const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(() => initialCachedSummary);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [peekedBlocked, setPeekedBlocked] = useState<Set<string>>(() => new Set());
   const [commentMenu, setCommentMenu] = useState<{
@@ -423,41 +460,55 @@ export function DcardComments({
     setLoadingReplyFloors(new Set());
     setAttemptedReplyFloors(new Set());
     setReplyErrorByFloor({});
+    const cachedSum = summaryCacheEligibleRef.current
+      ? getCachedCommentSummary(accountId, card.id, summaryLangKeyRef.current)
+      : null;
     setShowAll(false);
-    setSummary(null);
+    setSummary(cachedSum);
     setSummaryError(null);
     setSummarizing(false);
-    autoSummarizedForRef.current = null;
+    autoSummarizedForRef.current = cachedSum ? card.id : null;
     setPeekedBlocked(new Set());
     setCommentMenu(null);
-  }, [card.id, defaultCollapsed]);
+  }, [accountId, card.id, defaultCollapsed]);
 
   const lastRefreshSeqRef = useRef(refreshSeq);
   useEffect(() => {
     if (refreshSeq === lastRefreshSeqRef.current) return;
     lastRefreshSeqRef.current = refreshSeq;
     // Clear stale AI summary & reply-fetch caches when the user manually triggers Refresh/Refetch.
-    summarySeqRef.current++;
-    summarizingRef.current = false;
-    setSummary(null);
-    setSummaryError(null);
-    setSummarizing(false);
-    setAttemptedReplyFloors(new Set());
-    setReplyErrorByFloor({});
-  }, [refreshSeq]);
-
-  const spaceSummaryLang = homeVault?.chat?.feed?.summaryLang ?? '';
-  const prevSpaceSummaryLangRef = useRef(spaceSummaryLang);
-  useEffect(() => {
-    if (prevSpaceSummaryLangRef.current === spaceSummaryLang) return;
-    prevSpaceSummaryLangRef.current = spaceSummaryLang;
+    clearCachedCommentSummaryForCard(accountId, card.id);
     summarySeqRef.current++;
     summarizingRef.current = false;
     setSummary(null);
     setSummaryError(null);
     setSummarizing(false);
     autoSummarizedForRef.current = null;
-  }, [spaceSummaryLang]);
+    setAttemptedReplyFloors(new Set());
+    setReplyErrorByFloor({});
+  }, [accountId, card.id, refreshSeq]);
+
+  const prevSummaryLangKeyRef = useRef(summaryLangKey);
+  useEffect(() => {
+    if (prevSummaryLangKeyRef.current === summaryLangKey) return;
+    prevSummaryLangKeyRef.current = summaryLangKey;
+    clearCachedCommentSummaryForCard(accountId, card.id);
+    summarySeqRef.current++;
+    summarizingRef.current = false;
+    setSummary(null);
+    setSummaryError(null);
+    setSummarizing(false);
+    autoSummarizedForRef.current = null;
+  }, [accountId, card.id, summaryLangKey]);
+
+  useEffect(() => {
+    if (canAiSummarize) return;
+    summarySeqRef.current++;
+    summarizingRef.current = false;
+    setSummary(null);
+    setSummaryError(null);
+    setSummarizing(false);
+  }, [canAiSummarize]);
 
   const scrolledForRef = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -751,35 +802,25 @@ export function DcardComments({
   const visible = showAll ? orderedItems : orderedItems.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, orderedItems.length - visible.length);
 
-  const canAiSummarize =
-    !viewOnly &&
-    aiAvailable &&
-    comments.length > 0 &&
-    !card.deleted &&
-    card.seq > 0 &&
-    !!homeVault &&
-    !homeVault.encryption &&
-    homeVault.lock !== 'pin' &&
-    !homeVault.pin &&
-    !homeVault.hidden &&
-    !homeVault.members_need_pin &&
-    !homeVault.withheld &&
-    vaultAllowsCloudTranslate(homeVault);
-  const autoSummarizePrefs = useFeedAutoSummarizePrefs(canAiSummarize && !collapsed);
-
   const handleSummarize = useCallback(
     async (force = false) => {
       if (summarizingRef.current || !canAiSummarize) return;
       summarizingRef.current = true;
       autoSummarizedForRef.current = card.id;
+      const targetAccountId = accountId;
       const targetCardId = card.id;
+      const targetLangKey = summaryLangKeyRef.current;
       const seq = ++summarySeqRef.current;
       setSummarizing(true);
       setSummaryError(null);
       try {
         const res = await summarizeDcardComments(targetCardId, force ? { force: true } : undefined);
         if (!mountedRef.current || cardIdRef.current !== targetCardId || seq !== summarySeqRef.current) return;
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() && getRequestAccount() !== targetAccountId) return;
         setSummary(res);
+        if (summaryCacheEligibleRef.current && summaryLangKeyRef.current === targetLangKey) {
+          putCachedCommentSummary(targetAccountId, targetCardId, card.vaultId, targetLangKey, res);
+        }
         if (res.usage && onUsage) onUsage(res.usage);
       } catch (err) {
         if (mountedRef.current && cardIdRef.current === targetCardId && seq === summarySeqRef.current) {
@@ -792,7 +833,7 @@ export function DcardComments({
         }
       }
     },
-    [canAiSummarize, card.id, onUsage],
+    [accountId, canAiSummarize, card.id, card.vaultId, onUsage],
   );
 
   useEffect(() => {
@@ -927,6 +968,17 @@ export function DcardComments({
               </button>
             </>
           )}
+          {canAiSummarize && (
+            <button
+              type="button"
+              className="btn btn--quiet"
+              disabled={summarizing}
+              onClick={() => void handleSummarize()}
+            >
+              <Icon name="sparkle" size={14} />
+              <span>{summarizing ? 'Summarizing…' : 'Summarize'}</span>
+            </button>
+          )}
           {canRefresh && onRefresh && (
             <button
               type="button"
@@ -935,18 +987,8 @@ export function DcardComments({
               title="Sync latest post body, counts, and comments via Chrome extension"
               onClick={onRefresh}
             >
-              <Icon name="sync" size={13} />
+              <Icon name="sync" size={14} />
               <span>{syncing ? 'Syncing…' : 'Refresh'}</span>
-            </button>
-          )}
-          {canAiSummarize && (
-            <button
-              type="button"
-              className="btn btn--quiet"
-              disabled={summarizing}
-              onClick={() => void handleSummarize()}
-            >
-              {summarizing ? 'Summarizing…' : 'Summarize'}
             </button>
           )}
         </div>
@@ -1030,7 +1072,8 @@ export function DcardComments({
                   title="Regenerate fresh comment summary"
                   onClick={() => void handleSummarize(true)}
                 >
-                  Refresh
+                  <Icon name="sync" size={13} />
+                  <span>Refresh</span>
                 </button>
               )}
             </span>

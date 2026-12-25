@@ -33,6 +33,7 @@ import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
 import { clearCachedFeedCardAiForVault, updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import { clearCachedCommentSummaries, clearFeedCommentsCacheForVault } from './feedCommentsCache';
 import { clearFeedDigestCacheForVault, patchFeedDigestCacheProfile } from './feedDigestCache';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
@@ -633,6 +634,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       // Invalidate caches even if the user already navigated back to the Space while `saveVault` synced.
       clearFeedDigestCacheForVault(targetAccountId, vaultId);
       clearCachedFeedCardAiForVault(targetAccountId, vaultId);
+      clearFeedCommentsCacheForVault(targetAccountId, vaultId);
       if (!mountedRef.current) return;
       const label = spaceLangOptions.find((o) => o.code === clean)?.label ?? (clean || 'Auto');
       toast(`Summary language set to ${label}`);
@@ -679,9 +681,13 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         );
         if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
         const confirmed: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
+        const prevGlobalLang = lastConfirmedProfileRef.current.lang ?? '';
         lastConfirmedProfileRef.current = confirmed;
         updateFeedAutoSummarizePrefs(targetAccountId, confirmed);
         patchFeedDigestCacheProfile(targetAccountId, confirmed, { rerankAll: true });
+        if (!vaultId && (confirmed.lang ?? '') !== prevGlobalLang) {
+          clearCachedCommentSummaries(targetAccountId);
+        }
         if (!mountedRef.current) return;
         if (seq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
         toast('Algorithm preferences saved');

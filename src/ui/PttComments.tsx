@@ -26,6 +26,7 @@ import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
   fetchPttComments,
+  getRequestAccount,
   summarizePttComments,
   type PttCommentsResponse,
   type PttCommentsSummaryResponse,
@@ -34,6 +35,17 @@ import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { setLiveFeedCommentCount } from './feedCommentCounts';
+import {
+  clearCachedCommentSummaryForCard,
+  clearCachedPttCommentsForCard,
+  commentSummaryCacheKey,
+  getCachedCommentSummary,
+  getCachedPttComments,
+  isCachedPttCommentsFresh,
+  isVaultFeedCommentsCacheEligible,
+  putCachedCommentSummary,
+  putCachedPttComments,
+} from './feedCommentsCache';
 import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { jumpToFeedCommentsInstant } from './feedSpaceSession';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
@@ -367,16 +379,44 @@ export function PttComments({
   autoLoadShortMedia?: boolean;
   refreshSeq?: number;
 }) {
+  const { accountId, keyring } = useServices();
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const viewOnly = useViewOnly();
   const saveVault = useVaultSaver();
+  const spaceSummaryLang = vault?.chat?.feed?.summaryLang ?? '';
+  const cloudAiAllowed =
+    !viewOnly &&
+    aiAvailable &&
+    !!vault &&
+    !vault.encryption &&
+    vault.lock !== 'pin' &&
+    !vault.pin &&
+    !vault.hidden &&
+    !vault.members_need_pin &&
+    !vault.withheld &&
+    vaultAllowsCloudTranslate(vault);
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  const autoSummarizePrefs = useFeedAutoSummarizePrefs(cloudAiAllowed && !collapsed);
+  const summaryLangKey = commentSummaryCacheKey(spaceSummaryLang, autoSummarizePrefs?.lang ?? '');
+  const cacheEligible = isVaultFeedCommentsCacheEligible(vault) && !keyring.isEncrypted(card.vaultId);
+  const summaryCacheEligible = cacheEligible && cloudAiAllowed;
+  const initialCachedComments = useMemo(
+    () => (cacheEligible ? getCachedPttComments(accountId, card.id) : null),
+    // Initializer snapshot only; transitions on card.id / accountId hydrate synchronously in effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const initialCachedSummary = useMemo(
+    () => (summaryCacheEligible ? getCachedCommentSummary(accountId, card.id, summaryLangKey) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   const [peekedBlocked, setPeekedBlocked] = useState<Set<string>>(() => new Set());
   const [commentMenu, setCommentMenu] = useState<{ key: string; author: string; blocked: boolean; at: Point } | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const sectionRef = useRef<HTMLElement | null>(null);
-  const [collapsed, setCollapsed] = useState(defaultCollapsed);
-  const [data, setData] = useState<PttCommentsResponse | null>(null);
-  const [loading, setLoading] = useState(!defaultCollapsed);
+  const [data, setData] = useState<PttCommentsResponse | null>(() => initialCachedComments?.data ?? null);
+  const [loading, setLoading] = useState(() => !defaultCollapsed && !initialCachedComments);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<CommentFilter>('all');
@@ -385,14 +425,20 @@ export function PttComments({
   const [highlightedUser, setHighlightedUser] = useState<string | null>(null);
   const [focusUser, setFocusUser] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
+  const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(() => initialCachedSummary);
   const [summarizing, setSummarizing] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
   const summarizingRef = useRef(false);
-  const autoSummarizedForRef = useRef<string | null>(null);
+  const autoSummarizedForRef = useRef<string | null>(initialCachedSummary ? card.id : null);
+  const cacheEligibleRef = useRef(cacheEligible);
+  cacheEligibleRef.current = cacheEligible;
+  const summaryCacheEligibleRef = useRef(summaryCacheEligible);
+  summaryCacheEligibleRef.current = summaryCacheEligible;
+  const summaryLangKeyRef = useRef(summaryLangKey);
+  summaryLangKeyRef.current = summaryLangKey;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -404,29 +450,40 @@ export function PttComments({
   }, []);
 
   const load = useCallback(
-    async (refresh = false) => {
+    async (refresh = false, opts: { silent?: boolean } = {}) => {
       const seq = ++reqSeqRef.current;
+      const targetAccountId = accountId;
+      const targetCardId = card.id;
+      const targetVaultId = card.vaultId;
       if (refresh) {
+        clearCachedPttCommentsForCard(targetAccountId, targetCardId);
+        clearCachedCommentSummaryForCard(targetAccountId, targetCardId);
         setRefreshing(true);
         summarySeqRef.current++;
         summarizingRef.current = false;
         setSummarizing(false);
         setSummary(null);
         setSummaryError(null);
-      } else {
+      } else if (!opts.silent) {
         setLoading(true);
         setRefreshing(false);
       }
       setError(null);
       try {
-        const res = await fetchPttComments(card.id, refresh);
+        const res = await fetchPttComments(targetCardId, refresh);
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() && getRequestAccount() !== targetAccountId) return;
         setData(res);
         setNowTick(Date.now());
-        setLiveFeedCommentCount(card.id, pttResponseTotalComments(res));
+        setLiveFeedCommentCount(targetCardId, pttResponseTotalComments(res));
+        if (cacheEligibleRef.current) {
+          putCachedPttComments(targetAccountId, targetCardId, targetVaultId, res);
+        }
       } catch (err) {
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
-        setError(err instanceof Error ? err.message : 'Could not load comments.');
+        if (!opts.silent) {
+          setError(err instanceof Error ? err.message : 'Could not load comments.');
+        }
       } finally {
         if (mountedRef.current && seq === reqSeqRef.current) {
           setLoading(false);
@@ -434,22 +491,26 @@ export function PttComments({
         }
       }
     },
-    [card.id],
+    [accountId, card.id, card.vaultId],
   );
 
   useEffect(() => {
     reqSeqRef.current++;
     summarySeqRef.current++;
     summarizingRef.current = false;
+    const cached = cacheEligibleRef.current ? getCachedPttComments(accountId, card.id) : null;
+    const cachedSum = summaryCacheEligibleRef.current
+      ? getCachedCommentSummary(accountId, card.id, summaryLangKeyRef.current)
+      : null;
     setCollapsed(defaultCollapsed);
-    setData(null);
-    setLoading(!defaultCollapsed);
+    setData(cached?.data ?? null);
+    setLoading(!defaultCollapsed && !cached);
     setRefreshing(false);
     setError(null);
-    setSummary(null);
+    setSummary(cachedSum);
     setSummarizing(false);
     setSummaryError(null);
-    autoSummarizedForRef.current = null;
+    autoSummarizedForRef.current = cachedSum ? card.id : null;
     setFilter('all');
     setSearchOpen(false);
     setSearchQuery('');
@@ -458,13 +519,22 @@ export function PttComments({
     setShowAll(false);
     setPeekedBlocked(new Set());
     setCommentMenu(null);
-    if (!defaultCollapsed) void load(false);
-  }, [card.id, defaultCollapsed, load]);
+    if (!defaultCollapsed) {
+      if (!cached) {
+        void load(false);
+      } else if (!isCachedPttCommentsFresh(cached)) {
+        // Stale cache paints immediately without a loading skeleton, then refreshes quietly in the background.
+        void load(false, { silent: true });
+      }
+    }
+  }, [accountId, card.id, defaultCollapsed, load]);
 
   const lastRefreshSeqRef = useRef(refreshSeq);
   useEffect(() => {
     if (refreshSeq <= 0 || refreshSeq === lastRefreshSeqRef.current) return;
     lastRefreshSeqRef.current = refreshSeq;
+    clearCachedPttCommentsForCard(accountId, card.id);
+    clearCachedCommentSummaryForCard(accountId, card.id);
     summarySeqRef.current++;
     summarizingRef.current = false;
     setSummary(null);
@@ -474,20 +544,29 @@ export function PttComments({
     setCollapsed(false);
     // Uses the freshly populated server cache from `refetchFeedCard` instead of double-fetching www.ptt.cc.
     void load(false);
-  }, [refreshSeq, load]);
+  }, [accountId, card.id, refreshSeq, load]);
 
-  const spaceSummaryLang = vault?.chat?.feed?.summaryLang ?? '';
-  const prevSpaceSummaryLangRef = useRef(spaceSummaryLang);
+  const prevSummaryLangKeyRef = useRef(summaryLangKey);
   useEffect(() => {
-    if (prevSpaceSummaryLangRef.current === spaceSummaryLang) return;
-    prevSpaceSummaryLangRef.current = spaceSummaryLang;
+    if (prevSummaryLangKeyRef.current === summaryLangKey) return;
+    prevSummaryLangKeyRef.current = summaryLangKey;
+    clearCachedCommentSummaryForCard(accountId, card.id);
     summarySeqRef.current++;
     summarizingRef.current = false;
     setSummary(null);
     setSummaryError(null);
     setSummarizing(false);
     autoSummarizedForRef.current = null;
-  }, [spaceSummaryLang]);
+  }, [accountId, card.id, summaryLangKey]);
+
+  useEffect(() => {
+    if (cloudAiAllowed) return;
+    summarySeqRef.current++;
+    summarizingRef.current = false;
+    setSummary(null);
+    setSummaryError(null);
+    setSummarizing(false);
+  }, [cloudAiAllowed]);
 
   const scrolledForRef = useRef<string | null>(null);
   const userScrolledRef = useRef(false);
@@ -636,20 +715,7 @@ export function PttComments({
   const toggleHighlightUser = (user: string) => {
     setHighlightedUser((cur) => (cur?.toLowerCase() === user.toLowerCase() ? null : user));
   };
-  const { keyring } = useServices();
   const allowHttpProxy = canProxyFeedImageForVault(vault, keyring.isEncrypted(card.vaultId));
-  const cloudAiAllowed =
-    !viewOnly &&
-    aiAvailable &&
-    !!vault &&
-    !vault.encryption &&
-    vault.lock !== 'pin' &&
-    !vault.pin &&
-    !vault.hidden &&
-    !vault.members_need_pin &&
-    !vault.withheld &&
-    vaultAllowsCloudTranslate(vault);
-  const autoSummarizePrefs = useFeedAutoSummarizePrefs(cloudAiAllowed && !collapsed);
   const canSummarize = cloudAiAllowed && !summarizing && !loading && !refreshing && data !== null && data.comments.length > 0;
 
   const handleSummarize = useCallback(
@@ -659,13 +725,19 @@ export function PttComments({
       }
       summarizingRef.current = true;
       autoSummarizedForRef.current = card.id;
+      const targetAccountId = accountId;
+      const targetLangKey = summaryLangKeyRef.current;
       const seq = ++summarySeqRef.current;
       setSummarizing(true);
       setSummaryError(null);
       try {
         const res = await summarizePttComments(card.id, force ? { force: true } : undefined);
         if (!mountedRef.current || seq !== summarySeqRef.current) return;
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() && getRequestAccount() !== targetAccountId) return;
         setSummary(res);
+        if (summaryCacheEligibleRef.current && summaryLangKeyRef.current === targetLangKey) {
+          putCachedCommentSummary(targetAccountId, card.id, card.vaultId, targetLangKey, res);
+        }
         onUsage?.(res.usage);
       } catch (err) {
         if (!mountedRef.current || seq !== summarySeqRef.current) return;
@@ -677,7 +749,7 @@ export function PttComments({
         }
       }
     },
-    [viewOnly, cloudAiAllowed, loading, refreshing, data, card.id, onUsage],
+    [accountId, viewOnly, cloudAiAllowed, loading, refreshing, data, card.id, card.vaultId, onUsage],
   );
 
   useEffect(() => {
@@ -726,7 +798,21 @@ export function PttComments({
             className="btn btn--quiet"
             onClick={() => {
               setCollapsed(false);
-              void load(false);
+              const cached = cacheEligibleRef.current ? getCachedPttComments(accountId, card.id) : null;
+              const cachedSum = summaryCacheEligibleRef.current
+                ? getCachedCommentSummary(accountId, card.id, summaryLangKeyRef.current)
+                : null;
+              if (cached) {
+                setData(cached.data);
+                setLoading(false);
+                if (cachedSum) {
+                  setSummary(cachedSum);
+                  autoSummarizedForRef.current = card.id;
+                }
+                if (!isCachedPttCommentsFresh(cached)) void load(false, { silent: true });
+              } else {
+                void load(false);
+              }
             }}
           >
             Show comments
@@ -782,7 +868,8 @@ export function PttComments({
               disabled={!canSummarize}
               onClick={() => void handleSummarize()}
             >
-              {summarizing ? 'Summarizing…' : 'Summarize'}
+              <Icon name="sparkle" size={14} />
+              <span>{summarizing ? 'Summarizing…' : 'Summarize'}</span>
             </button>
           )}
           <button
@@ -791,7 +878,8 @@ export function PttComments({
             disabled={loading || refreshing}
             onClick={() => void load(true)}
           >
-            {refreshing ? 'Refreshing…' : 'Refresh'}
+            <Icon name="sync" size={14} />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
         </div>
       </div>
@@ -849,7 +937,8 @@ export function PttComments({
                   title="Regenerate fresh comment summary"
                   onClick={() => void handleSummarize(true)}
                 >
-                  Refresh
+                  <Icon name="sync" size={13} />
+                  <span>Refresh</span>
                 </button>
               )}
             </span>

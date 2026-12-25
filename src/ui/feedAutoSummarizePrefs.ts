@@ -3,6 +3,7 @@ import { sanitizeSourceKeyList, type FeedCardAi, type FeedTasteProfile } from '.
 import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import { useServices } from '../state/CardsContext';
 import { fetchFeedDigestState } from '../sync/http';
+import { clearCachedCommentSummaries } from './feedCommentsCache';
 import { sameLanguageCode } from './translate';
 
 /**
@@ -97,9 +98,10 @@ export function updateFeedAutoSummarizePrefs(
   inflightByAccount.delete(accountId);
   const prev = cacheByAccount.get(accountId)?.prefs;
   const next = mergePrefs(prev, profile);
-  // Invalidate cached per-card summaries when the user switches AI digest language.
+  // Invalidate cached per-card and comment summaries when the user switches AI digest language.
   if (prev && prev.lang !== next.lang) {
     cardAiByAccount.delete(accountId);
+    clearCachedCommentSummaries(accountId);
   }
   cacheByAccount.set(accountId, {
     prefs: next,

@@ -21,6 +21,12 @@ import {
   updateFeedAutoSummarizePrefs,
 } from './feedAutoSummarizePrefs';
 import {
+  clearFeedCommentsCacheForVault,
+  isVaultFeedCommentsCacheEligible,
+  isVaultFeedCommentSummaryCacheEligible,
+  pruneIneligibleFeedCommentsCache,
+} from './feedCommentsCache';
+import {
   captureFeedInteractionsHydrationToken,
   hydrateFeedInteractions,
   registerFeedInteractionsHydration,
@@ -730,6 +736,12 @@ export function useFeedDigestWarmup(): void {
     .sort()
     .join(',');
 
+  const eligibleCommentsVaultKey = vaults
+    .filter((v) => isVaultFeedCommentsCacheEligible(v))
+    .map((v) => `${v.id}:${isVaultFeedCommentSummaryCacheEligible(v) ? 1 : 0}`)
+    .sort()
+    .join(',');
+
   const eligibleFeedVaultKey = vaults
     .filter((v) => isFeedSpace(v) && isVaultFeedCacheEligible(v))
     .map((v) => v.id)
@@ -764,6 +776,7 @@ export function useFeedDigestWarmup(): void {
       if ((prev.has(v.id) && prev.get(v.id) !== lang) || storedMismatch) {
         clearFeedDigestCacheForVault(accountId, v.id);
         clearCachedFeedCardAiForVault(accountId, v.id);
+        clearFeedCommentsCacheForVault(accountId, v.id);
       }
     }
     prevSummaryLangByVaultRef.current = next;
@@ -774,7 +787,14 @@ export function useFeedDigestWarmup(): void {
     if (!accountId || accountId === 'local' || vaultsRef.current.length === 0) return;
     const eligibleAll = new Set(vaultsRef.current.filter((v) => isVaultFeedCacheEligible(v)).map((v) => v.id));
     pruneIneligibleFeedDigestCache(accountId, eligibleAll);
-  }, [accountId, eligibleAllVaultKey]);
+    const eligibleComments = new Set(
+      vaultsRef.current.filter((v) => isVaultFeedCommentsCacheEligible(v)).map((v) => v.id),
+    );
+    const eligibleSummaries = new Set(
+      vaultsRef.current.filter((v) => isVaultFeedCommentSummaryCacheEligible(v)).map((v) => v.id),
+    );
+    pruneIneligibleFeedCommentsCache(accountId, eligibleComments, eligibleSummaries);
+  }, [accountId, eligibleAllVaultKey, eligibleCommentsVaultKey]);
 
   useEffect(() => {
     if (viewOnly || !accountId || accountId === 'local' || !eligibleFeedVaultKey) return;

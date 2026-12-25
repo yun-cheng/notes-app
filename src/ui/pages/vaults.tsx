@@ -4,6 +4,7 @@ import { AiAccessField, useVaultSaver } from '../AiAccessField';
 import { useEndAiSessionOnLock } from '../AiSession';
 import { count as plural } from '../../domain/plural';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { clearFeedCommentsCacheForVault } from '../feedCommentsCache';
 import { clearFeedDigestCacheForVault } from '../feedDigestCache';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
@@ -690,7 +691,10 @@ function VaultSettings({ vault }: { vault: Vault }) {
             }
             checked={vault.cloud_translate !== false}
             onChange={(on) => {
-              if (!on) clearFeedDigestCacheForVault(accountId, vault.id);
+              if (!on) {
+                clearFeedDigestCacheForVault(accountId, vault.id);
+                clearFeedCommentsCacheForVault(accountId, vault.id);
+              }
               void change(
                 { cloud_translate: on },
                 on ? 'Cloud translation turned on' : 'Cloud translation turned off (on-device only)',

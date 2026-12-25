@@ -167,7 +167,7 @@ final class AppModel {
 
     /// Saves a copy of a feed post into another writable non-feed space.
     func saveFeedCardToSpace(_ card: Card, targetVaultId: String) async {
-        guard let target = vault(targetVaultId), !target.isWithheld, target.canPost else {
+        guard let target = vault(targetVaultId), isWriteOrImportTarget(target, lockedVaults: lockedVaults) else {
             say("Cannot save to that space.")
             return
         }
@@ -2944,13 +2944,13 @@ final class AppModel {
         }
     }
 
-    /// Picks an owned, unlocked, writable (preferring unencrypted) vault for storing reusable Favorites/Collections sticker assets.
+    /// Picks an owned, unlocked, writable non-feed (preferring unencrypted) vault for storing reusable Favorites/Collections sticker assets.
     private func reusableStickerVaultId() -> String? {
-        if let qn = quickNotesVault, !qn.isEncrypted, !lockedVaults.contains(qn.id), qn.canPost { return qn.id }
-        if let plain = vaults.first(where: { $0.isOwner && !$0.isEncrypted && !lockedVaults.contains($0.id) && $0.canPost }) {
+        if let qn = quickNotesVault, !qn.isEncrypted, isWriteOrImportTarget(qn, lockedVaults: lockedVaults) { return qn.id }
+        if let plain = vaults.first(where: { $0.isOwner && !$0.isEncrypted && isWriteOrImportTarget($0, lockedVaults: lockedVaults) }) {
             return plain.id
         }
-        return vaults.first(where: { $0.isOwner && !lockedVaults.contains($0.id) && $0.canPost })?.id
+        return vaults.first(where: { $0.isOwner && isWriteOrImportTarget($0, lockedVaults: lockedVaults) })?.id
     }
 
     /// Backs up a starred/collected Telegram sticker once as a Google Drive attachment in the user's reusable vault,
@@ -3200,6 +3200,7 @@ enum Page: Codable, Hashable, Sendable {
         switch self {
         case .journal(let f):
             if let id = f.vaultId, !f.across { return f.archived ? "space-archive:\(id)" : "space:\(id)" }
+            if f.feeds { return "feeds" }
             if f.archived { return "archive" }
             if let status = f.status { return "status:\(status)" }
             if let id = f.tagId { return "tag:\(id)" }
@@ -3242,6 +3243,7 @@ enum Page: Codable, Hashable, Sendable {
         // First of More, as the web's: open todos due by today, across the spaces in the folder picked.
         .init(key: "today", title: "Today", icon: "sun.max", page: .journal(StreamFilter(status: .today))),
         .init(key: "reminders", title: "Reminders", icon: "bell", page: .reminders),
+        .init(key: "feeds", title: "Feeds", icon: "newspaper", page: .journal(StreamFilter(sort: .newest, feeds: true, across: true))),
         .init(key: "upcoming", title: "Upcoming", icon: "calendar.badge.clock", page: .journal(StreamFilter(status: .upcoming)), listed: false),
         .init(key: "history", title: "History", icon: "clock.arrow.circlepath", page: .history()),
         .init(key: "calendar", title: "Calendar", icon: "calendar", page: .calendar()),

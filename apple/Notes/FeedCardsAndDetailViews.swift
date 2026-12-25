@@ -2452,6 +2452,7 @@ struct FeedStreamCardView: View {
     var muteReason: String? = nil
     var isSensitive: Bool = false
     var ai: FeedCardAi? = nil
+    var rankScore: Int? = nil
     var isAiExpanded: Bool = false
     var generatingFullerSummary: Bool = false
     var onToggleAiExpanded: (() -> Void)? = nil
@@ -2459,6 +2460,7 @@ struct FeedStreamCardView: View {
     var onFilterSource: ((String) -> Void)? = nil
     var onFilterCategory: ((String) -> Void)? = nil
     var onFilterTopic: ((String) -> Void)? = nil
+    var onFilterLabel: ((String) -> Void)? = nil
     var onOpenDetail: ((_ scrollToComments: Bool) -> Void)? = nil
 
     @State private var peeking = false
@@ -2588,7 +2590,25 @@ struct FeedStreamCardView: View {
                             .padding(.vertical, 1)
                             .background(Theme.alert.opacity(0.14), in: Capsule())
                     }
+                    if allowProxy, let ai, let kindLabel = FeedDigest.kindLabel(ai.kind) {
+                        Text(kindLabel)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Theme.sunken, in: Capsule())
+                    }
                     Spacer(minLength: 4)
+                    if let rankScore {
+                        Text("★ \(rankScore)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Theme.accentSoft, in: Capsule())
+                            .help("For You ranking score")
+                    }
                     if muteReason != nil && peeking {
                         Button("Hide") { peeking = false }
                             .font(.caption)
@@ -2639,10 +2659,25 @@ struct FeedStreamCardView: View {
                     }
                 }
 
-                // Clickable #topic chips (up to 3)
-                if !feed.dcardTopics.isEmpty {
+                // Clickable #topic and AI label chips (up to 3 each, deduplicated)
+                let topicChips = Array(feed.dcardTopics.prefix(3))
+                let topicKeySet = Set(topicChips.map { FeedDigest.feedLabelKey($0) })
+                let aiLabelChips: [String] = {
+                    guard allowProxy, let ai else { return [] }
+                    var seen = topicKeySet
+                    var out: [String] = []
+                    for raw in ai.labels {
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let key = FeedDigest.feedLabelKey(trimmed)
+                        guard !trimmed.isEmpty, !key.isEmpty, seen.insert(key).inserted else { continue }
+                        out.append(trimmed)
+                        if out.count >= 3 { break }
+                    }
+                    return out
+                }()
+                if !topicChips.isEmpty || !aiLabelChips.isEmpty {
                     FlowLayout(spacing: 5, fits: true) {
-                        ForEach(Array(feed.dcardTopics.prefix(3)), id: \.self) { topic in
+                        ForEach(topicChips, id: \.self) { topic in
                             Button {
                                 onFilterTopic?(topic)
                             } label: {
@@ -2652,6 +2687,23 @@ struct FeedStreamCardView: View {
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
                                     .background(Theme.accentSoft, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(aiLabelChips, id: \.self) { label in
+                            Button {
+                                if let onFilterLabel {
+                                    onFilterLabel(label)
+                                } else {
+                                    onFilterTopic?(label)
+                                }
+                            } label: {
+                                Text("#\(label)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.sunken, in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -2767,7 +2819,7 @@ struct FeedStreamCardView: View {
 
     @ViewBuilder
     private func feedOverflowMenu(header: FeedHeaderInfo) -> some View {
-        let nonFeedTargets = model.shownVaults.filter { !$0.isFeedSpace && !$0.isWithheld && $0.canPost && $0.id != card.vaultId }
+        let nonFeedTargets = model.shownVaults.filter { $0.id != card.vaultId && isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
         let authorKey = feed.platform.lowercased() == "ptt" ? PttFeeds.extractAuthorId(feed.author) : (feed.author ?? "")
         let canMuteAuthor = !FeedDisplay.isGenericAnonymousAuthor(authorKey) && (vault?.isAdmin == true)
         let isAuthorMuted: Bool = {
@@ -3163,7 +3215,7 @@ struct FeedPostDetailView: View {
         let header = FeedDisplay.formatFeedHeader(feed, currentSpaceName: vault?.name, alwaysShowSource: true, title: card.title)
         let parsedTitle = FeedDisplay.parseFeedTitle(feed: feed, rawTitle: card.title)
         let impressions = DcardFeeds.formatImpressionsDisplay(count: feed.dcardImpressions, rawLabel: feed.dcardImpressionLabel)
-        let nonFeedTargets = model.shownVaults.filter { !$0.isFeedSpace && !$0.isWithheld && $0.canPost && $0.id != card.vaultId }
+        let nonFeedTargets = model.shownVaults.filter { $0.id != card.vaultId && isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
         let safeFeedUrl = feed.url.flatMap { PttFeeds.safeHttpURL($0) }
         let activeReminder = model.entryReminders.remindersForCard(card.id).first
         let remindLabel: String = {

@@ -1374,7 +1374,7 @@ struct VaultPicker: View {
             List {
                 Group {
                 Section("Lives in") {
-                    ForEach(model.shownVaults.filter { $0.role != .viewer && !$0.isWithheld }) { vault in
+                    ForEach(model.shownVaults.filter { $0.id == card.vaultId || isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }) { vault in
                         Button {
                             let id = card.id
                             let target = vault.id

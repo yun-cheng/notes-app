@@ -16,7 +16,7 @@ struct SettingsPage: View {
     @State private var route: Route?
 
     enum Route: Hashable, Identifiable {
-        case account, features, vaults, tags, stickers, notifications, appearance, writing, privacy, data, feedback
+        case account, features, vaults, tags, feeds, stickers, notifications, appearance, writing, privacy, data, feedback
         var id: Self { self }
     }
 
@@ -27,6 +27,7 @@ struct SettingsPage: View {
         case .features: SettingsFeaturesPage()
         case .vaults: VaultsPage()
         case .tags: TagsPage()
+        case .feeds: FeedAlgorithmSettingsView(vaultId: nil, showSettingsBack: true)
         case .stickers: SettingsStickersPage()
         case .notifications: SettingsNotificationsPage()
         case .appearance: SettingsAppearancePage()
@@ -94,6 +95,7 @@ struct SettingsPage: View {
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
             }
             Section("Experience") {
+                OpenRow(title: "Feeds", icon: "newspaper", detail: "Algorithm, interest prompt, AI summary language and per-board summaries") { route = .feeds }
                 OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
                 OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
                 OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as, location") { route = .writing }
@@ -125,6 +127,11 @@ struct SettingsPage: View {
             guard open, !switcher else { return }
             window.openYourData = false
             route = .data
+        }
+        .onChange(of: window.openFeedSettings, initial: true) { _, open in
+            guard open, !switcher else { return }
+            window.openFeedSettings = false
+            route = .feeds
         }
         .onChange(of: Feedback.shared.openPage, initial: true) { _, open in
             guard open, !switcher else { return }

@@ -424,7 +424,7 @@ struct PhotosPage: View {
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
     private var canUpload: Bool {
         guard let vid = inSpace, let v = model.vault(vid) else { return false }
-        return !model.lockedVaults.contains(vid) && v.withheld != true && !model.viewOnly && v.canPost
+        return !model.viewOnly && isWriteOrImportTarget(v, lockedVaults: model.lockedVaults)
     }
 
     struct Item: Identifiable, Hashable {

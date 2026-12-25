@@ -36,9 +36,7 @@ enum NotionSyncEngine {
         source: ExternalImporters.LinkedNotionSource
     ) async throws -> (added: Int, updated: Int) {
         guard let vault = model.vault(source.vaultId),
-              !vault.isWithheld,
-              !model.lockedVaults.contains(vault.id),
-              vault.canPost else {
+              isWriteOrImportTarget(vault, lockedVaults: model.lockedVaults) else {
             throw IntegrationAPIError(message: "Unlock “\(model.vault(source.vaultId)?.name ?? "the destination space")” first.")
         }
         var tagCache: [String: String] = [:]
@@ -206,7 +204,7 @@ final class NotionAutoSyncService {
         for idx in updatedLinks.indices {
             guard self.accountId == expectedAccount else { return }
             let src = updatedLinks[idx]
-            guard let vault = model.vault(src.vaultId), !vault.isWithheld, !model.lockedVaults.contains(vault.id), vault.canPost else {
+            guard let vault = model.vault(src.vaultId), isWriteOrImportTarget(vault, lockedVaults: model.lockedVaults) else {
                 continue
             }
             if (try? await NotionSyncEngine.syncSource(model: model, source: src)) != nil {
@@ -242,7 +240,7 @@ struct NotionConnectSheet: View {
     @State private var errorMessage: String?
 
     private var writableVaults: [Vault] {
-        model.vaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) && $0.canPost }
+        model.vaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
     }
 
     var body: some View {

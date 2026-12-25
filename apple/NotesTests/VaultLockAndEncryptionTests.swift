@@ -301,6 +301,7 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         var notifyTapped = false
         var roomInfoTapped = false
         var mutedVault = personal
+        mutedVault.members = 2
         mutedVault.notify = VaultNotify(mode: .all, mutedUntil: Int64(Date().timeIntervalSince1970 * 1000) + 600_000)
         let compactSharedItems = SpaceMenuButton.menuItems(
             vault: mutedVault,

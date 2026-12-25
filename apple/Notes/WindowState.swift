@@ -51,6 +51,9 @@ final class WindowState: Identifiable {
             if old.spaceVaultId != newValue.spaceVaultId || old.place != newValue.place {
                 replyingTo = nil
             }
+            if old == .settings && newValue != .settings {
+                settingsRoute = nil
+            }
             tabStrip.navigate(to: newValue, place: \.place, isRoot: \.isList)
             recordLastSpace(for: newValue)
             persistTabsIfNeeded()
@@ -68,6 +71,9 @@ final class WindowState: Identifiable {
         let next = tabStrip.activeValue
         if old.spaceVaultId != next.spaceVaultId || old.place != next.place {
             replyingTo = nil
+        }
+        if old == .settings && next != .settings {
+            settingsRoute = nil
         }
         recordLastSpace(for: next)
         persistTabsIfNeeded()
@@ -151,6 +157,7 @@ final class WindowState: Identifiable {
     var showPalette = false
     var showShortcuts = false
     var openYourData = false
+    var openFeedSettings = false
     var joinInviteToken: String?
     var joinFolderToken: String?
     var showJoinSheet = false
@@ -260,6 +267,9 @@ final class WindowState: Identifiable {
         preview = nil
         showPalette = false
         showShortcuts = false
+        openYourData = false
+        openFeedSettings = false
+        settingsRoute = nil
         joinInviteToken = nil
         joinFolderToken = nil
         showJoinSheet = false
@@ -434,7 +444,20 @@ final class WindowState: Identifiable {
     // MARK: - Actions
 
     func newNote(in model: AppModel) {
-        page = .journal(StreamFilter(vaultId: page.filter?.vaultId ?? model.quickNotesVault?.id))
+        let locked = model.lockedVaults
+        let targetVaultId: String? = {
+            if let currentId = page.filter?.vaultId,
+               let current = model.vault(currentId),
+               isWriteOrImportTarget(current, lockedVaults: locked) {
+                return currentId
+            }
+            if let qn = model.quickNotesVault, isWriteOrImportTarget(qn, lockedVaults: locked) {
+                return qn.id
+            }
+            return model.vaults.first(where: { isWriteOrImportTarget($0, lockedVaults: locked) })?.id
+                ?? model.quickNotesVault?.id
+        }()
+        page = .journal(StreamFilter(vaultId: targetVaultId))
         focusBox += 1
     }
 
@@ -598,6 +621,7 @@ extension Page {
                 let baseIcon: String = {
                     if meta.locked && meta.showLockIcon { return "lock.fill" }
                     if f.archived && !meta.locked { return "archivebox" }
+                    if !meta.locked && v.isFeedSpace { return "newspaper" }
                     if f.board != nil && !meta.locked { return "rectangle.split.3x1" }
                     if v.isQuickNotes(of: model.accountId) { return "note.text" }
                     if !meta.locked && v.isChatSpace { return "bubble.left.and.bubble.right" }
@@ -606,6 +630,7 @@ extension Page {
                 let title = (f.archived && !meta.locked) ? "\(meta.name) · Archive" : meta.name
                 return TabMeta(title: title, icon: baseIcon, unread: f.archived ? 0 : model.unreadCount(for: v))
             }
+            if f.feeds { return TabMeta(title: "Feeds", icon: "newspaper", unread: 0) }
             if f.archived { return TabMeta(title: "Archive", icon: "archivebox", unread: 0) }
             if f.template { return TabMeta(title: "Templates", icon: "doc.on.doc", unread: 0) }
             if f.status == .today { return TabMeta(title: "Today", icon: "sun.max", unread: 0) }

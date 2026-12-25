@@ -525,4 +525,135 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         XCTAssertTrue(Reminders.isManagedReminderId("erem:r1"))
         XCTAssertFalse(Reminders.isManagedReminderId("chat:v1:123"))
     }
+
+    func testFeedSpaceMenuVisibilityAndWriteTargetExclusions() async throws {
+        let account = server.snapshot().account
+        let feedAdmin = FakeNotesHttpServer.makeVault(
+            id: "v-feed-admin-\(account.id)",
+            name: "Taiwan Feeds",
+            ownerId: account.id,
+            role: .owner,
+            members: 2,
+            chat: Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true))
+        )
+        let feedViewer = FakeNotesHttpServer.makeVault(
+            id: "v-feed-viewer-\(account.id)",
+            name: "Shared Feeds",
+            ownerId: "other-owner",
+            role: .viewer,
+            members: 2,
+            chat: Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true))
+        )
+        let normalShared = FakeNotesHttpServer.makeVault(
+            id: "v-normal-shared-\(account.id)",
+            name: "Family",
+            ownerId: account.id,
+            role: .owner,
+            members: 2
+        )
+        server.withState { st in
+            st.vaults.append(contentsOf: [feedAdmin, feedViewer, normalShared])
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            self.model.vault(feedAdmin.id) != nil && self.model.vault(feedViewer.id) != nil && self.model.vault(normalShared.id) != nil
+        }
+
+        let window = WindowState(persistsTabs: false)
+        let loadedAdmin = try XCTUnwrap(model.vault(feedAdmin.id))
+        let loadedViewer = try XCTUnwrap(model.vault(feedViewer.id))
+        let loadedNormal = try XCTUnwrap(model.vault(normalShared.id))
+
+        let adminIds = Set(SpaceMenuButton.menuItems(
+            vault: loadedAdmin,
+            model: model,
+            window: window,
+            includeCalls: true,
+            onNotify: {},
+            onRoomInfo: {},
+            onSyncFeeds: {}
+        ).map(\.id))
+        XCTAssertTrue(adminIds.contains("sync-feeds"))
+        XCTAssertTrue(adminIds.contains("trash"))
+        XCTAssertTrue(adminIds.contains("settings"))
+        XCTAssertFalse(adminIds.contains("view-only"))
+        XCTAssertFalse(adminIds.contains("history"))
+        XCTAssertFalse(adminIds.contains("archive"))
+        XCTAssertFalse(adminIds.contains("call-voice"))
+        XCTAssertFalse(adminIds.contains("call-video"))
+        XCTAssertFalse(adminIds.contains("notify"))
+        XCTAssertTrue(adminIds.contains("room-info"))
+        XCTAssertFalse(adminIds.contains("ai-temp-session"))
+
+        let viewerIds = Set(SpaceMenuButton.menuItems(
+            vault: loadedViewer,
+            model: model,
+            window: window,
+            includeCalls: true,
+            onNotify: {},
+            onRoomInfo: {},
+            onSyncFeeds: {}
+        ).map(\.id))
+        XCTAssertFalse(viewerIds.contains("sync-feeds"))
+        XCTAssertFalse(viewerIds.contains("view-only"))
+        XCTAssertFalse(viewerIds.contains("history"))
+        XCTAssertFalse(viewerIds.contains("archive"))
+        XCTAssertTrue(viewerIds.contains("room-info"))
+        XCTAssertTrue(viewerIds.contains("trash"))
+        XCTAssertTrue(viewerIds.contains("settings"))
+
+        let normalIds = Set(SpaceMenuButton.menuItems(
+            vault: loadedNormal,
+            model: model,
+            window: window,
+            includeCalls: true,
+            onNotify: {},
+            onRoomInfo: {},
+            onSyncFeeds: {}
+        ).map(\.id))
+        XCTAssertFalse(normalIds.contains("sync-feeds"))
+        XCTAssertTrue(normalIds.contains("view-only"))
+        XCTAssertTrue(normalIds.contains("archive"))
+        XCTAssertTrue(normalIds.contains("history"))
+        XCTAssertTrue(normalIds.contains("notify"))
+        XCTAssertTrue(normalIds.contains("room-info"))
+
+        // Legacy archived entry in a Feed Space unlocks the Archive menu item.
+        server.withState { st in
+            st.seq += 1
+            st.records["archived-feed-card"] = CardRecord(
+                id: "archived-feed-card",
+                vault_id: feedAdmin.id,
+                updated_at: 5_000,
+                deleted: false,
+                seq: st.seq,
+                payload: #"{"type":"note","title":"Old feed post","archived":true,"tags":[],"content":{"type":"doc"}}"#
+            )
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.card("archived-feed-card")?.archived == true }
+        let adminWithArchiveIds = Set(SpaceMenuButton.menuItems(
+            vault: loadedAdmin,
+            model: model,
+            window: window,
+            onSyncFeeds: {}
+        ).map(\.id))
+        XCTAssertTrue(adminWithArchiveIds.contains("archive"))
+
+        // Write/move/forward/tag pickers exclude Feed Spaces.
+        XCTAssertFalse(isWriteOrImportTarget(loadedAdmin, lockedVaults: model.lockedVaults))
+        XCTAssertFalse(isWriteOrImportTarget(loadedViewer, lockedVaults: model.lockedVaults))
+        XCTAssertTrue(isWriteOrImportTarget(loadedNormal, lockedVaults: model.lockedVaults))
+        XCTAssertFalse(TagEdits.homes(model).contains(where: { $0.id == feedAdmin.id || $0.id == feedViewer.id }))
+        XCTAssertFalse(Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults).contains(where: { $0.id == feedAdmin.id || $0.id == feedViewer.id }))
+
+        // Global More -> Feeds hub routes cleanly.
+        let feedsDest = Page.destination("feeds")
+        if case .journal(let f) = feedsDest.page {
+            XCTAssertTrue(f.feeds)
+            XCTAssertFalse(f.mixesSpaces)
+        } else {
+            XCTFail("Expected feeds destination to route to journal with feeds=true")
+        }
+    }
 }

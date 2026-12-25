@@ -30,12 +30,15 @@ struct JournalView: View {
     @State private var pinnedIndex = 0
     @State private var showAllPinned = false
     @State private var feedViewMode: FeedViewMode = .forYou
-    @State private var feedReadFilter: FeedReadFilterMode = .all
+    @State private var feedReadFilter: FeedReadFilter = resolveSpaceChromeVisibility().defaultFeedReadFilter
     @State private var feedSortMode: FeedStreamSortMode = .newest
+    @State private var feedTimeRange: FeedTimeRange = .all
     @State private var feedSourceFilter: String?
     @State private var feedCategoryFilter: String?
     @State private var feedTopicFilter: String?
+    @State private var feedLabelFilter: String?
     @State private var feedGenderFilter: FeedGenderFilter = .all
+    @State private var feedPinnedOnly = false
     @State private var feedSavedOnly = false
     @State private var feedShowSensitive = false
     @State private var feedModeVaultId: String?
@@ -43,6 +46,12 @@ struct JournalView: View {
     @State private var enrichingDetailCardIds: Set<String> = []
     @State private var feedBriefingTarget: FeedBriefingTarget?
     @State private var feedCardVisibleSince: [String: Int64] = [:]
+    @State private var refreshingFeed = false
+    @State private var syncingFeeds = false
+    @State private var feedRefreshTask: Task<Void, Never>?
+    @State private var feedSyncTask: Task<Void, Never>?
+    @State private var feedRefreshToken = UUID()
+    @State private var feedSyncToken = UUID()
 
     private struct FeedBriefingTarget: Identifiable {
         let vaultId: String
@@ -52,12 +61,6 @@ struct JournalView: View {
     private enum FeedViewMode: String, CaseIterable {
         case forYou = "For You"
         case latest = "Latest"
-    }
-
-    private enum FeedReadFilterMode: String, CaseIterable {
-        case all = "All"
-        case unread = "Unread"
-        case read = "Read"
     }
 
     private enum FeedStreamSortMode: String, CaseIterable {
@@ -158,9 +161,24 @@ struct JournalView: View {
         _filter = State(initialValue: filter)
     }
 
+    /// Open, unlocked, non-withheld Feed Spaces visible to `All Feeds`.
+    private var openVisibleFeedVaults: [Vault] {
+        model.vaults.filter { v in
+            v.isFeedSpace && !v.isWithheld && !model.lockedVaults.contains(v.id)
+        }
+    }
+
+    private func isSourceKeySensitiveInCurrentScope(_ key: String) -> Bool {
+        if let settings = openReadableVault?.chat?.feed {
+            return FeedDigest.isFeedSourceKeySensitive(key, settings: settings)
+        }
+        guard filter.feeds else { return false }
+        return openVisibleFeedVaults.contains { FeedDigest.isFeedSourceKeySensitive(key, settings: $0.chat?.feed) }
+    }
+
     private var isSelectedSourceSensitive: Bool {
         guard isFeedSpaceStream, let src = feedSourceFilter, !src.isEmpty else { return false }
-        return FeedDigest.isFeedSourceKeySensitive(src, settings: openReadableVault?.chat?.feed)
+        return isSourceKeySensitiveInCurrentScope(src)
     }
 
     private var effectiveFeedShowSensitive: Bool {
@@ -171,8 +189,16 @@ struct JournalView: View {
         guard isFeedSpaceStream else { return [] }
         let nowMs = Repository.milliseconds()
         let vaultById = Dictionary(model.vaults.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
-        return Stream.items(model.index, window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
-            .filter { !$0.card.isExpired(chat: vaultById[$0.card.vaultId]?.chat, now: nowMs) }
+        // Global All Feeds aggregates all unlocked Feed Spaces regardless of the currently picked sidebar folder tab.
+        let effectiveFilter = filter.feeds ? filter : window.scoped(filter, in: model)
+        return Stream.items(model.index, effectiveFilter, today: model.today, sharedInto: model.sharedInto)
+            .filter { item in
+                guard let v = vaultById[item.card.vaultId], !v.isWithheld, !model.lockedVaults.contains(v.id) else {
+                    return false
+                }
+                if filter.feeds && !v.isFeedSpace { return false }
+                return !item.card.isExpired(chat: v.chat, now: nowMs)
+            }
     }
 
     private func isCardSensitiveInCurrentSpace(_ card: Card) -> Bool {
@@ -184,9 +210,74 @@ struct JournalView: View {
         return false
     }
 
+    private func resolvedCardAi(for card: Card) -> FeedCardAi? {
+        guard let cardVault = model.vault(card.vaultId),
+              FeedDigestCacheEngine.isVaultEligible(cardVault, lockedVaults: model.lockedVaults) else {
+            return nil
+        }
+        let accId = model.accountId
+        let spaceSummaryLang = FeedDigest.canonicalFeedLang(cardVault.chat?.feed?.summaryLang)
+        let profileLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.lang
+        let cacheExpectedLang = FeedDigestCacheStore.cacheExpectedLang(
+            accountId: accId,
+            spaceSummaryLang: spaceSummaryLang,
+            platforms: feedSpacePlatforms(for: cardVault)
+        )
+        let cachedScope = FeedDigestCacheStore.shared.entry(
+            accountId: accId,
+            vaultId: cardVault.id,
+            expectedLang: cacheExpectedLang,
+            expectedSpaceSummaryLang: spaceSummaryLang
+        )
+        let cardExpectedLang = FeedDigest.resolveFeedCardSummaryLang(
+            spaceSummaryLang: cardVault.chat?.feed?.summaryLang,
+            profileLang: profileLang,
+            browserLang: TranslationCore.deviceLanguage(),
+            platform: card.feed?.platform,
+            title: card.title,
+            text: Doc.plainText(card.content),
+            url: card.feed?.url
+        )
+        return cachedScope?.enrichments[card.id]
+            ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: card.id, expectedLang: cardExpectedLang)
+    }
+
+    private func feedRankingScore(for card: Card, ai: FeedCardAi?) -> Int? {
+        guard effectiveFeedViewMode == .forYou else { return nil }
+        let accId = model.accountId
+        let cardVault = model.vault(card.vaultId)
+        let cachedScope: FeedDigestCacheEntry? = cardVault.flatMap { v in
+            guard FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults) else { return nil }
+            let spaceLang = FeedDigest.canonicalFeedLang(v.chat?.feed?.summaryLang)
+            let expectedLang = FeedDigestCacheStore.cacheExpectedLang(
+                accountId: accId,
+                spaceSummaryLang: spaceLang,
+                platforms: feedSpacePlatforms(for: v)
+            )
+            return FeedDigestCacheStore.shared.entry(
+                accountId: accId,
+                vaultId: v.id,
+                expectedLang: expectedLang,
+                expectedSpaceSummaryLang: spaceLang
+            )
+        }
+        let nowMs = cachedScope?.rankingSnapshot.nowMs ?? Repository.milliseconds()
+        let profile = cachedScope?.rankingSnapshot.profile ?? FeedInteractionsStore.shared.cachedProfile(accountId: accId)
+        let votes = cachedScope?.rankingSnapshot.votes ?? FeedInteractionsStore.shared.votesMap(accountId: accId)
+        return Int(round(FeedDigest.scoreForYouCard(
+            card: card,
+            ai: ai,
+            profile: profile,
+            vote: votes[card.id] ?? 0,
+            nowMs: nowMs
+        )))
+    }
+
     private func computeFeedFilterMeta(from base: [StreamItem]) -> (
         sourceOptions: [(key: String, label: String, sensitive: Bool)],
+        topicOptions: [(key: String, label: String, count: Int)],
         hasDcard: Bool,
+        hasPinned: Bool,
         hasSaved: Bool,
         sensitiveHiddenCount: Int,
         hasSensitiveBoards: Bool
@@ -194,7 +285,9 @@ struct JournalView: View {
         let settings = openReadableVault?.chat?.feed
         let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
         var sourceSet = Set<String>()
+        var topicCounts: [String: (label: String, count: Int)] = [:]
         var hasDcard = !(settings?.dcardBoards ?? []).isEmpty
+        var hasPinned = false
         var hasSaved = false
         var sensitiveHiddenCount = 0
         for item in base {
@@ -204,33 +297,69 @@ struct JournalView: View {
             if !key.isEmpty { sourceSet.insert(key) }
             let isSens = isCardSensitiveInCurrentSpace(item.card)
             if isSens { sensitiveHiddenCount += 1 }
-            if (!isSens || effectiveFeedShowSensitive) && (savedMap[item.card.id] ?? 0) > 0 {
-                hasSaved = true
+            if !isSens || effectiveFeedShowSensitive {
+                if item.card.pinnedAt != nil { hasPinned = true }
+                if (savedMap[item.card.id] ?? 0) > 0 { hasSaved = true }
+                var cardLabels: [String] = []
+                if let ai = resolvedCardAi(for: item.card) {
+                    cardLabels.append(contentsOf: ai.labels)
+                }
+                cardLabels.append(contentsOf: feed.dcardTopics)
+                var seenOnCard = Set<String>()
+                for rawLabel in cardLabels {
+                    let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let norm = FeedDigest.feedLabelKey(trimmed)
+                    guard !trimmed.isEmpty, !norm.isEmpty, seenOnCard.insert(norm).inserted else { continue }
+                    if let existing = topicCounts[norm] {
+                        topicCounts[norm] = (existing.label, existing.count + 1)
+                    } else {
+                        topicCounts[norm] = (trimmed, 1)
+                    }
+                }
             }
         }
         if let selected = feedSourceFilter, !selected.isEmpty { sourceSet.insert(selected) }
         let options = sourceSet.sorted().map { key -> (key: String, label: String, sensitive: Bool) in
             let label = FeedDigest.formatSourceKeyLabel(key)
-            let sens = FeedDigest.isFeedSourceKeySensitive(key, settings: settings)
+            let sens = isSourceKeySensitiveInCurrentScope(key)
             return (key, label.isEmpty ? key : label, sens)
         }
-        let hasSensitiveBoards = !(settings?.sensitiveSources ?? []).isEmpty
-        return (options, hasDcard, hasSaved, sensitiveHiddenCount, hasSensitiveBoards)
+        let topics = topicCounts
+            .map { (key: $0.key, label: $0.value.label, count: $0.value.count) }
+            .sorted { a, b in a.count != b.count ? a.count > b.count : a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending }
+            .prefix(24)
+        let hasSensitiveBoards: Bool = {
+            if let settings { return !(settings.sensitiveSources ?? []).isEmpty }
+            guard filter.feeds else { return false }
+            return openVisibleFeedVaults.contains { !($0.chat?.feed?.sensitiveSources ?? []).isEmpty }
+        }()
+        return (options, Array(topics), hasDcard, hasPinned, hasSaved, sensitiveHiddenCount, hasSensitiveBoards)
+    }
+
+    private var hasActiveFeedFilters: Bool {
+        let defaultRead = chromeVisibility.defaultFeedReadFilter
+        let hideSensitiveToggle = isSelectedSourceSensitive
+        return feedSourceFilter != nil
+            || feedCategoryFilter != nil
+            || feedTopicFilter != nil
+            || feedLabelFilter != nil
+            || feedGenderFilter != .all
+            || feedReadFilter != defaultRead
+            || feedTimeRange != .all
+            || feedPinnedOnly
+            || feedSavedOnly
+            || (feedShowSensitive && !hideSensitiveToggle)
     }
 
     @ViewBuilder
     private func feedFilterBar(baseItems: [StreamItem]) -> some View {
         let meta = computeFeedFilterMeta(from: baseItems)
+        let chrome = chromeVisibility
+        let activeViewMode = effectiveFeedViewMode
         let hideSensitiveToggle = isSelectedSourceSensitive
         let showSensitiveChip = !hideSensitiveToggle && (meta.hasSensitiveBoards || feedShowSensitive || meta.sensitiveHiddenCount > 0)
         let showGenderChip = meta.hasDcard || feedGenderFilter != .all
-        let hasActiveFilter = feedSourceFilter != nil
-            || feedCategoryFilter != nil
-            || feedTopicFilter != nil
-            || feedGenderFilter != .all
-            || feedReadFilter != .all
-            || feedSavedOnly
-            || (feedShowSensitive && !hideSensitiveToggle)
+        let hasActiveFilter = hasActiveFeedFilters
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
@@ -238,9 +367,10 @@ struct JournalView: View {
                 Menu {
                     ForEach(FeedViewMode.allCases, id: \.self) { mode in
                         Button {
+                            feedModeVaultId = openReadableVault?.id
                             feedViewMode = mode
                         } label: {
-                            if feedViewMode == mode {
+                            if activeViewMode == mode {
                                 Label(mode.rawValue, systemImage: "checkmark")
                             } else {
                                 Text(mode.rawValue)
@@ -249,7 +379,7 @@ struct JournalView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(feedViewMode.rawValue)
+                        Text(activeViewMode.rawValue)
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                     }
                     .font(.caption.weight(.semibold))
@@ -348,20 +478,104 @@ struct JournalView: View {
                     .help(feedGenderFilter.menuLabel)
                 }
 
-                // 4. Read status pills
-                ForEach(FeedReadFilterMode.allCases, id: \.self) { mode in
-                    let active = feedReadFilter == mode
-                    Button(mode.rawValue) { feedReadFilter = mode }
-                        .font(.caption.weight(active ? .semibold : .regular))
+                // 4. Read status picker (defaults to Unread per spec/ui-visibility.json)
+                Menu {
+                    ForEach(FeedReadFilter.allCases, id: \.self) { mode in
+                        Button {
+                            feedReadFilter = mode
+                        } label: {
+                            if feedReadFilter == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                } label: {
+                    let isNonDefault = feedReadFilter != chrome.defaultFeedReadFilter
+                    HStack(spacing: 4) {
+                        Text(feedReadFilter.label)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.caption.weight(isNonDefault ? .semibold : .regular))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(isNonDefault ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                    .foregroundStyle(isNonDefault ? Theme.accent : Theme.text)
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("Read status: \(feedReadFilter.label)")
+
+                // 5. Time range picker (1h / 3h / 6h / 12h / 24h / 3d / 7d / All time)
+                Menu {
+                    ForEach(FeedTimeRange.allCases, id: \.self) { range in
+                        Button {
+                            feedTimeRange = range
+                        } label: {
+                            if feedTimeRange == range {
+                                Label(range.label, systemImage: "checkmark")
+                            } else {
+                                Text(range.label)
+                            }
+                        }
+                    }
+                } label: {
+                    let isSet = feedTimeRange != .all
+                    HStack(spacing: 4) {
+                        Text(feedTimeRange.shortLabel)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.caption.weight(isSet ? .semibold : .regular))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(isSet ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                    .foregroundStyle(isSet ? Theme.accent : Theme.text)
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("Time filter: \(feedTimeRange.label)")
+
+                // 6. Topic picker (AI labels + Dcard topics)
+                if !meta.topicOptions.isEmpty || feedLabelFilter != nil {
+                    let activeLabel = feedLabelFilter
+                    Menu {
+                        Button {
+                            feedLabelFilter = nil
+                        } label: {
+                            if activeLabel == nil {
+                                Label("All topics", systemImage: "checkmark")
+                            } else {
+                                Text("All topics")
+                            }
+                        }
+                        ForEach(meta.topicOptions, id: \.key) { opt in
+                            Button {
+                                feedLabelFilter = opt.label
+                            } label: {
+                                let title = "#\(opt.label) (\(opt.count))"
+                                if let activeLabel, FeedDigest.feedLabelKey(activeLabel) == opt.key {
+                                    Label(title, systemImage: "checkmark")
+                                } else {
+                                    Text(title)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(activeLabel.map { "#\($0)" } ?? "Topic").lineLimit(1)
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.caption.weight(activeLabel != nil ? .semibold : .regular))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                        .foregroundStyle(active ? Theme.accent : Theme.muted)
-                        .buttonStyle(.plain)
+                        .background(activeLabel != nil ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                        .foregroundStyle(activeLabel != nil ? Theme.accent : Theme.text)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .accessibilityLabel("Topic filter: \(activeLabel ?? "All topics")")
                 }
 
-                // 5. Sort picker (Latest mode)
-                if feedViewMode == .latest {
+                // 7. Sort picker (Latest mode)
+                if activeViewMode == .latest {
                     Menu {
                         ForEach(FeedStreamSortMode.allCases, id: \.self) { mode in
                             Button {
@@ -385,7 +599,7 @@ struct JournalView: View {
                     .menuStyle(.borderlessButton)
                 }
 
-                // 6. Active Category & Topic pills
+                // 8. Active Category & #Topic pills
                 if let cat = feedCategoryFilter {
                     Button { feedCategoryFilter = nil } label: {
                         Label("[\(cat)]", systemImage: "xmark.circle.fill")
@@ -409,7 +623,23 @@ struct JournalView: View {
                     .buttonStyle(.plain)
                 }
 
-                // 7. Saved bookmark toggle chip (distinct from Save to Space)
+                // 9. Pinned toggle chip
+                if meta.hasPinned || feedPinnedOnly {
+                    Button {
+                        feedPinnedOnly.toggle()
+                    } label: {
+                        Label("Pinned", systemImage: feedPinnedOnly ? "pin.fill" : "pin")
+                            .font(.caption.weight(feedPinnedOnly ? .semibold : .regular))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(feedPinnedOnly ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                            .foregroundStyle(feedPinnedOnly ? Theme.accent : Theme.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(feedPinnedOnly ? .isSelected : [])
+                }
+
+                // 10. Saved bookmark toggle chip (distinct from Save to Space)
                 if meta.hasSaved || feedSavedOnly {
                     Button {
                         feedSavedOnly.toggle()
@@ -425,7 +655,7 @@ struct JournalView: View {
                     .accessibilityAddTraits(feedSavedOnly ? .isSelected : [])
                 }
 
-                // 8. Opt-in Sensitive toggle chip (no count; hidden when filtering directly into a sensitive board)
+                // 11. Opt-in Sensitive toggle chip (no count; hidden when filtering directly into a sensitive board)
                 if showSensitiveChip {
                     Button {
                         feedShowSensitive.toggle()
@@ -441,7 +671,7 @@ struct JournalView: View {
                     .accessibilityAddTraits(feedShowSensitive ? .isSelected : [])
                 }
 
-                // 9. On-demand AI Briefing & Ask My Feed trigger (fail-closed on locked/encrypted/Cloud-AI-off spaces)
+                // 12. On-demand AI Briefing & Ask My Feed trigger (fail-closed on locked/encrypted/Cloud-AI-off spaces)
                 if let vault = openReadableVault,
                    !model.viewOnly,
                    !model.repo.keyring.isEncrypted(vault.id),
@@ -463,11 +693,14 @@ struct JournalView: View {
 
                 if hasActiveFilter {
                     Button("Clear all") {
-                        feedReadFilter = .all
+                        feedReadFilter = chrome.defaultFeedReadFilter
+                        feedTimeRange = .all
                         feedSourceFilter = nil
                         feedCategoryFilter = nil
                         feedTopicFilter = nil
+                        feedLabelFilter = nil
                         feedGenderFilter = .all
+                        feedPinnedOnly = false
                         feedSavedOnly = false
                         feedShowSensitive = false
                     }
@@ -499,7 +732,7 @@ struct JournalView: View {
         .onChange(of: feedViewMode) { _, _ in feedCardVisibleSince.removeAll() }
         .onChange(of: model.accountId) { _, _ in feedCardVisibleSince.removeAll() }
         .onChange(of: model.lockEpoch) { _, _ in feedCardVisibleSince.removeAll() }
-        .onChange(of: "\(feedReadFilter.rawValue)|\(feedSourceFilter ?? "")|\(feedCategoryFilter ?? "")|\(feedTopicFilter ?? "")|\(feedGenderFilter.rawValue)|\(feedSavedOnly)|\(feedShowSensitive)") { _, _ in
+        .onChange(of: "\(feedReadFilter.rawValue)|\(feedTimeRange.rawValue)|\(feedSourceFilter ?? "")|\(feedCategoryFilter ?? "")|\(feedTopicFilter ?? "")|\(feedLabelFilter ?? "")|\(feedGenderFilter.rawValue)|\(feedPinnedOnly)|\(feedSavedOnly)|\(feedShowSensitive)") { _, _ in
             feedCardVisibleSince.removeAll()
         }
         .onDisappear { feedCardVisibleSince.removeAll() }
@@ -508,32 +741,41 @@ struct JournalView: View {
             feedTopicFilter = topic
             window.pendingFeedTopic = nil
         }
-        .task(id: "\(model.accountId):\(openReadableVault?.id ?? ""):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang))") {
-            guard isFeedSpaceStream, let vault = openReadableVault,
-                  !model.viewOnly,
-                  FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) else {
-                return
-            }
+        .task(id: "\(model.accountId):\(openReadableVault?.id ?? (filter.feeds ? "__all_feeds__" : "")):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang))") {
+            guard isFeedSpaceStream, !model.viewOnly else { return }
             let appModel = model
             let accId = appModel.accountId
-            let targetVaultId = vault.id
-            let expectedSpaceLangTag = FeedDigest.canonicalFeedLang(vault.chat?.feed?.summaryLang)
-            let platforms = feedSpacePlatforms(for: vault)
-            await FeedDigestCacheStore.shared.revalidateIfNeeded(
-                accountId: accId,
-                vault: vault,
-                lockedVaults: appModel.lockedVaults,
-                api: appModel.api,
-                expectedLang: nil,
-                platforms: platforms,
-                force: false,
-                isCurrentAccount: { appModel.accountId == accId },
-                isStillEligible: {
-                    guard !appModel.viewOnly, let liveVault = appModel.vault(targetVaultId) else { return false }
-                    guard FeedDigest.canonicalFeedLang(liveVault.chat?.feed?.summaryLang) == expectedSpaceLangTag else { return false }
-                    return FeedDigestCacheEngine.isVaultEligible(liveVault, lockedVaults: appModel.lockedVaults)
+            let targetVaults: [Vault] = {
+                if let vault = openReadableVault { return [vault] }
+                if filter.feeds {
+                    return appModel.vaults.filter {
+                        $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: appModel.lockedVaults)
+                    }
                 }
-            )
+                return []
+            }()
+            for vault in targetVaults {
+                guard !Task.isCancelled, appModel.accountId == accId else { return }
+                guard FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: appModel.lockedVaults) else { continue }
+                let targetVaultId = vault.id
+                let expectedSpaceLangTag = FeedDigest.canonicalFeedLang(vault.chat?.feed?.summaryLang)
+                let platforms = feedSpacePlatforms(for: vault)
+                await FeedDigestCacheStore.shared.revalidateIfNeeded(
+                    accountId: accId,
+                    vault: vault,
+                    lockedVaults: appModel.lockedVaults,
+                    api: appModel.api,
+                    expectedLang: nil,
+                    platforms: platforms,
+                    force: false,
+                    isCurrentAccount: { appModel.accountId == accId },
+                    isStillEligible: {
+                        guard !appModel.viewOnly, let liveVault = appModel.vault(targetVaultId) else { return false }
+                        guard FeedDigest.canonicalFeedLang(liveVault.chat?.feed?.summaryLang) == expectedSpaceLangTag else { return false }
+                        return FeedDigestCacheEngine.isVaultEligible(liveVault, lockedVaults: appModel.lockedVaults)
+                    }
+                )
+            }
         }
     }
 
@@ -606,6 +848,121 @@ struct JournalView: View {
         }
     }
 
+    @MainActor
+    private func refreshFeedView() {
+        guard !refreshingFeed else { return }
+        let expectedAccount = model.accountId
+        let expectedScopeVaultId = openReadableVault?.id
+        let expectedFeedsFlag = filter.feeds
+        let targetVaultIds: [String] = {
+            if let v = openReadableVault { return [v.id] }
+            if filter.feeds {
+                return model.vaults
+                    .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+                    .map(\.id)
+            }
+            return []
+        }()
+        feedRefreshTask?.cancel()
+        let token = UUID()
+        feedRefreshToken = token
+        refreshingFeed = true
+        feedRefreshTask = Task { @MainActor in
+            defer {
+                if feedRefreshToken == token {
+                    refreshingFeed = false
+                    feedRefreshTask = nil
+                }
+            }
+            await model.sync?.sync()
+            guard !Task.isCancelled, feedRefreshToken == token, model.accountId == expectedAccount,
+                  openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
+            if !model.viewOnly {
+                let appModel = model
+                for vid in targetVaultIds {
+                    guard !Task.isCancelled, feedRefreshToken == token, appModel.accountId == expectedAccount,
+                          openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
+                    guard let live = appModel.vault(vid),
+                          FeedDigestCacheEngine.isVaultEligible(live, lockedVaults: appModel.lockedVaults) else { continue }
+                    await FeedDigestCacheStore.shared.revalidateIfNeeded(
+                        accountId: expectedAccount,
+                        vault: live,
+                        lockedVaults: appModel.lockedVaults,
+                        api: appModel.api,
+                        expectedLang: nil,
+                        platforms: feedSpacePlatforms(for: live),
+                        force: true,
+                        isCurrentAccount: { appModel.accountId == expectedAccount },
+                        isStillEligible: {
+                            guard !appModel.viewOnly, let current = appModel.vault(vid) else { return false }
+                            return FeedDigestCacheEngine.isVaultEligible(current, lockedVaults: appModel.lockedVaults)
+                        }
+                    )
+                }
+            }
+            guard !Task.isCancelled, feedRefreshToken == token, model.accountId == expectedAccount,
+                  openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
+            model.say("Feed refreshed")
+        }
+    }
+
+    @MainActor
+    private func syncFeedSpace(vaultId: String) {
+        guard !syncingFeeds, !model.viewOnly else { return }
+        guard let vault = model.vault(vaultId), vault.isFeedSpace, vault.isAdmin, !vault.isWithheld, !model.lockedVaults.contains(vaultId) else {
+            return
+        }
+        let expectedAccount = model.accountId
+        feedSyncTask?.cancel()
+        let token = UUID()
+        feedSyncToken = token
+        syncingFeeds = true
+        feedSyncTask = Task { @MainActor in
+            defer {
+                if feedSyncToken == token {
+                    syncingFeeds = false
+                    feedSyncTask = nil
+                }
+            }
+            do {
+                let feeds = try await model.api.listSpaceFeeds(vaultId: vaultId)
+                guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
+                      !model.viewOnly, !model.lockedVaults.contains(vaultId) else { return }
+                let syncable = feeds.filter { !$0.paused && $0.kind != "push" }
+                var totalImported = 0
+                var failedCount = 0
+                for feed in syncable {
+                    guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
+                          !model.viewOnly, !model.lockedVaults.contains(vaultId) else { return }
+                    do {
+                        let res = try await model.api.syncSpaceFeedNow(vaultId: vaultId, feedId: feed.id)
+                        totalImported += res.imported
+                    } catch {
+                        failedCount += 1
+                    }
+                }
+                guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
+                      !model.viewOnly, !model.lockedVaults.contains(vaultId) else { return }
+                await model.sync?.sync()
+                guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
+                      !model.lockedVaults.contains(vaultId) else { return }
+                if syncable.isEmpty {
+                    model.say("No active RSS feeds to sync")
+                } else if totalImported > 0 {
+                    model.say("Synced \(totalImported) new \(totalImported == 1 ? "post" : "posts")")
+                } else if failedCount > 0 {
+                    model.say("Feed sync completed with \(failedCount) error\(failedCount == 1 ? "" : "s")")
+                } else {
+                    model.say("Feeds are up to date")
+                }
+            } catch {
+                guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
+                      !model.lockedVaults.contains(vaultId) else { return }
+                model.say(PttFeeds.friendlyError(error, fallback: "Could not sync feeds."))
+            }
+        }
+    }
+
     private func syncFeedSpaceModeIfNeeded(force: Bool = false) {
         let vid = openReadableVault?.id
         guard force || feedModeVaultId != vid else { return }
@@ -617,6 +974,7 @@ struct JournalView: View {
         if let locked = lockedVault {
             return locked.resolveLockedDisplay(locked: true).name
         }
+        if filter.feeds { return "Feeds" }
         if filter.archived {
             if let vault = filter.vaultId, !filter.across { return "\(model.vault(vault)?.name ?? "Space") · Archive" }
             return "Archive"
@@ -678,11 +1036,18 @@ struct JournalView: View {
             let remFilter = scoped.with { $0.reminder = false }
             items = Stream.items(model.index, remFilter, today: model.today, sharedInto: model.sharedInto).filter { remIds.contains($0.card.id) }
         } else {
-            items = Stream.items(model.index, window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
+            let effectiveFilter = filter.feeds ? filter : window.scoped(filter, in: model)
+            items = Stream.items(model.index, effectiveFilter, today: model.today, sharedInto: model.sharedInto)
         }
         let nowMs = Repository.milliseconds()
         let vaultById = Dictionary(model.vaults.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
         items = items.filter { item in
+            if let v = vaultById[item.card.vaultId] {
+                if v.isWithheld || model.lockedVaults.contains(v.id) { return false }
+                if filter.feeds && !v.isFeedSpace { return false }
+            } else if filter.feeds {
+                return false
+            }
             guard !item.card.isExpired(chat: vaultById[item.card.vaultId]?.chat, now: nowMs) else { return false }
             if !(isFeedSpaceStream && effectiveFeedShowSensitive) {
                 if FeedDigest.isFeedCardSensitive(item.card.feed, settings: vaultById[item.card.vaultId]?.chat?.feed) {
@@ -703,6 +1068,7 @@ struct JournalView: View {
             items = Stream.foldStacks(items, stackOf: model.index.stackOf)
         }
         if !activeSearch,
+           !isFeedSpaceStream,
            filter.sort == .written,
            !filter.archived,
            !filter.template,
@@ -724,102 +1090,107 @@ struct JournalView: View {
         return items
     }
 
-    private func applyFeedStreamFilters(_ input: [StreamItem]) -> [StreamItem] {
-        var list = input
-        let feedSettings = openReadableVault?.chat?.feed
-        let vaultById = Dictionary(model.vaults.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
-        let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
-
-        if !effectiveFeedShowSensitive {
-            list = list.filter { item in
-                !FeedDigest.isFeedCardSensitive(item.card.feed, settings: feedSettings)
-                    && !FeedDigest.isFeedCardSensitive(item.card.feed, settings: vaultById[item.card.vaultId]?.chat?.feed)
-            }
+    private func matchesFeedFilters(
+        _ item: StreamItem,
+        savedMap: [String: Int64],
+        cutoffMs: Int64?,
+        ignoreReadFilter: Bool = false,
+        ignoreSensitiveFilter: Bool = false
+    ) -> Bool {
+        if !ignoreSensitiveFilter && !effectiveFeedShowSensitive && isCardSensitiveInCurrentSpace(item.card) {
+            return false
         }
-        if feedSavedOnly {
-            list = list.filter { (savedMap[$0.card.id] ?? 0) > 0 }
+        if feedPinnedOnly && item.card.pinnedAt == nil {
+            return false
         }
-        switch feedReadFilter {
-        case .all: break
-        case .unread:
-            // Saved filter bypasses unread auto-hide so saved read posts stay visible.
-            if !feedSavedOnly {
-                list = list.filter { !model.isFeedCardRead($0.card.id) }
-            }
-        case .read:
-            list = list.filter { model.isFeedCardRead($0.card.id) }
+        if let cutoffMs, item.card.createdAt < cutoffMs {
+            return false
         }
-        if let src = feedSourceFilter, !src.isEmpty {
-            let normSrc = FeedDigest.normalizeSourceKey(src)
-            list = list.filter { item in
-                guard let f = item.card.feed else { return false }
-                let key = FeedDigest.feedSourceKey(f)
-                return key == normSrc || FeedDisplay.formatSourceLabel(f).lowercased() == normSrc
-            }
+        if feedSavedOnly && (savedMap[item.card.id] ?? 0) <= 0 {
+            return false
         }
-        if feedGenderFilter != .all {
-            list = list.filter { item in
-                let g = item.card.feed?.dcardAuthorGender
-                switch feedGenderFilter {
-                case .all: return true
-                case .male: return g == .M
-                case .female: return g == .F
-                case .other: return g != .M && g != .F
+        if !ignoreReadFilter {
+            switch feedReadFilter {
+            case .all: break
+            case .unread:
+                // Saved or pinned filters bypass unread auto-hide so saved/pinned read posts stay visible.
+                if !feedSavedOnly && !feedPinnedOnly && model.isFeedCardRead(item.card.id) {
+                    return false
+                }
+            case .read:
+                if !model.isFeedCardRead(item.card.id) {
+                    return false
                 }
             }
         }
-        if let cat = feedCategoryFilter?.lowercased(), !cat.isEmpty {
-            list = list.filter { item in
-                FeedDisplay.parseFeedTitle(feed: item.card.feed, rawTitle: item.card.title).category?.lowercased() == cat
+        if let src = feedSourceFilter, !src.isEmpty {
+            let normSrc = FeedDigest.normalizeSourceKey(src)
+            guard let f = item.card.feed else { return false }
+            let key = FeedDigest.feedSourceKey(f)
+            if key != normSrc && FeedDisplay.formatSourceLabel(f).lowercased() != normSrc {
+                return false
             }
         }
-        if let topic = feedTopicFilter?.lowercased(), !topic.isEmpty {
-            list = list.filter { item in
-                item.card.feed?.dcardTopics.contains(where: { $0.lowercased() == topic }) == true
+        if feedGenderFilter != .all {
+            let g = item.card.feed?.dcardAuthorGender
+            switch feedGenderFilter {
+            case .all: break
+            case .male: if g != .M { return false }
+            case .female: if g != .F { return false }
+            case .other: if g == .M || g == .F { return false }
             }
         }
-        if feedViewMode == .forYou {
+        if let cat = feedCategoryFilter?.lowercased(), !cat.isEmpty,
+           FeedDisplay.parseFeedTitle(feed: item.card.feed, rawTitle: item.card.title).category?.lowercased() != cat {
+            return false
+        }
+        if let topic = feedTopicFilter?.lowercased(), !topic.isEmpty,
+           item.card.feed?.dcardTopics.contains(where: { $0.lowercased() == topic }) != true {
+            return false
+        }
+        if let label = feedLabelFilter, !label.isEmpty {
+            let targetKey = FeedDigest.feedLabelKey(label)
+            let matchesAi = resolvedCardAi(for: item.card)?.labels.contains(where: { FeedDigest.feedLabelKey($0) == targetKey }) == true
+            let matchesTopic = item.card.feed?.dcardTopics.contains(where: { FeedDigest.feedLabelKey($0) == targetKey }) == true
+            if !matchesAi && !matchesTopic { return false }
+        }
+        return true
+    }
+
+    private func applyFeedStreamFilters(_ input: [StreamItem]) -> [StreamItem] {
+        let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
+        let cutoffMs: Int64? = feedTimeRange == .all ? nil : (Repository.milliseconds() - feedTimeRange.durationMs)
+        var list = input.filter { matchesFeedFilters($0, savedMap: savedMap, cutoffMs: cutoffMs) }
+        if effectiveFeedViewMode == .forYou {
             _ = FeedAutoSummarizeStore.shared.revision
             _ = FeedDigestCacheStore.shared.revision
-            let accId = model.accountId
-            let spaceSummaryLang = FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang)
-            let profileLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.lang
-            let platforms = feedSpacePlatforms(for: openReadableVault)
-            let cacheExpectedLang = FeedDigestCacheStore.cacheExpectedLang(
-                accountId: accId,
-                spaceSummaryLang: spaceSummaryLang,
-                platforms: platforms
-            )
-            let vaultEligible = openReadableVault.map { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) } ?? false
-            let cachedScope = vaultEligible ? openReadableVault.flatMap {
-                FeedDigestCacheStore.shared.entry(
-                    accountId: accId,
-                    vaultId: $0.id,
-                    expectedLang: cacheExpectedLang,
-                    expectedSpaceSummaryLang: spaceSummaryLang
-                )
-            } : nil
-            let nowMs = cachedScope?.rankingSnapshot.nowMs ?? Repository.milliseconds()
-            let profile = cachedScope?.rankingSnapshot.profile ?? FeedInteractionsStore.shared.cachedProfile(accountId: accId)
-            let votes = cachedScope?.rankingSnapshot.votes ?? FeedInteractionsStore.shared.votesMap(accountId: accId)
             var scores: [String: Double] = [:]
             scores.reserveCapacity(list.count)
+            let accId = model.accountId
+            let fallbackNow = Repository.milliseconds()
+            let fallbackProfile = FeedInteractionsStore.shared.cachedProfile(accountId: accId)
+            let fallbackVotes = FeedInteractionsStore.shared.votesMap(accountId: accId)
             for item in list {
                 let cardVault = model.vault(item.card.vaultId)
-                let cardEligible = vaultEligible && (cardVault.map { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) } ?? false)
-                let cardExpectedLang = FeedDigest.resolveFeedCardSummaryLang(
-                    spaceSummaryLang: cardVault?.chat?.feed?.summaryLang,
-                    profileLang: profileLang,
-                    browserLang: TranslationCore.deviceLanguage(),
-                    platform: item.card.feed?.platform,
-                    title: item.card.title,
-                    text: Doc.plainText(item.card.content),
-                    url: item.card.feed?.url
-                )
-                let ai: FeedCardAi? = cardEligible
-                    ? (cachedScope?.enrichments[item.card.id]
-                        ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: item.card.id, expectedLang: cardExpectedLang))
-                    : nil
+                let ai = resolvedCardAi(for: item.card)
+                let cachedScope: FeedDigestCacheEntry? = cardVault.flatMap { v in
+                    guard FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults) else { return nil }
+                    let spaceLang = FeedDigest.canonicalFeedLang(v.chat?.feed?.summaryLang)
+                    let expectedLang = FeedDigestCacheStore.cacheExpectedLang(
+                        accountId: accId,
+                        spaceSummaryLang: spaceLang,
+                        platforms: feedSpacePlatforms(for: v)
+                    )
+                    return FeedDigestCacheStore.shared.entry(
+                        accountId: accId,
+                        vaultId: v.id,
+                        expectedLang: expectedLang,
+                        expectedSpaceSummaryLang: spaceLang
+                    )
+                }
+                let nowMs = cachedScope?.rankingSnapshot.nowMs ?? fallbackNow
+                let profile = cachedScope?.rankingSnapshot.profile ?? fallbackProfile
+                let votes = cachedScope?.rankingSnapshot.votes ?? fallbackVotes
                 scores[item.card.id] = FeedDigest.scoreForYouCard(
                     card: item.card,
                     ai: ai,
@@ -885,10 +1256,56 @@ struct JournalView: View {
     }
     #endif
 
-    /// Whether this journal is displaying a dedicated Feed Space (top-to-bottom newest-first, Threads cards, no composer).
-    private var isFeedSpaceStream: Bool {
-        openReadableVault?.isFeedSpace == true && !filter.archived && !filter.template && !filter.reminder && filter.board == nil
+    private var currentSpaceVault: Vault? {
+        guard let vid = filter.vaultId, !filter.across else { return nil }
+        return model.vault(vid)
     }
+
+    private var hasArchivedInFeedSpace: Bool {
+        guard let vault = currentSpaceVault, vault.isFeedSpace else { return false }
+        return model.index.live.contains { $0.isEntry && $0.archived && $0.vaultId == vault.id }
+    }
+
+    private var effectiveFeedViewMode: FeedViewMode {
+        if let vid = openReadableVault?.id, feedModeVaultId != vid {
+            return openReadableVault?.chat?.feed?.defaultMode == "latest" ? .latest : .forYou
+        }
+        return feedViewMode
+    }
+
+    /// Canonical host-screen chrome visibility from `spec/ui-visibility.json`.
+    private var chromeVisibility: SpaceChromeVisibility {
+        let vault = currentSpaceVault
+        let feedDefault: FeedDefaultMode = vault?.chat?.feed?.defaultMode == "latest" ? .latest : .forYou
+        let activeNewsroomMode: FeedNewsroomMode = effectiveFeedViewMode == .latest ? .stream : .forYou
+        let canOpenAi = vault.map { $0.aiSession() != nil || $0.canOpenTempAi } ?? false
+        return resolveSpaceChromeVisibility(
+            SpaceChromeInput(
+                hasSpace: vault != nil,
+                isFeedSpace: vault?.isFeedSpace == true,
+                isAllFeedsView: filter.feeds,
+                isLocked: lockedVault != nil,
+                isWithheld: vault?.isWithheld == true,
+                isArchivedView: filter.archived,
+                isTemplatesView: filter.template,
+                isScheduleView: filter.reminder,
+                isBoardView: filter.board != nil,
+                viewOnly: model.viewOnly,
+                canPost: vault?.canPost ?? true,
+                isAdmin: vault?.isAdmin ?? false,
+                isSharedSpace: (vault?.members ?? 1) > 1,
+                hasPinLock: vault?.isPrivate == true,
+                hasArchivedInFeedSpace: hasArchivedInFeedSpace,
+                feedDefaultMode: feedDefault,
+                newsroomMode: activeNewsroomMode,
+                aiMcpEnabled: model.isFeatureEnabled(FeatureFlags.aiMcp),
+                canOpenAiSession: canOpenAi
+            )
+        )
+    }
+
+    /// Whether this journal is displaying a dedicated Feed Space or All Feeds hub (driven by `spec/ui-visibility.json`).
+    private var isFeedSpaceStream: Bool { chromeVisibility.showFeedNewsroom }
 
     /// Whether the stream reads like a chat, newest at the bottom.
     private var chat: Bool { !isFeedSpaceStream && (filter.sort == .written || filter.sort == .edited) }
@@ -1059,6 +1476,7 @@ struct JournalView: View {
 
     var body: some View {
         let all = items
+        let chrome = chromeVisibility
         let visible = chat ? Array(all.suffix(shown)) : Array(all.prefix(shown))
         let locked = lockedVault
         let hideSender = oneOnOne
@@ -1074,10 +1492,10 @@ struct JournalView: View {
         let macCount: String? = nil
         #endif
         let navSubtitle: String? = {
-            guard picked.isEmpty else { return nil }
+            guard picked.isEmpty, !chrome.showFeedNewsroom else { return nil }
             #if os(iOS)
             // On iOS, liveSharedVault renders its own tappable .principal header with the subtitle.
-            if liveSharedVault != nil && !searching { return nil }
+            if liveSharedVault != nil && chrome.showSpaceMenuRoomInfo && !searching { return nil }
             #endif
             return presenceSubtitle
         }()
@@ -1087,12 +1505,15 @@ struct JournalView: View {
             guard isFeedSpaceStream,
                   let vault = openReadableVault,
                   vault.chat?.feed?.defaultMode != "latest",
-                  feedViewMode == .forYou,
+                  effectiveFeedViewMode == .forYou,
                   !effectiveFeedShowSensitive,
                   !feedSavedOnly,
+                  !feedPinnedOnly,
+                  feedTimeRange == .all,
                   feedSourceFilter == nil,
                   feedCategoryFilter == nil,
                   feedTopicFilter == nil,
+                  feedLabelFilter == nil,
                   feedGenderFilter == .all,
                   (feedReadFilter == .all || feedReadFilter == .unread),
                   !(searching && !query.trimmingCharacters(in: .whitespaces).isEmpty) else {
@@ -1101,20 +1522,22 @@ struct JournalView: View {
             return all.first(where: { !model.isFeedCardRead($0.card.id) })?.card.id ?? all.first?.card.id
         }()
         VStack(spacing: 0) {
-            if locked == nil {
-                if isFeedSpaceStream {
-                    feedFilterBar(baseItems: feedBase)
-                } else {
-                    FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
-                        HStack(spacing: 2) {
+            if chrome.showFeedFilterBar {
+                feedFilterBar(baseItems: feedBase)
+            } else if chrome.showGenericFilterBar {
+                FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
+                    HStack(spacing: 2) {
+                        if chrome.showSortMenu || filter.board != nil {
                             SortOrColumnsMenu(filter: $filter)
+                        }
+                        if chrome.showLayoutMenu {
                             LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template || filter.reminder)
                         }
-                        .padding(.trailing, 8)
                     }
+                    .padding(.trailing, 8)
                 }
             }
-            if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template, !filter.reminder {
+            if let desc = liveSharedVault?.chat?.description, !chrome.showFeedNewsroom, !filter.archived, !filter.template, !filter.reminder {
                 Text(desc)
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
@@ -1123,10 +1546,10 @@ struct JournalView: View {
                     .padding(.vertical, 3)
             }
             let pinned = pinnedEntries
-            if !pinned.isEmpty {
+            if !pinned.isEmpty && !chrome.showFeedNewsroom {
                 pinnedBanner(pinned, hideSender: hideSender)
             }
-            if let vault = openReadableVault, !model.viewOnly, !filter.reminder {
+            if let vault = openReadableVault, chrome.showHeaderCallButtons, !model.viewOnly, !filter.reminder {
                 ForEach(model.calls.activeCalls(inVault: vault.id)) { activeCall in
                     SpaceCallBanner(call: activeCall)
                 }
@@ -1134,12 +1557,33 @@ struct JournalView: View {
             if let vault = openReadableVault, !filter.archived, !filter.template, !filter.reminder {
                 let allCards = all.map(\.card)
                 SpaceTranslateBar(vault: vault, cards: allCards)
-                LiveLocationBannerView(vaultId: vault.id, cards: allCards)
+                if !chrome.showFeedNewsroom {
+                    LiveLocationBannerView(vaultId: vault.id, cards: allCards)
+                }
             }
             VoiceBar()
             if let locked {
                 UnlockView(vault: locked)
-            } else if let board = filter.board {
+            } else if let withheld = currentSpaceVault, withheld.isWithheld {
+                ContentUnavailableView {
+                    Label(
+                        withheld.isEncrypted ? "Waiting to be let in" : "Set a PIN to view",
+                        systemImage: "lock.shield"
+                    )
+                } description: {
+                    Text(
+                        withheld.isEncrypted
+                            ? "This space is end-to-end encrypted. Open Space settings to request or finish access."
+                            : "This space requires your own PIN before its entries can be shown on this device."
+                    )
+                } actions: {
+                    Button("Open Space settings") {
+                        window.page = .spaceSettings(withheld.id)
+                    }
+                    .prominentOnAccent()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !chrome.showFeedNewsroom, let board = filter.board {
                 BoardView(filter: filter, board: board)
             } else if filter.template {
                 TemplateGalleryView(
@@ -1194,9 +1638,11 @@ struct JournalView: View {
                                         )
                                     }
                                 } header: {
-                                    DayBadge(day: group.day, sort: filter.sort) { day in
-                                        // Opens the date picker at that day, as on the web: Show picks it, another press makes a range.
-                                        datesFrom = day
+                                    if chrome.showDayBadges {
+                                        DayBadge(day: group.day, sort: filter.sort) { day in
+                                            // Opens the date picker at that day, as on the web: Show picks it, another press makes a range.
+                                            datesFrom = day
+                                        }
                                     }
                                 }
                             }
@@ -1230,41 +1676,22 @@ struct JournalView: View {
                             if all.isEmpty && visibleScheduled.isEmpty && model.loaded {
                                 if searching && !query.trimmingCharacters(in: .whitespaces).isEmpty && model.readySearch == nil {
                                     Text("Searching…").foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.vertical, 60)
-                                } else if isFeedSpaceStream && !effectiveFeedShowSensitive && !feedSavedOnly {
+                                } else if isFeedSpaceStream {
                                     let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
+                                    let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
+                                    let cutoffMs: Int64? = feedTimeRange == .all ? nil : (Repository.milliseconds() - feedTimeRange.durationMs)
                                     let searchHitIds: Set<String>? = activeSearch ? Set(model.searchHits(query, includeSensitive: true).map(\.card.id)) : nil
-                                    let hiddenSens = feedBase.filter { item in
+                                    let hiddenSens: Int = (!effectiveFeedShowSensitive && !feedSavedOnly) ? feedBase.filter { item in
                                         guard isCardSensitiveInCurrentSpace(item.card) else { return false }
                                         if let searchHitIds, !searchHitIds.contains(item.card.id) { return false }
-                                        if let src = feedSourceFilter, !src.isEmpty {
-                                            let normSrc = FeedDigest.normalizeSourceKey(src)
-                                            guard let f = item.card.feed else { return false }
-                                            if FeedDigest.feedSourceKey(f) != normSrc && FeedDisplay.formatSourceLabel(f).lowercased() != normSrc { return false }
+                                        return matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreSensitiveFilter: true)
+                                    }.count : 0
+                                    let hasReadPostsUnderCurrentFilters: Bool = {
+                                        guard feedReadFilter == .unread, !activeSearch, !feedSavedOnly, !feedPinnedOnly else { return false }
+                                        return feedBase.contains { item in
+                                            matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreReadFilter: true)
                                         }
-                                        if feedGenderFilter != .all {
-                                            let g = item.card.feed?.dcardAuthorGender
-                                            switch feedGenderFilter {
-                                            case .all: break
-                                            case .male: if g != .M { return false }
-                                            case .female: if g != .F { return false }
-                                            case .other: if g == .M || g == .F { return false }
-                                            }
-                                        }
-                                        if let cat = feedCategoryFilter?.lowercased(), !cat.isEmpty,
-                                           FeedDisplay.parseFeedTitle(feed: item.card.feed, rawTitle: item.card.title).category?.lowercased() != cat {
-                                            return false
-                                        }
-                                        if let topic = feedTopicFilter?.lowercased(), !topic.isEmpty,
-                                           item.card.feed?.dcardTopics.contains(where: { $0.lowercased() == topic }) != true {
-                                            return false
-                                        }
-                                        switch feedReadFilter {
-                                        case .all: break
-                                        case .unread: if model.isFeedCardRead(item.card.id) { return false }
-                                        case .read: if !model.isFeedCardRead(item.card.id) { return false }
-                                        }
-                                        return true
-                                    }.count
+                                    }()
                                     if hiddenSens > 0 {
                                         VStack(spacing: 10) {
                                             Text("\(hiddenSens) \(hiddenSens == 1 ? "post" : "posts") from sensitive boards \(hiddenSens == 1 ? "is" : "are") hidden.")
@@ -1278,11 +1705,36 @@ struct JournalView: View {
                                         }
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 48)
+                                    } else if hasReadPostsUnderCurrentFilters {
+                                        VStack(spacing: 10) {
+                                            Text("You're all caught up.")
+                                                .font(.subheadline)
+                                                .foregroundStyle(Theme.muted)
+                                            Button("Show all posts") {
+                                                feedReadFilter = .all
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 48)
                                     } else {
-                                        EmptyJournal(filter: filter, searching: searching)
+                                        EmptyJournal(
+                                            filter: filter,
+                                            searching: searching,
+                                            isFeedSpace: currentSpaceVault?.isFeedSpace == true,
+                                            isAllFeeds: filter.feeds,
+                                            isFeedNarrowed: hasActiveFeedFilters
+                                        )
                                     }
                                 } else {
-                                    EmptyJournal(filter: filter, searching: searching)
+                                    EmptyJournal(
+                                        filter: filter,
+                                        searching: searching,
+                                        isFeedSpace: currentSpaceVault?.isFeedSpace == true,
+                                        isAllFeeds: filter.feeds,
+                                        isFeedNarrowed: false
+                                    )
                                 }
                             }
                         }
@@ -1330,18 +1782,20 @@ struct JournalView: View {
                     .onTapGesture { clickEmpty() }
                     #endif
                     .overlay(alignment: .trailing) {
-                        PageRail(keys: all.map(\.day), name: { DayBadge.label($0, sort: filter.sort, model: model) }, place: railPlace) { to, x in
-                            railGo(to, index: min(all.count - 1, Int(x)), all: all, visible: visible, proxy: proxy)
-                        } slide: { to in
-                            withAnimation(nil) { proxy.scrollTo(StreamPlaces.space, anchor: UnitPoint(x: 0, y: to)) }
+                        if chrome.showDayBadges {
+                            PageRail(keys: all.map(\.day), name: { DayBadge.label($0, sort: filter.sort, model: model) }, place: railPlace) { to, x in
+                                railGo(to, index: min(all.count - 1, Int(x)), all: all, visible: visible, proxy: proxy)
+                            } slide: { to in
+                                withAnimation(nil) { proxy.scrollTo(StreamPlaces.space, anchor: UnitPoint(x: 0, y: to)) }
+                            }
+                            .padding(.vertical, 8)
+                            #if os(iOS)
+                            // Clear of where the button back to the newest entries comes and goes, kept always so the
+                            // rail doesn't shrink and every mark move as it shows, as the web's on a phone.
+                            .padding(.bottom, 52)
+                            #endif
+                            .zIndex(10)
                         }
-                        .padding(.vertical, 8)
-                        #if os(iOS)
-                        // Clear of where the button back to the newest entries comes and goes, kept always so the
-                        // rail doesn't shrink and every mark move as it shows, as the web's on a phone.
-                        .padding(.bottom, 52)
-                        #endif
-                        .zIndex(10)
                     }
                     // Where the page is: on a Mac by the entry at its reading line, as the web's; elsewhere by how far
                     // it's scrolled.
@@ -1477,6 +1931,12 @@ struct JournalView: View {
                         earlierScrollTask = nil
                         deferredScrollTask?.cancel()
                         deferredScrollTask = nil
+                        feedRefreshTask?.cancel()
+                        feedRefreshTask = nil
+                        feedSyncTask?.cancel()
+                        feedSyncTask = nil
+                        refreshingFeed = false
+                        syncingFeeds = false
                     }
                     #if os(iOS)
                     // While picking, the back arrow and its swipe give way to the batch bar's Done, as Mail's editing
@@ -1489,16 +1949,16 @@ struct JournalView: View {
                 }
                 if !picked.isEmpty {
                     BatchBar(picked: $picked, all: pickableAllIds)
-                } else if model.viewOnly {
+                } else if model.viewOnly && (chrome.showGenericFilterBar || chrome.showFeedNewsroom) {
                     ViewOnlyBar()
-                } else if let v = filter.vaultId.flatMap({ model.vault($0) }), !v.canPost {
+                } else if chrome.showReadOnlyBar, let v = currentSpaceVault {
                     Text(v.chat?.onlyAdminsPost == true && v.role != .viewer ? "Only admins can post in this space." : "You have view-only access to this space.")
                         .font(.callout)
                         .foregroundStyle(Theme.muted)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .background(Theme.surface)
-                } else if !filter.archived && !isFeedSpaceStream {
+                } else if chrome.showComposer {
                     JournalBox(filter: filter, onSent: {
                         if let visit = unreadSnapshot?.visit { unreadDismissedVisit = visit }
                     })
@@ -1508,7 +1968,7 @@ struct JournalView: View {
         .pageBackground()
         .pageSearchBar(
             isPresented: $searching,
-            when: locked == nil && picked.isEmpty,
+            when: locked == nil && currentSpaceVault?.isWithheld != true && picked.isEmpty,
             query: $query,
             placeholder: "Search \(title)"
         )
@@ -1642,26 +2102,15 @@ struct JournalView: View {
         }
         .task(id: readStateTaskID(all: all)) { updateReadState(all: all) }
         .onChange(of: model.accountId) { _, _ in
-            feedReadFilter = .all
-            feedSourceFilter = nil
-            feedCategoryFilter = nil
-            feedTopicFilter = nil
-            feedGenderFilter = .all
-            feedSavedOnly = false
-            feedShowSensitive = false
-            expandedAiCardIds.removeAll()
-            enrichingDetailCardIds.removeAll()
+            resetFeedTransientState()
             syncFeedSpaceModeIfNeeded(force: true)
         }
         .onChange(of: filter.vaultId) { _, _ in
-            feedSourceFilter = nil
-            feedCategoryFilter = nil
-            feedTopicFilter = nil
-            feedGenderFilter = .all
-            feedSavedOnly = false
-            feedShowSensitive = false
-            expandedAiCardIds.removeAll()
-            enrichingDetailCardIds.removeAll()
+            resetFeedTransientState()
+            syncFeedSpaceModeIfNeeded(force: true)
+        }
+        .onChange(of: filter.feeds) { _, _ in
+            resetFeedTransientState()
             syncFeedSpaceModeIfNeeded(force: true)
         }
         .onChange(of: openReadableVault?.chat?.feed?.defaultMode) { _, _ in
@@ -1671,28 +2120,51 @@ struct JournalView: View {
             if isLocked {
                 searching = false
                 query = ""
-                feedReadFilter = .all
-                feedSourceFilter = nil
-                feedCategoryFilter = nil
-                feedTopicFilter = nil
-                feedGenderFilter = .all
-                feedSavedOnly = false
-                feedShowSensitive = false
-                expandedAiCardIds.removeAll()
-                enrichingDetailCardIds.removeAll()
+                resetFeedTransientState()
             }
         }
+        .onChange(of: currentSpaceVault?.isWithheld == true) { _, isWithheld in
+            if isWithheld {
+                picked = []
+                searching = false
+                query = ""
+                resetFeedTransientState()
+            }
+        }
+    }
+
+    private func resetFeedTransientState() {
+        feedRefreshToken = UUID()
+        feedSyncToken = UUID()
+        feedRefreshTask?.cancel()
+        feedRefreshTask = nil
+        feedSyncTask?.cancel()
+        feedSyncTask = nil
+        feedReadFilter = resolveSpaceChromeVisibility().defaultFeedReadFilter
+        feedTimeRange = .all
+        feedSourceFilter = nil
+        feedCategoryFilter = nil
+        feedTopicFilter = nil
+        feedLabelFilter = nil
+        feedGenderFilter = .all
+        feedPinnedOnly = false
+        feedSavedOnly = false
+        feedShowSensitive = false
+        expandedAiCardIds.removeAll()
+        enrichingDetailCardIds.removeAll()
+        refreshingFeed = false
+        syncingFeeds = false
     }
 
     #if os(macOS)
     /// The count beside the Mac's serif title: nothing in a locked space, "of N" while picking (after "3 selected"),
     /// else how many entries there are, counting only todos on the state board since that board shows nothing else.
     private func macCountText(all: [StreamItem], pickableCount: Int) -> String? {
-        if lockedVault != nil {
+        if lockedVault != nil || currentSpaceVault?.isWithheld == true {
             return nil
         } else if !picked.isEmpty {
             return "of \(pickableCount.formatted())"
-        } else if filter.board == Board.state {
+        } else if !chromeVisibility.showFeedNewsroom && filter.board == Board.state {
             return all.count(where: { $0.card.type == .todo }).formatted()
         } else {
             return pickableCount.formatted()
@@ -1854,6 +2326,20 @@ struct JournalView: View {
                 .streamPlace(card.id)
                 .id(card.id)
             }
+        } else if isFeedSpaceStream && !chromeVisibility.showDayBadges {
+            // In For You mode, disable drag/double-click selection chrome (chronological Latest mode keeps selection).
+            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+                entryBubble(
+                    card: card,
+                    mine: mine,
+                    grouped: grouped,
+                    hideSender: hideSender,
+                    pickableVisibleIds: pickableVisibleIds
+                )
+            }
+            .padding(.top, grouped ? -5 : 0)
+            .streamPlace(card.id)
+            .id(card.id)
         } else {
             PickRow(
                 picked: isPicked,
@@ -1903,52 +2389,24 @@ struct JournalView: View {
         if isFeedSpaceStream && card.feed != nil && !isPicking {
             let _ = FeedDigestCacheStore.shared.revision
             let _ = FeedAutoSummarizeStore.shared.revision
+            let cardVault = model.vault(card.vaultId)
             let muteReason = FeedDisplay.feedMuteReason(
                 feed: card.feed,
                 textHaystack: "\(card.title) \(Doc.plainText(card.content))",
-                settings: openReadableVault?.chat?.feed
+                settings: openReadableVault?.chat?.feed ?? cardVault?.chat?.feed
             )
             let isSensitiveCard = isCardSensitiveInCurrentSpace(card)
             let cardSourceKey = FeedDigest.feedSourceKey(card.feed)
             let accId = model.accountId
-            let spaceSummaryLang = FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang)
-            let profileLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.lang
-            let cacheExpectedLang = FeedDigestCacheStore.cacheExpectedLang(
-                accountId: accId,
-                spaceSummaryLang: spaceSummaryLang,
-                platforms: feedSpacePlatforms(for: openReadableVault)
-            )
-            let cachedScope = openReadableVault.flatMap { vault -> FeedDigestCacheEntry? in
-                guard FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) else { return nil }
-                return FeedDigestCacheStore.shared.entry(
-                    accountId: accId,
-                    vaultId: vault.id,
-                    expectedLang: cacheExpectedLang,
-                    expectedSpaceSummaryLang: spaceSummaryLang
-                )
-            }
-            let cardVault = model.vault(card.vaultId)
-            let cardExpectedLang = FeedDigest.resolveFeedCardSummaryLang(
-                spaceSummaryLang: cardVault?.chat?.feed?.summaryLang,
-                profileLang: profileLang,
-                browserLang: TranslationCore.deviceLanguage(),
-                platform: card.feed?.platform,
-                title: card.title,
-                text: Doc.plainText(card.content),
-                url: card.feed?.url
-            )
-            let cardAi: FeedCardAi? = {
-                guard let v = cardVault,
-                      FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults) else { return nil }
-                return cachedScope?.enrichments[card.id]
-                    ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: card.id, expectedLang: cardExpectedLang)
-            }()
+            let cardAi = resolvedCardAi(for: card)
+            let score = feedRankingScore(for: card, ai: cardAi)
             FeedStreamCardView(
                 card: card,
                 currentSpaceName: openReadableVault?.name,
                 muteReason: muteReason,
                 isSensitive: isSensitiveCard,
                 ai: cardAi,
+                rankScore: score,
                 isAiExpanded: expandedAiCardIds.contains(card.id),
                 generatingFullerSummary: enrichingDetailCardIds.contains(card.id),
                 onToggleAiExpanded: {
@@ -1978,18 +2436,25 @@ struct JournalView: View {
                     feedSourceFilter = feedSourceFilter == cardSourceKey ? nil : cardSourceKey
                 },
                 onFilterCategory: { cat in feedCategoryFilter = feedCategoryFilter == cat ? nil : cat },
-                onFilterTopic: { topic in feedTopicFilter = feedTopicFilter == topic ? nil : topic }
+                onFilterTopic: { topic in feedTopicFilter = feedTopicFilter == topic ? nil : topic },
+                onFilterLabel: { label in
+                    if let cur = feedLabelFilter, FeedDigest.feedLabelKey(cur) == FeedDigest.feedLabelKey(label) {
+                        feedLabelFilter = nil
+                    } else {
+                        feedLabelFilter = label
+                    }
+                }
             )
             .onAppear {
-                guard feedViewMode == .forYou,
+                guard effectiveFeedViewMode == .forYou,
                       FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
                 feedCardVisibleSince[card.id] = Repository.milliseconds()
             }
             .onDisappear {
                 guard let appearedAt = feedCardVisibleSince.removeValue(forKey: card.id),
-                      feedViewMode == .forYou,
+                      effectiveFeedViewMode == .forYou,
                       window.page == .journal(filter),
-                      openReadableVault?.id == card.vaultId,
+                      (openReadableVault?.id == card.vaultId || filter.feeds),
                       window.openEntry != card.id,
                       !FeedSignalsStore.shared.isEngaged(cardId: card.id),
                       FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
@@ -2193,7 +2658,7 @@ struct JournalView: View {
     /// A drag over the stream: one that starts on empty space picks every entry its box touches as it moves, with what
     /// was picked before when Shift or Cmd was held as it started, as the web's `useBoxSelect`.
     private func startOrDragBox(_ drag: DragGesture.Value, ids: [String], batchMembers: [String: [String]]) {
-        guard !boxRefused else { return }
+        guard chromeVisibility.showDayBadges, !boxRefused else { return }
         if box == nil {
             let start = CGPoint(x: drag.startLocation.x - scrollState.streamOrigin.x, y: drag.startLocation.y - scrollState.streamOrigin.y)
             guard !places.isSolid(start, among: ids) else { boxRefused = true; return }
@@ -2264,7 +2729,7 @@ struct JournalView: View {
     }
 
     private func createTemplate() {
-        let canCreate = !model.viewOnly && (filter.vaultId.flatMap { model.vault($0)?.canPost } ?? true)
+        let canCreate = !model.viewOnly && (filter.vaultId.flatMap { model.vault($0).map { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) } } ?? true)
         guard canCreate else { return }
         let targetVaultId = filter.vaultId ?? model.quickNotesVault?.id
         let tags = filter.tagId.map { [$0] } ?? []
@@ -2285,20 +2750,21 @@ struct JournalView: View {
 
     @ToolbarContentBuilder
     private func toolbar(all: [String]) -> some ToolbarContent {
+        let chrome = chromeVisibility
         if !picked.isEmpty {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("Select all") { picked = Set(all) }.help("Select all (⌘A)")
                 Button("Done") { picked = [] }.buttonStyle(.bordered)
             }
-        } else if lockedVault != nil {
-            // When locked, hide all non-working buttons (Search, View only, Calls, Notify, ⋯).
+        } else if lockedVault != nil || currentSpaceVault?.isWithheld == true {
+            // When locked or withheld, hide all non-working buttons (Search, View only, Calls, Notify, ⋯).
             ToolbarItemGroup(placement: .primaryAction) {
                 SyncBadge()
             }
         } else {
         #if os(iOS)
-        if let vault = liveSharedVault, !searching {
+        if let vault = liveSharedVault, chrome.showSpaceMenuRoomInfo, !searching {
             ToolbarItem(placement: .principal) {
                 Button { showRoomInfo = true } label: {
                     VStack(spacing: 1) {
@@ -2318,11 +2784,29 @@ struct JournalView: View {
         }
         #endif
         ToolbarItemGroup(placement: .primaryAction) {
-            PageStatus()
-            if let vault = openReadableVault {
+            PageStatus(eye: !chrome.showFeedNewsroom)
+            if chrome.showHeaderRefreshFeedButton {
+                Button {
+                    refreshFeedView()
+                } label: {
+                    Label("Refresh feed", systemImage: "arrow.clockwise")
+                }
+                .disabled(refreshingFeed)
+                .help("Refresh feed")
+            }
+            if chrome.showHeaderFeedSettingsButton {
+                Button {
+                    window.openFeedSettings = true
+                    window.page = .settings
+                } label: {
+                    Label("Feed settings", systemImage: "slider.horizontal.3")
+                }
+                .help("Feed algorithm settings")
+            }
+            if chrome.showHeaderAiSessionBadge, model.isFeatureEnabled(FeatureFlags.aiMcp), let vault = openReadableVault {
                 AiSessionBadge(vault: vault)
             }
-            if let vault = openReadableVault, vault.isPrivate {
+            if chrome.showHeaderLockButton, let vault = currentSpaceVault {
                 Button {
                     model.lockNow(vault.id)
                     model.say("Space locked")
@@ -2338,7 +2822,7 @@ struct JournalView: View {
                 false
                 #endif
             }()
-            let canCall = openReadableVault != nil && !model.viewOnly && (openReadableVault?.canPost ?? false) && model.isFeatureEnabled(FeatureFlags.calls)
+            let canCall = chrome.showHeaderCallButtons && !model.viewOnly && (openReadableVault?.canPost ?? false) && model.isFeatureEnabled(FeatureFlags.calls)
             let hasActiveCall = openReadableVault.map { model.calls.activeCall(inVault: $0.id) != nil } ?? false
             if let vault = openReadableVault, canCall, !isCompactPhone || hasActiveCall {
                 if model.calls.canShowVoiceRoom(for: vault, meetingsEnabled: model.isFeatureEnabled(FeatureFlags.meetings)) {
@@ -2375,49 +2859,55 @@ struct JournalView: View {
                 }
             }
             if let vault = liveSharedVault, !isCompactPhone {
-                let silenced = vault.notify?.isMuted() ?? false
-                Button { showNotify = true } label: {
-                    Label("Notifications", systemImage: silenced ? "bell.slash" : "bell")
-                }
-                .help("Notifications: \(vault.notify?.describe() ?? "All messages")")
-                Button { showRoomInfo.toggle() } label: {
-                    #if os(macOS)
-                    HStack(spacing: 4) {
-                        Image(systemName: "person.2")
-                        Text("\(vault.members ?? 1)")
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
+                if chrome.showHeaderNotifyButton {
+                    let silenced = vault.notify?.isMuted() ?? false
+                    Button { showNotify = true } label: {
+                        Label("Notifications", systemImage: silenced ? "bell.slash" : "bell")
                     }
-                    #else
-                    Label("About this space", systemImage: "info.circle")
+                    .help("Notifications: \(vault.notify?.describe() ?? "All messages")")
+                }
+                if chrome.showSpaceMenuRoomInfo {
+                    Button { showRoomInfo.toggle() } label: {
+                        #if os(macOS)
+                        HStack(spacing: 4) {
+                            Image(systemName: "person.2")
+                            Text("\(vault.members ?? 1)")
+                                .font(.caption.weight(.medium))
+                                .monospacedDigit()
+                        }
+                        #else
+                        Label("About this space", systemImage: "info.circle")
+                        #endif
+                    }
+                    .help("Room info: members, quick actions and settings")
+                    #if os(macOS)
+                    .popover(isPresented: $showRoomInfo, arrowEdge: .bottom) {
+                        RoomInfoPopoverView(
+                            vault: vault,
+                            presence: model.presence.presence(for: vault.id),
+                            members: model.spaceMembersByVault[vault.id] ?? [],
+                            onDismiss: { showRoomInfo = false },
+                            onOpenNotify: { showNotify = true },
+                            onOpenSettings: { showRoomSettings = true }
+                        )
+                    }
                     #endif
                 }
-                .help("Room info: members, quick actions and settings")
-                #if os(macOS)
-                .popover(isPresented: $showRoomInfo, arrowEdge: .bottom) {
-                    RoomInfoPopoverView(
-                        vault: vault,
-                        presence: model.presence.presence(for: vault.id),
-                        members: model.spaceMembersByVault[vault.id] ?? [],
-                        onDismiss: { showRoomInfo = false },
-                        onOpenNotify: { showNotify = true },
-                        onOpenSettings: { showRoomSettings = true }
-                    )
-                }
-                #endif
             }
             if lockedVault == nil && !searching {
                 Button { searching = true } label: { Label("Search", systemImage: "magnifyingglass") }
                     .keyboardShortcut("/", modifiers: [])
             }
-            if let vaultId = filter.vaultId, !filter.across {
+            if chrome.showHeaderSpaceMenu, let vaultId = filter.vaultId, !filter.across {
                 let compactShared = isCompactPhone && liveSharedVault != nil
                 SpaceMenuButton(
                     vaultId: vaultId,
                     here: filter.archived ? .archive : nil,
                     includeCalls: isCompactPhone && canCall && !hasActiveCall,
-                    onNotify: compactShared ? { showNotify = true } : nil,
-                    onRoomInfo: compactShared ? { showRoomInfo = true } : nil
+                    onNotify: (compactShared && chrome.showSpaceMenuNotify) ? { showNotify = true } : nil,
+                    onRoomInfo: (compactShared && chrome.showSpaceMenuRoomInfo) ? { showRoomInfo = true } : nil,
+                    onSyncFeeds: chrome.showSpaceMenuSyncFeeds ? { syncFeedSpace(vaultId: vaultId) } : nil,
+                    syncingFeeds: syncingFeeds
                 )
             }
         }
@@ -2500,12 +2990,27 @@ struct EmptyJournal: View {
     @Environment(AppModel.self) private var model
     let filter: StreamFilter
     let searching: Bool
+    var isFeedSpace: Bool = false
+    var isAllFeeds: Bool = false
+    var isFeedNarrowed: Bool = false
 
     var body: some View {
         // In a space that's only read, there's no box below to write in.
-        let writes = filter.vaultId.flatMap { model.vault($0) }?.canPost ?? true
+        let vault = filter.vaultId.flatMap { model.vault($0) }
+        let feedSpace = isFeedSpace || (vault?.isFeedSpace == true && !filter.archived && !filter.template && !filter.reminder)
+        let allFeeds = isAllFeeds || filter.feeds
+        let writes = vault?.canPost ?? true
+        let narrowed = (feedSpace || allFeeds) ? isFeedNarrowed : filter.isNarrowed
         let desc: String = {
             if searching { return "Try other words." }
+            if feedSpace {
+                if narrowed { return "No feed posts match these filters." }
+                return "No feed posts yet. Open Space settings to add or sync feed sources."
+            }
+            if allFeeds {
+                if narrowed { return "No feed posts match these filters." }
+                return "No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds."
+            }
             if filter.reminder {
                 if filter.has != nil || filter.when != nil || filter.tagId != nil {
                     return "No scheduled messages or reminders match these filters."
@@ -2516,8 +3021,8 @@ struct EmptyJournal: View {
             return writes ? "Write a note below, or [] for a todo." : "What’s written in this space shows here."
         }()
         ContentUnavailableView(
-            searching ? "Nothing found" : filter.isNarrowed ? "Nothing here" : "Nothing yet",
-            systemImage: searching ? "magnifyingglass" : "text.bubble",
+            searching ? "Nothing found" : narrowed ? "Nothing here" : "Nothing yet",
+            systemImage: searching ? "magnifyingglass" : ((feedSpace || allFeeds) ? "newspaper" : "text.bubble"),
             description: Text(desc))
         .padding(.top, 60)
     }
@@ -2826,7 +3331,7 @@ private struct TemplateGalleryView: View {
 
     var body: some View {
         let narrowed = filter.with { $0.template = false }.isNarrowed
-        let canCreate = !model.viewOnly && (filter.vaultId.flatMap { model.vault($0)?.canPost } ?? true)
+        let canCreate = !model.viewOnly && (filter.vaultId.flatMap { model.vault($0).map { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) } } ?? true)
         if cards.isEmpty && model.loaded {
             ContentUnavailableView {
                 Label(
@@ -2904,7 +3409,7 @@ private struct TemplateCardView: View {
     var body: some View {
         let tags = model.index.resolveTags(model.index.tagGroups.order(card.tags))
         let checklist = Doc.checklistProgress(card.content)
-        let canUse = !model.viewOnly && !card.deleted && (model.vault(card.vaultId)?.canPost ?? true)
+        let canUse = !model.viewOnly && !card.deleted && (model.vault(card.vaultId).map { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) } ?? true)
         let fill: Color = card.color.map { Theme.tint($0).opacity(0.12) } ?? Theme.surface
         let stroke: Color = card.color.map { Theme.tint($0).opacity(0.45) } ?? Theme.line
         VStack(alignment: .leading, spacing: 10) {

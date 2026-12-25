@@ -65,7 +65,7 @@ struct QuickCaptureView: View {
     }
 
     private var writableVaults: [Vault] {
-        model.shownVaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) && $0.canPost }
+        model.shownVaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
     }
 
     var body: some View {
@@ -358,7 +358,7 @@ struct SaveToNotesIntent: AppIntent {
         guard !model.viewOnly else {
             return .result(dialog: "Notes is in view-only mode on this device.")
         }
-        let writable = model.vaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) && $0.canPost }
+        let writable = model.vaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
         let target: Vault? = {
             if let wanted = spaceName?.trimmingCharacters(in: .whitespacesAndNewlines), !wanted.isEmpty {
                 return writable.first(where: { $0.name.localizedCaseInsensitiveCompare(wanted) == .orderedSame || $0.id == wanted })

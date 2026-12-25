@@ -28,6 +28,7 @@ private enum CaptureMode: Equatable {
     case settingsHistory
     case stickerPickerOverlay(vaultId: String)
     case composerAddOverlay
+    case newSpaceOverlay
 }
 
 @MainActor
@@ -85,7 +86,23 @@ final class ScreenshotCaptureTests: XCTestCase {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .id(model.accountId)
-            .overlay { if let id = window.openEntry { EntryOverlay(id: id) } }
+            .overlay {
+                if let id = window.openEntry {
+                    if model.card(id)?.feed != nil {
+                        FeedPostDetailView(
+                            cardId: id,
+                            scrollToComments: window.openEntryScrollToComments,
+                            onClose: { window.openEntry = nil },
+                            onSelectTopic: { topic in window.pendingFeedTopic = topic }
+                        )
+                        .id(id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.bg)
+                    } else {
+                        EntryOverlay(id: id).id(id)
+                    }
+                }
+            }
             .overlay {
                 if let request = window.viewer {
                     MediaViewer(request: request) { window.viewer = nil }
@@ -429,6 +446,21 @@ final class ScreenshotCaptureTests: XCTestCase {
                         PickMenuContent(title: "Add to entry", searchNoun: nil, emptyText: nil, items: Self.composerAddItems, close: {})
                             .frame(width: 240, height: 310)
                     }
+                case .newSpaceOverlay:
+                    #if os(macOS)
+                    modalCardOverlay(scrim: 0.24, cornerRadius: 14) {
+                        NavigationStack {
+                            NewSpacePage(done: {}, onCreatedVault: { _ in }, showCancelButton: true)
+                        }
+                        .frame(width: 520, height: 560)
+                    }
+                    #else
+                    NavigationStack {
+                        NewSpacePage(done: {}, onCreatedVault: { _ in }, showCancelButton: true)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.bg)
+                    #endif
                 }
             }
             .environment(model)
@@ -608,6 +640,9 @@ final class ScreenshotCaptureTests: XCTestCase {
             CaptureStep("settings-account", settleMs: 700, fullPage: true) {
                 go(.settings, .account)
             },
+            CaptureStep("settings-features", settleMs: 700, fullPage: true) {
+                go(.settings, .features)
+            },
             CaptureStep("settings-notifications", settleMs: 700, fullPage: true) {
                 go(.settings, .notifications)
             },
@@ -755,6 +790,35 @@ final class ScreenshotCaptureTests: XCTestCase {
             CaptureStep("sign-in", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 hostState.mode = .signIn
+            },
+            CaptureStep("reminders", settleMs: 700) {
+                go(.reminders, nil)
+            },
+            CaptureStep("new-space", settleMs: 650) {
+                go(.vaults, nil)
+                hostState.mode = .newSpaceOverlay
+            },
+            CaptureStep("feed-space", settleMs: liveDemo ? 1_200 : 700) {
+                if let feedPostId = prepared.feedPostId {
+                    m.markFeedCardUnread(feedPostId)
+                }
+                if let feedVaultId = prepared.feedVaultId {
+                    go(.journal(StreamFilter(sort: .newest, vaultId: feedVaultId)), nil)
+                } else {
+                    go(.journal(StreamFilter(sort: .newest, feeds: true, across: true)), nil)
+                }
+            },
+            CaptureStep("feed-post-detail", settleMs: liveDemo ? 1_400 : 700, fullPage: true) {
+                if let feedVaultId = prepared.feedVaultId, let feedPostId = prepared.feedPostId {
+                    go(.journal(StreamFilter(sort: .newest, vaultId: feedVaultId)), nil)
+                    windowState.openEntry = feedPostId
+                } else {
+                    go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                    windowState.openEntry = prepared.sampleNoteId
+                }
+            },
+            CaptureStep("feed-algorithm", settleMs: 800, fullPage: true) {
+                go(.settings, .feeds)
             },
         ]
 
@@ -1013,6 +1077,8 @@ final class ScreenshotCaptureTests: XCTestCase {
         let personalVaultId: String
         let sharedVaultId: String?
         let lockedVaultId: String
+        let feedVaultId: String?
+        let feedPostId: String?
         let sampleNoteId: String
         let firstTodoId: String
         let firstPhoto: DemoPhoto?
@@ -1069,6 +1135,13 @@ final class ScreenshotCaptureTests: XCTestCase {
 
             let shared = m.vaults.first(where: { $0.name == "Family" && $0.lock != .pin })
                 ?? m.vaults.first(where: { ($0.members ?? 1) > 1 && $0.lock != .pin })
+            let feedVault = m.vaults.first(where: { $0.isFeedSpace && $0.name == "Taiwan Feeds" && $0.lock != .pin })
+                ?? m.vaults.first(where: { $0.isFeedSpace && $0.lock != .pin })
+            let feedPostId: String? = feedVault.flatMap { fv in
+                let feedCards = m.index.live.filter { $0.vaultId == fv.id && $0.isEntry && !$0.archived && $0.feed != nil }
+                return feedCards.first(where: { $0.feed?.platform.lowercased() == "ptt" })?.id
+                    ?? feedCards.first?.id
+            }
             let firstTodoId = m.index.live.first(where: { $0.vaultId == personal.id && $0.type == .todo && !$0.archived && !$0.isDone })?.id
                 ?? m.index.live.first(where: { $0.type == .todo && !$0.archived })?.id
                 ?? sample.id
@@ -1080,6 +1153,8 @@ final class ScreenshotCaptureTests: XCTestCase {
                 personalVaultId: personal.id,
                 sharedVaultId: shared?.id,
                 lockedVaultId: locked.id,
+                feedVaultId: feedVault?.id,
+                feedPostId: feedPostId,
                 sampleNoteId: sample.id,
                 firstTodoId: firstTodoId,
                 firstPhoto: findFirstPhoto(in: m)
@@ -1097,9 +1172,18 @@ final class ScreenshotCaptureTests: XCTestCase {
             lock: .pin,
             pin: VaultPin.hash("2468")
         )
+        let feedId = "v-taiwan-feeds"
+        let feedVault = FakeNotesHttpServer.makeVault(
+            id: feedId,
+            name: "Taiwan Feeds",
+            ownerId: acctId,
+            chat: Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true, dcardBoards: ["tech_job"]))
+        )
+        let feedPostId = "demo-feed-ptt-1"
         srv.withState { st in
             st.vaults.append(lockedVault)
-            st.seq = 1
+            st.vaults.append(feedVault)
+            st.seq = 2
             st.records["locked-entry-1"] = CardRecord(
                 id: "locked-entry-1",
                 vault_id: lockedId,
@@ -1107,6 +1191,14 @@ final class ScreenshotCaptureTests: XCTestCase {
                 deleted: false,
                 seq: 1,
                 payload: #"{"type":"note","title":"Private reflection","tags":[],"content":{"type":"doc"}}"#
+            )
+            st.records[feedPostId] = CardRecord(
+                id: feedPostId,
+                vault_id: feedId,
+                updated_at: 3_000,
+                deleted: false,
+                seq: 2,
+                payload: #"{"type":"note","title":"[情報] 2026 Taipei Tech Meetup","tags":[],"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Offline sample PTT post in Taiwan Feeds."}]}]},"feed":{"platform":"ptt","pttBoard":"Tech_Job","author":"taipeiDev","source":"PTT Tech_Job","url":"https://www.ptt.cc/bbs/Tech_Job/M.1700000000.A.123.html","pttPushScore":42,"pttPushLabel":"42"}}"#
             )
         }
         let m = try await NotesTestEnv.startSignedIn(server: srv, liveActive: false)
@@ -1125,6 +1217,8 @@ final class ScreenshotCaptureTests: XCTestCase {
             personalVaultId: personalId,
             sharedVaultId: nil,
             lockedVaultId: lockedId,
+            feedVaultId: feedId,
+            feedPostId: feedPostId,
             sampleNoteId: sampleId,
             firstTodoId: sampleId,
             firstPhoto: nil

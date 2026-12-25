@@ -68,7 +68,7 @@ struct PhotoLibraryImportSheet: View {
     @State private var importTask: Task<Void, Never>?
 
     private var writableVaults: [Vault] {
-        model.shownVaults.filter { !$0.isWithheld && $0.canPost && !model.lockedVaults.contains($0.id) }
+        model.shownVaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
     }
 
     var body: some View {
@@ -502,7 +502,7 @@ struct PhotoLibraryImportSheet: View {
         }
         guard !chosenVault.isEmpty,
               let vault = model.vault(chosenVault),
-              !vault.isWithheld, vault.canPost, !model.lockedVaults.contains(chosenVault) else {
+              isWriteOrImportTarget(vault, lockedVaults: model.lockedVaults) else {
             scanError = "The chosen space is locked or read-only."
             stage = .review
             return nil

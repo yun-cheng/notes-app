@@ -2,14 +2,14 @@ import Foundation
 
 /// Pure helpers for forwarding entries to another space, mirroring the web app's `forwardEntry.ts`.
 public enum Forwarding {
-    /// Writable, unlocked spaces that can receive forwarded entries, oldest first (default vault at the top).
+    /// Writable, unlocked non-Feed spaces that can receive forwarded entries, oldest first (default vault at the top).
     public static func destinations(vaults: [Vault], locked: Set<String>) -> [Vault] {
         vaults
             .sorted { a, b in
                 if a.created_at != b.created_at { return a.created_at < b.created_at }
                 return a.id < b.id
             }
-            .filter { !locked.contains($0.id) && !$0.isWithheld && $0.canPost }
+            .filter { isWriteOrImportTarget($0, lockedVaults: locked) }
     }
 
     /// Entries eligible for forwarding: live, non-service, non-call notes and todos, oldest first.

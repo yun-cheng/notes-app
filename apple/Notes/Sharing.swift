@@ -52,7 +52,12 @@ struct SharePanel: View {
                         row(invite.email, detail: "invited, sees it after signing up", role: invite.role) { remove("invite", invite.email) } change: { change(email: invite.email, $0) }
                     }
                 }
-                let others = model.vaults.filter { $0.id != card?.vaultId && !$0.isEncrypted && !$0.isWithheld && !model.lockedVaults.contains($0.id) }
+                let others = model.vaults.filter {
+                    $0.id != card?.vaultId
+                        && !$0.isEncrypted
+                        && !$0.isReports(of: model.accountId)
+                        && isWriteOrImportTarget($0, lockedVaults: model.lockedVaults)
+                }
                 if !others.isEmpty {
                     Section("A space's members") {
                         spaceShareControls(others: others)

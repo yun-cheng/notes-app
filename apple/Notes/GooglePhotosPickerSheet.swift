@@ -21,7 +21,7 @@ struct GooglePhotosPickerSheet: View {
     @State private var errorMessage: String? = nil
 
     private var writableVaults: [Vault] {
-        model.vaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) && $0.canPost }
+        model.vaults.filter { isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
     }
 
     var body: some View {

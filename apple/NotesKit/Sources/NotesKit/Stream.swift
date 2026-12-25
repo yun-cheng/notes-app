@@ -48,6 +48,8 @@ public struct StreamFilter: Codable, Sendable, Hashable {
     public var template = false
     /// Unified Scheduled messages & Reminders view (`entry_reminders` + `scheduled_cards`), shown under Type.
     public var reminder = false
+    /// Global All Feeds hub (`More → Feeds`), aggregating posts across all unlocked Feed Spaces.
+    public var feeds = false
     /// Shown as a board: a tag group's ID, `state` for Open, Waiting and Done, or `pick` to choose.
     public var board: String?
     /// A layout across spaces (Calendar, Timeline, Photos, Links, Files, Archive, Trash, History from More) that keeps
@@ -56,7 +58,7 @@ public struct StreamFilter: Codable, Sendable, Hashable {
 
     public init(
         sort: Sort = .written, type: EntryType? = nil, status: TodoStatus? = nil, when: String? = nil, tagId: String? = nil, vaultId: String? = nil,
-        vaultIds: Set<String>? = nil, has: Contains? = nil, archived: Bool = false, template: Bool = false, reminder: Bool = false, board: String? = nil, across: Bool = false
+        vaultIds: Set<String>? = nil, has: Contains? = nil, archived: Bool = false, template: Bool = false, reminder: Bool = false, feeds: Bool = false, board: String? = nil, across: Bool = false
     ) {
         self.sort = sort
         self.type = type
@@ -69,12 +71,13 @@ public struct StreamFilter: Codable, Sendable, Hashable {
         self.archived = archived
         self.template = template
         self.reminder = reminder
+        self.feeds = feeds
         self.board = board
         self.across = across
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sort, type, status, when, tagId, vaultId, vaultIds, has, archived, template, reminder, board, across
+        case sort, type, status, when, tagId, vaultId, vaultIds, has, archived, template, reminder, feeds, board, across
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,15 +93,16 @@ public struct StreamFilter: Codable, Sendable, Hashable {
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         template = try c.decodeIfPresent(Bool.self, forKey: .template) ?? false
         reminder = try c.decodeIfPresent(Bool.self, forKey: .reminder) ?? false
+        feeds = try c.decodeIfPresent(Bool.self, forKey: .feeds) ?? false
         board = try c.decodeIfPresent(String.self, forKey: .board)
         across = try c.decodeIfPresent(Bool.self, forKey: .across) ?? false
     }
 
-    /// Whether it mixes every space: no space, tag, status, day, Archive, templates, or reminders. No stream does any more, as on
-    /// the web; the journal opens a space instead.
-    public var mixesSpaces: Bool { vaultId == nil && tagId == nil && status == nil && when == nil && !archived && !template && !reminder }
+    /// Whether it mixes every space: no space, tag, status, day, Archive, templates, reminders, or All Feeds. No stream
+    /// does any more, as on the web; the journal opens a space instead.
+    public var mixesSpaces: Bool { vaultId == nil && tagId == nil && status == nil && when == nil && !archived && !template && !reminder && !feeds }
 
-    public var isFiltered: Bool { type != nil || status != nil || when != nil || tagId != nil || vaultId != nil || has != nil || archived || template || reminder }
+    public var isFiltered: Bool { type != nil || status != nil || when != nil || tagId != nil || vaultId != nil || has != nil || archived || template || reminder || feeds }
 
     /// Narrowed by more than the space it's opened in, which isn't a filter to take off: what an empty page goes by.
     public var isNarrowed: Bool { across ? isFiltered : with { $0.vaultId = nil }.isFiltered }
@@ -321,6 +325,7 @@ public enum Stream {
             if let has = filter.has, !contains(card, has) { return false }
             if filter.archived && !card.archived { return false }
             if filter.template && !card.template { return false }
+            if filter.feeds && card.feed == nil { return false }
             let d = day ?? entryDay(card)
             return d >= from && d <= to
         }

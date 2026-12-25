@@ -1,6 +1,7 @@
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { canWriteIn, diaryVault, quickNotesVault } from '../../domain/access';
+import { resolveSpaceChromeVisibility } from '../../domain/uiVisibility';
 import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedCardSensitive, isFeedSourceKeySensitive, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
 import { computePostVelocity, computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel } from '../../domain/feedAdaptive';
 import { feedTimeRangeMs, parseFeedTimeRange, parseFeedTitle, type FeedTimeRange } from '../../domain/feedDisplay';
@@ -1201,9 +1202,24 @@ function JournalStream() {
   );
   const archiveTitle = useSpacePlaceTitle(filter, 'Archive');
   const spaceBack = useSpaceBack(filter);
-  // An open space's own stream, not its Archive or Templates: where its call, AI and notification controls belong.
-  const inSpaceStream = !!openReadableVaultId && !filter.archived && !filter.template;
-  const inSharedSpaceStream = inSpaceStream && isSharedOpen;
+  const chrome = resolveSpaceChromeVisibility({
+    hasSpace: !!vault,
+    isFeedSpace: feedSpace,
+    isAllFeedsView: !!filter.feeds,
+    isLocked: vaultLocked,
+    isWithheld: !!vault?.withheld,
+    isArchivedView: !!filter.archived,
+    isTemplatesView: !!filter.template,
+    isScheduleView: scheduleView,
+    isBoardView: !!filter.board,
+    viewOnly,
+    canPost: !vault || canPostWithRole(vault.role, vault.chat),
+    isAdmin: !!vault && isVaultAdmin(vault.role),
+    isSharedSpace: (vault?.members ?? 1) > 1,
+    hasPinLock: vault?.lock === 'pin',
+    feedDefaultMode: vault?.chat?.feed?.defaultMode === 'latest' ? 'latest' : 'for-you',
+    newsroomMode,
+  });
   const openRoomInfoFromMenu = () => {
     const rect = titleRef.current?.getBoundingClientRect();
     if (rect) setRoomInfoAnchor(rect);
@@ -1473,7 +1489,7 @@ function JournalStream() {
           <span className="template-new-btn__label">New template</span>
         </button>
       )}
-      {showFeedNewsroom && !selecting && !vaultLocked && (
+      {chrome.showHeaderRefreshFeedButton && !selecting && (
         <button
           type="button"
           className={`icon-btn${refreshingFeed ? ' is-spinning' : ''}`}
@@ -1496,15 +1512,17 @@ function JournalStream() {
           Diary for this day
         </Link>
       )}
-      {/* `vault` is set whenever `inSpaceStream` is; checked again only to narrow its type. */}
-      {inSpaceStream && vault && !feedSpace && (
+      {/* `vault` is set whenever `chrome.showHeaderCallButtons` / `showHeaderAiSessionBadge` is; checked again only to narrow its type. */}
+      {vault && (chrome.showHeaderAiSessionBadge || chrome.showHeaderCallButtons || chrome.showHeaderNotifyButton) && (
         <>
-          <AiSessionBadge vault={vault} />
-          <SpaceCallButtons vaultId={vault.id} vaultName={vault.name} shared={isSharedOpen} telegram={!!vault.chat?.telegram} />
-          {isSharedOpen && <VaultNotifyButton vault={vault} open={notifyOpen} onOpenChange={setNotifyOpen} />}
+          {chrome.showHeaderAiSessionBadge && <AiSessionBadge vault={vault} />}
+          {chrome.showHeaderCallButtons && (
+            <SpaceCallButtons vaultId={vault.id} vaultName={vault.name} shared={isSharedOpen} telegram={!!vault.chat?.telegram} />
+          )}
+          {chrome.showHeaderNotifyButton && <VaultNotifyButton vault={vault} open={notifyOpen} onOpenChange={setNotifyOpen} />}
         </>
       )}
-      {vault && vault.lock === 'pin' && !vaultLocked && !vault.withheld && (
+      {vault && chrome.showHeaderLockButton && (
         <button
           type="button"
           className="icon-btn"
@@ -1518,7 +1536,7 @@ function JournalStream() {
           <Icon name="lock" />
         </button>
       )}
-      {filter.feeds && !vault && !viewOnly && (
+      {chrome.showHeaderFeedSettingsButton && (
         <Link className="icon-btn" to="/settings/feeds" aria-label="Feed settings" title="Feed algorithm settings">
           <Icon name="settings" size={16} />
         </Link>
@@ -1527,11 +1545,9 @@ function JournalStream() {
       {!selecting && (
         <SpaceMenuFor
           filter={filter}
-          onNotify={inSharedSpaceStream && !feedSpace ? () => setNotifyOpen(true) : undefined}
-          onRoomInfo={inSharedSpaceStream ? openRoomInfoFromMenu : undefined}
-          onSyncFeeds={
-            inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role) ? () => void handleSyncFeedSpace() : undefined
-          }
+          onNotify={chrome.showSpaceMenuNotify ? () => setNotifyOpen(true) : undefined}
+          onRoomInfo={chrome.showSpaceMenuRoomInfo ? openRoomInfoFromMenu : undefined}
+          onSyncFeeds={chrome.showSpaceMenuSyncFeeds ? () => void handleSyncFeedSpace() : undefined}
           syncingFeeds={syncingFeeds}
         />
       )}
@@ -1782,7 +1798,7 @@ function JournalStream() {
         below={
           !vaultLocked && (
             <>
-              {showFeedNewsroom && <div ref={setFeedFilterHost} className="feed-filter-host" />}
+              {chrome.showFeedFilterBar && <div ref={setFeedFilterHost} className="feed-filter-host" />}
               {showDcardSpaceVerifyBanner && dcardSpaceVerify && (() => {
                 const isRateLimit = dcardSpaceVerify.kind === 'rate_limit';
                 return (
@@ -1824,13 +1840,13 @@ function JournalStream() {
                   </div>
                 );
               })()}
-              {!showFeedNewsroom && (
+              {chrome.showGenericFilterBar && (
                 <FilterBar
                   filter={filter}
                   end={
                     <>
-                      {filter.board ? <BoardMenu filter={filter} /> : !inNewsroomPanel ? <SortMenu filter={filter} defaultSort={defaultSort} /> : null}
-                      {!scheduleView && !filter.feeds && <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />}
+                      {filter.board ? <BoardMenu filter={filter} /> : chrome.showSortMenu ? <SortMenu filter={filter} defaultSort={defaultSort} /> : null}
+                      {chrome.showLayoutMenu && <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />}
                     </>
                   }
                 />
@@ -2072,14 +2088,14 @@ function JournalStream() {
                 )}
                 {selecting && <BatchBar selection={selection} />}
                 {viewOnly && !selecting && <ViewOnlyBar to={effectiveSort === 'written' ? 'bottom' : 'top'} />}
-                {!viewOnly && !selecting && vault && !canPostWithRole(vault.role, vault.chat) && (
+                {!selecting && chrome.showReadOnlyBar && vault && (
                   <div className="readonly-bar" role="status">
                     {vault.chat?.onlyAdminsPost && vault.role !== 'viewer' ? 'Only admins can post in this space.' : 'You have view-only access to this space.'}
                     <ScrollJump to={effectiveSort === 'written' ? 'bottom' : 'top'} />
                   </div>
                 )}
                 {/* Hidden, not removed, while picking or viewing only, so a half-written entry survives. */}
-                <div style={{ display: selecting || viewOnly || (vault && !canPostWithRole(vault.role, vault.chat)) ? 'none' : 'contents' }}>
+                <div style={{ display: selecting || !chrome.showComposer ? 'none' : 'contents' }}>
                   <Suspense fallback={<div className="composer" aria-busy="true" />}>
                     <JournalBox
                       key={`composer:${journalPath({ ...filter, sort: undefined })}`}

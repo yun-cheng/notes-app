@@ -6,10 +6,10 @@ import kotlinx.serialization.json.JsonObject
 
 /** Pure helpers for forwarding entries into another space, matching the web app's `forwardEntry.ts`. */
 object ForwardEntry {
-    /** Writable, unlocked spaces that can receive forwarded entries (pinned first, then by created_at). */
+    /** Writable, unlocked non-Feed spaces that can receive forwarded entries (pinned first, then by created_at). */
     fun destinations(vaults: List<Vault>, locked: Set<String>): List<Vault> =
         vaults
-            .filter { it.id !in locked && !it.isWithheld && it.canPost }
+            .filter { it.isWritableTarget(locked) }
             .sortedWith(
                 compareByDescending<Vault> { (it.pinned_at ?: 0L) > 0L }
                     .thenByDescending { it.pinned_at ?: 0L }

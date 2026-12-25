@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -262,7 +263,7 @@ fun NotesImportDialog(onClose: () -> Unit) {
     val context = LocalContext.current
 
     val writableVaults = remember(model.vaults, model.lockedVaults) {
-        model.vaults.filter { !it.isWithheld && it.id !in model.lockedVaults && it.canPost }
+        model.vaults.filter { it.isWritableTarget(model.lockedVaults) }
     }
 
     var reading by remember { mutableStateOf(false) }
@@ -334,8 +335,7 @@ fun NotesImportDialog(onClose: () -> Unit) {
                     model.accountId == expectedAccount &&
                         model.repo === expectedRepo &&
                         !model.viewOnly &&
-                        vaultId !in model.lockedVaults &&
-                        model.vault(vaultId)?.isWithheld != true
+                        model.vault(vaultId)?.isWritableTarget(model.lockedVaults) == true
 
                 val tagCache = mutableMapOf<String, String>()
                 val meAuthor = model.account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }

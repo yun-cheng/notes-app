@@ -80,6 +80,7 @@ import dev.notesapp.core.TelegramSpaceLink
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultChanges
 import dev.notesapp.core.VaultChatSettings
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.Voice
 import dev.notesapp.core.arr
 import dev.notesapp.core.get
@@ -618,7 +619,7 @@ fun TelegramImportDialog(onClose: () -> Unit) {
         model.vaults.firstOrNull { it.chat?.telegram?.chat == chatId && !it.isWithheld }
 
     fun writable(v: Vault): Boolean =
-        v.id !in model.lockedVaults && v.canPost && (v.isAdmin || (v.chat?.slowModeSeconds ?: 0) == 0)
+        v.isWritableTarget(model.lockedVaults) && (v.isAdmin || (v.chat?.slowModeSeconds ?: 0) == 0)
 
     fun scanPicked(uris: List<Uri>, isTree: Boolean) {
         if (uris.isEmpty()) return

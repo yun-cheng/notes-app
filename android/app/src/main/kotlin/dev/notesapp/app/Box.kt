@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import androidx.compose.material.icons.outlined.MoreVert
 
 import dev.notesapp.core.label
@@ -153,7 +154,7 @@ fun JournalBox(
         tv !in model.lockedVaults && if (filter.vaultId != null) {
             tv == filter.vaultId || filter.vaultId in model.sharedInto[target.card.id].orEmpty()
         } else {
-            model.vault(tv)?.canPost == true
+            model.vault(tv)?.isWritableTarget(model.lockedVaults) == true
         }
     }
     // Single resolved destination vault for drafts, encryption, cloud translation, auto-delete, attachments, live location, and send.
@@ -1490,7 +1491,7 @@ fun BatchBar(picked: Set<String>, all: List<String>, set: (Set<String>) -> Unit)
     val open = todos.filter { !it.isDone }
     val waiting = open.isNotEmpty() && open.all { it.waiting }
     val archiving = movable.any { !it.archived }
-    val targets = model.vaults.filter { it.id !in model.lockedVaults && !it.isWithheld && it.role != "viewer" }
+    val targets = model.vaults.filter { it.isWritableTarget(model.lockedVaults) }
     val forwardTargets = remember(model.vaults, model.lockedVaults) { dev.notesapp.core.ForwardEntry.destinations(model.vaults, model.lockedVaults) }
     val forwardable = cards.filter { !it.deleted && !it.isService && !it.viewOnce }
     var panel by remember { mutableStateOf<String?>(null) }

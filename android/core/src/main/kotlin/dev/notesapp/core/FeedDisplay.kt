@@ -860,4 +860,26 @@ object FeedDisplay {
             appendLine("</opml>")
         }
     }
+
+    fun parseFeedTimeRange(raw: String?): FeedTimeRange =
+        FeedTimeRange.entries.firstOrNull { it.key == raw } ?: FeedTimeRange.ALL
+
+    fun feedTimeRangeMs(range: FeedTimeRange): Long = range.ms
+}
+
+/** Feed Space time-window filter options aligned with Web `FEED_TIME_OPTIONS` (including sub-24h ranges). */
+enum class FeedTimeRange(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val ms: Long,
+) {
+    ALL("all", "All time", "Time", 0L),
+    H1("1h", "Last 1h", "1h", 3_600_000L),
+    H3("3h", "Last 3h", "3h", 3 * 3_600_000L),
+    H6("6h", "Last 6h", "6h", 6 * 3_600_000L),
+    H12("12h", "Last 12h", "12h", 12 * 3_600_000L),
+    H24("24h", "Last 24h", "24h", 86_400_000L),
+    D3("3d", "Last 3 days", "3d", 3 * 86_400_000L),
+    D7("7d", "Last 7 days", "7d", 7 * 86_400_000L),
 }

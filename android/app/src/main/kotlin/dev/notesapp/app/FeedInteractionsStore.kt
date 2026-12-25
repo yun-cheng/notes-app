@@ -210,6 +210,21 @@ object FeedInteractionsStore {
         }
     }
 
+    /** Captures a fresh `For You` ranking snapshot for [vaultId] (or `"all"`) on explicit Refresh / Sync feeds. */
+    fun refreshRankingSnapshot(accountId: String?, vaultId: String?): FeedRankingSnapshot {
+        val now = nowMsProvider()
+        if (accountId.isNullOrBlank() || accountId == "local") {
+            return FeedRankingSnapshot(FeedTasteProfile(), emptyMap(), now)
+        }
+        val scopeKey = vaultId?.takeIf { it.isNotBlank() } ?: "all"
+        synchronized(lock) {
+            val st = stateOf(accountId)
+            val fresh = FeedRankingSnapshot(st.profile, st.votes.toMap(), now)
+            st.rankingSnapshots[scopeKey] = fresh
+            return fresh
+        }
+    }
+
     fun cardAiSnapshot(accountId: String?): Map<String, FeedCardAi> {
         if (accountId.isNullOrBlank() || accountId == "local") return emptyMap()
         synchronized(lock) { return states[accountId]?.cardAiById?.toMap() ?: emptyMap() }

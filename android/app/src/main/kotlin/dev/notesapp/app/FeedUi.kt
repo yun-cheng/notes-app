@@ -29,6 +29,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
+import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
@@ -50,7 +51,10 @@ import androidx.compose.material.icons.outlined.Male
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.ui.semantics.Role
@@ -87,6 +91,10 @@ import dev.notesapp.core.DcardParser
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedCardAi
 import dev.notesapp.core.FeedDisplay
+import dev.notesapp.core.FeedRankReason
+import dev.notesapp.core.FeedReadFilter
+import dev.notesapp.core.FeedTimeRange
+import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.PttFeeds
 import dev.notesapp.core.PttPushTone
 import dev.notesapp.core.ServerApi
@@ -533,14 +541,24 @@ data class FeedBoardOption(
     val sensitive: Boolean = false,
 )
 
+data class FeedTopicOption(
+    val key: String,
+    val label: String,
+    val count: Int = 0,
+)
+
 /**
- * Compact Feed Space filter bar matching Web Wave B (#117 + #127):
+ * Compact Feed Space filter bar matching Web Desktop (`FeedNewsroom.tsx`):
  * - `For You` / `Latest` mode toggle
  * - Board/source dropdown (appends `" · Sensitive"` to sensitive boards)
+ * - Read status dropdown (`Unread` [default] / `Read` / `All posts`)
+ * - Time range dropdown (`All time`, `Last 1h`, `Last 3h`, `Last 6h`, `Last 12h`, `Last 24h`, `Last 3 days`, `Last 7 days`)
+ * - Topic dropdown (top trending labels & Dcard `#topics`)
  * - Compact Gender filter icon chip (`All`/`F`/`M` icons, text only for `Other`)
+ * - `Pinned` toggle chip (when pinned posts exist or active)
  * - `Saved` bookmark filter toggle (distinct from Save to Space)
  * - `Sensitive` opt-in filter toggle (plain label without count; hidden when filtering directly into a sensitive board)
- * - No redundant `AI Digest` button.
+ * - `Briefing & Ask` button and `Clear all` when narrowed
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -550,9 +568,19 @@ fun FeedSpaceFilterBar(
     boards: List<FeedBoardOption>,
     selectedSourceKey: String?,
     onSelectSource: (String?) -> Unit,
+    readFilter: FeedReadFilter = FeedReadFilter.UNREAD,
+    onReadFilterChange: ((FeedReadFilter) -> Unit)? = null,
+    timeRange: FeedTimeRange = FeedTimeRange.ALL,
+    onTimeRangeChange: ((FeedTimeRange) -> Unit)? = null,
+    topics: List<FeedTopicOption> = emptyList(),
+    selectedTopic: String? = null,
+    onSelectTopic: ((String?) -> Unit)? = null,
     showGenderFilter: Boolean,
     genderFilter: FeedGenderFilter,
     onGenderChange: (FeedGenderFilter) -> Unit,
+    showPinnedChip: Boolean = false,
+    pinnedOnly: Boolean = false,
+    onTogglePinned: (() -> Unit)? = null,
     showSavedChip: Boolean,
     savedOnly: Boolean,
     onToggleSaved: () -> Unit,
@@ -561,10 +589,23 @@ fun FeedSpaceFilterBar(
     onToggleSensitive: () -> Unit,
     showNewsroomButton: Boolean = false,
     onOpenNewsroom: (() -> Unit)? = null,
+    onClearAll: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var boardMenuOpen by remember { mutableStateOf(false) }
+    var readMenuOpen by remember { mutableStateOf(false) }
+    var timeMenuOpen by remember { mutableStateOf(false) }
+    var topicMenuOpen by remember { mutableStateOf(false) }
     var genderMenuOpen by remember { mutableStateOf(false) }
+
+    val hasNonDefaultFilter = selectedSourceKey != null ||
+        readFilter != FeedReadFilter.UNREAD ||
+        timeRange != FeedTimeRange.ALL ||
+        selectedTopic != null ||
+        genderFilter != FeedGenderFilter.ALL ||
+        pinnedOnly ||
+        savedOnly ||
+        showSensitive
 
     FlowRow(
         modifier = modifier
@@ -670,6 +711,171 @@ fun FeedSpaceFilterBar(
             }
         }
 
+        // Read status selector (`Unread` default / `Read` / `All posts`)
+        if (onReadFilterChange != null) {
+            val active = readFilter != FeedReadFilter.UNREAD
+            Box {
+                Row(
+                    modifier = Modifier
+                        .semantics { contentDescription = "Filter by read status: ${readFilter.label}" }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (active) Theme.accentSoft else Theme.sunken)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                        .clickable { readMenuOpen = true }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = readFilter.label,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) Theme.accent else Theme.text,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = if (active) Theme.accent else Theme.muted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = readMenuOpen,
+                    onDismissRequest = { readMenuOpen = false },
+                    containerColor = Theme.raised,
+                ) {
+                    for (opt in FeedReadFilter.entries) {
+                        val selected = opt == readFilter
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    opt.label,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Theme.accent else Theme.text,
+                                )
+                            },
+                            onClick = { readMenuOpen = false; onReadFilterChange(opt) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Time range selector (`All time`, `Last 1h`..`Last 12h`, `Last 24h`, `Last 3 days`, `Last 7 days`)
+        if (onTimeRangeChange != null) {
+            val active = timeRange != FeedTimeRange.ALL
+            Box {
+                Row(
+                    modifier = Modifier
+                        .semantics { contentDescription = "Filter by time: ${timeRange.label}" }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (active) Theme.accentSoft else Theme.sunken)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                        .clickable { timeMenuOpen = true }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = if (active) Theme.accent else Theme.muted,
+                    )
+                    Text(
+                        text = timeRange.shortLabel,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) Theme.accent else Theme.text,
+                        maxLines = 1,
+                    )
+                }
+                DropdownMenu(
+                    expanded = timeMenuOpen,
+                    onDismissRequest = { timeMenuOpen = false },
+                    containerColor = Theme.raised,
+                ) {
+                    for (opt in FeedTimeRange.entries) {
+                        val selected = opt == timeRange
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    opt.label,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Theme.accent else Theme.text,
+                                )
+                            },
+                            onClick = { timeMenuOpen = false; onTimeRangeChange(opt) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Topic dropdown selector
+        if (onSelectTopic != null && (topics.isNotEmpty() || selectedTopic != null)) {
+            val active = selectedTopic != null
+            val topicLabel = selectedTopic?.let { "#$it" } ?: "Topic"
+            Box {
+                Row(
+                    modifier = Modifier
+                        .semantics { contentDescription = "Filter by topic: $topicLabel" }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (active) Theme.accentSoft else Theme.sunken)
+                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                        .clickable { topicMenuOpen = true }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Tag,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = if (active) Theme.accent else Theme.muted,
+                    )
+                    Text(
+                        text = topicLabel,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) Theme.accent else Theme.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                DropdownMenu(
+                    expanded = topicMenuOpen,
+                    onDismissRequest = { topicMenuOpen = false },
+                    containerColor = Theme.raised,
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "All topics",
+                                fontWeight = if (selectedTopic == null) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selectedTopic == null) Theme.accent else Theme.text,
+                            )
+                        },
+                        onClick = { topicMenuOpen = false; onSelectTopic(null) },
+                    )
+                    for (t in topics) {
+                        val selected = selectedTopic != null && selectedTopic.equals(t.label, ignoreCase = true)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (t.count > 0) "#${t.label} (${t.count})" else "#${t.label}",
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Theme.accent else Theme.text,
+                                )
+                            },
+                            onClick = { topicMenuOpen = false; onSelectTopic(t.label) },
+                        )
+                    }
+                }
+            }
+        }
+
         // Compact Gender filter icon chip (`All`/`F`/`M` icons, text only for `Other`)
         if (showGenderFilter) {
             val active = genderFilter != FeedGenderFilter.ALL
@@ -731,6 +937,34 @@ fun FeedSpaceFilterBar(
                         )
                     }
                 }
+            }
+        }
+
+        // Pinned posts filter toggle
+        if (showPinnedChip && onTogglePinned != null) {
+            Row(
+                modifier = Modifier
+                    .semantics { contentDescription = "Filter pinned posts" }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (pinnedOnly) Theme.accentSoft else Theme.sunken)
+                    .border(1.dp, if (pinnedOnly) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Switch, onClick = onTogglePinned)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.PushPin,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                    tint = if (pinnedOnly) Theme.accent else Theme.muted,
+                )
+                Text(
+                    text = "Pinned",
+                    fontSize = 12.sp,
+                    fontWeight = if (pinnedOnly) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (pinnedOnly) Theme.accent else Theme.text,
+                )
             }
         }
 
@@ -806,6 +1040,19 @@ fun FeedSpaceFilterBar(
                 Text("Briefing & Ask", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
             }
         }
+
+        if (hasNonDefaultFilter && onClearAll != null) {
+            Text(
+                text = "Clear all",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = Theme.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onClearAll)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
@@ -858,6 +1105,8 @@ fun FeedPostCard(
     aiSummary: FeedCardAi? = null,
     allowAiExpand: Boolean = false,
     onExpandSummary: (() -> Unit)? = null,
+    rankScore: Int? = null,
+    rankReasons: List<FeedRankReason> = emptyList(),
 ) {
     val feed = card.feed ?: return
     val model = LocalModel.current
@@ -884,7 +1133,13 @@ fun FeedPostCard(
     }
 
     var menuOpen by remember(card.id) { mutableStateOf(false) }
+    var showSaveToSpace by remember(card.id) { mutableStateOf(false) }
+    var showWhyRanked by remember(card.id) { mutableStateOf(false) }
     val homeVault = model.vault(card.vaultId)
+    val saveDestinations = remember(model.vaults, model.lockedVaults) {
+        ForwardEntry.destinations(model.vaults, model.lockedVaults)
+    }
+    val canSaveToSpace = !model.viewOnly && !card.deleted && !card.viewOnce && saveDestinations.isNotEmpty()
     val canManage = model.canManage(card) && !card.deleted
     val canPin = model.canPin(card)
     val canMuteAuthor = !model.viewOnly && vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted &&
@@ -1009,6 +1264,27 @@ fun FeedPostCard(
                         if (card.pinnedAt != null) {
                             Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = Theme.accent)
                         }
+                        if (rankScore != null) {
+                            Row(
+                                modifier = Modifier
+                                    .semantics { contentDescription = "Rank score $rankScore" }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (showWhyRanked) Theme.accentSoft else Theme.sunken)
+                                    .border(1.dp, if (showWhyRanked) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                                    .clickable(enabled = rankReasons.isNotEmpty()) { showWhyRanked = !showWhyRanked }
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.StarOutline, null, Modifier.size(11.dp), tint = Theme.accent)
+                                Text(
+                                    text = "$rankScore",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Theme.accent,
+                                )
+                            }
+                        }
                     }
 
                     // Unified ⋯ overflow menu
@@ -1034,6 +1310,13 @@ fun FeedPostCard(
                                     text = { Text("Open original ↗") },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp)) },
                                     onClick = { menuOpen = false; runCatching { uriHandler.openUri(safeUrl) } },
+                                )
+                            }
+                            if (canSaveToSpace) {
+                                DropdownMenuItem(
+                                    text = { Text("Save to Space…") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Forward, null, Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; showSaveToSpace = true },
                                 )
                             }
                             if (canPin) {
@@ -1213,9 +1496,57 @@ fun FeedPostCard(
                     }
                 }
 
+                // Expandable "Why ranked" explanation (when ★ score pill is tapped)
+                if (showWhyRanked && rankScore != null && rankReasons.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Theme.sunken)
+                            .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Why ranked (score $rankScore):",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Theme.muted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            for (reason in rankReasons) {
+                                val deltaText = if (reason.delta >= 0) "+${reason.delta}" else "${reason.delta}"
+                                Text(
+                                    text = "${reason.text} ($deltaText)",
+                                    fontSize = 11.sp,
+                                    color = Theme.text,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Theme.surface)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Footer stats & interactive Like / Save row (synced across For You, Latest, and Detail)
                 FeedStatsStrip(card = card, commentCount = commentCount, vault = homeVault, interactive = true)
             }
+        }
+    }
+    if (showSaveToSpace && canSaveToSpace) {
+        ForwardSpaceDialog(
+            cards = listOf(card),
+            destinations = saveDestinations,
+            onDismiss = { showSaveToSpace = false },
+            titleOverride = "Save to Space",
+        ) { dest ->
+            showSaveToSpace = false
+            model.forwardEntries(listOf(card), dest)
         }
     }
 }

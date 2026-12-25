@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -103,8 +104,8 @@ import dev.notesapp.core.tagVaults
 import dev.notesapp.core.SaveOptions
 import kotlinx.coroutines.launch
 
-/** The vaults a tag can be kept to: open here, not withheld, and changeable. */
-private fun tagHomes(model: AppModel) = model.vaults.filter { it.id !in model.lockedVaults && !it.isWithheld && it.role != "viewer" }
+/** The vaults a tag can be kept to: open here, not withheld, not a Feed Space, and changeable. */
+private fun tagHomes(model: AppModel) = model.vaults.filter { it.isWritableTarget(model.lockedVaults) }
 
 /**
  * Sets the vaults a tag is offered in (null: every vault): it lives in one of them and is in the others besides, as an

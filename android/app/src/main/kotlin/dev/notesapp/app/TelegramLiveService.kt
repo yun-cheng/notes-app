@@ -1,5 +1,7 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
+
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
@@ -1294,7 +1296,7 @@ object TelegramLiveService {
     }
 
     private fun isWritableVault(model: AppModel, vault: Vault?): Boolean =
-        vault != null && !vault.isWithheld && vault.id !in model.lockedVaults && vault.canPost
+        vault != null && vault.isWritableTarget(model.lockedVaults)
 
     /** Links a chat (`Everything` or `As I scroll`), bringing in history words-first and queuing media. */
     suspend fun linkChat(

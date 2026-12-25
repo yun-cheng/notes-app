@@ -30,6 +30,8 @@ data class StreamFilter(
     val template: Boolean = false,
     /** Unified Scheduled messages & Reminders view (`entry_reminders` + `scheduled_cards`), shown under Type. */
     val reminder: Boolean = false,
+    /** Unified cross-space Feeds hub (`More -> Feeds`). */
+    val feeds: Boolean = false,
     /** Shown as a board: a tag group's ID, or `state`. */
     val board: String? = null,
     /** A layout across spaces (from More) that keeps its Space chip when narrowed to a space. */
@@ -46,10 +48,10 @@ data class StreamFilter(
         data class Group(val id: String) : Sort()
     }
 
-    /** Whether it mixes every space: no space, tag, status, day, Archive, templates, or reminders. No stream does, as on the web. */
-    val mixesSpaces get() = vaultId == null && tagId == null && status == null && `when` == null && !archived && !template && !reminder
+    /** Whether it mixes every space: no space, tag, status, day, Archive, templates, reminders, or feeds hub. No stream does, as on the web. */
+    val mixesSpaces get() = vaultId == null && tagId == null && status == null && `when` == null && !archived && !template && !reminder && !feeds
 
-    val isFiltered get() = type != null || status != null || `when` != null || tagId != null || vaultId != null || has != null || archived || template || reminder
+    val isFiltered get() = type != null || status != null || `when` != null || tagId != null || vaultId != null || has != null || archived || template || reminder || feeds
 
     /** Whether a filter that can be taken off narrows it: a space's own page is that space, not a filter on it. */
     val isNarrowed get() = (if (across) this else copy(vaultId = null)).isFiltered
@@ -74,6 +76,7 @@ data class StreamFilter(
             has?.let { items.add("has" to it.name) }
             if (template) items.add("template" to "1")
             if (reminder) items.add("reminder" to "1")
+            if (feeds) items.add("feeds" to "1")
             board?.let { items.add("board" to it) }
             val query = items.joinToString("&") { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }
             return (if (archived) "/archive" else "/journal") + if (query.isEmpty()) "" else "?$query"
@@ -242,6 +245,7 @@ object Stream {
             if (ok && f.has != null) ok = contains(card, f.has)
             if (ok && f.archived) ok = card.archived
             if (ok && f.template) ok = card.template
+            if (ok && f.feeds) ok = card.feed != null && !card.archived && !card.template
             when {
                 !ok -> false
                 range == null -> true

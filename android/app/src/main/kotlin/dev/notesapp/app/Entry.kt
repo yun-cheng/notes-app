@@ -119,6 +119,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardColor
 import dev.notesapp.core.CardType
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.EntryReminders
@@ -532,7 +533,8 @@ private fun EntryOverflowMenu(
     val overflowContent: @Composable () -> Unit = {
         val canPin = model.canPin(card) && !card.archived && !card.template && !card.deleted
         val canViewOnly = model.canWrite(card) && !model.viewOnly && !card.deleted
-        val canSaveTemplate = edit && !card.isStack && !card.template && model.isFeatureEnabled(FeatureFlags.TEMPLATES)
+        val canSaveTemplate = edit && !card.isStack && !card.template && model.isFeatureEnabled(FeatureFlags.TEMPLATES) &&
+            model.vault(card.vaultId)?.isWritableTarget(model.lockedVaults) == true
         val canRestore = card.deleted && model.canWrite(card) && !model.viewOnly
         val stack = model.index.stackOf[card.id]
         val hasStructureItems = edit || canPin || canViewOnly
@@ -1277,7 +1279,9 @@ private fun EntryMenuContent(
         }
         if (model.canManage(card)) Item("Share…", Icons.Outlined.Share) { model.panel = EntryPanel.Share(card.id) }
         Item("Copy link", Icons.Outlined.Link) { copyEntryLink(context, model, card) }
-        if (!card.template && card.isEntry && edit && model.isFeatureEnabled(FeatureFlags.TEMPLATES)) {
+        if (!card.template && card.isEntry && edit && model.isFeatureEnabled(FeatureFlags.TEMPLATES) &&
+            model.vault(card.vaultId)?.isWritableTarget(model.lockedVaults) == true
+        ) {
             Item("Save as template", Icons.Outlined.BookmarkBorder) { model.saveAsTemplate(card) }
         }
         if (model.canWrite(card) && !model.viewOnly) {
@@ -1402,13 +1406,14 @@ fun ForwardSpaceDialog(
     cards: List<Card>,
     destinations: List<dev.notesapp.core.Vault>,
     onDismiss: () -> Unit,
+    titleOverride: String? = null,
     onSelect: (dev.notesapp.core.Vault) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     val q = query.trim().lowercase()
     val shown = if (q.isEmpty()) destinations else destinations.filter { it.name.lowercase().contains(q) }
     val singleVaultId = if (cards.size == 1) cards[0].vaultId else null
-    val title = if (cards.size == 1) "Forward to" else "Forward ${cards.size} entries to"
+    val title = titleOverride ?: if (cards.size == 1) "Forward to" else "Forward ${cards.size} entries to"
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
@@ -1568,6 +1573,11 @@ private fun setPreview(model: AppModel, card: Card, key: String, value: String) 
 
 /** A copy under Templates, to start new entries from; the entry stays where it is. */
 private fun AppModel.saveAsTemplate(source: Card) {
+    val targetVault = vault(source.vaultId)
+    if (targetVault == null || !targetVault.isWritableTarget(lockedVaults)) {
+        say("You can't save templates in this space.")
+        return
+    }
     perform { repo ->
         var extra = jobj("template" to j(true))
         source.color?.let { extra = extra.with("color", j(it.name)) }
@@ -1580,7 +1590,7 @@ private fun AppModel.saveAsTemplate(source: Card) {
 fun AppModel.startFrom(template: Card) {
     if (viewOnly || template.deleted) return
     val targetVault = vault(template.vaultId)
-    if (targetVault == null || targetVault.id in lockedVaults || targetVault.isWithheld || !targetVault.canPost) {
+    if (targetVault == null || !targetVault.isWritableTarget(lockedVaults)) {
         say(if (targetVault != null && targetVault.id in lockedVaults) "Unlock the space first." else "You can't post in this space.")
         return
     }
@@ -1904,7 +1914,7 @@ private fun VaultPicker(id: String) {
     val card = model.card(id) ?: return
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SectionTitle("Lives in")
-        for (vault in model.shownVaults.filter { it.role != "viewer" && !it.isWithheld }) {
+        for (vault in model.shownVaults.filter { it.id == card.vaultId || (!it.isFeedSpace && !it.isWithheld && it.canPost) }) {
             val isLocked = vault.id in model.lockedVaults
             val label = vault.resolveLockedDisplay(isLocked).name
             CheckRow(label, card.vaultId == vault.id, enabled = !isLocked) {

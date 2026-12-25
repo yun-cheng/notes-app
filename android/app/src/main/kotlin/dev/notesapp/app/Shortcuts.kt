@@ -86,6 +86,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.notesapp.core.CardType
 import dev.notesapp.core.EntryParser
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.ReportKind
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
@@ -206,9 +207,7 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
     val commands = remember(model.index, model.vaults, model.lockedVaults, model.viewOnly, model.features, Settings.sidebarHidden) {
         buildList {
             add(PaletteCommand("new-note", "Write", "New note", icon = Icons.Outlined.Add, keywords = "create add quick") {
-                val target = model.quickNotesVault?.id ?: model.homeSpace
-                if (target != null) model.page = Page.Journal(StreamFilter(vaultId = target))
-                model.focusBox++
+                model.newNote()
             })
             if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
                 for (t in model.index.live.filter { it.template }) {
@@ -335,7 +334,14 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             if (!model.viewOnly) {
                 val quickText = trimmed
                 out.add(PaletteCommand("quick-save", "Write", "Save to journal: “$quickText”", icon = Icons.Outlined.Add) {
-                    val targetVault = (model.page as? Page.Journal)?.filter?.vaultId ?: model.quickNotesVault?.id
+                    val curVault = (model.page as? Page.Journal)?.filter?.vaultId?.let { model.vault(it) }
+                    val targetVault = curVault?.takeIf { it.isWritableTarget(model.lockedVaults) }?.id
+                        ?: model.quickNotesVault?.takeIf { it.isWritableTarget(model.lockedVaults) }?.id
+                        ?: model.vaults.firstOrNull { it.isWritableTarget(model.lockedVaults) }?.id
+                    if (targetVault == null) {
+                        model.say("Unlock a space first.")
+                        return@PaletteCommand
+                    }
                     val entries = EntryParser.parseEntries(quickText, model.today)
                     if (entries.isNotEmpty()) {
                         model.scope.launch {

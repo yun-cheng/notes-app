@@ -50,7 +50,9 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.DropdownMenuItem
@@ -89,8 +91,15 @@ import dev.notesapp.core.Board
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
+import dev.notesapp.core.FeatureFlags
+import dev.notesapp.core.FeedDefaultMode
+import dev.notesapp.core.FeedNewsroomMode
+import dev.notesapp.core.FeedReadFilter
+import dev.notesapp.core.FeedTimeRange
 import dev.notesapp.core.MediaEntry
 import dev.notesapp.core.MediaEntry.StreamUnit
+import dev.notesapp.core.ScoredFeedCard
+import dev.notesapp.core.SpaceChromeInput
 import dev.notesapp.core.SpaceEvents
 import dev.notesapp.core.SpacePresence
 import dev.notesapp.core.SpacePresenceResponse
@@ -100,8 +109,12 @@ import dev.notesapp.core.StreamItem
 import dev.notesapp.core.StreamLabels
 import dev.notesapp.core.UnreadDivider
 import dev.notesapp.core.VaultSeen
+import dev.notesapp.core.aiSession
+import dev.notesapp.core.canOpenTempAi
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
+import dev.notesapp.core.resolveSpaceChromeVisibility
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -152,6 +165,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             if (locked != null) n else "$n · Archive"
         } else "Archive"
         f.template -> "Templates"
+        f.feeds && fVaultId == null -> "Feeds"
         f.reminder && fVaultId == null -> "Reminders"
         fVaultId != null -> lockedDisplay?.name ?: (currentVault?.name ?: "Space")
         fTagId != null -> model.card(fTagId)?.displayTitle ?: "Tag"
@@ -220,10 +234,59 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             if (filter.sort == StreamFilter.Sort.Newest) out.reversed() else out
         }
     }
+    val openVault = filter.vaultId?.let { model.vault(it) }
+    val openReadableVault = openVault?.takeIf { it.id !in model.lockedVaults && !it.isWithheld }
+    val openReadableId = openReadableVault?.id
+    val isAllFeedsView = filter.feeds
+    val isFeedSpace = openReadableVault?.isFeedSpace == true && !filter.archived && !filter.template && !filter.reminder
+    val feedSettings = openReadableVault?.chat?.feed
+    val feedCalmMode = feedSettings?.calmMode == true
+    val feedInteractRev = FeedInteractionsStore.version
+
+    // Feed Space Wave B + visibility contract state: mode (`for-you`/`latest`), board, read status (`Unread` default), time, topic, gender, pinned, saved, sensitive.
+    var feedMode by remember(openReadableId, isAllFeedsView, model.accountId, feedSettings?.defaultMode) {
+        mutableStateOf(if (isFeedSpace && feedSettings?.defaultMode == "latest") "latest" else "for-you")
+    }
+    val hasArchivedInFeedSpace = remember(openReadableId, openReadableVault?.isFeedSpace, model.shown) {
+        openReadableVault?.isFeedSpace == true && openReadableId != null && model.shown.live.any { it.isEntry && it.archived && it.vaultId == openReadableId }
+    }
+    val chrome = resolveSpaceChromeVisibility(
+        SpaceChromeInput(
+            hasSpace = openVault != null,
+            isFeedSpace = openVault?.isFeedSpace == true,
+            isAllFeedsView = isAllFeedsView,
+            isLocked = locked != null,
+            isWithheld = openVault?.isWithheld == true,
+            isArchivedView = filter.archived,
+            isTemplatesView = filter.template,
+            isScheduleView = scheduleView,
+            isBoardView = fBoard != null,
+            viewOnly = model.viewOnly,
+            canPost = openVault == null || openVault.canPost,
+            isAdmin = openVault?.isAdmin == true,
+            isSharedSpace = (openVault?.members ?: 1) > 1,
+            hasPinLock = openVault?.isPrivate == true,
+            hasArchivedInFeedSpace = hasArchivedInFeedSpace,
+            feedDefaultMode = FeedDefaultMode.fromWire(feedSettings?.defaultMode),
+            newsroomMode = if (isFeedSpace || isAllFeedsView) {
+                if (feedMode == "latest") FeedNewsroomMode.STREAM else FeedNewsroomMode.FOR_YOU
+            } else null,
+            aiMcpEnabled = model.isFeatureEnabled(FeatureFlags.AI_MCP),
+            canOpenAiSession = openReadableVault?.let { it.aiSession() != null || it.canOpenTempAi } == true,
+        ),
+    )
+    val inFeedView = chrome.showFeedNewsroom
+    // Feed views always read top-to-bottom newest-first even if navigated with default `StreamFilter(vaultId = ...)`.
+    val effectiveSort = if (inFeedView) StreamFilter.Sort.Newest else filter.sort
+    val effectiveBoard = if (inFeedView) null else filter.board
+    val effectiveFilter = remember(filter, effectiveSort) {
+        if (filter.sort == effectiveSort) filter else filter.copy(sort = effectiveSort)
+    }
+
     var expiryTick by remember(filter.vaultId) { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
-    val rawBaseAll = remember(model.shown, filter, folderScope, model.today, model.sharedInto, model.entryReminders.reminders, model.lockedVaults) {
-        if (filter.reminder) {
-            val scoped = model.scoped(filter)
+    val rawBaseAll = remember(model.shown, effectiveFilter, folderScope, model.today, model.sharedInto, model.entryReminders.reminders, model.lockedVaults) {
+        if (effectiveFilter.reminder) {
+            val scoped = model.scoped(effectiveFilter)
             val allowed = if (scoped.vaultId == null) scoped.vaultIds else null
             val remIds = HashSet<String>()
             for (r in model.entryReminders.reminders) {
@@ -236,7 +299,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             val remFilter = scoped.copy(reminder = false)
             Stream.items(model.shown, remFilter, model.today, model.sharedInto).filter { it.card.id in remIds }
         } else {
-            Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto)
+            Stream.items(model.shown, model.scoped(effectiveFilter), model.today, model.sharedInto)
         }
     }
     val vaultById = remember(model.vaults) { model.vaults.associateBy { it.id } }
@@ -256,40 +319,64 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val now = System.currentTimeMillis()
         rawBaseAll.filterNot { it.card.isExpired(vaultById[it.card.vaultId]?.chat, now) }
     }
-    val openVault = filter.vaultId?.let { model.vault(it) }
-    val openReadableVault = openVault?.takeIf { it.id !in model.lockedVaults && !it.isWithheld }
-    val openReadableId = openReadableVault?.id
-    val isFeedSpace = openReadableVault?.isFeedSpace == true && !filter.archived && !filter.template && !filter.reminder
-    val feedSettings = openReadableVault?.chat?.feed
-    val feedCalmMode = feedSettings?.calmMode == true
-    val feedInteractRev = FeedInteractionsStore.version
-
-    // Feed Space Wave B state: mode (`for-you`/`latest`), board filter, gender filter, Saved filter, Sensitive opt-in.
-    var feedMode by remember(openReadableId, feedSettings?.defaultMode) {
-        mutableStateOf(if (feedSettings?.defaultMode == "latest") "latest" else "for-you")
+    val feedScopeKey = if (isAllFeedsView) "all-feeds" else (openReadableId ?: "none")
+    var selectedSourceKey by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<String?>(null) }
+    var readFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(chrome.defaultFeedReadFilter) }
+    val sessionReadSnapshot = remember(feedScopeKey, model.accountId, model.feedSessionReadVersion, inFeedView) {
+        if (inFeedView) model.feedSessionReadSnapshot(feedScopeKey) else emptySet()
     }
-    var selectedSourceKey by remember(openReadableId) { mutableStateOf<String?>(null) }
-    var genderFilter by remember(openReadableId) { mutableStateOf(FeedGenderFilter.ALL) }
-    var savedOnly by remember(openReadableId) { mutableStateOf(false) }
-    var showSensitive by remember(openReadableId) { mutableStateOf(false) }
-    var showNewsroomSheet by remember(openReadableId) { mutableStateOf(false) }
-    // Feed Space quick filter (clickable breadcrumbs & Dcard #topic chips) + soft-mute peek set.
-    var activeFeedQuickFilter by remember(openReadableId) { mutableStateOf<FeedQuickFilter?>(null) }
-    var peekedMuffled by remember(openReadableId) { mutableStateOf<Set<String>>(emptySet()) }
+    var timeRange by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedTimeRange.ALL) }
+    var timeTick by remember(openReadableId, isAllFeedsView, model.accountId) { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+    var selectedTopic by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<String?>(null) }
+    var genderFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedGenderFilter.ALL) }
+    var pinnedOnly by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    var savedOnly by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    var showSensitive by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    var showNewsroomSheet by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    var refreshingFeed by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    var syncingFeeds by remember(openReadableId, model.accountId) { mutableStateOf(false) }
+    var feedRefreshSeq by remember(openReadableId, isAllFeedsView, model.accountId) { mutableIntStateOf(0) }
+    // Feed Space quick filter (clickable breadcrumbs & category chips) + soft-mute peek set.
+    var activeFeedQuickFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<FeedQuickFilter?>(null) }
+    var peekedMuffled by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<Set<String>>(emptySet()) }
+    val feedActionScope = rememberCoroutineScope()
 
-    val quickFilterSensitive = isFeedSpace &&
+    // Keep active time-filtered cutoffs fresh with a lightweight 60s tick (matching Web #153).
+    LaunchedEffect(inFeedView, timeRange) {
+        if (!inFeedView || timeRange == FeedTimeRange.ALL) return@LaunchedEffect
+        timeTick = System.currentTimeMillis()
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            timeTick = System.currentTimeMillis()
+        }
+    }
+
+    val openFeedVaultSettings = remember(inFeedView, feedSettings, vaultById, model.lockedVaults) {
+        if (!inFeedView) emptyList()
+        else if (feedSettings != null) listOf(feedSettings)
+        else vaultById.values.mapNotNull { v ->
+            if (v.isFeedSpace && v.id !in model.lockedVaults && !v.isWithheld) v.chat?.feed else null
+        }
+    }
+    fun isSourceKeySensitiveInView(sourceKey: String?): Boolean {
+        if (sourceKey.isNullOrBlank()) return false
+        return openFeedVaultSettings.any { dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(sourceKey, it) }
+    }
+
+    val quickFilterSensitive = inFeedView &&
         activeFeedQuickFilter?.kind == FeedQuickFilter.Kind.SOURCE &&
-        activeFeedQuickFilter?.sourceKey?.let {
-            dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(it, feedSettings)
-        } == true
-    val isSelectedSourceSensitive = isFeedSpace && (
-        (selectedSourceKey != null && dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(selectedSourceKey, feedSettings)) ||
+        isSourceKeySensitiveInView(activeFeedQuickFilter?.sourceKey)
+    val isSelectedSourceSensitive = inFeedView && (
+        isSourceKeySensitiveInView(selectedSourceKey) ||
             quickFilterSensitive
         )
     val effectiveShowSensitive = showSensitive || isSelectedSourceSensitive
     val hideSensitiveChip = isSelectedSourceSensitive
 
-    val feedCanInteractEarly = isFeedSpace && !model.viewOnly && openReadableVault?.allowsOpenCloudAi == true
+    val feedCanInteractEarly = inFeedView && !model.viewOnly && (
+        openReadableVault?.allowsOpenCloudAi == true ||
+            (isAllFeedsView && vaultById.values.any { it.isFeedSpace && it.id !in model.lockedVaults && !it.isWithheld && it.allowsOpenCloudAi })
+        )
     val feedAutoSummarizeRev = FeedAutoSummarizeCache.version
     val feedSpaceSummaryLang = feedSettings?.summaryLang
     val feedProfileLang = remember(feedAutoSummarizeRev, feedInteractRev, model.accountId, feedCanInteractEarly) {
@@ -300,13 +387,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
 
-    LaunchedEffect(openReadableId, model.accountId, isFeedSpace, model.viewOnly, openReadableVault?.allowsOpenCloudAi, feedProfileLang, feedSpaceSummaryLang) {
-        val v = openReadableVault ?: return@LaunchedEffect
-        if (isFeedSpace && !model.viewOnly && v.allowsOpenCloudAi) {
+    LaunchedEffect(openReadableId, isAllFeedsView, model.accountId, inFeedView, model.viewOnly, feedCanInteractEarly, feedProfileLang, feedSpaceSummaryLang) {
+        if (inFeedView && feedCanInteractEarly) {
             FeedInteractionsStore.ensureHydrated(
                 accountId = model.accountId,
                 api = model.api,
-                vaultId = v.id,
+                vaultId = openReadableId,
                 spaceSummaryLang = feedSpaceSummaryLang,
                 vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
                 isVaultAllowed = { vid -> model.vault(vid)?.allowsOpenCloudAi == true },
@@ -315,9 +401,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     }
 
     var searchHits by remember { mutableStateOf<Set<String>?>(null) }
-    LaunchedEffect(searching, query, model.index, model.photoVision, model.readyPhotoText, model.vaults, isFeedSpace, effectiveShowSensitive) {
+    LaunchedEffect(searching, query, model.index, model.photoVision, model.readyPhotoText, model.vaults, inFeedView, effectiveShowSensitive) {
         searchHits = if (searching && query.isNotBlank()) {
-            model.searchAsync(query, includeSensitiveFeed = isFeedSpace && effectiveShowSensitive).mapTo(HashSet()) { it.card.id }
+            model.searchAsync(query, includeSensitiveFeed = inFeedView && effectiveShowSensitive).mapTo(HashSet()) { it.card.id }
         } else null
     }
     val activeHits = if (searching && query.isNotBlank()) searchHits else null
@@ -325,15 +411,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         if (activeHits != null) baseAll.filter { it.card.id in activeHits } else Stream.foldStacks(baseAll, model.shown.stackOf)
     }
     // Whether the stream reads like a chat, newest at the bottom.
-    val chat = filter.sort == StreamFilter.Sort.Written || filter.sort == StreamFilter.Sort.Edited
-    val chatRoom = filter.sort == StreamFilter.Sort.Written && filter.board == null && openVault != null && openVault.isChatSpace && !openVault.isSavedMessages
+    val chat = effectiveSort == StreamFilter.Sort.Written || effectiveSort == StreamFilter.Sort.Edited
+    val chatRoom = effectiveSort == StreamFilter.Sort.Written && filter.board == null && openVault != null && openVault.isChatSpace && !openVault.isSavedMessages
     val oneOnOne = remember(openVault, model.shown, model.accountId) { openVault?.let { model.isOneOnOne(it) } == true }
     val liveSharedVault = filter.vaultId?.takeIf { it !in model.lockedVaults }?.let { model.vault(it) }?.takeIf { (it.members ?: 1) > 1 && it.withheld != true }
     LaunchedEffect(liveSharedVault?.id, liveSharedVault?.members, liveSharedVault?.name) {
         val vid = liveSharedVault?.id ?: return@LaunchedEffect
         model.loadSpaceEvents(vid)
     }
-    val spaceEvents = if (liveSharedVault != null && filter.sort == StreamFilter.Sort.Written && !filter.archived && !filter.template && !filter.isNarrowed && !searching) {
+    val spaceEvents = if (liveSharedVault != null && effectiveSort == StreamFilter.Sort.Written && !filter.archived && !filter.template && !filter.isNarrowed && !searching) {
         model.spaceEventsCache[liveSharedVault.id].orEmpty()
     } else emptyList()
     if (spaceEvents.isNotEmpty()) {
@@ -345,10 +431,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var showRoomSettings by remember { mutableStateOf(false) }
     var pinnedIndex by remember(filter.vaultId) { mutableIntStateOf(0) }
     var showAllPinned by remember { mutableStateOf(false) }
-    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto, vaultById, expiryTick, isFeedSpace, effectiveShowSensitive, feedSettings) {
+    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, effectiveBoard, model.shown, model.lockedVaults, model.sharedInto, vaultById, expiryTick, isFeedSpace, effectiveShowSensitive, feedSettings) {
         val vid = filter.vaultId
         val now = System.currentTimeMillis()
-        if (vid == null || vid in model.lockedVaults || filter.archived || filter.template || filter.board != null) emptyList()
+        if (vid == null || vid in model.lockedVaults || filter.archived || filter.template || effectiveBoard != null) emptyList()
         else model.shown.live
             .filter {
                 val homeFeedSettings = vaultById[it.vaultId]?.chat?.feed
@@ -423,20 +509,27 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages) ||
             (isFeedSpace && !feedCalmMode)
         )
-    LaunchedEffect(model.feedQuickFilter, openReadableId) {
-        val pending = model.feedQuickFilter
-        if (pending != null && isFeedSpace && openReadableId != null && pending.vaultId == openReadableId) {
-            if (pending.kind == FeedQuickFilter.Kind.SOURCE && !pending.sourceKey.isNullOrBlank()) {
-                selectedSourceKey = pending.sourceKey
-                activeFeedQuickFilter = null
-            } else {
-                activeFeedQuickFilter = pending
+    LaunchedEffect(model.feedQuickFilter, openReadableId, isAllFeedsView) {
+        val pending = model.feedQuickFilter ?: return@LaunchedEffect
+        if (inFeedView && (isAllFeedsView || (openReadableId != null && pending.vaultId == openReadableId))) {
+            when {
+                pending.kind == FeedQuickFilter.Kind.SOURCE && !pending.sourceKey.isNullOrBlank() -> {
+                    selectedSourceKey = pending.sourceKey
+                    activeFeedQuickFilter = null
+                }
+                pending.kind == FeedQuickFilter.Kind.TOPIC -> {
+                    selectedTopic = pending.value
+                    activeFeedQuickFilter = null
+                }
+                else -> {
+                    activeFeedQuickFilter = pending
+                }
             }
             model.feedQuickFilter = null
         }
     }
     val unfilteredAll = all
-    val feedCanInteract = isFeedSpace && !model.viewOnly && openReadableVault?.allowsOpenCloudAi == true
+    val feedCanInteract = feedCanInteractEarly
     LaunchedEffect(openReadableId, feedCanInteract) {
         if (!feedCanInteract) savedOnly = false
     }
@@ -447,34 +540,87 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         if (!feedCanInteract) emptyMap()
         else FeedInteractionsStore.cardAiSnapshot(model.accountId)
     }
-    val feedBoards = remember(isFeedSpace, unfilteredAll, feedSettings) {
-        if (!isFeedSpace) emptyList()
+    val feedBoards = remember(inFeedView, unfilteredAll, openFeedVaultSettings) {
+        if (!inFeedView) emptyList()
         else {
             val keys = LinkedHashSet<String>()
             for (item in unfilteredAll) {
                 val k = dev.notesapp.core.FeedDigest.feedSourceKey(item.card.feed)
                 if (k.isNotEmpty()) keys.add(k)
             }
-            for (alias in feedSettings?.dcardBoards.orEmpty()) {
-                dev.notesapp.core.DcardParser.normalizeDcardForumAlias(alias)?.let { keys.add("dcard:$it") }
-            }
-            for (s in feedSettings?.sensitiveSources.orEmpty()) {
-                val norm = dev.notesapp.core.FeedDigest.normalizeSourceKey(s)
-                if (norm.isNotEmpty()) keys.add(norm)
+            for (cfg in openFeedVaultSettings) {
+                for (alias in cfg.dcardBoards.orEmpty()) {
+                    dev.notesapp.core.DcardParser.normalizeDcardForumAlias(alias)?.let { keys.add("dcard:$it") }
+                }
+                for (s in cfg.sensitiveSources.orEmpty()) {
+                    val norm = dev.notesapp.core.FeedDigest.normalizeSourceKey(s)
+                    if (norm.isNotEmpty()) keys.add(norm)
+                }
             }
             keys.map { k ->
                 FeedBoardOption(
                     sourceKey = k,
                     label = dev.notesapp.core.FeedDigest.formatSourceKeyLabel(k).ifBlank { k },
-                    sensitive = dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(k, feedSettings),
+                    sensitive = openFeedVaultSettings.any { dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(k, it) },
                 )
             }.sortedBy { it.label.lowercase() }
         }
     }
-    val showGenderFilter = remember(isFeedSpace, genderFilter, feedSettings?.dcardBoards, unfilteredAll) {
-        isFeedSpace && (
+    val feedTopics = remember(inFeedView, unfilteredAll, feedCardAiById, effectiveShowSensitive, feedSettings, vaultById) {
+        if (!inFeedView) emptyList()
+        else {
+            val eligibleCards = unfilteredAll.mapNotNull { item ->
+                val c = item.card
+                val f = c.feed ?: return@mapNotNull null
+                val homeFeed = vaultById[c.vaultId]?.chat?.feed
+                val sensitive = dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, feedSettings) ||
+                    (homeFeed !== feedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, homeFeed))
+                if (sensitive && !effectiveShowSensitive) null else c
+            }
+            val trendKeys = HashSet<String>()
+            val countsByKey = LinkedHashMap<String, Pair<String, Int>>()
+            for (trend in dev.notesapp.core.FeedDigest.computeLabelTrends(eligibleCards, feedCardAiById, maxTrends = 30)) {
+                val k = dev.notesapp.core.FeedDigest.feedLabelKey(trend.label)
+                if (k.isNotEmpty()) {
+                    trendKeys.add(k)
+                    countsByKey[k] = trend.label to trend.recentCount
+                }
+            }
+            for (c in eligibleCards) {
+                val seenInCard = HashSet<String>()
+                for (raw in c.feed?.dcardTopics.orEmpty()) {
+                    val clean = raw.trim().trimStart('#')
+                    val k = dev.notesapp.core.FeedDigest.feedLabelKey(clean)
+                    if (k.isNotEmpty() && k !in trendKeys && seenInCard.add(k)) {
+                        val cur = countsByKey[k]
+                        countsByKey[k] = (cur?.first ?: clean) to ((cur?.second ?: 0) + 1)
+                    }
+                }
+            }
+            countsByKey.entries
+                .map { (k, pair) -> FeedTopicOption(key = k, label = pair.first, count = pair.second) }
+                .sortedWith(compareByDescending<FeedTopicOption> { it.count }.thenBy { it.label.lowercase() })
+                .take(30)
+        }
+    }
+    val hasPinnedInFeedSpace = remember(inFeedView, unfilteredAll, effectiveShowSensitive, feedSettings, vaultById) {
+        inFeedView && unfilteredAll.any { item ->
+            val c = item.card
+            if (c.pinnedAt == null) return@any false
+            val f = c.feed
+            if (!effectiveShowSensitive && f != null) {
+                val homeFeed = vaultById[c.vaultId]?.chat?.feed
+                val sensitive = dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, feedSettings) ||
+                    (homeFeed !== feedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, homeFeed))
+                if (sensitive) return@any false
+            }
+            true
+        }
+    }
+    val showGenderFilter = remember(inFeedView, genderFilter, openFeedVaultSettings, unfilteredAll) {
+        inFeedView && (
             genderFilter != FeedGenderFilter.ALL ||
-                !feedSettings?.dcardBoards.isNullOrEmpty() ||
+                openFeedVaultSettings.any { !it.dcardBoards.isNullOrEmpty() } ||
                 unfilteredAll.any { it.card.feed?.platform.equals("dcard", ignoreCase = true) == true }
             )
     }
@@ -492,9 +638,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             true
         }
     }
-    val hasSensitiveBoards = isFeedSpace && !feedSettings?.sensitiveSources.isNullOrEmpty()
+    val hasSensitiveBoards = inFeedView && openFeedVaultSettings.any { !it.sensitiveSources.isNullOrEmpty() }
     var sensitiveHiddenCount = 0
-    if (!isFeedSpace) {
+    var hiddenReadCount = 0
+    var pendingReadSweepCount = 0
+    var scoredById: Map<String, ScoredFeedCard> = emptyMap()
+    if (!inFeedView) {
         // Hide sensitive feed posts across Archive, Tags, Reminders, Today, and non-feed spaces.
         all = remember(unfilteredAll, vaultById, feedSettings) {
             unfilteredAll.filterNot { item ->
@@ -505,13 +654,20 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
         }
     } else {
-        val topicAiFilterMap = if (activeFeedQuickFilter?.kind == FeedQuickFilter.Kind.TOPIC) feedCardAiById else null
-        val filteredPair = remember(
+        val topicAiFilterMap = if (selectedTopic != null || activeFeedQuickFilter?.kind == FeedQuickFilter.Kind.TOPIC) feedCardAiById else null
+        val feedFiltered = remember(
             unfilteredAll,
             activeFeedQuickFilter,
+            selectedTopic,
             topicAiFilterMap,
             selectedSourceKey,
+            readFilter,
+            sessionReadSnapshot,
+            model.readFeedIds,
+            timeRange,
+            timeTick,
             genderFilter,
+            pinnedOnly,
             savedOnly,
             feedSavedIds,
             effectiveShowSensitive,
@@ -519,17 +675,33 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             vaultById,
             openReadableVault?.name,
         ) {
+            val timeMs = dev.notesapp.core.FeedDisplay.feedTimeRangeMs(timeRange)
+            val cutoff = if (timeMs > 0L) timeTick - timeMs else 0L
+            val selectedTopicKey = selectedTopic?.let { dev.notesapp.core.FeedDigest.feedLabelKey(it) }.orEmpty()
             var hiddenSensitive = 0
-            val kept = ArrayList<StreamItem>(unfilteredAll.size)
+            val preRead = ArrayList<StreamItem>(unfilteredAll.size)
             for (item in unfilteredAll) {
                 val c = item.card
                 if (activeFeedQuickFilter != null && !activeFeedQuickFilter!!.matches(c, openReadableVault?.name, topicAiFilterMap?.get(c.id)?.labels.orEmpty())) continue
+                if (selectedTopic != null) {
+                    val effectiveLabels = dev.notesapp.core.FeedDigest.effectiveFeedCardSignals(c, topicAiFilterMap?.get(c.id)).labels
+                    val matchedTopic = c.feed?.dcardTopics.orEmpty().any {
+                        it.equals(selectedTopic, ignoreCase = true) ||
+                            (selectedTopicKey.isNotEmpty() && dev.notesapp.core.FeedDigest.feedLabelKey(it) == selectedTopicKey)
+                    } || effectiveLabels.any {
+                        it.equals(selectedTopic, ignoreCase = true) ||
+                            (selectedTopicKey.isNotEmpty() && dev.notesapp.core.FeedDigest.feedLabelKey(it) == selectedTopicKey)
+                    }
+                    if (!matchedTopic) continue
+                }
                 val selKey = selectedSourceKey
                 if (selKey != null) {
                     val cardKey = dev.notesapp.core.FeedDigest.feedSourceKey(c.feed)
                     val matchesSource = cardKey == selKey || (':' !in selKey && cardKey.startsWith("$selKey:"))
                     if (!matchesSource) continue
                 }
+                if (cutoff > 0L && c.createdAt < cutoff) continue
+                if (pinnedOnly && (c.pinnedAt == null || c.pinnedAt!! <= 0L)) continue
                 if (genderFilter != FeedGenderFilter.ALL) {
                     if (c.feed?.platform.equals("dcard", ignoreCase = true) != true) continue
                     val g = c.feed?.dcardAuthorGender?.uppercase()
@@ -546,21 +718,45 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val isSensitive = dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, feedSettings) ||
                     (homeFeedSettings !== feedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, homeFeedSettings))
                 if (isSensitive && !effectiveShowSensitive) {
-                    hiddenSensitive++
+                    val matchesRead = readFilter == FeedReadFilter.ALL ||
+                        (savedOnly && readFilter == FeedReadFilter.UNREAD) ||
+                        if (readFilter == FeedReadFilter.UNREAD) !(c.id in sessionReadSnapshot && c.id in model.readFeedIds)
+                        else c.id in model.readFeedIds
+                    if (matchesRead) hiddenSensitive++
                     continue
                 }
-                kept.add(item)
+                preRead.add(item)
             }
-            kept to hiddenSensitive
+            var hiddenRead = 0
+            var pendingSweep = 0
+            for (item in preRead) {
+                val cid = item.card.id
+                if (cid in model.readFeedIds) {
+                    if (!savedOnly && cid in sessionReadSnapshot) hiddenRead++
+                    else if (!savedOnly && readFilter == FeedReadFilter.UNREAD) pendingSweep++
+                }
+            }
+            // Bypass default `unread` auto-hide while viewing Saved posts so saved read posts stay visible,
+            // and only hide posts read BEFORE the current session/refresh so opening a post never yanks it on Back.
+            val kept = when {
+                !savedOnly && readFilter == FeedReadFilter.UNREAD && hiddenRead > 0 ->
+                    preRead.filterNot { it.card.id in sessionReadSnapshot && it.card.id in model.readFeedIds }
+                readFilter == FeedReadFilter.READ ->
+                    preRead.filter { it.card.id in model.readFeedIds }
+                else -> preRead
+            }
+            Triple(kept, hiddenSensitive, hiddenRead to pendingSweep)
         }
-        all = filteredPair.first
-        sensitiveHiddenCount = filteredPair.second
+        all = feedFiltered.first
+        sensitiveHiddenCount = feedFiltered.second
+        hiddenReadCount = feedFiltered.third.first
+        pendingReadSweepCount = feedFiltered.third.second
 
         // Zero-AI + taste-aware For You ranking (uses frozen per-scope SWR snapshot so background hydration & Like taps never jump cards mid-scroll).
-        if (feedMode != "latest" && filter.sort == StreamFilter.Sort.Newest && all.size > 1) {
+        if (feedMode != "latest" && effectiveSort == StreamFilter.Sort.Newest && all.isNotEmpty()) {
             val explicitProfileRev = FeedInteractionsStore.explicitProfileVersion
             val rankCardIdsKey = remember(all) { all.map { it.card.id } }
-            val rankedIds = remember(openReadableId, model.accountId, rankCardIdsKey, explicitProfileRev) {
+            val rankedResult = remember(openReadableId, model.accountId, rankCardIdsKey, explicitProfileRev, feedRefreshSeq) {
                 val snap = FeedInteractionsStore.rankingSnapshotOf(model.accountId, openReadableId)
                 val now = snap.nowMs
                 val cardsOnly = all.map { it.card }
@@ -568,35 +764,116 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val rankProfile = snap.profile
                 val aiById = FeedInteractionsStore.cardAiSnapshot(model.accountId)
                 val votes = snap.votes
-                val scoreById = HashMap<String, Int>(cardsOnly.size)
+                val scored = HashMap<String, ScoredFeedCard>(cardsOnly.size)
                 for (c in cardsOnly) {
-                    scoreById[c.id] = dev.notesapp.core.FeedDigest.scoreFeedCard(
+                    scored[c.id] = dev.notesapp.core.FeedDigest.scoreFeedCard(
                         card = c,
                         ai = aiById[c.id],
                         profile = rankProfile,
                         vote = votes[c.id] ?: 0,
                         now = now,
                         velocityBaselines = baselines,
-                    ).score
+                    )
                 }
-                cardsOnly.sortedWith(
-                    compareByDescending<dev.notesapp.core.Card> { scoreById[it.id] ?: 0 }
+                val orderedIds = cardsOnly.sortedWith(
+                    compareByDescending<dev.notesapp.core.Card> { scored[it.id]?.score ?: 0 }
                         .thenByDescending { it.createdAt }
                         .thenBy { it.id },
                 ).map { it.id }
+                orderedIds to scored
             }
+            scoredById = rankedResult.second
             val byId = remember(all) { all.associateBy { it.card.id } }
-            all = remember(rankedIds, byId) { rankedIds.mapNotNull { byId[it] } }
+            all = remember(rankedResult.first, byId) { rankedResult.first.mapNotNull { byId[it] } }
+        }
+    }
+
+    fun handleRefreshFeedView() {
+        if (refreshingFeed) return
+        val accId = model.accountId
+        val cleared = pendingReadSweepCount
+        refreshingFeed = true
+        feedActionScope.launch {
+            try {
+                try {
+                    model.sync?.sync()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                if (model.accountId != accId) return@launch
+                model.refreshFeedSessionReadSnapshot(feedScopeKey)
+                FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
+                timeTick = System.currentTimeMillis()
+                feedRefreshSeq++
+                model.say(if (cleared > 0) "Refreshed feed · cleared $cleared read" else "Feed refreshed")
+            } finally {
+                if (model.accountId == accId) refreshingFeed = false
+            }
+        }
+    }
+
+    fun handleSyncFeedSpace() {
+        val vid = openReadableId ?: return
+        if (syncingFeeds || model.viewOnly || openReadableVault?.isAdmin != true) return
+        val accId = model.accountId
+        syncingFeeds = true
+        feedActionScope.launch {
+            try {
+                val feeds = model.api.listSpaceFeeds(vid)
+                if (model.accountId != accId) return@launch
+                val active = feeds.filter { !it.paused && it.kind != "push" }
+                var imported = 0
+                var failed = 0
+                for (feedItem in active) {
+                    if (model.accountId != accId) return@launch
+                    try {
+                        imported += model.api.syncSpaceFeedNow(vid, feedItem.id).imported
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+                if (model.accountId != accId) return@launch
+                try {
+                    model.sync?.sync()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                if (model.accountId != accId) return@launch
+                model.refreshFeedSessionReadSnapshot(feedScopeKey)
+                FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
+                timeTick = System.currentTimeMillis()
+                feedRefreshSeq++
+                val msg = when {
+                    failed > 0 && imported == 0 -> "Could not sync ${if (failed == active.size) "feeds" else "$failed of ${active.size} feeds"}."
+                    imported > 0 -> "Synced ${active.size} ${if (active.size == 1) "feed" else "feeds"} · $imported new ${if (imported == 1) "post" else "posts"}"
+                    else -> "Feeds are up to date"
+                }
+                model.say(msg)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (model.accountId == accId) model.say(dev.notesapp.core.PttFeeds.friendlyError(e, "Could not sync feeds."))
+            } finally {
+                if (model.accountId == accId) syncingFeeds = false
+            }
         }
     }
     // Sync live #1 For You post to the Feed Space sidebar preview when unfiltered & non-sensitive.
     val topForYouCandidateId = remember(
         isFeedSpace,
         feedMode,
-        filter.sort,
+        effectiveSort,
         filter.isNarrowed,
         searching,
         selectedSourceKey,
+        readFilter,
+        timeRange,
+        selectedTopic,
+        pinnedOnly,
         activeFeedQuickFilter,
         genderFilter,
         savedOnly,
@@ -608,10 +885,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         if (
             !isFeedSpace ||
             feedMode == "latest" ||
-            filter.sort != StreamFilter.Sort.Newest ||
+            effectiveSort != StreamFilter.Sort.Newest ||
             filter.isNarrowed ||
             searching ||
             selectedSourceKey != null ||
+            readFilter == FeedReadFilter.READ ||
+            timeRange != FeedTimeRange.ALL ||
+            selectedTopic != null ||
+            pinnedOnly ||
             activeFeedQuickFilter != null ||
             genderFilter != FeedGenderFilter.ALL ||
             savedOnly ||
@@ -630,7 +911,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
     // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
-    val unreadScopeKey = if (trackRead && openReadableId != null && !filter.isNarrowed && activeFeedQuickFilter == null && filter.sort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
+    val unreadScopeKey = if (trackRead && openReadableId != null && !filter.isNarrowed && activeFeedQuickFilter == null && effectiveSort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
         "${model.accountId}:$openReadableId"
     } else null
     var unreadSnapKey by remember { mutableStateOf<String?>(null) }
@@ -701,8 +982,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             else -> "" to false
         }
     }
-    val shownCount = remember(all, visibleScheduled, filter.board) {
-        if (filter.board == Board.STATE) all.count { it.card.type == CardType.todo } else all.size + visibleScheduled.size
+    val shownCount = remember(all, visibleScheduled, effectiveBoard) {
+        if (effectiveBoard == Board.STATE) all.count { it.card.type == CardType.todo } else all.size + visibleScheduled.size
     }
     LaunchedEffect(locked?.id, locked?.hidden) {
         if (locked != null) {
@@ -768,8 +1049,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 return@TopBar
             }
             SyncBadge()
-            if (locked == null) ViewOnlyIndicator()
-            if (filter.template && locked == null && !model.viewOnly && (openVault == null || (!openVault.isWithheld && openVault.canPost))) {
+            if (locked == null && openVault?.isWithheld != true) ViewOnlyIndicator()
+            if (filter.template && locked == null && !model.viewOnly && (openVault == null || openVault.isWritableTarget(model.lockedVaults))) {
                 Row(
                     Modifier
                         .padding(end = 4.dp)
@@ -793,13 +1074,25 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
             val hasActiveCall = openReadableVault != null && model.calls.activeCallForVault(openReadableVault.id) != null
             val isSharedOrGroup = openReadableVault != null && ((openReadableVault.members ?: 1) > 1 || openReadableVault.chat?.telegram != null)
-            val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly && (isSharedOrGroup || hasActiveCall)
+            val canCall = chrome.showHeaderCallButtons && openReadableVault != null && !model.viewOnly && (isSharedOrGroup || hasActiveCall)
+            if (chrome.showHeaderRefreshFeedButton) {
+                IconButton(
+                    onClick = { handleRefreshFeedView() },
+                    enabled = !refreshingFeed,
+                ) {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        if (refreshingFeed) "Refreshing feed…" else "Refresh feed",
+                        tint = if (refreshingFeed) Theme.muted else Theme.text,
+                    )
+                }
+            }
             if (canCall && (!compact || hasActiveCall)) {
                 SpaceCallButtons(openReadableVault!!)
             }
             val sharedControlsInMenu = compact && inSpaceId != null && liveSharedVault != null
             val notifySilenced = liveSharedVault?.notify?.isMuted() == true
-            if (liveSharedVault != null && !sharedControlsInMenu) {
+            if (liveSharedVault != null && !sharedControlsInMenu && chrome.showHeaderNotifyButton) {
                 IconButton(onClick = { showNotify = true }) {
                     Icon(
                         if (notifySilenced) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
@@ -807,41 +1100,59 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         tint = if (notifySilenced) Theme.muted else Theme.text,
                     )
                 }
+            }
+            if (liveSharedVault != null && !sharedControlsInMenu && !chrome.showFeedNewsroom && chrome.showSpaceMenuRoomInfo) {
                 IconButton(onClick = { showRoomInfo = true }) {
                     Icon(Icons.Outlined.Info, "About this space", tint = Theme.text)
                 }
             }
-            if (openReadableVault != null) {
+            if (openReadableVault != null && chrome.showHeaderAiSessionBadge) {
                 AiSessionBadge(openReadableVault)
             }
-            if (openReadableVault != null && openReadableVault.isPrivate) {
+            if (openReadableVault != null && chrome.showHeaderLockButton) {
                 IconButton(onClick = { model.lockNow(openReadableVault.id) }) {
                     Icon(Icons.Outlined.Lock, "Lock space", tint = Theme.text)
                 }
             }
-            if (locked == null) {
+            if (chrome.showHeaderFeedSettingsButton) {
+                IconButton(onClick = {
+                    val targetFeedVault = model.vaults.firstOrNull { it.isFeedSpace && it.id !in model.lockedVaults && !it.isWithheld }
+                    if (targetFeedVault != null) {
+                        model.page = Page.SpaceSettings(targetFeedVault.id, SpaceSettingsSection.Algorithm)
+                    } else {
+                        model.page = Page.Settings
+                    }
+                }) {
+                    Icon(Icons.Outlined.Settings, "Feed settings", tint = Theme.text)
+                }
+            }
+            if (locked == null && openVault?.isWithheld != true) {
                 IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
-            if (inSpaceId != null && locked == null) {
+            if (inSpaceId != null && chrome.showHeaderSpaceMenu) {
                 SpaceMenuButton(
                     inSpaceId,
                     here = if (filter.archived) SpacePlace.Archive else null,
                     includeCalls = compact && canCall && !hasActiveCall,
                     notifySilenced = notifySilenced,
-                    onNotify = if (sharedControlsInMenu) ({ showNotify = true }) else null,
-                    onRoomInfo = if (sharedControlsInMenu) ({ showRoomInfo = true }) else null,
+                    onNotify = if (sharedControlsInMenu && chrome.showSpaceMenuNotify) ({ showNotify = true }) else null,
+                    onRoomInfo = if ((sharedControlsInMenu || chrome.showFeedNewsroom) && chrome.showSpaceMenuRoomInfo) ({ showRoomInfo = true }) else null,
+                    isTemplatesView = filter.template,
+                    hasArchivedInFeedSpace = hasArchivedInFeedSpace,
+                    onSyncFeeds = if (chrome.showSpaceMenuSyncFeeds) ({ handleSyncFeedSpace() }) else null,
+                    syncingFeeds = syncingFeeds,
                 )
             }
         }
-        if (locked == null) {
+        if (chrome.showGenericFilterBar) {
             FilterRow(
                 filter, setFilter, { pickDates = "" },
                 mode = if (filter.archived) FilterRowMode.Archive else FilterRowMode.Journal,
                 space = filter.vaultId == null || filter.across,
                 end = {
                     Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SortOrColumnsMenu(filter, setFilter, compact = compact)
-                        LayoutMenu(if (filter.board != null && !filter.template) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template || filter.reminder)
+                        if (chrome.showSortMenu || fBoard != null) SortOrColumnsMenu(filter, setFilter, compact = compact)
+                        if (chrome.showLayoutMenu) LayoutMenu(if (filter.board != null && !filter.template) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template || filter.reminder)
                     }
                 },
             )
@@ -850,29 +1161,52 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         if (roomDesc != null && !filter.archived && !filter.template && !filter.reminder) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
         }
-        if (isFeedSpace && locked == null) {
+        if (chrome.showFeedFilterBar) {
             FeedSpaceFilterBar(
                 feedMode = feedMode,
-                onModeChange = { next ->
-                    feedMode = next
-                    if (filter.sort != StreamFilter.Sort.Newest) {
-                        setFilter(filter.copy(sort = StreamFilter.Sort.Newest))
-                    }
-                },
+                onModeChange = { next -> feedMode = next },
                 boards = feedBoards,
                 selectedSourceKey = selectedSourceKey,
                 onSelectSource = { selectedSourceKey = it },
+                readFilter = readFilter,
+                onReadFilterChange = { next ->
+                    readFilter = next
+                    model.refreshFeedSessionReadSnapshot(feedScopeKey)
+                },
+                timeRange = timeRange,
+                onTimeRangeChange = { next ->
+                    timeRange = next
+                    timeTick = System.currentTimeMillis()
+                },
+                topics = feedTopics,
+                selectedTopic = selectedTopic,
+                onSelectTopic = { selectedTopic = it },
                 showGenderFilter = showGenderFilter,
                 genderFilter = genderFilter,
                 onGenderChange = { genderFilter = it },
+                showPinnedChip = hasPinnedInFeedSpace || pinnedOnly,
+                pinnedOnly = pinnedOnly,
+                onTogglePinned = { pinnedOnly = !pinnedOnly },
                 showSavedChip = hasSavedInSpace || savedOnly,
                 savedOnly = savedOnly,
                 onToggleSaved = { savedOnly = !savedOnly },
                 showSensitiveChip = !hideSensitiveChip && (hasSensitiveBoards || showSensitive || sensitiveHiddenCount > 0),
                 showSensitive = showSensitive,
                 onToggleSensitive = { showSensitive = !showSensitive },
-                showNewsroomButton = feedCanInteract,
+                showNewsroomButton = feedCanInteract && openReadableVault != null,
                 onOpenNewsroom = { showNewsroomSheet = true },
+                onClearAll = {
+                    selectedSourceKey = null
+                    readFilter = chrome.defaultFeedReadFilter
+                    model.refreshFeedSessionReadSnapshot(feedScopeKey)
+                    timeRange = FeedTimeRange.ALL
+                    selectedTopic = null
+                    genderFilter = FeedGenderFilter.ALL
+                    pinnedOnly = false
+                    savedOnly = false
+                    showSensitive = false
+                    activeFeedQuickFilter = null
+                },
             )
             if (showNewsroomSheet && openReadableVault != null) {
                 val newsroomCards = remember(unfilteredAll, feedSettings, vaultById) {
@@ -888,20 +1222,18 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 FeedNewsroomSheet(
                     vault = openReadableVault,
                     cards = newsroomCards,
-                    initialLabel = activeFeedQuickFilter?.takeIf { it.kind == FeedQuickFilter.Kind.TOPIC }?.value,
+                    initialLabel = selectedTopic ?: activeFeedQuickFilter?.takeIf { it.kind == FeedQuickFilter.Kind.TOPIC }?.value,
                     onDismiss = { showNewsroomSheet = false },
                     onOpenCard = { cid ->
                         model.index.byId[cid]?.let { c -> model.openFeedPost(c) }
                     },
                     onFilterLabel = { lbl ->
-                        openReadableId?.let { vid ->
-                            activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.TOPIC, lbl, "#$lbl")
-                        }
+                        selectedTopic = lbl
                     },
                 )
             }
         }
-        val shownQuickFilter = if (isFeedSpace) activeFeedQuickFilter else null
+        val shownQuickFilter = if (inFeedView) activeFeedQuickFilter else null
         if (shownQuickFilter != null) {
             Row(
                 Modifier
@@ -997,6 +1329,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         BackHandler(picked.isNotEmpty()) { picked = emptySet() }
         when {
             locked != null -> UnlockView(locked, Modifier.weight(1f).navigationBarsPadding().imePadding())
+            openVault?.isWithheld == true -> Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text("This space is waiting for access.", color = Theme.muted, textAlign = TextAlign.Center)
+            }
             // A search, a filter or a board needs every card: it waits for them, rather than showing too few.
             partial && (searching || filter.isFiltered || filter.board != null) -> LoadingNotes(Modifier.weight(1f))
             searching && query.isNotBlank() && model.readySearch == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Searching…", color = Theme.muted) }
@@ -1008,22 +1343,23 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 onPickedChange = { picked = it },
                 modifier = Modifier.weight(1f),
             )
-            fBoard != null -> Box(Modifier.weight(1f).navigationBarsPadding().imePadding()) { BoardView(f, fBoard) }
+            fBoard != null && !chrome.showFeedNewsroom -> Box(Modifier.weight(1f).navigationBarsPadding().imePadding()) { BoardView(f, fBoard) }
             else -> {
                 val list = rememberLazyListState()
                 val listScope = rememberCoroutineScope()
                 val scrollGate = rememberLazyListScrollGate(list)
+                val showDayHeaders = chrome.showDayBadges
                 val groups = remember(visible) { dayGroups(visible) }
                 val dayUnits = remember(groups) { groups.map { (day, items) -> day to MediaEntry.groupBatches(items) } }
                 val scheduledOnTop = scheduleView && visibleScheduled.isNotEmpty() && filter.sort == StreamFilter.Sort.Newest
                 val scheduledRowCount = if (scheduleView && visibleScheduled.isNotEmpty()) 1 + visibleScheduled.size else 0
                 val hasMoreHeader = chat && all.size > visible.size
-                // Rows in the list, in order, for scrolling to an entry: a header and its units (mapping every batched card ID too).
-                val rowOf = remember(dayUnits, hasMoreHeader, scheduledOnTop, scheduledRowCount) {
+                // Rows in the list, in order, for scrolling to an entry: optional day header and its units (mapping every batched card ID too).
+                val rowOf = remember(dayUnits, showDayHeaders, hasMoreHeader, scheduledOnTop, scheduledRowCount) {
                     val m = mutableMapOf<String, Int>()
                     var i = (if (hasMoreHeader) 1 else 0) + (if (scheduledOnTop) scheduledRowCount else 0)
                     for (g in dayUnits) {
-                        i++
+                        if (showDayHeaders) i++
                         for (u in g.second) {
                             when (u) {
                                 is StreamUnit.Single -> m[u.item.card.id] = i++
@@ -1036,7 +1372,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                     m
                 }
-                val rows = (if (hasMoreHeader) 1 else 0) + scheduledRowCount + dayUnits.sumOf { 1 + it.second.size }
+                val rows = (if (hasMoreHeader) 1 else 0) + scheduledRowCount + dayUnits.sumOf { (if (showDayHeaders) 1 else 0) + it.second.size }
                 val latestRowOf by androidx.compose.runtime.rememberUpdatedState(rowOf)
                 val latestRows by androidx.compose.runtime.rememberUpdatedState(rows)
                 // Scroll-skip tracker for For You Feed Spaces: tracks feed cards visible >= 1.5s that scroll off the top without engagement.
@@ -1050,18 +1386,26 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 }
                 val latestRowToCard by androidx.compose.runtime.rememberUpdatedState(rowToCard)
                 val latestOpenVault by androidx.compose.runtime.rememberUpdatedState(openReadableVault)
+                val latestVaultById by androidx.compose.runtime.rememberUpdatedState(vaultById)
                 LaunchedEffect(
                     openReadableId,
+                    isAllFeedsView,
                     model.accountId,
-                    isFeedSpace,
+                    inFeedView,
                     feedMode,
                     feedCanInteract,
                     selectedSourceKey,
+                    readFilter,
+                    timeRange,
+                    selectedTopic,
+                    pinnedOnly,
                     genderFilter,
                     savedOnly,
+                    showSensitive,
                     activeFeedQuickFilter,
+                    feedRefreshSeq,
                 ) {
-                    if (!isFeedSpace || feedMode == "latest" || !feedCanInteract) return@LaunchedEffect
+                    if (!inFeedView || feedMode == "latest" || !feedCanInteract) return@LaunchedEffect
                     val seenSince = HashMap<String, Long>()
                     val qualified = HashMap<String, dev.notesapp.core.Card>()
                     val accId = model.accountId
@@ -1103,7 +1447,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     FeedSignalCollector.track(
                                         accountId = accId,
                                         card = c,
-                                        vault = latestOpenVault,
+                                        vault = latestOpenVault ?: latestVaultById[c.vaultId],
                                         viewOnly = model.viewOnly,
                                         signal = "skip",
                                         api = model.api,
@@ -1327,8 +1671,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             }
                         }
                         for ((day, units) in dayUnits) {
-                            item(key = "day:$day:${units.first().id}") {
-                                DayBadge(day, filter.sort) { if (DateKey.isKey(it)) pickDates = it }
+                            if (showDayHeaders) {
+                                item(key = "day:$day:${units.first().id}") {
+                                    DayBadge(
+                                        day = day,
+                                        sort = effectiveSort,
+                                        pick = if (chrome.showGenericFilterBar) {
+                                            { if (DateKey.isKey(it)) pickDates = it }
+                                        } else null,
+                                    )
+                                }
                             }
                             itemsIndexed(units, key = { _, u ->
                                 when (u) {
@@ -1393,21 +1745,22 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                             picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
                                                         }
                                                     }
-                                                } else if (isFeedSpace && item.card.feed != null && picked.isEmpty()) {
-                                                    val muteReason = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, openReadableVault?.chat?.feed)
+                                                } else if (inFeedView && item.card.feed != null && picked.isEmpty()) {
+                                                    val cardVault = openReadableVault ?: vaultById[item.card.vaultId]
+                                                    val muteReason = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, cardVault?.chat?.feed)
                                                     if (muteReason != null && item.card.id !in peekedMuffled) {
                                                         FeedMuffledRow(muteReason) { peekedMuffled = peekedMuffled + item.card.id }
                                                     } else {
                                                         val allowCardAi = FeedInteractionsStore.canInteractWithFeedCard(
                                                             item.card,
-                                                            openReadableVault,
+                                                            cardVault,
                                                             model.viewOnly,
                                                         )
                                                         val cardAi = if (allowCardAi) {
                                                             val rawAi = feedCardAiById[item.card.id]
                                                             if (rawAi != null && rawAi.lang.isNotBlank()) {
                                                                 val expectedLang = dev.notesapp.core.FeedDigest.resolveFeedCardSummaryLang(
-                                                                    spaceSummaryLang = feedSpaceSummaryLang,
+                                                                    spaceSummaryLang = cardVault?.chat?.feed?.summaryLang,
                                                                     profileLang = feedProfileLang,
                                                                     deviceLang = FeedAutoSummarizeCache.canonicalDeviceLang(),
                                                                     card = item.card,
@@ -1415,11 +1768,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                                 if (dev.notesapp.core.TranslationCore.sameLanguageCode(rawAi.lang, expectedLang)) rawAi else null
                                                             } else rawAi
                                                         } else null
+                                                        val scored = if (feedMode != "latest") scoredById[item.card.id] else null
                                                         FeedPostCard(
                                                             card = item.card,
-                                                            vault = openReadableVault,
+                                                            vault = cardVault,
                                                             isRead = item.card.id in model.readFeedIds,
-                                                            calmMode = feedCalmMode,
+                                                            calmMode = cardVault?.chat?.feed?.calmMode == true,
                                                             liveCommentCount = model.liveFeedCommentCounts[item.card.id],
                                                             onOpen = {
                                                                 FeedSignalCollector.markEngaged(model.accountId, item.card.id)
@@ -1431,14 +1785,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                                     selectedSourceKey = srcKey
                                                                     activeFeedQuickFilter = null
                                                                 } else {
-                                                                    openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.SOURCE, src, src) }
+                                                                    activeFeedQuickFilter = FeedQuickFilter(openReadableId ?: item.card.vaultId, FeedQuickFilter.Kind.SOURCE, src, src)
                                                                 }
                                                             },
                                                             onFilterCategory = { cat ->
-                                                                openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.CATEGORY, cat, cat) }
+                                                                activeFeedQuickFilter = FeedQuickFilter(openReadableId ?: item.card.vaultId, FeedQuickFilter.Kind.CATEGORY, cat, cat)
                                                             },
                                                             onFilterTopic = { topic ->
-                                                                openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.TOPIC, topic, "#$topic") }
+                                                                selectedTopic = topic
+                                                                activeFeedQuickFilter = null
                                                             },
                                                             aiSummary = cardAi,
                                                             allowAiExpand = allowCardAi,
@@ -1446,13 +1801,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                                 FeedSignalCollector.track(
                                                                     accountId = model.accountId,
                                                                     card = item.card,
-                                                                    vault = openReadableVault,
+                                                                    vault = cardVault,
                                                                     viewOnly = model.viewOnly,
                                                                     signal = "expand_summary",
                                                                     api = model.api,
                                                                     scope = model.scope,
                                                                 )
                                                             },
+                                                            rankScore = scored?.score,
+                                                            rankReasons = scored?.reasons.orEmpty(),
                                                         )
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {
@@ -1528,30 +1885,101 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         if (!chat && partial) item { LoadingLine(if (all.isEmpty()) "Loading your notes…" else "Loading more entries…") }
                         if (all.isEmpty() && visibleScheduled.isEmpty() && model.loaded) {
                             item {
-                                if (isFeedSpace && !effectiveShowSensitive && !savedOnly && sensitiveHiddenCount > 0) {
-                                    Column(
-                                        Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            "$sensitiveHiddenCount post${if (sensitiveHiddenCount == 1) "" else "s"} from sensitive boards hidden",
-                                            color = Theme.muted,
-                                            fontSize = 14.sp,
-                                        )
-                                        androidx.compose.material3.OutlinedButton(onClick = { showSensitive = true }) {
-                                            Text("Show sensitive")
+                                when {
+                                    inFeedView && !effectiveShowSensitive && !savedOnly && sensitiveHiddenCount > 0 -> {
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                "$sensitiveHiddenCount post${if (sensitiveHiddenCount == 1) "" else "s"} from sensitive boards hidden",
+                                                color = Theme.muted,
+                                                fontSize = 14.sp,
+                                            )
+                                            androidx.compose.material3.OutlinedButton(onClick = { showSensitive = true }) {
+                                                Text("Show sensitive")
+                                            }
                                         }
                                     }
-                                } else {
-                                    EmptyJournal(filter, searching)
+                                    inFeedView && readFilter == FeedReadFilter.UNREAD && hiddenReadCount > 0 -> {
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text("All caught up", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text)
+                                            Text(
+                                                "$hiddenReadCount read ${if (hiddenReadCount == 1) "post" else "posts"} hidden",
+                                                color = Theme.muted,
+                                                fontSize = 14.sp,
+                                            )
+                                            androidx.compose.material3.OutlinedButton(onClick = { readFilter = FeedReadFilter.ALL }) {
+                                                Text("Show all posts")
+                                            }
+                                        }
+                                    }
+                                    inFeedView -> {
+                                        val hasFeedFilters = selectedSourceKey != null ||
+                                            readFilter != chrome.defaultFeedReadFilter ||
+                                            timeRange != FeedTimeRange.ALL ||
+                                            selectedTopic != null ||
+                                            genderFilter != FeedGenderFilter.ALL ||
+                                            pinnedOnly ||
+                                            savedOnly ||
+                                            activeFeedQuickFilter != null
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                when {
+                                                    searching -> "Nothing found"
+                                                    hasFeedFilters -> "No matching posts"
+                                                    else -> "No feed posts yet"
+                                                },
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 17.sp,
+                                                color = Theme.text,
+                                            )
+                                            Text(
+                                                when {
+                                                    searching -> "Try other words."
+                                                    hasFeedFilters -> "No feed posts match the active filters."
+                                                    isAllFeedsView -> "Create a Feed Space or sync your feed sources to see posts here."
+                                                    else -> "Add RSS, PTT, or Dcard sources in Space settings, or sync feeds."
+                                                },
+                                                color = Theme.muted,
+                                                fontSize = 14.sp,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            if (hasFeedFilters && !searching) {
+                                                androidx.compose.material3.OutlinedButton(onClick = {
+                                                    selectedSourceKey = null
+                                                    readFilter = chrome.defaultFeedReadFilter
+                                                    model.refreshFeedSessionReadSnapshot(feedScopeKey)
+                                                    timeRange = FeedTimeRange.ALL
+                                                    selectedTopic = null
+                                                    genderFilter = FeedGenderFilter.ALL
+                                                    pinnedOnly = false
+                                                    savedOnly = false
+                                                    showSensitive = false
+                                                    activeFeedQuickFilter = null
+                                                }) {
+                                                    Text("Clear filters")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> EmptyJournal(filter, searching)
                                 }
                             }
                         }
                     }
                     val railDays = remember(all) { all.map { it.day } }
                     val railIds = remember(all) { all.map { it.card.id } }
-                    if (!partial) LazyRail(list, railDays, railIds, { dayLabel(it, filter.sort, model) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd), scrollGate = scrollGate) { index ->
+                    if (!partial && showDayHeaders) LazyRail(list, railDays, railIds, { dayLabel(it, effectiveSort, model) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd), scrollGate = scrollGate) { index ->
                         // Past those drawn: draw on to it, as the web's.
                         val need = if (chat) all.size - index else index + 1
                         if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
@@ -1599,9 +2027,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 }
                 when {
                     picked.isNotEmpty() -> BatchBar(picked, all.map { it.card.id }) { picked = it }
+                    chrome.showFeedNewsroom -> Unit
                     model.viewOnly -> ViewOnlyBar()
-                    filter.archived -> Unit
-                    openVault != null && !openVault.canPost -> {
+                    chrome.showReadOnlyBar && openVault != null -> {
                         Box(
                             Modifier.fillMaxWidth().background(Theme.surface).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 14.dp),
                             contentAlignment = Alignment.Center,
@@ -1613,7 +2041,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             )
                         }
                     }
-                    else -> JournalBox(
+                    chrome.showComposer -> JournalBox(
                         filter,
                         onSent = { unreadDismissed = unreadSnapVisit },
                         typingVaultId = if (isSharedOpen) openReadableVault?.id else null,
@@ -1717,20 +2145,25 @@ private fun dayLabel(day: String, sort: StreamFilter.Sort, model: AppModel): Str
     else -> DateKey.relativeDay(day, model.today)
 }
 
-/** A day's badge over its entries, pinned under the title bar while they scroll past. Pressing it opens the date picker there. */
+/** A day's badge over its entries, pinned under the title bar while they scroll past. Pressing it opens the date picker there when [pick] is non-null. */
 @Composable
 fun DayBadge(
     day: String,
     sort: StreamFilter.Sort,
     alignment: Alignment = Alignment.Center,
-    pick: (String) -> Unit,
+    pick: ((String) -> Unit)? = null,
 ) {
     val model = LocalModel.current
     val label = dayLabel(day, sort, model)
     Box(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), contentAlignment = alignment) {
         Text(
             label,
-            Modifier.shadow(2.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50)).background(Theme.sunken).clickable { pick(day) }.padding(horizontal = 10.dp, vertical = 2.dp),
+            Modifier
+                .shadow(2.dp, RoundedCornerShape(50))
+                .clip(RoundedCornerShape(50))
+                .background(Theme.sunken)
+                .then(if (pick != null) Modifier.clickable { pick(day) } else Modifier)
+                .padding(horizontal = 10.dp, vertical = 2.dp),
             fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted,
         )
     }
@@ -1780,7 +2213,7 @@ private fun createTemplate(model: AppModel, filter: StreamFilter) {
     val targetVaultObj = targetVault?.let { model.vault(it) }
     when {
         targetVault != null && targetVault in model.lockedVaults -> model.say("Unlock the space first.")
-        targetVaultObj?.isWithheld == true || targetVaultObj?.canPost == false -> model.say("You can't post in this space.")
+        targetVaultObj != null && !targetVaultObj.isWritableTarget(model.lockedVaults) -> model.say("You can't post in this space.")
         else -> model.perform { repo ->
             val created = repo.createEntry(
                 todo = false,

@@ -2421,8 +2421,8 @@ fun FeedAlgorithmSection(
             }
         }
         FormDivider()
-        val langLabel = FEED_AI_LANGUAGES.firstOrNull { it.first.equals(aiLang, ignoreCase = true) }?.second
-            ?: aiLang.ifBlank { "Auto (follow post / browser language)" }
+        val langLabel = if (aiLang.isBlank()) "Auto"
+        else FEED_AI_LANGUAGES.firstOrNull { it.first.equals(aiLang, ignoreCase = true) }?.second ?: aiLang
         ChoiceRow("Default AI summary language (all Feed Spaces)", langLabel) { close ->
             for ((code, lbl) in FEED_AI_LANGUAGES) {
                 MenuCheck(lbl, aiLang.equals(code, ignoreCase = true)) {

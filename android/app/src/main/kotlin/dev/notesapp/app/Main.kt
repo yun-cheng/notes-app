@@ -119,6 +119,7 @@ import dev.notesapp.core.Account
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
+import dev.notesapp.core.isWritableTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -213,8 +214,17 @@ fun Root() {
                 }
                 if (model.sharedText == null && model.sharedUris.isEmpty()) return@LaunchedEffect
                 val cur = model.page
-                if (cur !is Page.Journal || cur.filter.mixesSpaces) {
-                    val target = model.quickNotesVault?.id ?: model.homeSpace
+                val curWritable = cur is Page.Journal &&
+                    !cur.filter.mixesSpaces &&
+                    !cur.filter.feeds &&
+                    !cur.filter.archived &&
+                    !cur.filter.template &&
+                    cur.filter.board == null &&
+                    cur.filter.vaultId?.let { model.vault(it)?.isWritableTarget(model.lockedVaults) } != false
+                if (!curWritable) {
+                    val target = model.quickNotesVault?.takeIf { it.isWritableTarget(model.lockedVaults) }?.id
+                        ?: model.homeSpace?.takeIf { model.vault(it)?.isWritableTarget(model.lockedVaults) == true }
+                        ?: model.vaults.firstOrNull { it.isWritableTarget(model.lockedVaults) }?.id
                     if (target != null) model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = target))
                 }
             }
@@ -451,8 +461,8 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
         is Page.Photos -> key(page.filter, page.personId) { PhotosPage(openDrawer, page.filter, initialPersonId = page.personId) }
         is Page.Links -> key(page.filter) { LinksPage(openDrawer, page.filter) }
         is Page.Files -> key(page.filter) { FilesPage(openDrawer, page.filter) }
-        is Page.SpaceSettings -> key(page.vaultId) {
-            VaultDetail(page.vaultId, back = spaceBackAction(model, page.vaultId), fromSpace = true)
+        is Page.SpaceSettings -> key(page.vaultId, page.initialSection) {
+            VaultDetail(page.vaultId, back = spaceBackAction(model, page.vaultId), fromSpace = true, initialSection = page.initialSection)
         }
         is Page.FeedPost -> key(page.cardId) {
             val postBack: () -> Unit = {

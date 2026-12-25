@@ -45,6 +45,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.ExternalImporters
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.GooglePhotosStatus
 import dev.notesapp.core.GooglePickedMediaItem
 import dev.notesapp.core.StreamFilter
@@ -65,7 +66,7 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     val writableVaults = remember(model.vaults, model.lockedVaults) {
-        model.vaults.filter { !it.isWithheld && it.id !in model.lockedVaults && it.canPost }
+        model.vaults.filter { it.isWritableTarget(model.lockedVaults) }
     }
 
     var status by remember { mutableStateOf<GooglePhotosStatus?>(null) }
@@ -157,7 +158,7 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
                     resultText = "No photos or videos were picked."
                     return@launch
                 }
-                if (model.viewOnly || vaultId in model.lockedVaults || model.vault(vaultId)?.isWithheld == true) {
+                if (model.viewOnly || model.vault(vaultId)?.isWritableTarget(model.lockedVaults) != true) {
                     error = "Unlock the destination space first, then try importing again."
                     phase = "idle"
                     return@launch
@@ -171,7 +172,7 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
                 var skipped = 0
                 for (item in allItems) {
                     if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
-                    if (model.viewOnly || vaultId in model.lockedVaults || model.vault(vaultId)?.isWithheld == true) {
+                    if (model.viewOnly || model.vault(vaultId)?.isWritableTarget(model.lockedVaults) != true) {
                         error = "Import paused because the space was locked."
                         break
                     }

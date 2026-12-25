@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -117,7 +118,7 @@ fun SharePanel(id: String) {
             for (p in shares?.people.orEmpty()) { FormDivider(); ShareRow(p.name.ifEmpty { p.email }, p.email, p.role, { remove("user", p.user_id) }) { change(p.email, it) } }
             for (i in shares?.invites.orEmpty()) { FormDivider(); ShareRow(i.email, "invited, sees it after signing up", i.role, { remove("invite", i.email) }) { change(i.email, it) } }
         }
-        val others = model.vaults.filter { it.id != card?.vaultId && !it.isEncrypted && !it.isWithheld && it.id !in model.lockedVaults }
+        val others = model.vaults.filter { it.id != card?.vaultId && !it.isEncrypted && it.isWritableTarget(model.lockedVaults) }
         if (others.isNotEmpty()) FormSection("A space's members") {
             val chosen = others.firstOrNull { it.id == target }
             ChoiceRow("Space", chosen?.name ?: "Choose a space") { close -> for (v in others) MenuCheck(v.name + (v.members?.let { " (${people(it)})" } ?: ""), target == v.id) { target = v.id; close() } }

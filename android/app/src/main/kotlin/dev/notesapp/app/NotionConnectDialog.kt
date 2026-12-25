@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import dev.notesapp.core.isWritableTarget
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -82,7 +83,7 @@ private suspend fun syncOneNotionSource(
     val expectedRepo = model.repo
     val apiClient = model.api
     val vault = model.vault(source.vaultId)
-    if (vault == null || vault.isWithheld || vault.id in model.lockedVaults || !vault.canPost) {
+    if (vault == null || !vault.isWritableTarget(model.lockedVaults)) {
         throw IllegalStateException("Unlock “${vault?.name ?: "the destination space"}” first.")
     }
     fun stillWritable(): Boolean {
@@ -90,9 +91,7 @@ private suspend fun syncOneNotionSource(
         return model.accountId == expectedAccount &&
             model.repo === expectedRepo &&
             !model.viewOnly &&
-            vault.id !in model.lockedVaults &&
-            !cur.isWithheld &&
-            cur.canPost
+            cur.isWritableTarget(model.lockedVaults)
     }
 
     val tagCache = mutableMapOf<String, String>()
@@ -202,7 +201,7 @@ fun NotionConnectDialog(onClose: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     val writableVaults = remember(model.vaults, model.lockedVaults) {
-        model.vaults.filter { !it.isWithheld && it.id !in model.lockedVaults && it.canPost }
+        model.vaults.filter { it.isWritableTarget(model.lockedVaults) }
     }
 
     var status by remember { mutableStateOf<NotionStatus?>(null) }

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Search
@@ -109,11 +110,13 @@ import dev.notesapp.core.DateSpanUnit
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeatureFlags
 import dev.notesapp.core.FolderTab
+import dev.notesapp.core.SpaceChromeInput
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.StreamLabels
 import dev.notesapp.core.aiSession
 import dev.notesapp.core.canOpenTempAi
+import dev.notesapp.core.resolveSpaceChromeVisibility
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.format.DateTimeFormatter
@@ -1073,18 +1076,57 @@ fun SpaceMenuButton(
     notifySilenced: Boolean = false,
     onNotify: (() -> Unit)? = null,
     onRoomInfo: (() -> Unit)? = null,
+    isTemplatesView: Boolean = false,
+    hasArchivedInFeedSpace: Boolean? = null,
+    onSyncFeeds: (() -> Unit)? = null,
+    syncingFeeds: Boolean = false,
 ) {
     val model = LocalModel.current
     val vault = model.vault(vaultId) ?: return
+    val session = vault.aiSession()
+    val resolvedHasArchived = hasArchivedInFeedSpace ?: remember(vault.id, vault.isFeedSpace, model.shown) {
+        vault.isFeedSpace && model.shown.live.any { it.isEntry && it.archived && it.vaultId == vault.id }
+    }
+    val menuChrome = resolveSpaceChromeVisibility(
+        SpaceChromeInput(
+            hasSpace = true,
+            isFeedSpace = vault.isFeedSpace,
+            isLocked = vault.id in model.lockedVaults,
+            isWithheld = vault.isWithheld,
+            isArchivedView = here != null,
+            isTemplatesView = isTemplatesView,
+            viewOnly = model.viewOnly,
+            canPost = vault.canPost,
+            isAdmin = vault.isAdmin,
+            isSharedSpace = (vault.members ?: 1) > 1,
+            hasPinLock = vault.isPrivate,
+            hasArchivedInFeedSpace = resolvedHasArchived,
+            aiMcpEnabled = model.isFeatureEnabled(FeatureFlags.AI_MCP),
+            canOpenAiSession = session != null || vault.canOpenTempAi,
+        ),
+    )
     // Hide the space menu completely while locked or withheld so no non-working Archive/Trash/History/Settings options show.
-    if (vault.isWithheld || vault.id in model.lockedVaults) return
-    val runWithPerms = if (includeCalls) rememberCallPermissionRunner() else null
+    if (!menuChrome.showHeaderSpaceMenu) return
+    val showCalls = includeCalls && menuChrome.showSpaceMenuCalls
+    val runWithPerms = if (showCalls) rememberCallPermissionRunner() else null
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
         Icon(Icons.Outlined.MoreVert, "More in ${vault.name}", tint = Theme.text)
     }
     if (open) {
-        val callItems = if (includeCalls && runWithPerms != null) {
+        val syncItems = if (menuChrome.showSpaceMenuSyncFeeds && onSyncFeeds != null) {
+            listOf(
+                FilterPickItem(
+                    id = "sync-feeds",
+                    label = if (syncingFeeds) "Syncing feeds…" else "Sync feeds",
+                    icon = Icons.Outlined.Refresh,
+                    checked = false,
+                ) {
+                    if (!syncingFeeds) onSyncFeeds()
+                },
+            )
+        } else emptyList()
+        val callItems = if (showCalls && runWithPerms != null) {
             val shared = (vault.members ?: 1) > 1
             val telegram = vault.chat?.telegram != null
             val calls = model.calls
@@ -1103,7 +1145,7 @@ fun SpaceMenuButton(
         val spaceHeadingId = if (callItems.isNotEmpty()) "space" else null
         val spaceHeadingTitle = if (callItems.isNotEmpty()) "Space" else null
         val sharedItems = buildList {
-            if (onNotify != null) {
+            if (onNotify != null && menuChrome.showSpaceMenuNotify) {
                 add(
                     FilterPickItem(
                         "notify",
@@ -1116,7 +1158,7 @@ fun SpaceMenuButton(
                     ),
                 )
             }
-            if (onRoomInfo != null) {
+            if (onRoomInfo != null && menuChrome.showSpaceMenuRoomInfo) {
                 add(
                     FilterPickItem(
                         "room-info",
@@ -1130,15 +1172,14 @@ fun SpaceMenuButton(
                 )
             }
         }
-        val lockItems = if (vault.isPrivate && vault.id !in model.lockedVaults) {
+        val lockItems = if (menuChrome.showHeaderLockButton) {
             listOf(
                 FilterPickItem("lock-now", "Lock now", Icons.Outlined.Lock, headingId = "settings", headingTitle = "Settings", checked = false) {
                     model.lockNow(vault.id)
                 },
             )
         } else emptyList()
-        val session = vault.aiSession()
-        val aiSessionItems = if (model.isFeatureEnabled(FeatureFlags.AI_MCP) && (session != null || vault.canOpenTempAi)) {
+        val aiSessionItems = if (menuChrome.showSpaceMenuAiSession) {
             listOf(
                 FilterPickItem(
                     id = "ai-temp-session",
@@ -1153,23 +1194,44 @@ fun SpaceMenuButton(
             )
         } else emptyList()
         val translateEnabled = Translations.configFor(vault.id).enabled
-        val items = callItems + sharedItems + listOf(
-            FilterPickItem("translate-space", "Translate space", Icons.Outlined.Translate, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = translateEnabled) {
-                Translations.updateSpaceConfig(vault.id) { it.copy(enabled = !it.enabled) }
-            },
-            FilterPickItem("view-only", "View only", Icons.Outlined.Visibility, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = model.viewOnly) {
-                model.viewOnly = !model.viewOnly
-            },
-            FilterPickItem("archive", "Archive", Icons.Outlined.Archive, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Archive) {
-                if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
-            },
-            FilterPickItem("trash", "Trash", Icons.Outlined.Delete, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Trash) {
-                if (here != SpacePlace.Trash) model.page = Page.Trash(StreamFilter(vaultId = vault.id, across = false))
-            },
-            FilterPickItem("history", "History", Icons.Outlined.History, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.History) {
-                if (here != SpacePlace.History) model.page = Page.History(StreamFilter(vaultId = vault.id, across = false))
-            },
-        ) + lockItems + aiSessionItems + listOf(
+        val coreSpaceItems = buildList {
+            if (here == null) {
+                add(
+                    FilterPickItem("translate-space", "Translate space", Icons.Outlined.Translate, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = translateEnabled) {
+                        Translations.updateSpaceConfig(vault.id) { it.copy(enabled = !it.enabled) }
+                    },
+                )
+            }
+            if (menuChrome.showSpaceMenuViewOnly) {
+                add(
+                    FilterPickItem("view-only", "View only", Icons.Outlined.Visibility, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = model.viewOnly) {
+                        model.viewOnly = !model.viewOnly
+                    },
+                )
+            }
+            if (menuChrome.showSpaceMenuArchive) {
+                add(
+                    FilterPickItem("archive", "Archive", Icons.Outlined.Archive, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Archive) {
+                        if (here != SpacePlace.Archive) model.page = Page.Journal(StreamFilter(vaultId = vault.id, archived = true, across = false))
+                    },
+                )
+            }
+            if (menuChrome.showSpaceMenuTrash) {
+                add(
+                    FilterPickItem("trash", "Trash", Icons.Outlined.Delete, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.Trash) {
+                        if (here != SpacePlace.Trash) model.page = Page.Trash(StreamFilter(vaultId = vault.id, across = false))
+                    },
+                )
+            }
+            if (menuChrome.showSpaceMenuHistory) {
+                add(
+                    FilterPickItem("history", "History", Icons.Outlined.History, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = here == SpacePlace.History) {
+                        if (here != SpacePlace.History) model.page = Page.History(StreamFilter(vaultId = vault.id, across = false))
+                    },
+                )
+            }
+        }
+        val items = syncItems + callItems + sharedItems + coreSpaceItems + lockItems + aiSessionItems + listOf(
             FilterPickItem("settings", "Space settings", Icons.Outlined.Settings, headingId = "settings", headingTitle = "Settings", checked = here == SpacePlace.Settings) {
                 if (here != SpacePlace.Settings) model.page = Page.SpaceSettings(vault.id)
             },
@@ -1181,5 +1243,8 @@ fun SpaceMenuButton(
 /** Back action returning to a space from its own Archive, Trash, History, or Settings (works on tablets too). */
 fun spaceBackAction(model: AppModel, vaultId: String): () -> Unit = {
     if (model.trail.lastOrNull()?.place == "space:$vaultId") model.back()
-    else model.page = Page.Journal(StreamFilter(vaultId = vaultId))
+    else {
+        val v = model.vault(vaultId)
+        model.page = if (v != null) Page.forSpace(v, vaultId in model.lockedVaults) else Page.Journal(StreamFilter(vaultId = vaultId))
+    }
 }

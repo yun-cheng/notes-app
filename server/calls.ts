@@ -616,66 +616,83 @@ function toPublicSession(s: CallSession, opts?: { viewerPeerId?: string }): Publ
 }
 
 /** Expires unanswered rings, ends orphaned guest-only sessions, drops stale peers, and trims old signals. */
-export async function pruneStaleCalls(db: Database, now: number): Promise<void> {
+export async function pruneStaleCalls(db: Database, now: number, opts?: { skipIdleCleanup?: boolean }): Promise<boolean> {
+  const hasLive = await db
+    .prepare(`SELECT 1 AS yes FROM calls WHERE state IN ('ringing', 'active') LIMIT 1`)
+    .first<{ yes: number }>();
+  if (!hasLive && opts?.skipIdleCleanup) return false;
+
   const ringCutoff = now - CALL_RING_TIMEOUT_MS;
   const inviteCutoff = now - CALL_INVITE_RING_TIMEOUT_MS;
   const peerCutoff = now - CALL_STALE_PEER_MS;
   const signalCutoff = now - CALL_SIGNAL_RETENTION_MS;
-  await db.batch([
-    // Drop joined or waiting peers that have gone silent.
-    db
-      .prepare(
-        `UPDATE call_participants SET state = 'left'
-         WHERE state IN ('joined', 'waiting') AND last_seen < ?
-           AND call_id IN (SELECT id FROM calls WHERE state IN ('ringing', 'active'))`,
-      )
-      .bind(peerCutoff),
-    // Mark unanswered non-invite rings past the 45s timeout as missed.
-    db
-      .prepare(
-        `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'missed'
-         WHERE state = 'ringing' AND ${NO_ACTIVE_INVITE_SQL} AND created_at < ?`,
-      )
-      .bind(now, ringCutoff),
-    // Mark unanswered invite-link rooms past 15 minutes as cancelled.
-    db
-      .prepare(
-        `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'cancelled'
-         WHERE state = 'ringing' AND ${ACTIVE_INVITE_SQL} AND created_at < ?`,
-      )
-      .bind(now, inviteCutoff),
-    // End ringing calls once no signed-in space member remains joined.
-    db
-      .prepare(
-        `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'cancelled'
-         WHERE state = 'ringing'
-           AND NOT EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = calls.id AND p.is_guest = 0 AND p.state = 'joined')`,
-      )
-      .bind(now),
-    // End active calls once no signed-in space member remains (prevents orphaned guest-only rooms).
-    db
-      .prepare(
-        `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'ended'
-         WHERE state = 'active'
-           AND NOT EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = calls.id AND p.is_guest = 0 AND p.state = 'joined')`,
-      )
-      .bind(now),
-    // In a direct 1-on-1 non-invite active call, if the other side timed out and only one user remains, end cleanly.
-    db
-      .prepare(
-        `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'ended'
-         WHERE state = 'active' AND mode = 'direct' AND ${NO_ACTIVE_INVITE_SQL}
-           AND (SELECT COUNT(DISTINCT COALESCE(p.user_id, p.peer_id)) FROM call_participants p WHERE p.call_id = calls.id AND p.state = 'joined') < 2`,
-      )
-      .bind(now),
-    // Mark any leftover joined/waiting participants on ended calls as left.
-    db.prepare(
-      `UPDATE call_participants SET state = 'left'
-       WHERE state IN ('joined', 'waiting') AND call_id IN (SELECT id FROM calls WHERE state = 'ended')`,
-    ),
-    // Prevent unbounded call_signals growth in long-running voice rooms.
-    db.prepare(`DELETE FROM call_signals WHERE created_at < ?`).bind(signalCutoff),
-  ]);
+  const stmts = hasLive
+    ? [
+        // Drop joined or waiting peers that have gone silent.
+        db
+          .prepare(
+            `UPDATE call_participants SET state = 'left'
+             WHERE state IN ('joined', 'waiting') AND last_seen < ?
+               AND call_id IN (SELECT id FROM calls WHERE state IN ('ringing', 'active'))`,
+          )
+          .bind(peerCutoff),
+        // Mark unanswered non-invite rings past the 45s timeout as missed.
+        db
+          .prepare(
+            `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'missed'
+             WHERE state IN ('ringing', 'active') AND state = 'ringing' AND ${NO_ACTIVE_INVITE_SQL} AND created_at < ?`,
+          )
+          .bind(now, ringCutoff),
+        // Mark unanswered invite-link rooms past 15 minutes as cancelled.
+        db
+          .prepare(
+            `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'cancelled'
+             WHERE state IN ('ringing', 'active') AND state = 'ringing' AND ${ACTIVE_INVITE_SQL} AND created_at < ?`,
+          )
+          .bind(now, inviteCutoff),
+        // End ringing calls once no signed-in space member remains joined.
+        db
+          .prepare(
+            `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'cancelled'
+             WHERE state IN ('ringing', 'active') AND state = 'ringing'
+               AND NOT EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = calls.id AND p.is_guest = 0 AND p.state = 'joined')`,
+          )
+          .bind(now),
+        // End active calls once no signed-in space member remains (prevents orphaned guest-only rooms).
+        db
+          .prepare(
+            `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'ended'
+             WHERE state IN ('ringing', 'active') AND state = 'active'
+               AND NOT EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = calls.id AND p.is_guest = 0 AND p.state = 'joined')`,
+          )
+          .bind(now),
+        // In a direct 1-on-1 non-invite active call, if the other side timed out and only one user remains, end cleanly.
+        db
+          .prepare(
+            `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'ended'
+             WHERE state IN ('ringing', 'active') AND state = 'active' AND mode = 'direct' AND ${NO_ACTIVE_INVITE_SQL}
+               AND (SELECT COUNT(DISTINCT COALESCE(p.user_id, p.peer_id)) FROM call_participants p WHERE p.call_id = calls.id AND p.state = 'joined') < 2`,
+          )
+          .bind(now),
+        // Mark any leftover joined/waiting participants on ended calls as left (drives from idx_call_participants_active).
+        db.prepare(
+          `UPDATE call_participants SET state = 'left'
+           WHERE state IN ('joined', 'waiting')
+             AND EXISTS (SELECT 1 FROM calls WHERE id = call_participants.call_id AND state = 'ended')`,
+        ),
+        // Prevent unbounded call_signals growth in long-running voice rooms.
+        db.prepare(`DELETE FROM call_signals WHERE created_at < ?`).bind(signalCutoff),
+      ]
+    : [
+        db.prepare(
+          `UPDATE call_participants SET state = 'left'
+           WHERE state IN ('joined', 'waiting')
+             AND EXISTS (SELECT 1 FROM calls WHERE id = call_participants.call_id AND state = 'ended')`,
+        ),
+        db.prepare(`DELETE FROM call_signals WHERE created_at < ?`).bind(signalCutoff),
+      ];
+  await db.batch(stmts);
+  return !!hasLive;
 }
 
 const CALL_SELECT = `SELECT c.id, c.vault_id, v.name AS vault_name, c.kind, c.mode, c.drop_in, c.room_name, c.created_by,
@@ -1717,7 +1734,8 @@ export function callRoutes(
 
   /** Active and ringing calls across every space the signed-in user belongs to. */
   app.get('/calls/active', async (c) => {
-    await pruneStaleCalls(c.env.DB, now());
+    const hasLive = await pruneStaleCalls(c.env.DB, now(), { skipIdleCleanup: true });
+    if (!hasLive) return c.json({ calls: [] });
     const calls = await listActiveCallsForUser(c.env.DB, c.get('user').id);
     return c.json({ calls });
   });
@@ -1725,7 +1743,7 @@ export function callRoutes(
   /** Snapshot of a single call (including ended metadata for call-log card creation). */
   app.get('/calls/:id', async (c) => {
     const callId = c.req.param('id');
-    await pruneStaleCalls(c.env.DB, now());
+    await pruneStaleCalls(c.env.DB, now(), { skipIdleCleanup: true });
     const session = await getCallSessionForViewer(c.env.DB, callId, c.get('user').id);
     if (!session || !(await userHasVaultAccess(c.env.DB, c.get('user').id, session.vaultId))) {
       return c.json({ error: 'Call not found' }, 404);

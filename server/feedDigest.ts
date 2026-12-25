@@ -365,18 +365,6 @@ function sqlMatchesAutoSourceFilter(
   )`;
 }
 
-/** SQLite predicate returning true iff `cardAlias` matches any entry in `vault.chat_settings.feed.sensitiveSources`. */
-function sqlMatchesSensitiveSources(cardAlias: string, chatSettingsExpr: string): string {
-  const arrExpr = `json_extract(${chatSettingsExpr}, '$.feed.sensitiveSources')`;
-  return `(
-    ${chatSettingsExpr} IS NOT NULL
-    AND json_valid(${chatSettingsExpr})
-    AND json_type(${chatSettingsExpr}, '$.feed.sensitiveSources') = 'array'
-    AND coalesce(json_array_length(${chatSettingsExpr}, '$.feed.sensitiveSources'), 0) > 0
-    AND ${sqlSourceKeyMatchExists(cardAlias, arrExpr)}
-  )`;
-}
-
 interface StoredAiRow {
   card_id: string;
   vault_id: string;
@@ -548,6 +536,7 @@ async function persistTasteProfileWithStatus(
          time_zone = excluded.time_zone,
          morning_briefing_push = excluded.morning_briefing_push,
          checkin_dismissed_at = CASE WHEN ?29 = 1 THEN excluded.checkin_dismissed_at ELSE MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at) END,
+         last_auto_digest_seq = 0,
          updated_at = MAX(feed_taste_profiles.updated_at, excluded.updated_at)`
       : mode === 'learned'
         ? `learned_labels = excluded.learned_labels,
@@ -585,6 +574,7 @@ async function persistTasteProfileWithStatus(
            time_zone = excluded.time_zone,
            morning_briefing_push = excluded.morning_briefing_push,
            checkin_dismissed_at = CASE WHEN ?29 = 1 THEN excluded.checkin_dismissed_at ELSE MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at) END,
+           last_auto_digest_seq = 0,
            updated_at = MAX(feed_taste_profiles.updated_at + 1, excluded.updated_at)`;
 
   const useCas = mode === 'learned' && typeof opts?.expectedUpdatedAt === 'number';
@@ -728,6 +718,8 @@ async function loadUserFeedCards(
     limit?: number;
     cardIds?: string[];
     onlyUnenrichedForLang?: string;
+    /** When true with no explicit `onlyUnenrichedForLang`, filter out cards already enriched for their auto-resolved language in SQL. */
+    onlyUnenrichedAuto?: { profileLang: string };
     requireLabelKey?: string;
     labelLang?: string;
     sourceFilter?: readonly string[];
@@ -739,73 +731,259 @@ async function loadUserFeedCards(
 ): Promise<(NoteCard | TodoCard)[]> {
   const at = opts.at ?? Date.now();
   const limit = Math.max(1, Math.min(400, opts.limit ?? 200));
-  const joins = [
-    `JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?`,
-    `JOIN vaults v ON v.id = c.vault_id`,
-  ];
-  const joinBinds: unknown[] = [userId];
-  const conds = [
-    `c.deleted = 0`,
-    `(c.expires_at IS NULL OR c.expires_at > ?)`,
-    `v.encryption IS NULL`,
-    `v.cloud_translate = 1`,
-    `substr(c.payload, 1, 1) = '{'`,
-    `json_valid(c.payload)`,
-    `json_type(c.payload, '$.feed') = 'object'`,
-    `coalesce(json_extract(c.payload, '$.archived'), 0) = 0`,
-    `coalesce(json_extract(c.payload, '$.template'), 0) = 0`,
-    NOT_VIEW_ONCE_SQL('c'),
-  ];
-  const condBinds: unknown[] = [at];
-
-  if (opts.vaultId) {
-    conds.push(`c.vault_id = ?`);
-    condBinds.push(opts.vaultId);
-  } else {
-    // Global cross-space surface: exclude space-level AND personal PIN-locked or hidden spaces.
-    joins.push(`LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?`);
-    joinBinds.push(userId);
-    conds.push(`v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`);
-  }
-
-  if (opts.onlyUnenrichedForLang) {
-    joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
-    joinBinds.push(opts.onlyUnenrichedForLang);
-    conds.push(`fa.card_id IS NULL`);
-  } else if (opts.requireLabelKey && opts.labelLang) {
-    joins.push(`JOIN feed_card_ai fl ON fl.card_id = c.id AND fl.lang = ?`);
-    joinBinds.push(opts.labelLang);
-    conds.push(`EXISTS (SELECT 1 FROM json_each(fl.labels) jl WHERE lower(trim(ltrim(jl.value, '#'))) = ?)`);
-    condBinds.push(opts.requireLabelKey);
-  }
-
-  if (opts.sinceMs && opts.sinceMs > 0) {
-    conds.push(`coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) >= ?`);
-    condBinds.push(opts.sinceMs);
-  }
-  if (opts.cardIds && opts.cardIds.length > 0) {
-    conds.push(`c.id IN (SELECT value FROM json_each(?))`);
-    condBinds.push(JSON.stringify(opts.cardIds.slice(0, 50)));
-  }
   const cleanSourceFilter = opts.sourceFilter ? sanitizeSourceKeyList(opts.sourceFilter) : [];
-  if (cleanSourceFilter.length > 0) {
-    conds.push(sqlMatchesAutoSourceFilter('c', '?', { knownNonEmptyArray: true }));
-    condBinds.push(JSON.stringify(cleanSourceFilter));
+
+  const autoUnenrichedClause = (vaultSettingsExpr: string, profileLangBind: string) =>
+    `NOT EXISTS (
+      SELECT 1 FROM feed_card_ai fa
+      WHERE fa.card_id = c.id
+        AND (
+          CASE
+            WHEN json_valid(${vaultSettingsExpr}) AND coalesce(json_extract(${vaultSettingsExpr}, '$.feed.summaryLang'), '') NOT IN ('', 'auto')
+              THEN fa.lang = json_extract(${vaultSettingsExpr}, '$.feed.summaryLang')
+            WHEN ${profileLangBind} != '' AND coalesce(CASE WHEN json_valid(${vaultSettingsExpr}) THEN json_extract(${vaultSettingsExpr}, '$.feed.summaryLang') END, '') != 'auto'
+              THEN fa.lang = ${profileLangBind}
+            WHEN json_extract(c.payload, '$.feed.platform') IN ('ptt', 'dcard')
+              THEN fa.lang = 'zh-Hant'
+            WHEN c.payload GLOB '*[぀-ヿ一-鿿가-힯]*'
+              THEN fa.lang IN ('zh-Hant', 'zh-Hans', 'ja', 'ko')
+            ELSE fa.lang = 'en'
+          END
+        )
+    )`;
+
+  // For cross-space reads without explicit `cardIds`, query open vaults via per-vault `idx_cards_feed_vault_created`
+  // seeks (zero temp B-tree sort, 0 rows read for non-feed vaults) instead of scanning every historical feed card globally.
+  let results: ReadableFeedCardRow[];
+  if (!opts.vaultId && !opts.cardIds) {
+    const { results: openVaults } = await db
+      .prepare(
+        `SELECT v.id, v.chat_settings
+         FROM vault_access va
+         JOIN vaults v ON v.id = va.vault_id
+         LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
+         WHERE va.user_id = ? AND v.encryption IS NULL AND v.cloud_translate = 1
+           AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+      )
+      .bind(userId, userId)
+      .all<{ id: string; chat_settings: string | null }>();
+    if (!openVaults.length) return [];
+
+    if (openVaults.length <= 30) {
+      const settingsByVault = new Map(openVaults.map((v) => [v.id, v.chat_settings]));
+      const stmts = openVaults.map((v) => {
+        const joins: string[] = [];
+        const joinBinds: unknown[] = [];
+        const conds = [
+          `c.vault_id = ?`,
+          `c.deleted = 0`,
+          `(c.expires_at IS NULL OR c.expires_at > ?)`,
+          `substr(c.payload, 1, 1) = '{'`,
+          `json_valid(c.payload)`,
+          `json_type(c.payload, '$.feed') = 'object'`,
+          `coalesce(json_extract(c.payload, '$.archived'), 0) = 0`,
+          `coalesce(json_extract(c.payload, '$.template'), 0) = 0`,
+          NOT_VIEW_ONCE_SQL('c'),
+        ];
+        const condBinds: unknown[] = [v.id, at];
+        if (opts.onlyUnenrichedForLang) {
+          joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
+          joinBinds.push(opts.onlyUnenrichedForLang);
+          conds.push(`fa.card_id IS NULL`);
+        } else if (opts.onlyUnenrichedAuto) {
+          const spaceLang = canonicalFeedLang(jsonColumn(v.chat_settings, parseVaultChatSettings)?.feed?.summaryLang);
+          const effectiveFixed =
+            spaceLang && spaceLang !== FEED_SUMMARY_LANG_AUTO
+              ? spaceLang
+              : opts.onlyUnenrichedAuto.profileLang && spaceLang !== FEED_SUMMARY_LANG_AUTO
+                ? opts.onlyUnenrichedAuto.profileLang
+                : '';
+          if (effectiveFixed) {
+            joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
+            joinBinds.push(effectiveFixed);
+            conds.push(`fa.card_id IS NULL`);
+          } else {
+            conds.push(
+              `NOT EXISTS (
+                SELECT 1 FROM feed_card_ai fa
+                WHERE fa.card_id = c.id
+                  AND (
+                    CASE
+                      WHEN json_extract(c.payload, '$.feed.platform') IN ('ptt', 'dcard') THEN fa.lang = 'zh-Hant'
+                      WHEN c.payload GLOB '*[぀-ヿ一-鿿가-힯]*' THEN fa.lang IN ('zh-Hant', 'zh-Hans', 'ja', 'ko')
+                      ELSE fa.lang = 'en'
+                    END
+                  )
+              )`,
+            );
+          }
+        } else if (opts.requireLabelKey && opts.labelLang) {
+          joins.push(`JOIN feed_card_ai fl ON fl.card_id = c.id AND fl.lang = ?`);
+          joinBinds.push(opts.labelLang);
+          conds.push(`EXISTS (SELECT 1 FROM json_each(fl.labels) jl WHERE lower(trim(ltrim(jl.value, '#'))) = ?)`);
+          condBinds.push(opts.requireLabelKey);
+        }
+        if (opts.sinceMs && opts.sinceMs > 0) {
+          conds.push(`coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) >= ?`);
+          condBinds.push(opts.sinceMs);
+        }
+        if (cleanSourceFilter.length > 0) {
+          conds.push(sqlMatchesAutoSourceFilter('c', '?', { knownNonEmptyArray: true }));
+          condBinds.push(JSON.stringify(cleanSourceFilter));
+        }
+        if (!opts.includeSensitive) {
+          const sensitive = sanitizeSourceKeyList(jsonColumn(v.chat_settings, parseVaultChatSettings)?.feed?.sensitiveSources);
+          if (sensitive.length > 0) {
+            conds.push(`NOT ${sqlSourceKeyMatchExists('c', '?')}`);
+            condBinds.push(JSON.stringify(sensitive));
+          }
+        }
+        return db
+          .prepare(
+            `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at,
+                    coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) AS sort_at
+             FROM cards c
+             ${joins.join('\n             ')}
+             WHERE ${conds.join(' AND ')}
+             ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
+             LIMIT ?`,
+          )
+          .bind(...joinBinds, ...condBinds, limit);
+      });
+      const batches = await db.batch<Omit<ReadableFeedCardRow, 'chat_settings'> & { sort_at: number }>(stmts);
+      const merged: (ReadableFeedCardRow & { sort_at: number })[] = [];
+      for (const b of batches) {
+        for (const r of b.results) {
+          merged.push({ ...r, chat_settings: settingsByVault.get(r.vault_id) ?? null });
+        }
+      }
+      merged.sort((a, b) => b.sort_at - a.sort_at);
+      results = merged.slice(0, limit);
+    } else {
+      // Fallback for extreme >30 open vault accounts.
+      const joins = [
+        `JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?`,
+        `JOIN vaults v ON v.id = c.vault_id`,
+        `LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?`,
+      ];
+      const joinBinds: unknown[] = [userId, userId];
+      const conds = [
+        `c.deleted = 0`,
+        `(c.expires_at IS NULL OR c.expires_at > ?)`,
+        `v.encryption IS NULL`,
+        `v.cloud_translate = 1`,
+        `v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+        `substr(c.payload, 1, 1) = '{'`,
+        `json_valid(c.payload)`,
+        `json_type(c.payload, '$.feed') = 'object'`,
+        `coalesce(json_extract(c.payload, '$.archived'), 0) = 0`,
+        `coalesce(json_extract(c.payload, '$.template'), 0) = 0`,
+        NOT_VIEW_ONCE_SQL('c'),
+      ];
+      const condBinds: unknown[] = [at];
+      if (opts.onlyUnenrichedForLang) {
+        joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
+        joinBinds.push(opts.onlyUnenrichedForLang);
+        conds.push(`fa.card_id IS NULL`);
+      } else if (opts.onlyUnenrichedAuto) {
+        conds.push(autoUnenrichedClause('v.chat_settings', '?'));
+        condBinds.push(opts.onlyUnenrichedAuto.profileLang, opts.onlyUnenrichedAuto.profileLang);
+      } else if (opts.requireLabelKey && opts.labelLang) {
+        joins.push(`JOIN feed_card_ai fl ON fl.card_id = c.id AND fl.lang = ?`);
+        joinBinds.push(opts.labelLang);
+        conds.push(`EXISTS (SELECT 1 FROM json_each(fl.labels) jl WHERE lower(trim(ltrim(jl.value, '#'))) = ?)`);
+        condBinds.push(opts.requireLabelKey);
+      }
+      if (opts.sinceMs && opts.sinceMs > 0) {
+        conds.push(`coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) >= ?`);
+        condBinds.push(opts.sinceMs);
+      }
+      if (cleanSourceFilter.length > 0) {
+        conds.push(sqlMatchesAutoSourceFilter('c', '?', { knownNonEmptyArray: true }));
+        condBinds.push(JSON.stringify(cleanSourceFilter));
+      }
+      const res = await db
+        .prepare(
+          `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
+           FROM cards c
+           ${joins.join('\n           ')}
+           WHERE ${conds.join(' AND ')}
+           ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
+           LIMIT ?`,
+        )
+        .bind(...joinBinds, ...condBinds, limit)
+        .all<ReadableFeedCardRow>();
+      results = res.results;
+    }
+  } else {
+    const joins = [
+      `JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?`,
+      `JOIN vaults v ON v.id = c.vault_id`,
+    ];
+    const joinBinds: unknown[] = [userId];
+    const conds = [
+      `c.deleted = 0`,
+      `(c.expires_at IS NULL OR c.expires_at > ?)`,
+      `v.encryption IS NULL`,
+      `v.cloud_translate = 1`,
+      `substr(c.payload, 1, 1) = '{'`,
+      `json_valid(c.payload)`,
+      `json_type(c.payload, '$.feed') = 'object'`,
+      `coalesce(json_extract(c.payload, '$.archived'), 0) = 0`,
+      `coalesce(json_extract(c.payload, '$.template'), 0) = 0`,
+      NOT_VIEW_ONCE_SQL('c'),
+    ];
+    const condBinds: unknown[] = [at];
+
+    if (opts.vaultId) {
+      conds.push(`c.vault_id = ?`);
+      condBinds.push(opts.vaultId);
+    } else {
+      joins.push(`LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?`);
+      joinBinds.push(userId);
+      conds.push(`v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`);
+    }
+
+    if (opts.onlyUnenrichedForLang) {
+      joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
+      joinBinds.push(opts.onlyUnenrichedForLang);
+      conds.push(`fa.card_id IS NULL`);
+    } else if (opts.onlyUnenrichedAuto) {
+      conds.push(autoUnenrichedClause('v.chat_settings', '?'));
+      condBinds.push(opts.onlyUnenrichedAuto.profileLang, opts.onlyUnenrichedAuto.profileLang);
+    } else if (opts.requireLabelKey && opts.labelLang) {
+      joins.push(`JOIN feed_card_ai fl ON fl.card_id = c.id AND fl.lang = ?`);
+      joinBinds.push(opts.labelLang);
+      conds.push(`EXISTS (SELECT 1 FROM json_each(fl.labels) jl WHERE lower(trim(ltrim(jl.value, '#'))) = ?)`);
+      condBinds.push(opts.requireLabelKey);
+    }
+
+    if (opts.sinceMs && opts.sinceMs > 0) {
+      conds.push(`coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) >= ?`);
+      condBinds.push(opts.sinceMs);
+    }
+    if (opts.cardIds && opts.cardIds.length > 0) {
+      conds.push(`c.id IN (SELECT value FROM json_each(?))`);
+      condBinds.push(JSON.stringify(opts.cardIds.slice(0, 50)));
+    }
+    if (cleanSourceFilter.length > 0) {
+      conds.push(sqlMatchesAutoSourceFilter('c', '?', { knownNonEmptyArray: true }));
+      condBinds.push(JSON.stringify(cleanSourceFilter));
+    }
+
+    const res = await db
+      .prepare(
+        `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
+         FROM cards c
+         ${joins.join('\n         ')}
+         WHERE ${conds.join(' AND ')}
+         ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
+         LIMIT ?`,
+      )
+      .bind(...joinBinds, ...condBinds, limit)
+      .all<ReadableFeedCardRow>();
+    results = res.results;
   }
-
-  const binds = [...joinBinds, ...condBinds, limit];
-
-  const { results } = await db
-    .prepare(
-      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
-       FROM cards c
-       ${joins.join('\n       ')}
-       WHERE ${conds.join(' AND ')}
-       ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
-       LIMIT ?`,
-    )
-    .bind(...binds)
-    .all<ReadableFeedCardRow>();
 
   const feedSettingsByVault = new Map<string, SpaceFeedSettings | undefined>();
   const out: (NoteCard | TodoCard)[] = [];
@@ -1657,6 +1835,8 @@ async function enrichFeedCardsForUser(
     force?: boolean;
     /** Opt-in to include cards from `sensitiveSources` (ONLY for interactive explicit-card clicks, never background auto-digest). */
     includeSensitive?: boolean;
+    /** Skip already-enriched cards in SQL even when `lang` is auto-resolved (prevents stuck >250 rank loops in cron). */
+    onlyUnenriched?: boolean;
     sourceFilter?: readonly string[];
     at: number;
   },
@@ -1679,6 +1859,7 @@ async function enrichFeedCardsForUser(
     cardIds: opts.cardIds,
     sinceMs: opts.sinceMs,
     onlyUnenrichedForLang: !opts.cardIds && explicitLang ? explicitLang : undefined,
+    onlyUnenrichedAuto: !opts.cardIds && !explicitLang && opts.onlyUnenriched ? { profileLang: profile.lang } : undefined,
     sourceFilter: opts.sourceFilter,
     includeSensitive: opts.includeSensitive === true,
     outSpaceSummaryLangs: spaceSummaryLangs,
@@ -2607,77 +2788,67 @@ export async function runScheduledFeedAi(
   let autoDigestedUsers = 0;
   let autoDigestedCards = 0;
 
-  // Step 1: Background Auto-Digest sweep — filter in SQL (including `tp.auto_digest_sources`) to users who actually have
-  // eligible unenriched recent feed cards matching their chosen boards so idle or filtered-out users never starve active ones.
+  // Step 1: Background Auto-Digest sweep — filter in SQL by `max_seq > tp.last_auto_digest_seq` (using covering
+  // index `cards_vault_seq` per open vault) so caught-up users neither scan feed cards nor starve active accounts.
   const { results: autoUsers } = await env.DB.prepare(
-    `SELECT tp.user_id, tp.lang, tp.auto_digest_sources
-     FROM feed_taste_profiles tp
-     LEFT JOIN feed_ai_counts cnt ON cnt.user_id = tp.user_id AND cnt.day = ?
-     WHERE tp.auto_digest = 1 AND COALESCE(cnt.used, 0) < ?
-       AND EXISTS (
-         SELECT 1
-         FROM cards cd
-         JOIN vault_access va ON va.vault_id = cd.vault_id AND va.user_id = tp.user_id
-         JOIN vaults v ON v.id = cd.vault_id
-         LEFT JOIN vault_members vm ON vm.vault_id = cd.vault_id AND vm.user_id = tp.user_id
-         WHERE cd.deleted = 0
-           AND (cd.expires_at IS NULL OR cd.expires_at > ?)
-           AND substr(cd.payload, 1, 1) = '{'
-           AND json_valid(cd.payload)
-           AND json_type(cd.payload, '$.feed') = 'object'
-           AND json_extract(cd.payload, '$.type') IN ('note', 'todo')
-           AND coalesce(json_extract(cd.payload, '$.archived'), 0) = 0
-           AND coalesce(json_extract(cd.payload, '$.template'), 0) = 0
-           AND ${NOT_VIEW_ONCE_SQL('cd')}
-           AND coalesce(json_extract(cd.payload, '$.createdAt'), cd.updated_at) >= ?
-           AND v.encryption IS NULL AND v.cloud_translate = 1
-           AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
-           AND NOT EXISTS (
-             SELECT 1 FROM feed_card_ai fa
-             WHERE fa.card_id = cd.id
-               AND (
-                 CASE
-                   WHEN json_valid(v.chat_settings) AND coalesce(json_extract(v.chat_settings, '$.feed.summaryLang'), '') NOT IN ('', 'auto')
-                     THEN fa.lang = json_extract(v.chat_settings, '$.feed.summaryLang')
-                   WHEN tp.lang != '' AND coalesce(CASE WHEN json_valid(v.chat_settings) THEN json_extract(v.chat_settings, '$.feed.summaryLang') END, '') != 'auto'
-                     THEN fa.lang = tp.lang
-                   WHEN json_extract(cd.payload, '$.feed.platform') IN ('ptt', 'dcard')
-                     THEN fa.lang = 'zh-Hant'
-                   WHEN cd.payload GLOB '*[぀-ヿ一-鿿가-힯]*'
-                     THEN fa.lang IN ('zh-Hant', 'zh-Hans', 'ja', 'ko')
-                   ELSE fa.lang = 'en'
-                 END
-               )
-           )
-           AND ${sqlMatchesAutoSourceFilter('cd', 'tp.auto_digest_sources')}
-           AND NOT ${sqlMatchesSensitiveSources('cd', 'v.chat_settings')}
-       )
-     ORDER BY COALESCE(cnt.used, 0) ASC, tp.updated_at ASC
+    `SELECT user_id, lang, auto_digest_sources, last_auto_digest_seq, max_seq
+     FROM (
+       SELECT tp.user_id, tp.lang, tp.auto_digest_sources, tp.last_auto_digest_seq,
+              COALESCE(cnt.used, 0) AS used_today, tp.updated_at,
+              (
+                SELECT COALESCE(MAX((SELECT MAX(c.seq) FROM cards c WHERE c.vault_id = v.id)), 0)
+                FROM vault_access va
+                JOIN vaults v ON v.id = va.vault_id
+                LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = tp.user_id
+                WHERE va.user_id = tp.user_id AND v.encryption IS NULL AND v.cloud_translate = 1
+                  AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+              ) AS max_seq
+       FROM feed_taste_profiles tp
+       LEFT JOIN feed_ai_counts cnt ON cnt.user_id = tp.user_id AND cnt.day = ?
+       WHERE tp.auto_digest = 1 AND COALESCE(cnt.used, 0) < ?
+     )
+     WHERE max_seq > last_auto_digest_seq
+     ORDER BY used_today ASC, updated_at ASC
      LIMIT ?`,
   )
-    .bind(day, AUTO_DIGEST_DAILY_CAP, at, autoSinceMs, MAX_CRON_AUTO_DIGEST_USERS * 16)
-    .all<{ user_id: string; lang: string; auto_digest_sources?: string | null }>();
+    .bind(day, AUTO_DIGEST_DAILY_CAP, MAX_CRON_AUTO_DIGEST_USERS * 16)
+    .all<{ user_id: string; lang: string; auto_digest_sources?: string | null; last_auto_digest_seq: number; max_seq: number }>();
 
   for (const row of autoUsers) {
     if (autoDigestedUsers >= MAX_CRON_AUTO_DIGEST_USERS) break;
+    const maxSeq = row.max_seq;
+
     const sourceFilter = parseJsonObject(row.auto_digest_sources, sanitizeSourceKeyList, []);
     const outcome = await enrichFeedCardsForUser(env.DB, env.AI, row.user_id, {
       sinceMs: autoSinceMs,
       maxItems: MAX_ENRICH_BATCH,
       maxDailyLimit: AUTO_DIGEST_DAILY_CAP,
+      onlyUnenriched: true,
       ...(sourceFilter.length > 0 ? { sourceFilter } : {}),
       at,
     }).catch(() => null);
-    if (outcome?.ok && outcome.enriched.length > 0) {
-      autoDigestedUsers++;
-      autoDigestedCards += outcome.enriched.length;
+    if (outcome?.ok) {
+      if (outcome.enriched.length > 0) {
+        autoDigestedUsers++;
+        autoDigestedCards += outcome.enriched.length;
+      }
+      if (outcome.remainingUnenriched === 0) {
+        await env.DB.prepare(
+          `UPDATE feed_taste_profiles SET last_auto_digest_seq = MAX(last_auto_digest_seq, ?) WHERE user_id = ?`,
+        )
+          .bind(maxSeq, row.user_id)
+          .run()
+          .catch(() => undefined);
+      }
     }
   }
 
   // Step 2: Scheduled Morning Briefing generation (+ optional Web Push).
-  // Pre-filter due users in SQL with a ±1h DST tolerance window around `tz_offset_minutes`, then confirm exact local hour/day via IANA `time_zone` in JS.
+  // Pre-filter due users in SQL with a constant UTC+14 date bound (enabling index range seek on `idx_feed_taste_morning`)
+  // and a ±1h DST tolerance window around `tz_offset_minutes`, then confirm exact local hour/day via IANA `time_zone` in JS.
   let briefingsGenerated = 0;
   let briefingsPushed = 0;
+  const maxPossibleLocalDay = utcDay(at + 15 * 3_600_000);
 
   const { results: morningCandidates } = await env.DB.prepare(
     `SELECT tp.user_id, tp.lang, tp.morning_briefing_hour, tp.tz_offset_minutes, tp.time_zone,
@@ -2685,6 +2856,7 @@ export async function runScheduledFeedAi(
      FROM feed_taste_profiles tp
      LEFT JOIN feed_ai_counts c ON c.user_id = tp.user_id AND c.day = ?
      WHERE tp.morning_briefing_hour IS NOT NULL
+       AND tp.last_morning_briefing_day < ?
        AND COALESCE(c.used, 0) < ?
        AND (
          tp.morning_briefing_hour = CAST(strftime('%H', (? + MAX(-720, MIN(840, tp.tz_offset_minutes)) * 60000) / 1000, 'unixepoch') AS INTEGER)
@@ -2695,7 +2867,7 @@ export async function runScheduledFeedAi(
      ORDER BY tp.last_morning_briefing_day ASC, tp.updated_at DESC
      LIMIT 40`,
   )
-    .bind(day, AUTO_DIGEST_DAILY_CAP, at, at, at, at)
+    .bind(day, maxPossibleLocalDay, AUTO_DIGEST_DAILY_CAP, at, at, at, at)
     .all<{
       user_id: string;
       lang: string;
@@ -2810,10 +2982,30 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/feeds/digest', async (c) => {
     const userId = c.get('user').id;
     const vaultId = c.req.query('vaultId')?.trim() || undefined;
+    const profileOnly = c.req.query('profileOnly') === '1';
     const rawLimit = Number(c.req.query('limit') ?? '250');
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(400, Math.round(rawLimit))) : 250;
     const at = now();
     const day = utcDay(at);
+
+    if (profileOnly) {
+      const [profile, usage, configuredSources] = await Promise.all([
+        loadTasteProfile(c.env.DB, userId),
+        readFeedAiUsage(c.env.DB, userId, day),
+        loadConfiguredOpenFeedSources(c.env.DB, userId),
+      ]);
+      return c.json<FeedDigestStateResponse>({
+        enrichments: [],
+        profile,
+        votes: {},
+        saved: {},
+        unenrichedCount: 0,
+        usage,
+        aiAvailable: !!c.env.AI,
+        latestMorningBriefing: null,
+        configuredSources,
+      });
+    }
 
     const spaceSummaryLangs = new Map<string, string>();
     const [profile, usage, cards, savedBookmarks, recentVotes, configuredSources] = await Promise.all([

@@ -67,6 +67,7 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM attachment_uploads WHERE created_at < ?`).bind(now - 7 * 86_400_000),
     // Ended call signaling rows are ephemeral; history lives as cards in each space.
     db.prepare(`DELETE FROM calls WHERE state = 'ended' AND ended_at < ?`).bind(now - 86_400_000),
+    db.prepare(`DELETE FROM call_signals WHERE created_at < ?`).bind(now - 3_600_000),
     // Expired ephemeral typing indicators.
     db.prepare(`DELETE FROM vault_typing WHERE until_at < ?`).bind(now - 3_600_000),
     // Daily metadata-only monitoring rollups older than 90 days.
@@ -79,13 +80,15 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM monitoring_alerts_sent WHERE last_sent_at < ?`).bind(now - ALERT_STATE_RETENTION_MS),
     db.prepare(`DELETE FROM entry_reminders WHERE sent_at IS NOT NULL AND sent_at < ?`).bind(now - 7 * 86_400_000),
     db.prepare(`DELETE FROM scheduled_cards WHERE sent_at IS NOT NULL AND sent_at < ?`).bind(now - 7 * 86_400_000),
-    db.prepare(`DELETE FROM space_feed_items WHERE (feed_id IS NULL AND created_at < ?) OR (last_seen_at > 0 AND last_seen_at < ?)`).bind(now - 180 * 86_400_000, now - 180 * 86_400_000),
+    db.prepare(`DELETE FROM space_feed_items WHERE feed_id IS NULL AND created_at < ?`).bind(now - 180 * 86_400_000),
+    db.prepare(`DELETE FROM space_feed_items WHERE last_seen_at > 0 AND last_seen_at < ?`).bind(now - 180 * 86_400_000),
     db.prepare(`DELETE FROM feed_briefings WHERE generated_at < ?`).bind(now - 14 * 86_400_000),
     db.prepare(`DELETE FROM feed_ai_counts WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM feed_card_ai WHERE card_id IN (SELECT id FROM cards WHERE deleted = 1)`),
     db.prepare(`DELETE FROM feed_feedback WHERE card_id IN (SELECT id FROM cards WHERE deleted = 1 AND updated_at < ?)`).bind(now - 30 * 86_400_000),
     db.prepare(`DELETE FROM card_view_once WHERE card_id IN (SELECT id FROM cards WHERE deleted = 1)`),
     db.prepare(`DELETE FROM folder_invite_links WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (expires_at IS NOT NULL AND expires_at < ?)`).bind(now - 30 * 86_400_000, now - 30 * 86_400_000),
+    db.prepare(`DELETE FROM drive_deletions WHERE NOT EXISTS (SELECT 1 FROM drive_accounts WHERE user_id = drive_deletions.owner_id)`),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
   await pruneExpiredFeedCards(db, now);

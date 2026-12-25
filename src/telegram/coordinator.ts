@@ -9,7 +9,7 @@ import {
 import type { Linked, LinkedChat } from './telegramLive';
 
 const DEVICE_ID_STORAGE_KEY = 'notes:tg:deviceId';
-const HEARTBEAT_MS = 25_000;
+const HEARTBEAT_MS = 45_000;
 
 export const telegramDeviceIdKey = (accountId: string) => `${DEVICE_ID_STORAGE_KEY}:${accountId}`;
 
@@ -88,7 +88,9 @@ export function startTelegramCoordinator(
   };
 
   void refresh();
-  const timer = setInterval(() => void refresh(), heartbeatMs);
+  const timer = setInterval(() => {
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+  }, heartbeatMs);
 
   const onVisible = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') void refresh();

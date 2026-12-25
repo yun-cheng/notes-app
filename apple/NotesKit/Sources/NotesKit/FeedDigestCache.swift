@@ -115,7 +115,7 @@ public struct PersistedFeedDigestAccount: Codable, Sendable, Equatable {
 
 /// Pure-Swift per-account, per-space SWR cache engine matching Web's `src/ui/feedDigestCache.ts`.
 public struct FeedDigestCacheEngine: Sendable {
-    public static let freshMs: Int64 = 30_000
+    public static let freshMs: Int64 = 300_000
     public static let maxScopesPerAccount = 16
     public static let maxPersistedScopes = 16
     public static let maxPersistedEnrichmentsPerScope = 200

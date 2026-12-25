@@ -83,6 +83,10 @@ const MAX_SCAN_PAGES = 10;
  * (owners and editors of its vault). A browser that's gone for good is forgotten. Gives how many were sent.
  */
 export async function sendReminders(db: Database, send: SendPush, now: number): Promise<number> {
+  // Fast exit when no device has subscribed to push notifications (avoids scanning due reminders 288x/day).
+  const hasSub = await db.prepare(`SELECT 1 AS yes FROM push_subscriptions LIMIT 1`).first<{ yes: number }>();
+  if (!hasSub) return 0;
+
   let sent = 0;
   let pushes = 0;
   const gone = new Set<string>();

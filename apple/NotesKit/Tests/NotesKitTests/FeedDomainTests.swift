@@ -1013,7 +1013,7 @@ struct FeedDomainTests {
         let hit1 = engine.entry(accountId: "u1", vaultId: "v-feed", expectedLang: "zh-Hant")
         #expect(hit1 != nil)
         #expect(FeedDigestCacheEngine.isFresh(hit1, nowMs: t0 + 15_000))
-        #expect(!FeedDigestCacheEngine.isFresh(hit1, nowMs: t0 + 30_000))
+        #expect(!FeedDigestCacheEngine.isFresh(hit1, nowMs: t0 + FeedDigestCacheEngine.freshMs))
         // Language mismatch returns nil
         #expect(engine.entry(accountId: "u1", vaultId: "v-feed", expectedLang: "en") == nil)
 

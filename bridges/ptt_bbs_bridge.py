@@ -681,7 +681,10 @@ def sync_board_once(
         sig = (int(item["pttPushScore"]), int(item["pttCommentCount"]))
         prev = seen_state.get(ext_id)
         if prev is not None:
-            if not watch_hot_refresh or prev == sig:
+            if not watch_hot_refresh:
+                continue
+            # Require a meaningful delta (>= 5 pushes or comments) before re-pushing an already-synced post.
+            if abs(sig[0] - prev[0]) < 5 and abs(sig[1] - prev[1]) < 5:
                 continue
         to_push.append((item, sig))
     return to_push
@@ -693,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--once", action="store_true", help="Run a single sync pass and exit (default)")
     mode.add_argument("--watch", action="store_true", help="Continuously poll PTT BBS for instant posts & live 推文")
     parser.add_argument("--boards", default=os.environ.get("PTT_BOARDS", ""), help="Comma-separated board names")
-    parser.add_argument("--interval", type=int, default=_env_int("PTT_POLL_INTERVAL", 45), help="Watch poll interval in seconds (min 15)")
+    parser.add_argument("--interval", type=int, default=_env_int("PTT_POLL_INTERVAL", 180), help="Watch poll interval in seconds (min 60)")
     parser.add_argument("--recent", type=int, default=_env_int("PTT_SYNC_RECENT", 15), help="Newest posts to scan per board")
     parser.add_argument("--min-push", type=int, default=_env_int("PTT_MIN_PUSH", 0), help="Minimum push score")
     parser.add_argument("--tags", default=os.environ.get("PTT_TAGS", ""), help="Comma-separated title tags (e.g. 情報,標的)")
@@ -722,7 +725,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Specify at least one valid PTT board via --boards or PTT_BOARDS (e.g. Stock,Soft_Job).", file=sys.stderr)
         return 1
 
-    poll_interval = max(15, args.interval)
+    poll_interval = max(60, args.interval)
     recent_count = max(1, min(50, args.recent))
     min_push = max(0, min(100, args.min_push))
     skip_announcements = os.environ.get("PTT_SKIP_ANNOUNCEMENTS", "1").strip() != "0"
@@ -744,6 +747,7 @@ def main(argv: list[str] | None = None) -> int:
     seen_state: OrderedDict[str, tuple[int, int]] = OrderedDict()
     api: Any = None
     backoff = 10
+    push_backoff = 0
 
     try:
         while not stop_flag:
@@ -755,6 +759,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[ptt-bridge] Connected. Watching boards: {', '.join(boards)}", flush=True)
 
                 had_board_error = False
+                rate_limited = False
                 for board in boards:
                     if stop_flag:
                         break
@@ -773,13 +778,19 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         if candidates:
                             imp, upd, skp = post_batches(push_url, token, candidates, seen_state)
+                            push_backoff = 0
                             print(f"[{board}] pushed {len(candidates)} -> imported={imp}, updated={upd}, skipped={skp}", flush=True)
                     except requests.RequestException as exc:
                         had_board_error = True
+                        status = getattr(getattr(exc, "response", None), "status_code", None)
                         safe_msg = _redact_secrets(str(exc), ptt_password, token)
                         print(f"[{board}] Push error: {type(exc).__name__}: {safe_msg}", file=sys.stderr, flush=True)
                         if not args.watch:
                             return 1
+                        push_backoff = min(max(60, push_backoff * 2) if push_backoff else 60, 900)
+                        if status in (429, 500, 502, 503, 504):
+                            rate_limited = True
+                            break
                     except Exception as exc:
                         if _is_connection_error(exc):
                             raise
@@ -790,7 +801,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.watch:
                     return 1 if had_board_error else 0
 
-                for _ in range(poll_interval):
+                wait_seconds = max(poll_interval, push_backoff) if (rate_limited or push_backoff > 0) else poll_interval
+                for _ in range(wait_seconds):
                     if stop_flag:
                         break
                     time.sleep(1)

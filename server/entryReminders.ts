@@ -685,14 +685,19 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
             `SELECT r.id, r.card_id, r.vault_id,
                     CASE WHEN r.user_id = ? THEN r.user_id ELSE COALESCE(m.alias_id, r.user_id) END AS user_id,
                     r.scope, r.remind_at, r.title, r.created_at, r.updated_at
-             FROM entry_reminders r
+             FROM (
+               SELECT id, card_id, vault_id, user_id, scope, remind_at, title, created_at, updated_at
+               FROM entry_reminders
+               WHERE sent_at IS NULL AND user_id = ?
+                 AND (vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = entry_reminders.card_id AND ${SHARED_WITH}))
+               UNION
+               SELECT id, card_id, vault_id, user_id, scope, remind_at, title, created_at, updated_at
+               FROM entry_reminders
+               WHERE sent_at IS NULL AND scope = 'everyone'
+                 AND vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+             ) r
              LEFT JOIN vault_members m ON m.vault_id = r.vault_id AND m.user_id = r.user_id
-             WHERE r.sent_at IS NULL
-               AND (
-                 (r.user_id = ? AND (r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = r.card_id AND ${SHARED_WITH})))
-                 OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?))
-               )
-               AND NOT EXISTS (
+             WHERE NOT EXISTS (
                  SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = r.card_id
                    AND (
                      c.deleted = 1 OR c.vault_id != r.vault_id OR (c.expires_at IS NOT NULL AND c.expires_at <= ?)

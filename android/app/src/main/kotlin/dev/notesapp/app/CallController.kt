@@ -1828,7 +1828,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     private companion object {
         // Matches Web's `CallContext.tsx` (`ACTIVE_POLL_MS`, `HEARTBEAT_MS`).
-        const val ACTIVE_POLL_MS = 15_000L
+        const val ACTIVE_POLL_MS = 90_000L
         const val HEARTBEAT_MS = 12_000L
         const val CALLEE_RECORD_DELAY_MS = 1_200L
         const val RING_TONE_MS = 500L

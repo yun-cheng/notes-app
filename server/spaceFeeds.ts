@@ -186,11 +186,12 @@ async function recordFeedFetchLog(
         .prepare(
           `DELETE FROM feed_fetch_logs
            WHERE vault_id = ?
-             AND id NOT IN (
-               SELECT id FROM feed_fetch_logs WHERE vault_id = ? ORDER BY created_at DESC LIMIT ?
+             AND created_at < COALESCE(
+               (SELECT created_at FROM feed_fetch_logs WHERE vault_id = ? ORDER BY created_at DESC LIMIT 1 OFFSET ?),
+               0
              )`,
         )
-        .bind(entry.vaultId, entry.vaultId, MAX_FETCH_LOGS_PER_VAULT),
+        .bind(entry.vaultId, entry.vaultId, MAX_FETCH_LOGS_PER_VAULT - 1),
     ]);
   } catch {
     // Logging must never break feed ingestion or polling.
@@ -2299,7 +2300,7 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
                JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ff.user_id
                WHERE ff.card_id = c.id AND ff.saved = 1
              )
-           ORDER BY c.updated_at ASC
+           ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) ASC
            LIMIT ?`,
         )
         .bind(v.id, cutoff, cutoff, MAX_PRUNE_PER_VAULT * 2)
@@ -3048,34 +3049,36 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     externalId: string,
     articleUrl: string,
   ): Promise<{ data: PttCommentsResponse; totalCount: number } | null> {
-    const row = await db
-      .prepare(
-        `SELECT board, article_id, url, author, title, published_at,
-                push_count, boo_count, arrow_count, net_score, push_label, total_count, comments_json, source, fetched_at
-         FROM ptt_comments_snapshots
-         WHERE vault_id = ? AND (external_id = ? OR url = ?)
-         ORDER BY fetched_at DESC
-         LIMIT 1`,
-      )
-      .bind(vaultId, externalId, articleUrl)
-      .first<{
-        board: string;
-        article_id: string;
-        url: string;
-        author: string;
-        title: string;
-        published_at: number;
-        push_count: number;
-        boo_count: number;
-        arrow_count: number;
-        net_score: number;
-        push_label: string;
-        total_count: number;
-        comments_json: string;
-        source: string;
-        fetched_at: number;
-      }>()
-      .catch(() => null);
+    const snapshotCols = `board, article_id, url, author, title, published_at,
+                push_count, boo_count, arrow_count, net_score, push_label, total_count, comments_json, source, fetched_at`;
+    type SnapshotRow = {
+      board: string;
+      article_id: string;
+      url: string;
+      author: string;
+      title: string;
+      published_at: number;
+      push_count: number;
+      boo_count: number;
+      arrow_count: number;
+      net_score: number;
+      push_label: string;
+      total_count: number;
+      comments_json: string;
+      source: string;
+      fetched_at: number;
+    };
+    const row =
+      (await db
+        .prepare(`SELECT ${snapshotCols} FROM ptt_comments_snapshots WHERE vault_id = ? AND external_id = ? LIMIT 1`)
+        .bind(vaultId, externalId)
+        .first<SnapshotRow>()
+        .catch(() => null)) ??
+      (await db
+        .prepare(`SELECT ${snapshotCols} FROM ptt_comments_snapshots WHERE vault_id = ? AND url = ? ORDER BY fetched_at DESC LIMIT 1`)
+        .bind(vaultId, articleUrl)
+        .first<SnapshotRow>()
+        .catch(() => null));
     if (!row) return null;
     let comments: PttComment[] = [];
     try {

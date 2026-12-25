@@ -71,6 +71,9 @@ export default {
     if (event.cron === DAILY) {
       ctx.waitUntil(recordCronRun(env.DB, 'cleanup', () => removeExpired(env.DB, at), at));
     } else {
+      const utcMin = new Date(at).getUTCMinutes();
+      const runEvery15m = utcMin % 15 < 5;
+      const runEvery30m = utcMin % 30 < 5;
       ctx.waitUntil(
         Promise.allSettled([
           recordCronRun(env.DB, 'reminders', () => runReminders(env, at), at),
@@ -78,15 +81,25 @@ export default {
           recordCronRun(
             env.DB,
             'disappearing',
-            () => pruneExpiredDisappearingCards(env.DB, at, { includeTrashed: new Date(at).getUTCMinutes() < 5 }),
+            () =>
+              pruneExpiredDisappearingCards(env.DB, at, {
+                includeTrashed: utcMin < 5,
+                includeLegacyAutoDelete: false,
+              }),
             at,
           ),
-          recordCronRun(env.DB, 'space_feeds', () => pollDueSpaceFeeds(env, at), at).then(() =>
-            recordCronRun(env.DB, 'feed_ai', () => runScheduledFeedAi(env, at), at),
+          recordCronRun(env.DB, 'space_feeds', () => pollDueSpaceFeeds(env, at), at).then((pollResult) =>
+            runEvery15m || (pollResult?.imported ?? 0) > 0
+              ? recordCronRun(env.DB, 'feed_ai', () => runScheduledFeedAi(env, at), at)
+              : undefined,
           ),
-          recordCronRun(env.DB, 'reports_space', () => fillReportsSpace(env.DB, env, at), at),
+          ...(runEvery30m ? [recordCronRun(env.DB, 'reports_space', () => fillReportsSpace(env.DB, env, at), at)] : []),
           recordCronRun(env.DB, 'drive_deletions', () => runDriveDeletions(env.DB, driveConfigFor(env), at), at),
-        ]).then(() => recordCronRun(env.DB, 'monitoring_alerts', () => checkMonitoringAlerts(env.DB, env, at), at)),
+        ]).then(() =>
+          runEvery30m
+            ? recordCronRun(env.DB, 'monitoring_alerts', () => checkMonitoringAlerts(env.DB, env, at), at)
+            : undefined,
+        ),
       );
     }
   },

@@ -514,50 +514,69 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     at: number,
     sealed: number,
   ): Promise<{ downloadBlocked: boolean; shareBlocked: boolean; ephemeral: boolean }> => {
+    const vRow = await db
+      .prepare(`SELECT chat_settings FROM vaults WHERE id = ?`)
+      .bind(vaultId)
+      .first<{ chat_settings: string | null }>();
+    const chat = jsonColumn(vRow?.chat_settings ?? null, parseVaultChatSettings);
     if (sealed) {
-      const vRow = await db
-        .prepare(`SELECT chat_settings FROM vaults WHERE id = ?`)
-        .bind(vaultId)
-        .first<{ chat_settings: string | null }>();
-      const chat = jsonColumn(vRow?.chat_settings ?? null, parseVaultChatSettings);
       return { downloadBlocked: false, shareBlocked: false, ephemeral: !!chat?.autoDeleteSeconds };
     }
     const baseId = attachmentId.replace(/-(?:original|motion|poster)$/, '');
-    const { results } = await db
-      .prepare(
-        `SELECT c.id, c.deleted, c.expires_at, c.payload, v.chat_settings,
-                EXISTS (SELECT 1 FROM card_view_once vo WHERE vo.card_id = c.id AND vo.user_id = ?) AS viewed_by_me
-         FROM cards c
-         JOIN vaults v ON v.id = c.vault_id
-         WHERE c.vault_id = ?
-           AND (instr(c.payload, ?) > 0 OR (? != ? AND instr(c.payload, ?) > 0))`,
-      )
-      .bind(userId, vaultId, attachmentId, baseId, attachmentId, baseId)
-      .all<{
-        id: string;
-        deleted: number;
-        expires_at: number | null;
-        payload: string;
-        chat_settings: string | null;
-        viewed_by_me: number;
-      }>();
+    type EphemeralCardRow = {
+      id: string;
+      deleted: number;
+      expires_at: number | null;
+      payload: string;
+      viewed_by_me: number;
+    };
+    // In normal spaces (`!chat?.autoDeleteSeconds`), probe only the 3 partial ephemeral indexes (`idx_cards_vault_expires`,
+    // `idx_cards_vault_view_once`, `idx_cards_vault_json_expires`) so photos/videos in non-ephemeral spaces read 0 card rows.
+    const { results } = chat?.autoDeleteSeconds
+      ? await db
+          .prepare(
+            `SELECT c.id, c.deleted, c.expires_at, c.payload,
+                    EXISTS (SELECT 1 FROM card_view_once vo WHERE vo.card_id = c.id AND vo.user_id = ?1) AS viewed_by_me
+             FROM cards c
+             WHERE c.vault_id = ?2
+               AND (instr(c.payload, ?3) > 0 OR (?4 != ?3 AND instr(c.payload, ?4) > 0))`,
+          )
+          .bind(userId, vaultId, attachmentId, baseId)
+          .all<EphemeralCardRow>()
+      : await db
+          .prepare(
+            `SELECT c.id, c.deleted, c.expires_at, c.payload,
+                    EXISTS (SELECT 1 FROM card_view_once vo WHERE vo.card_id = c.id AND vo.user_id = ?1) AS viewed_by_me
+             FROM cards c
+             WHERE c.vault_id = ?2 AND c.expires_at IS NOT NULL
+               AND (instr(c.payload, ?3) > 0 OR (?4 != ?3 AND instr(c.payload, ?4) > 0))
+             UNION
+             SELECT c.id, c.deleted, c.expires_at, c.payload,
+                    EXISTS (SELECT 1 FROM card_view_once vo WHERE vo.card_id = c.id AND vo.user_id = ?1) AS viewed_by_me
+             FROM cards c
+             WHERE c.vault_id = ?2 AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+               AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0
+               AND (instr(c.payload, ?3) > 0 OR (?4 != ?3 AND instr(c.payload, ?4) > 0))
+             UNION
+             SELECT c.id, c.deleted, c.expires_at, c.payload,
+                    EXISTS (SELECT 1 FROM card_view_once vo WHERE vo.card_id = c.id AND vo.user_id = ?1) AS viewed_by_me
+             FROM cards c
+             WHERE c.vault_id = ?2 AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+               AND json_extract(c.payload, '$.expiresAt') IS NOT NULL
+               AND (instr(c.payload, ?3) > 0 OR (?4 != ?3 AND instr(c.payload, ?4) > 0))`,
+          )
+          .bind(userId, vaultId, attachmentId, baseId)
+          .all<EphemeralCardRow>();
 
     if (!results.length) {
-      const vRow = await db
-        .prepare(`SELECT chat_settings FROM vaults WHERE id = ?`)
-        .bind(vaultId)
-        .first<{ chat_settings: string | null }>();
-      const chat = jsonColumn(vRow?.chat_settings ?? null, parseVaultChatSettings);
       return { downloadBlocked: false, shareBlocked: false, ephemeral: !!chat?.autoDeleteSeconds };
     }
 
     let downloadBlocked = false;
     let shareBlocked = false;
-    let ephemeral = false;
+    let ephemeral = !!chat?.autoDeleteSeconds;
 
     for (const r of results) {
-      const chat = jsonColumn(r.chat_settings, parseVaultChatSettings);
-      if (chat?.autoDeleteSeconds) ephemeral = true;
       let isViewOnce = false;
       let effExp: number | null = r.expires_at;
       if (!r.payload.startsWith('e1:')) {

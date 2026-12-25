@@ -556,8 +556,11 @@ export const WRITE_TOOLS: Tool[] = [
       if (!text) throw new ToolError('"body" cannot be empty.');
       const commentId = crypto.randomUUID();
       await w.db
-        .prepare(`INSERT INTO comments (id, card_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)`)
-        .bind(commentId, card.id, w.caller.user.id, text, w.now())
+        .prepare(
+          `INSERT INTO comments (id, card_id, vault_id, author_id, body, created_at)
+           SELECT ?, c.id, c.vault_id, ?, ?, ? FROM cards c WHERE c.id = ?`,
+        )
+        .bind(commentId, w.caller.user.id, text, w.now(), card.id)
         .run();
       await notifyVaultMembers(w.db, [card.vaultId], [card.id]).catch(() => undefined);
       return `Added comment (id: ${commentId}) on "${safeDisplayTitle(w.scope, card)}".`;

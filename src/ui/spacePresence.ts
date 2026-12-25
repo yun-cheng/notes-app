@@ -3,8 +3,9 @@ import { SyncHttpError } from '../sync/engine';
 import { fetchOnlineSpaces, fetchSpacePresence } from '../sync/http';
 import type { SpaceMemberPresence, SpacePresenceResponse } from '../sync/protocol';
 
-const ONLINE_POLL_MS = 30_000;
-const SPACE_POLL_MS = 4_000;
+const ONLINE_POLL_MS = 90_000;
+const SPACE_POLL_MS = 5_000;
+const MAX_PRESENCE_BACKOFF_MS = 300_000;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 const visListeners = new Set<() => void>();
@@ -81,19 +82,31 @@ export function useOnlineSpaces(enabled: boolean): ReadonlySet<string> {
   useEffect(() => {
     if (!enabled || !visible) return;
     let alive = true;
+    let timer: number | undefined;
+    let backoff = ONLINE_POLL_MS;
+    const schedule = (ms: number) => {
+      if (!alive) return;
+      timer = window.setTimeout(tick, ms);
+    };
     const tick = () => {
       // GET /api/presence/online updates last_seen_at on the server, so no separate /presence/ping is needed.
       void fetchOnlineSpaces()
         .then((res) => {
-          if (alive) setOnline(new Set(res.onlineVaultIds));
+          if (!alive) return;
+          backoff = ONLINE_POLL_MS;
+          setOnline(new Set(res.onlineVaultIds));
+          schedule(ONLINE_POLL_MS);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (!alive) return;
+          backoff = Math.min(backoff * 2, MAX_PRESENCE_BACKOFF_MS);
+          schedule(backoff);
+        });
     };
     tick();
-    const id = window.setInterval(tick, ONLINE_POLL_MS);
     return () => {
       alive = false;
-      window.clearInterval(id);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [enabled, visible]);
 
@@ -115,27 +128,34 @@ export function useSpacePresence(vaultId: string | null | undefined, enabled: bo
   useEffect(() => {
     if (!enabled || !vaultId || !visible) return;
     let alive = true;
-    let id: number | undefined;
+    let timer: number | undefined;
+    let backoff = SPACE_POLL_MS;
+    const schedule = (ms: number) => {
+      if (!alive) return;
+      timer = window.setTimeout(poll, ms);
+    };
     const poll = () => {
       void fetchSpacePresence(vaultId)
         .then((res) => {
-          if (alive) setPresence(res);
+          if (!alive) return;
+          backoff = SPACE_POLL_MS;
+          setPresence(res);
+          schedule(SPACE_POLL_MS);
         })
         .catch((err) => {
-          if (alive && err instanceof SyncHttpError && (err.status === 403 || err.status === 404)) {
+          if (!alive) return;
+          if (err instanceof SyncHttpError && (err.status === 403 || err.status === 404)) {
             setPresence(null);
-            if (id !== undefined) {
-              window.clearInterval(id);
-              id = undefined;
-            }
+            return;
           }
+          backoff = Math.min(backoff * 2, MAX_PRESENCE_BACKOFF_MS);
+          schedule(backoff);
         });
     };
     poll();
-    id = window.setInterval(poll, SPACE_POLL_MS);
     return () => {
       alive = false;
-      if (id !== undefined) window.clearInterval(id);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [vaultId, enabled, visible]);
 

@@ -15,20 +15,25 @@ export function viewOnceRoutes(app: Hono<AppEnv>, now: () => number) {
     const me = c.get('user').id;
     const at = now();
     const { results } = await c.env.DB.prepare(
-      `SELECT v.card_id,
-              MAX(CASE WHEN v.user_id = ? THEN v.viewed_at ELSE NULL END) AS my_viewed_at,
-              MAX(CASE WHEN v.user_id != ? THEN 1 ELSE 0 END) AS viewed_by_other
-       FROM card_view_once v
-       JOIN cards c ON c.id = v.card_id
+      `SELECT u.card_id,
+              MAX(CASE WHEN u.user_id = ? THEN u.viewed_at ELSE NULL END) AS my_viewed_at,
+              MAX(CASE WHEN u.user_id != ? THEN 1 ELSE 0 END) AS viewed_by_other
+       FROM (
+         SELECT v.card_id, v.user_id, v.viewed_at
+         FROM card_view_once v
+         WHERE v.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+         UNION
+         SELECT v.card_id, v.user_id, v.viewed_at
+         FROM card_shares s
+         JOIN card_view_once v ON v.card_id = s.card_id
+         WHERE ${SHARED_WITH}
+       ) u
+       JOIN cards c ON c.id = u.card_id
        WHERE c.deleted = 0
          AND (c.expires_at IS NULL OR c.expires_at > ?)
-         AND (
-           v.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-           OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = v.card_id AND ${SHARED_WITH})
-         )
-       GROUP BY v.card_id`,
+       GROUP BY u.card_id`,
     )
-      .bind(me, me, at, me, me, me)
+      .bind(me, me, me, me, me, at)
       .all<{ card_id: string; my_viewed_at: number | null; viewed_by_other: number }>();
 
     const viewed: Record<string, ViewOnceRecord> = {};

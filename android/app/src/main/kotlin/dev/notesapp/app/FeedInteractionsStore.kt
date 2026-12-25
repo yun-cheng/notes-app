@@ -66,7 +66,7 @@ private data class PersistedFeedDigestBlob(
  * - Cleared on sign-out/account switch and fail-closed evicted (RAM + disk) on lock/restriction.
  */
 object FeedInteractionsStore {
-    const val FEED_DIGEST_FRESH_MS = 30_000L
+    const val FEED_DIGEST_FRESH_MS = 300_000L
     private const val MAX_SCOPES_PER_ACCOUNT = 16
     private const val MAX_PERSISTED_SCOPES = 16
     private const val MAX_PERSISTED_ENRICHMENTS_PER_SCOPE = 200

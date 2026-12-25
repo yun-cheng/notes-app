@@ -340,11 +340,11 @@ fun JournalBox(
         }
         typingClearJob?.cancel()
         typingClearJob = model.scope.launch {
-            kotlinx.coroutines.delay(4_500L)
+            kotlinx.coroutines.delay(6_500L)
             stopTyping()
         }
         val now = System.currentTimeMillis()
-        if (!typingActive || now - lastTypingSentAt >= 3_500L) {
+        if (!typingActive || now - lastTypingSentAt >= 5_000L) {
             typingActive = true
             lastTypingSentAt = now
             typingVaultId?.let { model.sendVaultTyping(it, true) }

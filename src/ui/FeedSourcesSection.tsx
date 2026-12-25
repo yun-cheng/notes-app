@@ -286,7 +286,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       return;
     }
     let cancelled = false;
-    void fetchFeedDigestState({ vaultId: targetVaultId, limit: 1 }, targetAccountId)
+    void fetchFeedDigestState({ vaultId: targetVaultId, limit: 1, profileOnly: true }, targetAccountId)
       .then((res) => {
         if (cancelled || !mountedRef.current || vaultIdRef.current !== targetVaultId || seq !== aiSeqRef.current) return;
         if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;

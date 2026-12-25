@@ -397,9 +397,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             spacePresence = null
             return@LaunchedEffect
         }
+        var backoffMs = 5_000L
         while (true) {
             try {
                 spacePresence = model.api.spacePresence(vid)
+                backoffMs = 5_000L
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: dev.notesapp.core.ApiError.Status) {
@@ -407,10 +409,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     spacePresence = null
                     break
                 }
+                backoffMs = minOf(backoffMs * 2, 300_000L)
             } catch (_: Exception) {
-                // Transient offline/network error — retry on the next tick.
+                // Transient offline/network error — back off before retrying.
+                backoffMs = minOf(backoffMs * 2, 300_000L)
             }
-            kotlinx.coroutines.delay(2_500L)
+            kotlinx.coroutines.delay(backoffMs)
         }
     }
     val tgPresence = if (isTgOpen) openReadableId?.let { TelegramLiveService.presenceByVault[it] } else null

@@ -362,15 +362,30 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
   if (newlyRestricted) {
     stmts.push(db.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId));
   }
+  const personalVisibilityChanged = hasLock !== !!(current.pin || had) || hidden !== !!current.hidden;
+  if (personalVisibilityChanged) {
+    stmts.push(db.prepare(`UPDATE feed_taste_profiles SET last_auto_digest_seq = 0 WHERE user_id = ?`).bind(userId));
+  }
   let adminUpdatedVault = false;
   if (isAdmin && (newName !== undefined || newChat !== undefined)) {
     const chat = newChat === undefined ? (current.chat ?? null) : keepTelegram(newChat, current.chat);
     const prevSensitive = JSON.stringify(current.chat?.feed?.sensitiveSources ?? []);
     const nextSensitive = JSON.stringify(chat?.feed?.sensitiveSources ?? []);
-    if (prevSensitive !== nextSensitive) {
+    const sensitiveChanged = prevSensitive !== nextSensitive;
+    if (sensitiveChanged) {
       stmts.push(
         db
           .prepare(`DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`)
+          .bind(current.id, current.id),
+      );
+    }
+    if (sensitiveChanged || (current.chat?.feed?.summaryLang ?? '') !== (chat?.feed?.summaryLang ?? '')) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE feed_taste_profiles SET last_auto_digest_seq = 0
+             WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`,
+          )
           .bind(current.id, current.id),
       );
     }
@@ -383,6 +398,7 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
   }
   await db.batch(stmts);
   if (adminUpdatedVault) await notifyVaultMembers(db, [current.id]);
+  else await wakeUsers(db, [userId]);
   return { vault: (await getVault(db, userId, current.id))! };
 }
 
@@ -516,6 +532,23 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
     ending.push(
       db
         .prepare(`DELETE FROM feed_briefings WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`)
+        .bind(id, id),
+    );
+  }
+  const feedSettingsChanged =
+    sensitiveChanged ||
+    (current.chat?.feed?.summaryLang ?? '') !== (chat?.feed?.summaryLang ?? '') ||
+    cloudTranslate !== (current.cloud_translate !== false) ||
+    hasLock !== (current.lock === 'pin') ||
+    hidden !== !!current.hidden ||
+    !!encryption !== !!current.encryption;
+  if (feedSettingsChanged) {
+    ending.push(
+      db
+        .prepare(
+          `UPDATE feed_taste_profiles SET last_auto_digest_seq = 0
+           WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ? UNION SELECT owner_id FROM vaults WHERE id = ?)`,
+        )
         .bind(id, id),
     );
   }

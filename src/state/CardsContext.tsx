@@ -726,14 +726,13 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
             window.dispatchEvent(new CustomEvent('notes:live-wake', { detail: { accountId, changed: !!news.changed } }));
           }
         };
-        wakeCalls();
         // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's newest, there's
-        // nothing more to fetch, so it doesn't sync all over again.
+        // nothing more to fetch, so skip both the redundant sync and wake fanout.
         await engine.settled();
         if (!news.comments && !news.changed && engine.getStatus().state === 'idle' && (await repo.getCursor()) >= news.seq) return true;
-        await engine.sync();
-        // Re-check incoming calls after a potentially long initial sync finishes so calls started mid-sync ring right away.
+        // Wake calls/reminders immediately for remote events (before waiting on a potentially long sync).
         wakeCalls();
+        await engine.sync();
         return engine.getStatus().state === 'idle';
       },
       () => engine.getStatus().state !== 'expired',

@@ -49,7 +49,7 @@ import { useViewOnly } from './viewOnly';
  *   and `BEFORE_LOCK_EVENT`, and never caches encrypted, PIN-locked, hidden, or Cloud-AI-off spaces.
  */
 
-export const FEED_DIGEST_FRESH_MS = 30_000;
+export const FEED_DIGEST_FRESH_MS = 300_000;
 const STORAGE_PREFIX = 'notes.feedDigestCache.v1:';
 const MAX_SCOPES_PER_ACCOUNT = 16;
 const MAX_PERSISTED_SCOPES = 16;

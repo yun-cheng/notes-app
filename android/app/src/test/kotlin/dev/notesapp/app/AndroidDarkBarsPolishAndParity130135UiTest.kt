@@ -363,8 +363,8 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
         }
         assertEquals(afterWarmCalls, server.requests.count { it.second.substringBefore('?') == "/api/feeds/digest" })
 
-        // Past 30s TTL revalidates from server.
-        fakeNow += 20_000L
+        // Past TTL revalidates from server.
+        fakeNow += FeedInteractionsStore.FEED_DIGEST_FRESH_MS
         runBlocking {
             FeedInteractionsStore.ensureHydrated(
                 accountId = accId,

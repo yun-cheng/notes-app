@@ -319,20 +319,29 @@ export function useChatWaveWatchers() {
 
   useEffect(() => {
     initViewOnceAccount(accountId);
+    const hasViewOnce = () => latest().index.live.some((c) => !!c.viewOnce);
     void flushPendingViewOnce(accountId).then(() => refreshViewOnceFromServer(accountId));
     const onOnline = () => void flushPendingViewOnce(accountId).then(() => refreshViewOnceFromServer(accountId));
+    const onWake = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ accountId?: string }>).detail;
+      if (!detail?.accountId || detail.accountId === accountId) {
+        if (hasViewOnce()) void flushPendingViewOnce(accountId).then(() => refreshViewOnceFromServer(accountId));
+      }
+    };
     window.addEventListener('online', onOnline);
+    window.addEventListener('notes:live-wake', onWake);
     const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && hasViewOnce()) {
         void flushPendingViewOnce(accountId).then(() => refreshViewOnceFromServer(accountId));
       }
-    }, 60_000);
+    }, 300_000);
     return () => {
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('notes:live-wake', onWake);
       window.clearInterval(interval);
       stopAllLiveShares();
     };
-  }, [accountId]);
+  }, [accountId, latest]);
 
   useEffect(() => {
     const inFlight = new Set<string>();

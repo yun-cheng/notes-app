@@ -33,6 +33,7 @@ class LiveSync(
 ) {
     private var job: Job? = null
     @Volatile private var lastComments = 0L
+    @Volatile private var lastMark: Long? = null
     /** The open stream, closed by `stop()`: a blocking read doesn't notice its coroutine being cancelled. */
     @Volatile private var open: HttpURLConnection? = null
 
@@ -57,12 +58,16 @@ class LiveSync(
             val query = buildString {
                 append("since=").append(since)
                 if (lastComments > 0L) append("&commentsSince=").append(lastComments)
+                lastMark?.let { append("&markSince=").append(it) }
             }
             val url = URL("${site.trimEnd('/')}/api/sync/events?$query")
             var gotDone = false
             var shouldSync = false
             var news = LiveNews(Long.MAX_VALUE, true, changed = true)
+            var observedComments = lastComments
+            var observedMark = lastMark
             var pendingCommentsAt: Long? = null
+            var pendingMark: Long? = null
             var unauthorized = false
             var conn: HttpURLConnection? = null
             try {
@@ -87,16 +92,21 @@ class LiveSync(
                             } else if (line.startsWith("data:")) {
                                 val raw = line.substring(5).trim()
                                 var parsedComments: Long? = null
+                                var parsedMark: Long? = null
                                 runCatching {
                                     val obj = Json.parseToJsonElement(raw).jsonObject
                                     val comments = obj["comments"].long
+                                    val mark = obj["mark"].long
                                     parsedComments = comments
+                                    parsedMark = mark
                                     val newComment = comments != null && comments > lastComments
                                     news = LiveNews(obj["seq"].long ?: Long.MAX_VALUE, newComment, obj["changed"].bool == true)
                                 }
                                 when (currentEvent) {
                                     "hello" -> {
-                                        parsedComments?.let { if (it > lastComments) lastComments = it }
+                                        // Buffer baseline watermarks per stream; commit ONLY on `done` or after `onSync` returns true.
+                                        parsedComments?.let { if (it > observedComments) observedComments = it }
+                                        parsedMark?.let { if (observedMark == null || it > observedMark!!) observedMark = it }
                                     }
                                     "done" -> {
                                         gotDone = true
@@ -105,6 +115,7 @@ class LiveSync(
                                     "sync" -> {
                                         shouldSync = true
                                         pendingCommentsAt = parsedComments
+                                        pendingMark = parsedMark
                                         backoffMs = 1_000L
                                         break
                                     }
@@ -128,18 +139,23 @@ class LiveSync(
             if (shouldSync) {
                 // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
                 if (onSync(news)) {
-                    pendingCommentsAt?.let { if (it > lastComments) lastComments = it }
+                    val nextComments = maxOf(observedComments, pendingCommentsAt ?: observedComments)
+                    if (nextComments > lastComments) lastComments = nextComments
+                    val nextMark = listOfNotNull(observedMark, pendingMark).maxOrNull()
+                    if (nextMark != null && (lastMark == null || nextMark > lastMark!!)) lastMark = nextMark
                     failedSyncMs = 1_000L
                     delay(150)
                 } else {
                     delay(failedSyncMs)
-                    failedSyncMs = minOf(failedSyncMs * 2, 30_000L)
+                    failedSyncMs = minOf(failedSyncMs * 2, 120_000L)
                 }
             } else if (gotDone) {
+                if (observedComments > lastComments) lastComments = observedComments
+                observedMark?.let { if (lastMark == null || it > lastMark!!) lastMark = it }
                 delay(250)
             } else {
                 delay(backoffMs)
-                backoffMs = minOf(backoffMs * 2, 15_000L)
+                backoffMs = minOf(backoffMs * 2, 300_000L)
             }
         }
     }

@@ -12,8 +12,8 @@ import { sendFeedFeedbackBatch } from '../sync/http';
  * - Uses `keepalive: true` when flushing on tab hide / `pagehide`.
  */
 
-const FLUSH_DELAY_MS = 3_500;
-const FLUSH_BATCH_SIZE = 8;
+const FLUSH_DELAY_MS = 6_000;
+const FLUSH_BATCH_SIZE = 25;
 const DWELL_THRESHOLD_MS = 6_000;
 const SKIP_VISIBLE_MIN_MS = 1_500;
 const MAX_ENGAGED_CARDS = 2_000;

@@ -1337,8 +1337,6 @@ final class AppModel {
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await self.syncPhotoVision()
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
-            FeedDigestCacheStore.shared.warmupIfNeeded(model: self)
-            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await Translations.shared.syncFromServer(model: self)
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await Translations.shared.refreshUsage(model: self)
@@ -3622,22 +3620,28 @@ extension AppModel {
         return Set(PhotoVision.semanticMatches(query: qVec, vectors: photoVisionVectors).keys)
     }
 
-    /// Once a minute while the app is open, with photos and files still waiting to go up.
+    /// Periodic fallback sync while the app is active (live SSE handles real-time updates).
     func syncPeriodically() async {
         while !Task.isCancelled {
-            // Not waited for: a long upload doesn't hold up syncing.
-            Task { await Attachments.shared.upload(model: self) }
-            await Drafts.shared.sync()
-            await AttachmentKeeper.shared.sweep(model: self)
-            await syncPhotoPlaces()
-            await syncPhotoVision()
-            await Translations.shared.syncFromServer(model: self)
-            Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self)
-            try? await Task.sleep(for: .seconds(60))
-            await sync?.sync()
-            autoArchiveIfDue()
-            pruneExpiredDisappearingIfDue()
-            if account != nil { await ViewOnceStore.shared.refresh(api: api) }
+            if liveActive, account != nil {
+                // Not waited for: a long upload doesn't hold up syncing.
+                Task { await Attachments.shared.upload(model: self) }
+                await Drafts.shared.sync()
+                await AttachmentKeeper.shared.sweep(model: self)
+                await syncPhotoPlaces()
+                await syncPhotoVision()
+                await Translations.shared.syncFromServer(model: self)
+                Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self)
+            }
+            try? await Task.sleep(for: .seconds(300))
+            if liveActive, account != nil {
+                await sync?.sync()
+                autoArchiveIfDue()
+                pruneExpiredDisappearingIfDue()
+                if index.live.contains(where: { $0.viewOnce }) {
+                    await ViewOnceStore.shared.refresh(api: api)
+                }
+            }
         }
     }
 }

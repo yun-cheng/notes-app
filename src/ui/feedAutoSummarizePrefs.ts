@@ -208,7 +208,7 @@ export async function ensureFeedAutoSummarizePrefsLoaded(accountId: string): Pro
   const inflight = inflightByAccount.get(accountId);
   if (inflight) return inflight;
   const startVersion = mutationVersion;
-  const req = fetchFeedDigestState({ limit: 1 }, accountId)
+  const req = fetchFeedDigestState({ limit: 1, profileOnly: true }, accountId)
     .then((res) => {
       if (mutationVersion !== startVersion) {
         return cacheByAccount.get(accountId)?.prefs ?? null;

@@ -36,7 +36,8 @@ export interface SyncStatus {
   lastSyncedAt: number | null;
 }
 
-const PERIODIC_MS = 60_000;
+const PERIODIC_MS = 300_000;
+const VISIBILITY_SYNC_COOLDOWN_MS = 15_000;
 /** How many pulled cards are put away at once, at most a page more (`pull`). */
 const PULL_BATCH = 2000;
 
@@ -323,13 +324,22 @@ export class SyncEngine {
     }
   }
 
-  /** Begins syncing now, on reconnect, on return to the app, and once a minute while visible. */
+  /** Begins syncing now, on reconnect, on return to the app (throttled), and every 5 minutes as a fallback while visible. */
   start(): () => void {
     this.stopped = false;
     this.runGen++;
+    let lastVisSyncAt = 0;
     const run = () => void this.sync();
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' || this.timer) run();
+      if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (this.timer || now - lastVisSyncAt >= VISIBILITY_SYNC_COOLDOWN_MS) {
+          lastVisSyncAt = now;
+          run();
+        }
+      } else if (this.timer) {
+        run();
+      }
     };
     // Said at once when the device knows it lost its connection, not at the next sync.
     const onOffline = () => this.status.state !== 'expired' && this.publish({ state: 'offline' });

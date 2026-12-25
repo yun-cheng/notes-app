@@ -535,8 +535,14 @@ async function pushPlatformItems(platform, items, opts = {}) {
     if (!res.ok) {
       const message = body?.error || `HTTP ${res.status}`;
       const fatal = res.status === 401 || res.status === 403 || res.status === 409;
+      const rateLimited = res.status === 429 || res.status === 503;
+      const retryAfterSec = Number(res.headers.get('retry-after') || 0);
+      const retryAfterMs =
+        rateLimited
+          ? Math.max(60_000, Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 120_000)
+          : 0;
       await updatePlatformStats(platform, (prev) => ({ ...prev, lastError: message, lastSyncedAt: Date.now() }));
-      return { error: message, fatal };
+      return { error: message, fatal, ...(rateLimited ? { rateLimited: true, retryAfterMs } : {}) };
     }
     totalImported += Number(body.imported || 0);
     totalUpdated += Number(body.updated || 0);

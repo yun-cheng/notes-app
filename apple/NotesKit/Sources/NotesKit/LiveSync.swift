@@ -118,7 +118,7 @@ public actor LiveSync {
                 let (bytes, response) = try await session.bytes(for: request)
                 guard let http = response as? HTTPURLResponse else {
                     try? await Task.sleep(for: .milliseconds(backoffMs))
-                    backoffMs = min(backoffMs * 2, 15_000)
+                    backoffMs = min(backoffMs * 2, 300_000)
                     continue
                 }
                 if http.statusCode == 401 {
@@ -127,7 +127,7 @@ public actor LiveSync {
                 }
                 guard http.statusCode == 200 else {
                     try? await Task.sleep(for: .milliseconds(backoffMs))
-                    backoffMs = min(backoffMs * 2, 15_000)
+                    backoffMs = min(backoffMs * 2, 300_000)
                     continue
                 }
                 var currentEvent = ""
@@ -139,16 +139,17 @@ public actor LiveSync {
                         let raw = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                         if let data = raw.data(using: .utf8),
                            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                            if let seq = (json["seq"] as? NSNumber)?.int64Value { latestSeq = seq }
                             if let comments = (json["comments"] as? NSNumber)?.int64Value {
-                                if comments > startComments { sawNewComment = true }
+                                if currentEvent == "sync", comments > startComments { sawNewComment = true }
                                 observedComments = max(observedComments, comments)
                             }
                             if let mark = (json["mark"] as? NSNumber)?.int64Value {
-                                if let prev = startMark, mark > prev { sawChanged = true }
                                 observedMark = max(observedMark ?? mark, mark)
                             }
-                            if (json["changed"] as? Bool) == true { sawChanged = true }
+                            if currentEvent == "sync" {
+                                if let seq = (json["seq"] as? NSNumber)?.int64Value { latestSeq = seq }
+                                if (json["changed"] as? Bool) == true { sawChanged = true }
+                            }
                         }
                         if currentEvent == "done" {
                             gotDone = true
@@ -175,7 +176,7 @@ public actor LiveSync {
                     try? await Task.sleep(for: .milliseconds(150))
                 } else {
                     try? await Task.sleep(for: .milliseconds(failedSyncMs))
-                    failedSyncMs = min(failedSyncMs * 2, 30_000)
+                    failedSyncMs = min(failedSyncMs * 2, 120_000)
                 }
             } else if gotDone {
                 lastComments = max(lastComments, observedComments)
@@ -183,7 +184,7 @@ public actor LiveSync {
                 try? await Task.sleep(for: .milliseconds(250))
             } else {
                 try? await Task.sleep(for: .milliseconds(backoffMs))
-                backoffMs = min(backoffMs * 2, 15_000)
+                backoffMs = min(backoffMs * 2, 300_000)
             }
         }
     }

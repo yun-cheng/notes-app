@@ -348,24 +348,25 @@ export async function removeOldShots(db: Database, before: number, now: number):
     ]);
   }
   // Prune any orphaned report-space attachments and photo_vision rows left behind by reporter account deletion or raced deletes.
+  // Use case-sensitive `GLOB 'reports-*'` so SQLite uses `attachments_vault` and `photo_vision_changed` instead of full table scans.
   await db.batch([
     db.prepare(
       `DELETE FROM attachments
-       WHERE drive_file_id = '' AND vault_id LIKE 'reports-%'
+       WHERE drive_file_id = '' AND vault_id GLOB 'reports-*'
          AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = attachments.id)`,
     ),
     db.prepare(
       PHOTOS_CHANGED(
         'vision',
         `SELECT vault_id FROM photo_vision
-         WHERE vault_id LIKE 'reports-%'
+         WHERE vault_id GLOB 'reports-*'
            AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = photo_vision.photo_id)
            AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`,
       ),
     ),
     db.prepare(
       `DELETE FROM photo_vision
-       WHERE vault_id LIKE 'reports-%'
+       WHERE vault_id GLOB 'reports-*'
          AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = photo_vision.photo_id)
          AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`,
     ),

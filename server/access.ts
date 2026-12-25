@@ -90,7 +90,7 @@ export async function sharedWith(db: Database, userId: string): Promise<SharedCa
     .prepare(
       `SELECT s.card_id, ${REACHING_ROLE} AS role, u.name AS shared_by FROM card_shares s JOIN users u ON u.id = s.shared_by
        WHERE ${SHARED_WITH}
-         AND s.card_id NOT IN (SELECT c.id FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE m.user_id = ?)`,
+         AND NOT EXISTS (SELECT 1 FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE c.id = s.card_id AND m.user_id = ?)`,
     )
     .bind(userId, userId, userId, userId)
     .all<SharedCard>();

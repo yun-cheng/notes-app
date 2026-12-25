@@ -133,22 +133,30 @@ async function listComments(db: Database, cardId: string, viewerId: string): Pro
  * Excludes deleted, expired, and view-once cards; cards with none are left out.
  */
 export async function openCommentCounts(db: Database, userId: string, at: number = Date.now()): Promise<CommentCount[]> {
+  // Split vault-owned and shared-card branches via UNION so SQLite uses `comments_vault_open` for the viewer's own
+  // spaces and `card_shares_target` -> `comments_open` for shared cards instead of scanning all tenants' open comments.
   const { results } = await db
     .prepare(
-      `SELECT k.card_id, COUNT(*) AS open, c.payload, c.expires_at, v.chat_settings
-       FROM comments k
-       JOIN cards c ON c.id = k.card_id
+      `SELECT oc.card_id, COUNT(*) AS open, c.payload, c.expires_at, v.chat_settings
+       FROM (
+         SELECT id, card_id
+         FROM comments
+         WHERE resolved_at IS NULL
+           AND vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+         UNION
+         SELECT k.id, k.card_id
+         FROM card_shares s
+         JOIN comments k ON k.card_id = s.card_id
+         WHERE k.resolved_at IS NULL
+           AND ${SHARED_WITH}
+       ) oc
+       JOIN cards c ON c.id = oc.card_id
        JOIN vaults v ON v.id = c.vault_id
-       WHERE k.resolved_at IS NULL
-         AND c.deleted = 0
+       WHERE c.deleted = 0
          AND (c.expires_at IS NULL OR c.expires_at > ?)
-         AND (
-           EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = c.vault_id AND m.user_id = ?)
-           OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = k.card_id AND ${SHARED_WITH})
-         )
-       GROUP BY k.card_id ORDER BY k.card_id`,
+       GROUP BY oc.card_id ORDER BY oc.card_id`,
     )
-    .bind(at, userId, userId, userId)
+    .bind(userId, userId, userId, at)
     .all<{ card_id: string; open: number; payload: string; expires_at: number | null; chat_settings: string | null }>();
   return results
     .filter((r) => isCardCommentablePayload(r.payload, r.expires_at, r.chat_settings, at))
@@ -182,15 +190,13 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     if (!fits(text, encrypted)) return c.json({ error: encrypted ? 'A comment in an encrypted space comes sealed' : `Write 1 to ${MAX_BODY} characters` }, 400);
     // Atomically re-verify liveness, expiry, and vault encryption state against concurrent encryption/deletion.
     const inserted = await c.env.DB.prepare(
-      `INSERT INTO comments (id, card_id, author_id, body, created_at)
-       SELECT ?, ?, ?, ?, ?
-       WHERE EXISTS (
-         SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id
-         WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?) AND (v.encryption IS NOT NULL) = ?
-       )
+      `INSERT INTO comments (id, card_id, vault_id, author_id, body, created_at)
+       SELECT ?, c.id, c.vault_id, ?, ?, ?
+       FROM cards c JOIN vaults v ON v.id = c.vault_id
+       WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?) AND (v.encryption IS NOT NULL) = ?
        RETURNING id`,
     )
-      .bind(crypto.randomUUID(), cardId, me, text, at, cardId, at, encrypted ? 1 : 0)
+      .bind(crypto.randomUUID(), me, text, at, cardId, at, encrypted ? 1 : 0)
       .first<{ id: string }>();
     if (!inserted) return c.json({ error: 'Card not found' }, 404);
     await notifyCard(c.env.DB, cardId);

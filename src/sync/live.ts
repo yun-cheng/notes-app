@@ -110,7 +110,9 @@ export class LiveSync {
 
     let gotDone = false;
     let handled = false;
-    /** Parses what the server sent without advancing `lastComments`/`lastMark` until the sync succeeds. */
+    let observedComments = this.lastComments;
+    let observedMark = this.lastMark;
+    /** Parses what the server sent without advancing `lastComments`/`lastMark` until `done` or a successful `onSync`. */
     const parsePayload = (ev: Event): LiveNews & { commentsAt: number | null; mark: number | null } => {
       try {
         const data = JSON.parse((ev as MessageEvent<string>).data) as { seq?: number; comments?: number; mark?: number; changed?: boolean };
@@ -131,14 +133,16 @@ export class LiveSync {
 
     es.addEventListener('hello', (ev) => {
       const { commentsAt, mark } = parsePayload(ev);
-      // Establish baseline on first hello so missed comments/wakeups between reconnects trigger immediately.
-      if (this.lastComments === 0 && commentsAt !== null && commentsAt > 0) this.lastComments = commentsAt;
-      if (this.lastMark === null && mark !== null) this.lastMark = mark;
+      // Buffer baseline watermarks per stream; commit ONLY on `done` or after `onSync` succeeds so a failed sync never poisons `lastMark`.
+      if (commentsAt !== null && commentsAt > observedComments) observedComments = commentsAt;
+      if (mark !== null && (observedMark === null || mark > observedMark)) observedMark = mark;
     });
 
     es.addEventListener('done', () => {
       gotDone = true;
       this.backoffMs = 1000;
+      if (observedComments > this.lastComments) this.lastComments = observedComments;
+      if (observedMark !== null && (this.lastMark === null || observedMark > this.lastMark)) this.lastMark = observedMark;
     });
 
     es.addEventListener('sync', (ev) => {
@@ -152,15 +156,17 @@ export class LiveSync {
       void this.onSync(news)
         .catch(() => false)
         .then((ok) => {
-          if (ok && commentsAt !== null && commentsAt > this.lastComments) this.lastComments = commentsAt;
-          if (ok && mark !== null && (this.lastMark === null || mark > this.lastMark)) this.lastMark = mark;
+          const nextComments = commentsAt !== null ? Math.max(commentsAt, observedComments) : observedComments;
+          const nextMark = mark !== null ? (observedMark !== null ? Math.max(mark, observedMark) : mark) : observedMark;
+          if (ok && nextComments > this.lastComments) this.lastComments = nextComments;
+          if (ok && nextMark !== null && (this.lastMark === null || nextMark > this.lastMark)) this.lastMark = nextMark;
           if (!this.canConnect()) return;
           if (ok) {
             this.failedSyncMs = 1000;
             this.scheduleReconnect(150);
           } else {
             this.scheduleReconnect(this.failedSyncMs);
-            this.failedSyncMs = Math.min(this.failedSyncMs * 2, 30_000);
+            this.failedSyncMs = Math.min(this.failedSyncMs * 2, 120_000);
           }
         });
     });
@@ -170,9 +176,9 @@ export class LiveSync {
       if (this.source === es) this.source = null;
       es.close();
       if (!this.canConnect()) return;
-      // Normal 25s server cycle emits `done` before closing: reconnect promptly; aborted streams back off.
-      const delay = gotDone ? 250 : this.backoffMs;
-      if (!gotDone) this.backoffMs = Math.min(this.backoffMs * 2, 15_000);
+      // Normal 25s server cycle emits `done` before closing: reconnect promptly; aborted streams back off up to 5m with jitter.
+      const delay = gotDone ? 250 : Math.round(this.backoffMs * (0.85 + Math.random() * 0.3));
+      if (!gotDone) this.backoffMs = Math.min(this.backoffMs * 2, 300_000);
       this.scheduleReconnect(delay);
     };
   }

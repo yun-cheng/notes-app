@@ -84,30 +84,43 @@ const BASE_PHOTO_ID_SQL = (col: string) =>
     ELSE ${col}
   END`;
 
-const PLACE_EPHEMERAL_SQL = `EXISTS (
-  SELECT 1 FROM cards c
-  WHERE c.vault_id = p.vault_id
-    AND (instr(c.payload, p.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('p.photo_id')}) > 0)
-    AND (
-      (c.expires_at IS NOT NULL AND c.expires_at <= ?2)
-      OR (
-        substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
-        AND (
-          COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0
-          OR (json_extract(c.payload, '$.expiresAt') IS NOT NULL AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ?2)
-          OR (
-            COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
-            AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
-            AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
-            AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
-            AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
-            AND json_extract(c.payload, '$.service') IS NULL
-            AND json_extract(c.payload, '$.createdAt') IS NOT NULL
-            AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ?2
-          )
-        )
-      )
+const PLACE_EPHEMERAL_SQL = `(
+  EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = p.vault_id AND c.expires_at IS NOT NULL AND c.expires_at <= ?2
+      AND (instr(c.payload, p.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('p.photo_id')}) > 0)
+  )
+  OR EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = p.vault_id
+      AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+      AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0
+      AND (instr(c.payload, p.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('p.photo_id')}) > 0)
+  )
+  OR EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = p.vault_id
+      AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+      AND json_extract(c.payload, '$.expiresAt') IS NOT NULL
+      AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ?2
+      AND (instr(c.payload, p.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('p.photo_id')}) > 0)
+  )
+  OR (
+    COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
+    AND EXISTS (
+      SELECT 1 FROM cards c
+      WHERE c.vault_id = p.vault_id
+        AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+        AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
+        AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
+        AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
+        AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
+        AND json_extract(c.payload, '$.service') IS NULL
+        AND json_extract(c.payload, '$.createdAt') IS NOT NULL
+        AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ?2
+        AND (instr(c.payload, p.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('p.photo_id')}) > 0)
     )
+  )
 )`;
 
 /** The places this account may read: its own, and the others' in spaces that share photo locations (masking anonymous/departed member IDs and excluding view-once/expired cards). */

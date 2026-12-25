@@ -160,11 +160,11 @@ export async function recordDailyActiveUser(db: Database, userId: string, at: nu
 }
 
 /** Wraps a Cloudflare Workers scheduled cron task, recording its latest status, duration, and failure count. */
-export async function recordCronRun(db: Database, job: string, work: () => Promise<unknown>, startedAt: number): Promise<void> {
+export async function recordCronRun<T>(db: Database, job: string, work: () => Promise<T>, startedAt: number): Promise<T | undefined> {
   const name = cleanToken(job, 'cron', 40);
   const t0 = Date.now();
   try {
-    await work();
+    const result = await work();
     const ms = Math.max(0, Date.now() - t0);
     console.log(JSON.stringify({ telemetry: 'cron', job: name, ok: true, ms }));
     await db
@@ -182,6 +182,7 @@ export async function recordCronRun(db: Database, job: string, work: () => Promi
       .bind(name, startedAt, startedAt, ms)
       .run()
       .catch(() => undefined);
+    return result;
   } catch (err) {
     const ms = Math.max(0, Date.now() - t0);
     const errorName = err instanceof Error && err.name ? cleanToken(err.name, 'Error', 64) : 'Error';
@@ -461,7 +462,6 @@ export async function loadAdminHealth(
     translateDailyRows,
     translateWindowUsersRow,
     translateTodayCappedRow,
-    translateStoredRow,
     translateByLangRows,
   ] = await Promise.all([
     db
@@ -697,14 +697,12 @@ export async function loadAdminHealth(
       .prepare(`SELECT COUNT(*) AS n FROM translation_counts WHERE day = ? AND count >= ?`)
       .bind(utcDay(now), DAILY_TRANSLATIONS)
       .first<{ n: number }>(),
-    db.prepare(`SELECT COUNT(*) AS n FROM card_translations`).first<{ n: number }>(),
     db
       .prepare(
         `SELECT target_lang AS lang, COUNT(*) AS count
          FROM card_translations
          GROUP BY target_lang
-         ORDER BY count DESC, target_lang ASC
-         LIMIT 10`,
+         ORDER BY count DESC, target_lang ASC`,
       )
       .all<{ lang: string; count: number }>(),
   ]);
@@ -879,9 +877,9 @@ export async function loadAdminHealth(
       cappedUsersToday: translateTodayCappedRow?.n ?? 0,
       windowCalls: translateWindowCalls,
       windowUsers: translateWindowUsersRow?.n ?? 0,
-      storedEntries: translateStoredRow?.n ?? 0,
+      storedEntries: translateByLangRows.results.reduce((sum, r) => sum + r.count, 0),
       daily: translateDaily,
-      byTargetLang: translateByLangRows.results,
+      byTargetLang: translateByLangRows.results.slice(0, 10),
     },
     analytics: {
       pageViews,

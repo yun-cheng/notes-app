@@ -305,20 +305,33 @@ export function useEntryRemindersWatcher() {
   const latestRef = useRef({ index, locked, vaults, toast, navigate, engine, accountId });
   latestRef.current = { index, locked, vaults, toast, navigate, engine, accountId };
 
-  // Initial load + refresh on live wake / focus / online.
+  // Initial load + refresh on live wake (non-seq changes) / throttled focus / online.
   useEffect(() => {
     resetEntryReminders(accountId);
+    let lastRefreshAt = Date.now();
     void refreshEntryReminders(accountId);
-    const onWake = () => void refreshEntryReminders(accountId);
+    const onOnline = () => {
+      lastRefreshAt = Date.now();
+      void refreshEntryReminders(accountId);
+    };
+    const onWake = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ accountId?: string }>).detail;
+      if (detail?.accountId && detail.accountId !== accountId) return;
+      lastRefreshAt = Date.now();
+      void refreshEntryReminders(accountId);
+    };
     const onVis = () => {
-      if (document.visibilityState === 'visible') void refreshEntryReminders(accountId);
+      if (document.visibilityState === 'visible' && Date.now() - lastRefreshAt >= 30_000) {
+        lastRefreshAt = Date.now();
+        void refreshEntryReminders(accountId);
+      }
     };
     window.addEventListener('notes:live-wake', onWake);
-    window.addEventListener('online', onWake);
+    window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.removeEventListener('notes:live-wake', onWake);
-      window.removeEventListener('online', onWake);
+      window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [accountId]);

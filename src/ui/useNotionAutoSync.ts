@@ -7,7 +7,6 @@ import { useViewOnly } from './viewOnly';
 
 const INITIAL_DELAY_MS = 6_000;
 const AUTO_SYNC_INTERVAL_MS = 10 * 60_000;
-const LEASE_HEARTBEAT_MS = 25_000;
 
 /**
  * Keeps linked Notion pages & databases fresh in the background while the app is open, using the generalized
@@ -25,13 +24,11 @@ export function useNotionAutoSync() {
 
   useEffect(() => {
     let stopped = false;
-    let leaseTimer: number | undefined;
     let syncTimer: number | undefined;
     let deviceId: string | null = null;
     let isLeader = false;
     let running = false;
     let booted = false;
-    let onVisibility: (() => void) | null = null;
 
     const isSameAccount = () => !stopped && latestRef.current.accountId === accountId;
     const isVaultOpen = (vaultId: string) => {
@@ -140,14 +137,13 @@ export function useNotionAutoSync() {
             // Silent background task — never trigger global unhandledrejection toast.
           } finally {
             running = false;
+            release();
           }
         };
 
-        leaseTimer = window.setInterval(() => void heartbeat(), LEASE_HEARTBEAT_MS);
+        // Acquire the integration lease only right before each 10-minute sync cycle (never poll every 25s while idle).
         syncTimer = window.setInterval(() => void runCycle(), AUTO_SYNC_INTERVAL_MS);
-        onVisibility = () => void heartbeat();
         window.addEventListener('pagehide', release);
-        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
         await runCycle();
       } catch {
         // Silent background task — never trigger global unhandledrejection toast.
@@ -166,10 +162,8 @@ export function useNotionAutoSync() {
       stopped = true;
       window.clearTimeout(boot);
       window.removeEventListener('online', onOnlineRetry);
-      if (leaseTimer !== undefined) window.clearInterval(leaseTimer);
       if (syncTimer !== undefined) window.clearInterval(syncTimer);
       window.removeEventListener('pagehide', release);
-      if (onVisibility && typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       release();
     };
   }, [accountId]);

@@ -370,6 +370,7 @@ export function folderInviteSessionRoutes(app: Hono<AppEnv>, now: () => number) 
     }
 
     if (joinedVaultIds.length > 0) {
+      await c.env.DB.prepare(`UPDATE feed_taste_profiles SET last_auto_digest_seq = 0 WHERE user_id = ?`).bind(me.id).run().catch(() => undefined);
       const { results: memberRows } = await c.env.DB.prepare(
         `SELECT DISTINCT user_id FROM vault_members WHERE vault_id IN (SELECT value FROM json_each(?))`,
       )

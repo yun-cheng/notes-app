@@ -35,7 +35,7 @@ import { useCardsSelect, useServices } from './CardsContext';
 import { trackEvent } from './telemetry';
 
 const HEARTBEAT_MS = 12_000;
-const ACTIVE_POLL_MS = 15_000;
+const ACTIVE_POLL_MS = 90_000;
 const PEER_VOLUMES_PREFIX = 'notes.call.peerVolumes';
 const peerVolumesKey = (accountId: string) => `${PEER_VOLUMES_PREFIX}:${accountId}`;
 const activeCallLeavers = new Map<string, () => Promise<void>>();

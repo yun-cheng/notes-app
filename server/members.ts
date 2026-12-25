@@ -4,6 +4,7 @@ import type { Member, VaultPeople } from '../src/sync/protocol';
 import { eventOf, type SpaceEvent } from '../src/domain/spaceEvents';
 import { ROLE_SQL } from './access';
 import type { AppEnv, Database } from './db';
+import { notifyVaultMembers, wakeUsers } from './live';
 import { logSettings, peopleChange } from './settingsLog';
 
 
@@ -303,6 +304,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
           `INSERT INTO vault_members (vault_id, user_id, role, is_admin) VALUES (?, ?, ?, ?)
            ON CONFLICT(vault_id, user_id) DO UPDATE SET role = excluded.role, is_admin = excluded.is_admin`,
         ).bind(vaultId, user.id, dbRole, isAdmin),
+        c.env.DB.prepare(`UPDATE feed_taste_profiles SET last_auto_digest_seq = 0 WHERE user_id = ?`).bind(user.id),
       ];
       if (targetRole === 'admin' && role !== 'admin') {
         stmts.push(
@@ -311,6 +313,8 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
       }
       await c.env.DB.batch(stmts);
       await logSettings(c.env.DB, { id: me.id }, at, [peopleChange(vaultId, me.id, email, targetRole ?? null, role)]);
+      await notifyVaultMembers(c.env.DB, [vaultId]).catch(() => undefined);
+      await wakeUsers(c.env.DB, [user.id]).catch(() => undefined);
     } else {
       const priorInvite = await inviteRoleIn(c.env.DB, vaultId, email);
       if (myRole === 'admin' && priorInvite === 'admin') return c.json({ error: 'Only the owner can change an admin invite' }, 403);
@@ -365,6 +369,8 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     await logSettings(c.env.DB, { id: me.id }, at, [
       peopleChange(vaultId, me.id, member.alias ?? member.email, member.role, role),
     ]);
+    await notifyVaultMembers(c.env.DB, [vaultId]).catch(() => undefined);
+    await wakeUsers(c.env.DB, [member.user_id]).catch(() => undefined);
     return c.json(await vaultPeople(c.env.DB, vaultId, me.id));
   });
 
@@ -393,6 +399,7 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
       .bind(body.grant, vaultId, row.user_id, row.encryption)
       .first<{ user_id: string }>();
     if (!updated) return c.json({ error: 'They asked for the key again: try once more' }, 409);
+    await wakeUsers(c.env.DB, [row.user_id]).catch(() => undefined);
     return c.json(await vaultPeople(c.env.DB, vaultId, c.get('user').id));
   });
 
@@ -438,6 +445,8 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     await logSettings(c.env.DB, { id: me }, at, [
       peopleChange(vaultId, me, resolved.alias ?? resolved.email, resolved.role, null),
     ]);
+    await notifyVaultMembers(c.env.DB, [vaultId]).catch(() => undefined);
+    await wakeUsers(c.env.DB, [target]).catch(() => undefined);
     return c.json(target === me ? { ok: true } : await vaultPeople(c.env.DB, vaultId, me));
   });
 

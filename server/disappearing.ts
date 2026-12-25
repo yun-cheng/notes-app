@@ -14,7 +14,12 @@ function isExemptFromSpaceAutoDelete(parsed: ReturnType<typeof parsePayload>): b
   return parsed.type === 'tag' || !!parsed.pinnedAt || !!parsed.archived || !!parsed.template || !!parsed.service;
 }
 
-async function pruneOneBatch(db: Database, now: number, includeTrashed: boolean): Promise<{ deleted: number; more: boolean }> {
+async function pruneOneBatch(
+  db: Database,
+  now: number,
+  includeTrashed: boolean,
+  includeLegacyAutoDelete: boolean,
+): Promise<{ deleted: number; more: boolean }> {
   // 1. Fast indexed lookup for live cards with explicit `expires_at <= now` (uses partial index `idx_cards_expires_at`),
   // plus an optional bounded fallback sweep for trashed cards carrying explicit `expires_at <= now`.
   const { results: directLive } = await db
@@ -74,7 +79,8 @@ async function pruneOneBatch(db: Database, now: number, includeTrashed: boolean)
   }
 
   // 2. Also sweep plaintext vaults with `chat.autoDeleteSeconds` for older cards written before `expires_at` was set.
-  if (toDelete.size < PRUNE_BATCH) {
+  // Skipped on the 5-minute cron (all newly written cards already populate `cards.expires_at`); runs daily in `cleanup.ts`.
+  if (includeLegacyAutoDelete && toDelete.size < PRUNE_BATCH) {
     const { results: autoVaults } = await db
       .prepare(`SELECT id, chat_settings FROM vaults WHERE encryption IS NULL AND chat_settings LIKE '%autoDeleteSeconds%'`)
       .all<{ id: string; chat_settings: string | null }>();
@@ -294,12 +300,13 @@ async function pruneOneBatch(db: Database, now: number, includeTrashed: boolean)
 export async function pruneExpiredDisappearingCards(
   db: Database,
   now: number,
-  opts: { includeTrashed?: boolean } = {},
+  opts: { includeTrashed?: boolean; includeLegacyAutoDelete?: boolean } = {},
 ): Promise<number> {
   const includeTrashed = opts.includeTrashed ?? true;
+  const includeLegacyAutoDelete = opts.includeLegacyAutoDelete ?? true;
   let total = 0;
   for (let i = 0; i < MAX_BATCHES_PER_RUN; i++) {
-    const { deleted, more } = await pruneOneBatch(db, now, includeTrashed);
+    const { deleted, more } = await pruneOneBatch(db, now, includeTrashed, includeLegacyAutoDelete);
     total += deleted;
     if (!more) break;
   }

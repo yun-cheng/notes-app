@@ -16,8 +16,8 @@
   const sentIds = new Set();
   const sentDcardMeta = new Map();
   const MAX_SENT_CACHE = 1000;
-  const BASE_FLUSH_MS = 2500;
-  const PASSIVE_FLUSH_MS = 3000;
+  const BASE_FLUSH_MS = 15000;
+  const PASSIVE_FLUSH_MS = 15000;
   const MAX_BACKOFF_MS = 60_000;
   const API_TIMEOUT_MS = 10_000;
   const MIN_API_GAP_MS = 3500;
@@ -219,10 +219,10 @@
     if (linkCount > (prev.maxLinkCount || 0)) return true;
     if (textLen > prev.maxTextLen && (prev.maxTextLen <= 420 || textLen > prev.maxTextLen + 20)) return true;
     if (imgLen > prev.maxImgLen) return true;
-    if (likes > prev.maxLikes) return true;
-    if (commCount > prev.maxCommCount) return true;
-    if (collections > prev.maxCollections) return true;
-    if (impressions > prev.maxImpressions) return true;
+    if (likes >= prev.maxLikes + Math.max(20, Math.ceil(prev.maxLikes * 0.2))) return true;
+    if (commCount >= prev.maxCommCount + 5) return true;
+    if (collections >= prev.maxCollections + Math.max(10, Math.ceil(prev.maxCollections * 0.25))) return true;
+    if (impressions >= prev.maxImpressions + Math.max(500, Math.ceil(prev.maxImpressions * 0.5))) return true;
     if (Array.isArray(it.dcardComments)) {
       for (const c of it.dcardComments) {
         if (typeof c?.floor === 'number') {
@@ -451,14 +451,16 @@
         if (res?.fatal) autoPausedOnFatal = true;
       }
       if (passivePushQueue.size > 0 && dcardPassiveEnabled && !autoPausedOnFatal && isExtensionAlive()) {
-        schedulePassivePush();
+        schedulePassivePush(typeof res?.retryAfterMs === 'number' ? res.retryAfterMs : 0);
       }
     });
   }
 
-  function schedulePassivePush() {
+  function schedulePassivePush(minDelayMs = 0) {
     if (!dcardPassiveEnabled || autoPausedOnFatal || passiveFlushTimer !== null) return;
-    const delay = errorStreak > 0 ? Math.min(PASSIVE_FLUSH_MS * 2 ** errorStreak, MAX_BACKOFF_MS) : PASSIVE_FLUSH_MS;
+    const baseDelay = errorStreak > 0 ? Math.min(PASSIVE_FLUSH_MS * 2 ** errorStreak, MAX_BACKOFF_MS) : PASSIVE_FLUSH_MS;
+    const extraDelay = typeof minDelayMs === 'number' && Number.isFinite(minDelayMs) ? minDelayMs : 0;
+    const delay = Math.max(baseDelay, extraDelay);
     passiveFlushTimer = setTimeout(flushPassivePushQueue, delay);
   }
 
@@ -2021,15 +2023,17 @@
         resolve({ platform, found: items.length, ...(res || {}) });
         if (pendingAutoFlush && autoCapture && !autoPausedOnFatal && isExtensionAlive()) {
           pendingAutoFlush = false;
-          scheduleAutoFlush();
+          scheduleAutoFlush(typeof res?.retryAfterMs === 'number' ? res.retryAfterMs : 0);
         }
       });
     });
   }
 
-  function scheduleAutoFlush() {
+  function scheduleAutoFlush(minDelayMs = 0) {
     if (!autoCapture || autoPausedOnFatal || flushTimer !== null) return;
-    const delay = errorStreak > 0 ? Math.min(BASE_FLUSH_MS * 2 ** errorStreak, MAX_BACKOFF_MS) : BASE_FLUSH_MS;
+    const baseDelay = errorStreak > 0 ? Math.min(BASE_FLUSH_MS * 2 ** errorStreak, MAX_BACKOFF_MS) : BASE_FLUSH_MS;
+    const extraDelay = typeof minDelayMs === 'number' && Number.isFinite(minDelayMs) ? minDelayMs : 0;
+    const delay = Math.max(baseDelay, extraDelay);
     flushTimer = setTimeout(() => {
       flushTimer = null;
       void scanAndSend(false);

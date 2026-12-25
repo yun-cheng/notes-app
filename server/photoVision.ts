@@ -121,26 +121,6 @@ async function countOne(db: Database, userId: string, day: string, most: number)
   return !!row;
 }
 
-const CARD_EXPIRED_SQL = (nowParam: string) => `(
-  (c.expires_at IS NOT NULL AND c.expires_at <= ${nowParam})
-  OR (
-    substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
-    AND (
-      (json_extract(c.payload, '$.expiresAt') IS NOT NULL AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ${nowParam})
-      OR (
-        COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
-        AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
-        AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
-        AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
-        AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
-        AND json_extract(c.payload, '$.service') IS NULL
-        AND json_extract(c.payload, '$.createdAt') IS NOT NULL
-        AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ${nowParam}
-      )
-    )
-  )
-)`;
-
 const BASE_PHOTO_ID_SQL = (col: string) =>
   `CASE
     WHEN ${col} LIKE '%-original' THEN substr(${col}, 1, length(${col}) - 9)
@@ -149,16 +129,91 @@ const BASE_PHOTO_ID_SQL = (col: string) =>
     ELSE ${col}
   END`;
 
+const CARD_AUTO_DELETE_EXPIRED_SQL = (nowParam: string) => `(
+  COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
+  AND EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = v.id
+      AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+      AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
+      AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
+      AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
+      AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
+      AND json_extract(c.payload, '$.service') IS NULL
+      AND json_extract(c.payload, '$.createdAt') IS NOT NULL
+      AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ${nowParam}
+      AND (instr(c.payload, pv.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('pv.photo_id')}) > 0)
+  )
+)`;
+
 const photoBaseId = (id: string) => id.replace(/-(?:original|poster|motion)$/, '');
 
-const NOT_EPHEMERAL_VISION = `NOT EXISTS (
-  SELECT 1 FROM cards c
-  WHERE c.vault_id = pv.vault_id
-    AND (instr(c.payload, pv.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('pv.photo_id')}) > 0)
-    AND (
-      ${CARD_EXPIRED_SQL('?2')}
-      OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
+/**
+ * Splits ephemeral checks into targeted partial-index probes (`idx_cards_vault_expires`, `idx_cards_vault_view_once`,
+ * `idx_cards_vault_json_expires`) plus an `autoDeleteSeconds`-gated fallback so normal spaces with 0 ephemeral cards
+ * touch 0 card rows instead of running an O(P*C) vault-wide `instr(payload)` scan.
+ */
+const NOT_EPHEMERAL_VISION = `(
+  NOT EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = pv.vault_id AND c.expires_at IS NOT NULL AND c.expires_at <= ?2
+      AND (instr(c.payload, pv.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('pv.photo_id')}) > 0)
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = pv.vault_id
+      AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+      AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0
+      AND (instr(c.payload, pv.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('pv.photo_id')}) > 0)
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = pv.vault_id
+      AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+      AND json_extract(c.payload, '$.expiresAt') IS NOT NULL
+      AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ?2
+      AND (instr(c.payload, pv.photo_id) > 0 OR instr(c.payload, ${BASE_PHOTO_ID_SQL('pv.photo_id')}) > 0)
+  )
+  AND NOT ${CARD_AUTO_DELETE_EXPIRED_SQL('?2')}
+)`;
+
+const EPHEMERAL_PHOTO_CHECK_SQL = (vaultExpr: string, idParam: string, baseParam: string, nowParam: string) => `(
+  EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = ${vaultExpr} AND c.expires_at IS NOT NULL AND c.expires_at <= ${nowParam}
+      AND (instr(c.payload, ${idParam}) > 0 OR instr(c.payload, ${baseParam}) > 0)
+  )
+  OR EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = ${vaultExpr}
+      AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+      AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0
+      AND (instr(c.payload, ${idParam}) > 0 OR instr(c.payload, ${baseParam}) > 0)
+  )
+  OR EXISTS (
+    SELECT 1 FROM cards c
+    WHERE c.vault_id = ${vaultExpr}
+      AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+      AND json_extract(c.payload, '$.expiresAt') IS NOT NULL
+      AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ${nowParam}
+      AND (instr(c.payload, ${idParam}) > 0 OR instr(c.payload, ${baseParam}) > 0)
+  )
+  OR (
+    COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
+    AND EXISTS (
+      SELECT 1 FROM cards c
+      WHERE c.vault_id = ${vaultExpr}
+        AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+        AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
+        AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
+        AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
+        AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
+        AND json_extract(c.payload, '$.service') IS NULL
+        AND json_extract(c.payload, '$.createdAt') IS NOT NULL
+        AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ${nowParam}
+        AND (instr(c.payload, ${idParam}) > 0 OR instr(c.payload, ${baseParam}) > 0)
     )
+  )
 )`;
 
 const VISIBLE = `FROM photo_vision pv JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
@@ -188,8 +243,15 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (c.req.query('version') === version) return c.json({ unchanged: true, version });
     const since = Number(c.req.query('since')) || 0;
     const at = now();
-    const total = await c.env.DB.prepare(`SELECT count(*) AS n ${VISIBLE}`).bind(userId, at).first<{ n: number }>();
-    return c.json({ items: await visibleVision(c.env.DB, userId, since, at), count: total?.n ?? 0, version });
+    if (since <= 0) {
+      const items = await visibleVision(c.env.DB, userId, 0, at);
+      return c.json({ items, count: items.length, version });
+    }
+    const [total, items] = await Promise.all([
+      c.env.DB.prepare(`SELECT count(*) AS n ${VISIBLE}`).bind(userId, at).first<{ n: number }>(),
+      visibleVision(c.env.DB, userId, since, at),
+    ]);
+    return c.json({ items, count: total?.n ?? 0, version });
   });
 
   /**
@@ -237,13 +299,8 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const at = now();
     const baseId = photoBaseId(id);
     const blockedEphemeral = await c.env.DB.prepare(
-      `SELECT 1 AS yes FROM cards c
-       JOIN vaults v ON v.id = c.vault_id
-       WHERE c.vault_id = ?1 AND (instr(c.payload, ?2) > 0 OR instr(c.payload, ?3) > 0)
-         AND (
-           ${CARD_EXPIRED_SQL('?4')}
-           OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
-         )
+      `SELECT 1 AS yes FROM vaults v
+       WHERE v.id = ?1 AND ${EPHEMERAL_PHOTO_CHECK_SQL('v.id', '?2', '?3', '?4')}
        LIMIT 1`,
     )
       .bind(vaultId, id, baseId, at)
@@ -315,19 +372,12 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const saved = await c.env.DB.prepare(
       `INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, embedding, updated_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-       FROM vaults ov
-       WHERE ov.id = ?2 AND ov.encryption IS NULL AND ov.photo_ocr = 1
+       FROM vaults v
+       WHERE v.id = ?2 AND v.encryption IS NULL AND v.photo_ocr = 1
        AND NOT EXISTS (
          SELECT 1 FROM attachments a WHERE a.id = ?1 AND (a.sealed = 1 OR a.vault_id != ?2)
        )
-       AND NOT EXISTS (
-         SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id
-         WHERE c.vault_id = ?2 AND (instr(c.payload, ?1) > 0 OR instr(c.payload, ?8) > 0)
-           AND (
-             ${CARD_EXPIRED_SQL('?7')}
-             OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
-           )
-       )
+       AND NOT ${EPHEMERAL_PHOTO_CHECK_SQL('?2', '?1', '?8', '?7')}
        ON CONFLICT(photo_id) DO UPDATE SET summary = excluded.summary, labels = excluded.labels, ocr = excluded.ocr, embedding = excluded.embedding, updated_at = excluded.updated_at
        WHERE photo_vision.vault_id = excluded.vault_id
        RETURNING photo_id`,

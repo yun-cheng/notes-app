@@ -1531,12 +1531,12 @@ class AppModel(internal val context: Context, val site: String) {
         onlinePollJob = scope.launch {
             while (isActive) {
                 if (liveActiveState && phase == Phase.signedIn && api.token != null && vaults.any { (it.members ?: 1) > 1 }) {
-                    runCatching { api.pingPresence() }
+                    // GET /api/presence/online updates last_seen_at on the server, so no separate /presence/ping is needed.
                     runCatching { api.onlineSpaces() }.onSuccess { res ->
                         onlineSpaces = res.onlineVaultIds.toSet()
                     }
                 }
-                delay(30_000L)
+                delay(90_000L)
             }
         }
     }
@@ -1781,7 +1781,6 @@ class AppModel(internal val context: Context, val site: String) {
         ensureQuickNotes()
         autoArchiveIfDue()
         pruneExpiredDisappearingIfDue()
-        val warmupAccountId = account.id
         val warmupApi = initialApi
         scope.launch {
             ViewOnceState.refresh(warmupApi)
@@ -1792,25 +1791,7 @@ class AppModel(internal val context: Context, val site: String) {
             Translations.upgradeDeviceFallbacksIfNeeded(this@AppModel)
         }
         feedWarmupJob?.cancel()
-        feedWarmupJob = scope.launch {
-            if (this@AppModel.account?.id != warmupAccountId || viewOnly) return@launch
-            FeedInteractionsStore.warmOpenFeedSpaces(
-                accountId = warmupAccountId,
-                api = warmupApi,
-                vaults = vaults,
-                viewOnly = viewOnly,
-                vaultIdOfCard = { cid ->
-                    if (this@AppModel.account?.id == warmupAccountId) {
-                        index.byId[cid]?.vaultId ?: index.lockedCards[cid]
-                    } else null
-                },
-                isVaultAllowed = { vid ->
-                    this@AppModel.account?.id == warmupAccountId &&
-                        !this@AppModel.viewOnly &&
-                        this@AppModel.vault(vid)?.allowsOpenCloudAi == true
-                },
-            )
-        }
+        feedWarmupJob = null
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
         if (engine.status.value.state != SyncEngine.State.signedOut && liveActiveState) liveClient.start()
         startOnlinePolling()
@@ -3683,10 +3664,10 @@ class AppModel(internal val context: Context, val site: String) {
         return dev.notesapp.core.PhotoVision.semanticMatches(qVec, photoVisionVectors).keys
     }
 
-    /** Once a minute while the app is open, with photos and files still waiting to go up. */
+    /** Periodic fallback sync while the app is foregrounded (live SSE handles real-time updates). */
     fun syncPeriodically() = scope.launch {
         while (isActive) {
-            if (account != null) {
+            if (account != null && liveActiveState) {
                 // Not waited for: a long upload doesn't hold up syncing.
                 launch { Attachments.upload(this@AppModel) }
                 Drafts.sync()
@@ -3696,12 +3677,14 @@ class AppModel(internal val context: Context, val site: String) {
                 Translations.syncFromServer(this@AppModel)
                 Translations.upgradeDeviceFallbacksIfNeeded(this@AppModel)
             }
-            delay(60_000)
-            if (account != null) {
+            delay(300_000L)
+            if (account != null && liveActiveState) {
                 sync?.sync()
                 autoArchiveIfDue()
                 pruneExpiredDisappearingIfDue()
-                runCatching { ViewOnceState.refresh(api) }
+                if (index.live.any { it.viewOnce }) {
+                    runCatching { ViewOnceState.refresh(api) }
+                }
             }
         }
     }

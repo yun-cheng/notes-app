@@ -13,9 +13,11 @@ import type { AppEnv, Database } from './db';
  * without Durable Objects, emits `event: done` before closing cleanly, and clients reconnect seamlessly.
  */
 
-const DEFAULT_TIMEOUT_MS = 15_000;
-const MAX_TIMEOUT_MS = 15_000;
+const DEFAULT_TIMEOUT_MS = 25_000;
+const MAX_TIMEOUT_MS = 25_000;
 const CHECK_INTERVAL_MS = 3_000;
+/** Safety margin when advancing idle `comments` cursors so same-ms writes and slightly skewed isolates are never skipped. */
+const COMMENT_CURSOR_SKEW_MS = 2_000;
 
 const listeners = new Map<string, Set<() => void>>();
 
@@ -99,12 +101,13 @@ async function liveMark(db: Database, userId: string): Promise<number> {
 interface Watermark {
   seq: number;
   comments: number;
+  commentsAhead: boolean;
 }
 
 /**
  * Highest card/move seq visible to `userId`, and the newest comment on a card it reaches after `commentsSince` (or
- * `now` when the stream has none yet, so a first stream starts from now). Each part goes by index: the newest seq in
- * each vault the account is in, and only comments newer than the last one seen.
+ * `now` when the stream has none yet, so a first stream starts from now). Advances `comments` cursor to at least `now`
+ * so other tenants' comments never accumulate across reconnects, while tracking `commentsAhead` strictly from visible rows.
  */
 export async function latestWatermark(db: Database, userId: string, commentsSince = 0, now = Date.now()): Promise<Watermark> {
   const [cardsRow, commentsRow] = await Promise.all([
@@ -130,11 +133,14 @@ export async function latestWatermark(db: Database, userId: string, commentsSinc
           )
           .bind(commentsSince, userId, userId, userId)
           .first<{ at: number }>()
-      : Promise.resolve({ at: now }),
+      : Promise.resolve({ at: 0 }),
   ]);
+  const newestVisibleComment = commentsRow?.at ?? 0;
+  const idleFloor = commentsSince > 0 ? Math.max(0, now - COMMENT_CURSOR_SKEW_MS) : now;
   return {
     seq: cardsRow?.seq ?? 0,
-    comments: Math.max(commentsRow?.at ?? 0, commentsSince),
+    comments: Math.max(newestVisibleComment, commentsSince, idleFloor),
+    commentsAhead: commentsSince > 0 && newestVisibleComment > commentsSince,
   };
 }
 
@@ -214,15 +220,26 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
           // Read liveMark BEFORE latestWatermark so a write landing between the two is either reflected in `first`
           // or bumps live_mark past `mark` for the loop below (never missed for the full 25s timeout).
           const mark = await liveMark(db, userId);
-          const first = await latestWatermark(db, userId, commentsSince, now());
+          // Fast-path idle reconnects: when the client already supplied `markSince` matching `users.live_mark`,
+          // nothing changed for this user since its last `hello` — skip the multi-table `latestWatermark` query.
+          const openAt = now();
+          const idleCommentsFloor = commentsSince > 0 ? Math.max(0, openAt - COMMENT_CURSOR_SKEW_MS) : openAt;
+          const first: Watermark =
+            markSince >= 0 && mark === markSince
+              ? { seq: since, comments: Math.max(commentsSince, idleCommentsFloor), commentsAhead: false }
+              : await latestWatermark(db, userId, commentsSince, openAt);
           if (closed) return;
-          controller.enqueue(sse('hello', { ...first, mark }));
+          controller.enqueue(sse('hello', { seq: first.seq, comments: first.comments, mark }));
           const seqAhead = first.seq > since;
-          const commentsAhead = commentsSince > 0 && first.comments > commentsSince;
+          const commentsAhead = first.commentsAhead;
           const markAhead = markSince >= 0 && mark > markSince;
           if (seqAhead || commentsAhead || markAhead) {
-            const changed = !seqAhead && !commentsAhead;
-            controller.enqueue(sse('sync', changed ? { ...first, mark, changed: true } : { ...first, mark }));
+            const changed = (!seqAhead && !commentsAhead) || (markSince >= 0 && mark - markSince > 1);
+            // Only advance `comments` in `sync` when a visible comment actually arrived so clients' `comments > lastComments` check stays exact.
+            const syncComments = commentsAhead ? first.comments : commentsSince;
+            controller.enqueue(
+              sse('sync', changed ? { seq: first.seq, comments: syncComments, mark, changed: true } : { seq: first.seq, comments: syncComments, mark }),
+            );
             return close();
           }
           const deadline = Date.now() + timeoutMs;
@@ -234,9 +251,13 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
             const nextMark = await liveMark(db, userId);
             if (woke || nextMark !== mark) {
               if (closed || signal.aborted) break;
-              const next = await latestWatermark(db, userId, first.comments, now());
-              const changed = next.seq <= first.seq && next.comments <= first.comments;
-              controller.enqueue(sse('sync', changed ? { ...next, mark: nextMark, changed: true } : { ...next, mark: nextMark }));
+              const checkCommentsSince = commentsSince > 0 ? commentsSince : first.comments;
+              const next = await latestWatermark(db, userId, checkCommentsSince, now());
+              const changed = (next.seq <= first.seq && !next.commentsAhead) || nextMark - mark > 1;
+              const syncComments = next.commentsAhead ? next.comments : commentsSince;
+              controller.enqueue(
+                sse('sync', changed ? { seq: next.seq, comments: syncComments, mark: nextMark, changed: true } : { seq: next.seq, comments: syncComments, mark: nextMark }),
+              );
               return close();
             }
           }

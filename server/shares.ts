@@ -11,6 +11,7 @@ import { CAN_WRITE_ACCESS, cardAccess, inEncryptedVault, sharedIntoVaults, share
 import type { SharedResponse } from '../src/sync/protocol';
 import { randomToken } from './auth';
 import { jsonColumn, type AppEnv, type Database, type Statement } from './db';
+import { notifyVaultMembers, wakeUsers } from './live';
 import { isEmail } from './members';
 import { downloadFile, DriveFailed, DriveNotConnected, type GoogleFetch } from './drive';
 import { sendAttachment } from './photos';
@@ -377,6 +378,7 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
         .bind(cardId, body.vault_id, role, me.id, at, cardId, body.vault_id)
         .first<{ card_id: string }>();
       if (!inserted) return c.json({ error: 'Space not found' }, 404);
+      await notifyVaultMembers(db, [body.vault_id]).catch(() => undefined);
     } else {
       const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
       if (!isEmail(email)) return c.json({ error: 'Give an email address' }, 400);
@@ -403,6 +405,7 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
             .bind(cardId, email, role, me.id, at, cardId)
       ).first<{ card_id: string }>();
       if (!inserted) return c.json({ error: 'Card not found' }, 404);
+      if (user) await wakeUsers(db, [user.id]).catch(() => undefined);
     }
     return c.json(await cardShares(db, cardId, at));
   });
@@ -415,6 +418,8 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
     if (type === 'invite') await db.prepare(`DELETE FROM card_share_invites WHERE card_id = ? AND email = ?`).bind(cardId, target.toLowerCase()).run();
     else if (type === 'user' || type === 'vault') {
       await db.prepare(`DELETE FROM card_shares WHERE card_id = ? AND target_type = ? AND target_id = ?`).bind(cardId, type, target).run();
+      if (type === 'user') await wakeUsers(db, [target]).catch(() => undefined);
+      else await notifyVaultMembers(db, [target]).catch(() => undefined);
     } else return c.json({ error: 'Unknown share' }, 400);
     return c.json(await cardShares(db, cardId, now()));
   });

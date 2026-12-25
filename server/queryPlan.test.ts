@@ -27,6 +27,12 @@ const LARGE_TABLES = new Set([
   'reminders',
   'drafts',
   'ptt_comments_snapshots',
+  'calls',
+  'call_signals',
+  'call_participants',
+  'card_view_once',
+  'drive_deletions',
+  'photo_places',
 ]);
 
 /** Realistic multi-tenant `sqlite_stat1` cardinalities so SQLite plans for production D1 scale (~500+ vaults). */
@@ -37,9 +43,15 @@ const LARGE_TABLE_STATS: readonly [string, string, string][] = [
   ['cards', 'cards_seq', '100000 1'],
   ['cards', 'cards_vault_seq', '100000 200 1'],
   ['cards', 'idx_cards_feed_vault_created', '80000 200 1'],
+  ['cards', 'idx_cards_expires_at', '500 250 1'],
+  ['cards', 'idx_cards_vault_expires', '500 5 1'],
+  ['cards', 'idx_cards_vault_view_once', '200 2 1'],
+  ['cards', 'idx_cards_vault_json_expires', '200 2 1'],
+  ['cards', 'idx_cards_deleted_updated', '5000 1'],
   ['space_feed_items', 'sqlite_autoindex_space_feed_items_1', '80000 200 1'],
   ['space_feed_items', 'idx_space_feed_items_card', '80000 1 1'],
   ['space_feed_items', 'idx_space_feed_items_seen', '80000 1'],
+  ['space_feed_items', 'idx_space_feed_items_orphan', '1000 1'],
   ['feed_card_ai', 'sqlite_autoindex_feed_card_ai_1', '80000 2 1'],
   ['feed_card_ai', 'idx_feed_card_ai_vault_updated', '80000 200 1'],
   ['feed_url_embeddings', 'sqlite_autoindex_feed_url_embeddings_1', '50000 1'],
@@ -57,7 +69,10 @@ const LARGE_TABLE_STATS: readonly [string, string, string][] = [
   ['entry_reminders', 'entry_reminders_user', '20000 20 1'],
   ['entry_reminders', 'idx_entry_reminders_card_all', '20000 2'],
   ['entry_reminders', 'idx_entry_reminders_vault_all', '20000 40'],
+  ['entry_reminders', 'idx_entry_reminders_sent', '15000 1'],
   ['photo_vision', 'photo_vision_changed', '40000 80 1'],
+  ['photo_vision', 'idx_photo_vision_updated', '40000 1'],
+  ['photo_places', 'idx_photo_places_updated', '40000 1'],
   ['attachments', 'attachments_vault', '40000 80'],
   ['attachments', 'attachments_owner', '40000 100'],
   ['sealed_reminders', 'sealed_reminders_fire', '10000 1'],
@@ -69,15 +84,27 @@ const LARGE_TABLE_STATS: readonly [string, string, string][] = [
   ['scheduled_cards', 'scheduled_cards_vault', '5000 10 1'],
   ['scheduled_cards', 'scheduled_cards_user', '5000 10 1'],
   ['scheduled_cards', 'idx_scheduled_cards_vault_all', '5000 10'],
+  ['scheduled_cards', 'idx_scheduled_cards_sent', '4000 1'],
   ['comments', 'comments_card', '60000 3'],
   ['comments', 'comments_open', '10000 2'],
+  ['comments', 'comments_vault_open', '10000 20 2'],
   ['card_shares', 'sqlite_autoindex_card_shares_1', '15000 2 1 1'],
   ['card_shares', 'card_shares_target', '15000 15 3'],
   ['card_moves', 'card_moves_vault_seq', '10000 20 1'],
   ['feed_feedback', 'sqlite_autoindex_feed_feedback_1', '40000 40 1'],
   ['feed_feedback', 'idx_feed_feedback_card', '40000 2'],
+  ['feed_feedback', 'idx_feed_feedback_user_updated', '40000 400 1'],
   ['feed_feedback', 'idx_feed_feedback_user_saved', '2000 20 20 1'],
+  ['feed_feedback', 'idx_feed_feedback_user_voted', '4000 40 1'],
   ['reminders', 'reminders_due', '15000 25'],
+  ['reminders', 'idx_reminders_due_card', '15000 25 1'],
+  ['calls', 'calls_vault_state', '10000 20 10'],
+  ['calls', 'idx_calls_active_state', '5 3 1'],
+  ['call_signals', 'idx_call_signals_created', '20000 1'],
+  ['call_participants', 'idx_call_participants_active', '10 5 1'],
+  ['card_view_once', 'sqlite_autoindex_card_view_once_1', '15000 2 1'],
+  ['card_view_once', 'idx_card_view_once_vault', '15000 30'],
+  ['drive_deletions', 'idx_drive_deletions_ready', '5000 1 1'],
 ];
 
 function applyStats(raw: DatabaseSync) {
@@ -642,6 +669,159 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
             AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = (SELECT value FROM seq_counter WHERE id = 1) - 0)`,
     expectIndex: 'idx_feed_feedback_card',
   },
+  // ── 0078 D1 row-read hardening queries ─────────────────────────────────────
+  {
+    source: 'server/sync.ts:pullRecords (per-vault covering)',
+    name: 'pullRecords per-vault covering index seek without temp sort',
+    sql: `SELECT id, seq FROM cards WHERE vault_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+    forbidTempSort: true,
+    expectIndex: 'cards_vault_seq',
+  },
+  {
+    source: 'server/calls.ts:pruneStaleCalls (idle probe)',
+    name: 'GET /calls/active idle short-circuit probe',
+    sql: `SELECT 1 AS yes FROM calls WHERE state IN ('ringing', 'active') LIMIT 1`,
+    expectIndex: 'idx_calls_active_state',
+  },
+  {
+    source: 'server/calls.ts:pruneStaleCalls (ringing timeout update)',
+    name: 'pruneStaleCalls expire ringing calls via idx_calls_active_state',
+    sql: `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'missed'
+          WHERE state IN ('ringing', 'active') AND state = 'ringing' AND created_at < ?`,
+    expectIndex: 'idx_calls_active_state',
+  },
+  {
+    source: 'server/calls.ts:pruneStaleCalls (active orphan update)',
+    name: 'pruneStaleCalls end orphaned active calls via idx_calls_active_state',
+    sql: `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'ended'
+          WHERE state IN ('ringing', 'active') AND state = 'active'
+            AND NOT EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = calls.id AND p.is_guest = 0 AND p.state = 'joined')`,
+    expectIndex: 'idx_calls_active_state',
+  },
+  {
+    source: 'server/calls.ts:pruneStaleCalls (stale signals)',
+    name: 'pruneStaleCalls delete old call_signals via created_at index',
+    sql: `DELETE FROM call_signals WHERE created_at < ?`,
+    expectIndex: 'idx_call_signals_created',
+  },
+  {
+    source: 'server/calls.ts:pruneStaleCalls (ended call participants)',
+    name: 'pruneStaleCalls clear participants on ended calls via active index',
+    sql: `UPDATE call_participants SET state = 'left'
+          WHERE state IN ('joined', 'waiting')
+            AND EXISTS (SELECT 1 FROM calls WHERE id = call_participants.call_id AND state = 'ended')`,
+    expectIndex: 'idx_call_participants_active',
+  },
+  {
+    source: 'server/comments.ts:openCommentCounts',
+    name: 'openCommentCounts UNION via comments_vault_open and card_shares_target',
+    sql: `SELECT oc.card_id, COUNT(*) AS open, c.payload, c.expires_at, v.chat_settings
+          FROM (
+            SELECT id, card_id FROM comments
+            WHERE resolved_at IS NULL AND vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+            UNION
+            SELECT k.id, k.card_id FROM card_shares s
+            JOIN comments k ON k.card_id = s.card_id
+            WHERE k.resolved_at IS NULL
+              AND ((s.target_type = 'user' AND s.target_id = ?) OR (s.target_type = 'vault' AND s.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))
+          ) oc
+          JOIN cards c ON c.id = oc.card_id
+          JOIN vaults v ON v.id = c.vault_id
+          WHERE c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)
+          GROUP BY oc.card_id ORDER BY oc.card_id`,
+    expectIndex: 'comments_vault_open',
+  },
+  {
+    source: 'server/access.ts:sharedWith',
+    name: 'sharedWith correlated NOT EXISTS via cards PK',
+    sql: `SELECT s.card_id, s.role, u.name AS shared_by FROM card_shares s JOIN users u ON u.id = s.shared_by
+          WHERE ((s.target_type = 'user' AND s.target_id = ?) OR (s.target_type = 'vault' AND s.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))
+            AND NOT EXISTS (SELECT 1 FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE c.id = s.card_id AND m.user_id = ?)`,
+    expectIndex: 'card_shares_target',
+  },
+  {
+    source: 'server/viewOnce.ts:GET /view-once',
+    name: 'GET /view-once UNION via idx_card_view_once_vault and card_shares_target',
+    sql: `SELECT u.card_id, MAX(u.viewed_at) AS my_viewed_at
+          FROM (
+            SELECT v.card_id, v.user_id, v.viewed_at FROM card_view_once v
+            WHERE v.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+            UNION
+            SELECT v.card_id, v.user_id, v.viewed_at FROM card_shares s
+            JOIN card_view_once v ON v.card_id = s.card_id
+            WHERE ((s.target_type = 'user' AND s.target_id = ?) OR (s.target_type = 'vault' AND s.target_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))
+          ) u
+          JOIN cards c ON c.id = u.card_id
+          WHERE c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)
+          GROUP BY u.card_id`,
+    expectIndex: 'idx_card_view_once_vault',
+  },
+  {
+    source: 'server/entryReminders.ts:GET /entry-reminders (unscoped)',
+    name: 'unscoped GET /entry-reminders UNION via entry_reminders_user and entry_reminders_vault',
+    sql: `SELECT r.id, r.card_id, r.vault_id, r.remind_at
+          FROM (
+            SELECT id, card_id, vault_id, user_id, scope, remind_at, title, created_at, updated_at
+            FROM entry_reminders
+            WHERE sent_at IS NULL AND user_id = ?
+            UNION
+            SELECT id, card_id, vault_id, user_id, scope, remind_at, title, created_at, updated_at
+            FROM entry_reminders
+            WHERE sent_at IS NULL AND scope = 'everyone'
+              AND vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+          ) r
+          ORDER BY r.remind_at`,
+    expectIndex: 'entry_reminders_user',
+  },
+  {
+    source: 'server/disappearing.ts:directTrashed',
+    name: 'pruneExpiredDisappearingCards trashed sweep via widened idx_cards_expires_at',
+    sql: `SELECT c.id, c.vault_id, c.deleted, c.payload, c.expires_at, v.chat_settings
+          FROM cards c JOIN vaults v ON v.id = c.vault_id
+          WHERE c.deleted = 1 AND c.expires_at IS NOT NULL AND c.expires_at <= ?
+          ORDER BY c.expires_at ASC LIMIT ?`,
+    forbidTempSort: true,
+    expectIndex: 'idx_cards_expires_at',
+  },
+  {
+    source: 'server/driveDeletions.ts:runDriveDeletions',
+    name: 'runDriveDeletions ready queue via idx_drive_deletions_ready',
+    sql: `SELECT owner_id, drive_file_id, tries FROM drive_deletions WHERE queued_at <= ? ORDER BY queued_at, tries LIMIT ?`,
+    forbidTempSort: true,
+    expectIndex: 'idx_drive_deletions_ready',
+  },
+  {
+    source: 'server/feedDigest.ts:loadRecentFeedVotes',
+    name: 'loadRecentFeedVotes via idx_feed_feedback_user_voted without temp sort',
+    sql: `SELECT ff.card_id, ff.vote FROM feed_feedback ff
+          JOIN cards c ON c.id = ff.card_id
+          WHERE ff.user_id = ? AND ff.vote != 0 AND c.deleted = 0
+          ORDER BY ff.updated_at DESC LIMIT ?`,
+    forbidTempSort: true,
+    expectIndex: 'idx_feed_feedback_user_voted',
+  },
+  {
+    source: 'server/photos.ts:attachmentEphemeralPolicy',
+    name: 'attachmentEphemeralPolicy 3-branch partial-index UNION for normal spaces',
+    sql: `SELECT c.id FROM cards c WHERE c.vault_id = ?1 AND c.expires_at IS NOT NULL AND instr(c.payload, ?2) > 0
+          UNION
+          SELECT c.id FROM cards c WHERE c.vault_id = ?1 AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0 AND instr(c.payload, ?2) > 0
+          UNION
+          SELECT c.id FROM cards c WHERE c.vault_id = ?1 AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND json_extract(c.payload, '$.expiresAt') IS NOT NULL AND instr(c.payload, ?2) > 0`,
+    expectIndex: 'idx_cards_vault_view_once',
+  },
+  {
+    source: 'server/reportsSpace.ts:removeOldShots',
+    name: 'removeOldShots orphaned attachments via GLOB reports-* using attachments_vault',
+    sql: `DELETE FROM attachments WHERE drive_file_id = '' AND vault_id GLOB 'reports-*' AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = attachments.id)`,
+    expectIndex: 'attachments_vault',
+  },
+  {
+    source: 'server/cleanup.ts:space_feed_items orphan',
+    name: 'cleanup orphaned space_feed_items via idx_space_feed_items_orphan',
+    sql: `DELETE FROM space_feed_items WHERE feed_id IS NULL AND created_at < ?`,
+    expectIndex: 'idx_space_feed_items_orphan',
+  },
 ];
 
 describe('D1 EXPLAIN QUERY PLAN guardrails', () => {
@@ -733,6 +913,58 @@ describe('D1 EXPLAIN QUERY PLAN guardrails', () => {
       expect(before, `${c.name} should exhibit SCAN on 0072`).toContain(c.expectBefore);
       expect(after, `${c.name} should use ${c.expectAfterIndex} on 0073`).toContain(c.expectAfterIndex);
       expect(after, `${c.name} should eliminate ${c.expectBefore} on 0073`).not.toContain(c.expectBefore);
+    }
+  });
+
+  it('proves migrations/0078_d1_row_read_hardening.sql eliminates real full table SCANs vs 0077', () => {
+    const db0077 = createDbUpTo('0077_feed_ai_summary_details.sql');
+    const { raw: db0078 } = createTestDb();
+    applyStats(db0078);
+
+    const improvedCases: {
+      name: string;
+      sql: string;
+      expectBefore: string;
+      expectAfterIndex: string;
+    }[] = [
+      {
+        name: 'disappearing.ts directTrashed sweep (deleted = 1 AND expires_at <= ?)',
+        sql: `SELECT c.id FROM cards c WHERE c.deleted = 1 AND c.expires_at IS NOT NULL AND c.expires_at <= ? ORDER BY c.expires_at ASC LIMIT ?`,
+        expectBefore: 'SCAN c',
+        expectAfterIndex: 'idx_cards_expires_at',
+      },
+      {
+        name: 'calls.ts idle probe (state IN ringing/active)',
+        sql: `SELECT 1 AS yes FROM calls WHERE state IN ('ringing', 'active') LIMIT 1`,
+        expectBefore: 'SCAN calls',
+        expectAfterIndex: 'idx_calls_active_state',
+      },
+      {
+        name: 'calls.ts pruneStaleCalls delete old call_signals',
+        sql: `DELETE FROM call_signals WHERE created_at < ?`,
+        expectBefore: 'SCAN call_signals',
+        expectAfterIndex: 'idx_call_signals_created',
+      },
+      {
+        name: 'driveDeletions.ts ready queue fetch',
+        sql: `SELECT owner_id, drive_file_id, tries FROM drive_deletions WHERE queued_at <= ? ORDER BY queued_at, tries LIMIT ?`,
+        expectBefore: 'SCAN drive_deletions',
+        expectAfterIndex: 'idx_drive_deletions_ready',
+      },
+      {
+        name: 'cleanup.ts orphaned space_feed_items prune',
+        sql: `DELETE FROM space_feed_items WHERE feed_id IS NULL AND created_at < ?`,
+        expectBefore: 'SCAN space_feed_items',
+        expectAfterIndex: 'idx_space_feed_items_orphan',
+      },
+    ];
+
+    for (const c of improvedCases) {
+      const before = explain(db0077, c.sql).join(' | ');
+      const after = explain(db0078, c.sql).join(' | ');
+      expect(before, `${c.name} should exhibit ${c.expectBefore} on 0077`).toContain(c.expectBefore);
+      expect(after, `${c.name} should use ${c.expectAfterIndex} on 0078`).toContain(c.expectAfterIndex);
+      expect(after, `${c.name} should eliminate ${c.expectBefore} on 0078`).not.toContain(c.expectBefore);
     }
   });
 });

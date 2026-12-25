@@ -460,6 +460,10 @@ export async function pushRecords(
       const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${writes.length - 1 - i}`;
       statements.push(
         db.prepare(`INSERT INTO card_moves (card_id, vault_id, seq) SELECT id, ?, seq FROM cards WHERE id = ? AND seq = ${seq}`).bind(from, r.id),
+        // Keep `comments.vault_id` synced with the destination vault so `openCommentCounts` stays accurate via `comments_vault_open`.
+        db
+          .prepare(`UPDATE comments SET vault_id = ? WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+          .bind(r.vault_id, r.id, r.id),
         // Drop pending entry reminders bound to the old space so former members never receive notifications after a card moves.
         db
           .prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND sent_at IS NULL AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
@@ -598,38 +602,105 @@ export async function pushRecords(
   return records.map((r) => results.get(r.id)!);
 }
 
+const MAX_PER_VAULT_PULL_BATCH = 40;
+
 export async function pullRecords(db: Database, userId: string, since: number): Promise<PullResponse> {
-  // Run both reads in one batch snapshot so concurrent writes + moves can never advance `next` past an unseen card.
-  const [cardsRes, movesRes] = await db.batch<CardRow | { card_id: string; seq: number }>([
+  // Fetch accessible vaults first so per-vault covering-index scans (`cards_vault_seq`) avoid SQLite's
+  // MULTI-INDEX OR + TEMP B-TREE full-vault sort (`O(N^2 / 500)` row reads on full/initial resyncs).
+  const { results: vaultRows } = await db
+    .prepare(`SELECT vault_id FROM vault_access WHERE user_id = ?`)
+    .bind(userId)
+    .all<{ vault_id: string }>();
+  const vaultIds = vaultRows.map((r) => r.vault_id);
+
+  const movesStmt = db
+    .prepare(
+      `SELECT m.card_id, MAX(m.seq) AS seq FROM card_moves m JOIN cards c ON c.id = m.card_id
+       WHERE m.seq > ?
+         AND m.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+         AND c.vault_id NOT IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+         AND c.id NOT IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH})
+       GROUP BY m.card_id`,
+    )
+    .bind(since, userId, userId, userId, userId);
+
+  if (vaultIds.length > MAX_PER_VAULT_PULL_BATCH) {
+    // Fallback for extreme multi-vault accounts: keep atomic batch snapshot.
+    const [cardsRes, movesRes] = await db.batch<CardRow | { card_id: string; seq: number }>([
+      db
+        .prepare(
+          `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at FROM cards c
+           WHERE c.seq > ?
+             AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+                  OR c.id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH}))
+           ORDER BY c.seq LIMIT ?`,
+        )
+        .bind(since, userId, userId, userId, PULL_LIMIT + 1),
+      movesStmt,
+    ]);
+    const results = cardsRes.results as CardRow[];
+    const more = results.length > PULL_LIMIT;
+    const page = results.slice(0, PULL_LIMIT).map(toRecord);
+    const last = page.length ? page[page.length - 1].seq : since;
+    const allMoved = movesRes.results as { card_id: string; seq: number }[];
+    const moved = more ? allMoved.filter((m) => m.seq <= last) : allMoved;
+    return { records: page, gone: moved.map((m) => m.card_id), next: more ? last : moved.reduce((m, r) => Math.max(m, r.seq), last), more };
+  }
+
+  // Run all per-vault covering-index seeks, shared-card seek, and `card_moves` in one atomic batch snapshot.
+  const sharedStmt = db
+    .prepare(
+      `SELECT DISTINCT c.id, c.seq FROM card_shares s JOIN cards c ON c.id = s.card_id
+       WHERE ${SHARED_WITH} AND c.seq > ?
+       ORDER BY c.seq ASC LIMIT ?`,
+    )
+    .bind(userId, userId, since, PULL_LIMIT + 1);
+  const vaultStmts = vaultIds.map((vid) =>
     db
-      .prepare(
-        `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at FROM cards c
-         WHERE c.seq > ?
-           AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-                OR c.id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH}))
-         ORDER BY c.seq LIMIT ?`,
-      )
-      .bind(since, userId, userId, userId, PULL_LIMIT + 1),
-    // Cards that left one of this account's vaults for somewhere it can't see.
-    db
-      .prepare(
-        `SELECT m.card_id, MAX(m.seq) AS seq FROM card_moves m JOIN cards c ON c.id = m.card_id
-         WHERE m.seq > ?
-           AND m.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-           AND c.vault_id NOT IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-           AND c.id NOT IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH})
-         GROUP BY m.card_id`,
-      )
-      .bind(since, userId, userId, userId, userId),
+      .prepare(`SELECT id, seq FROM cards WHERE vault_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`)
+      .bind(vid, since, PULL_LIMIT + 1),
+  );
+  const batchRes = await db.batch<{ id: string; seq: number } | { card_id: string; seq: number }>([
+    movesStmt,
+    sharedStmt,
+    ...vaultStmts,
   ]);
-  const results = cardsRes.results as CardRow[];
-  const more = results.length > PULL_LIMIT;
-  const page = results.slice(0, PULL_LIMIT).map(toRecord);
-  const last = page.length ? page[page.length - 1].seq : since;
-  const allMoved = movesRes.results as { card_id: string; seq: number }[];
-  // Within this page's range while more pages follow.
-  const moved = more ? allMoved.filter((m) => m.seq <= last) : allMoved;
-  return { records: page, gone: moved.map((m) => m.card_id), next: more ? last : moved.reduce((m, r) => Math.max(m, r.seq), last), more };
+  const allMoved = batchRes[0].results as { card_id: string; seq: number }[];
+  const seqById = new Map<string, number>();
+  for (let i = 1; i < batchRes.length; i++) {
+    for (const row of batchRes[i].results as { id: string; seq: number }[]) {
+      const prev = seqById.get(row.id);
+      if (prev === undefined || row.seq > prev) seqById.set(row.id, row.seq);
+    }
+  }
+  const sorted = [...seqById.entries()].sort((a, b) => a[1] - b[1]);
+  const more = sorted.length > PULL_LIMIT;
+  const pageEntries = sorted.slice(0, PULL_LIMIT);
+  const batchLast = pageEntries.length ? pageEntries[pageEntries.length - 1][1] : since;
+  const moved = more ? allMoved.filter((m) => m.seq <= batchLast) : allMoved;
+  if (!pageEntries.length) {
+    return { records: [], gone: moved.map((m) => m.card_id), next: moved.reduce((m, r) => Math.max(m, r.seq), since), more: false };
+  }
+  // Re-verify `vault_access` / `card_shares` on the <=500 PK-matched rows so a concurrent card move into a private
+  // space or member removal between step 1 and step 2 can never leak an unauthorized row.
+  const { results: fullRows } = await db
+    .prepare(
+      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at
+       FROM cards c
+       WHERE c.id IN (SELECT value FROM json_each(?))
+         AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+              OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH}))
+       ORDER BY c.seq ASC`,
+    )
+    .bind(JSON.stringify(pageEntries.map(([id]) => id)), userId, userId, userId)
+    .all<CardRow>();
+  const page = fullRows.map(toRecord);
+  return {
+    records: page,
+    gone: moved.map((m) => m.card_id),
+    next: more ? batchLast : moved.reduce((m, r) => Math.max(m, r.seq), batchLast),
+    more,
+  };
 }
 
 function isRecord(value: unknown): value is CardRecord {

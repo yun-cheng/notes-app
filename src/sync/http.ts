@@ -1546,13 +1546,14 @@ export const clearSpaceFeedLogs = (vaultId: string) =>
   });
 
 export const fetchFeedDigestState = (
-  opts: { vaultId?: string; limit?: number; lang?: string } = {},
+  opts: { vaultId?: string; limit?: number; lang?: string; profileOnly?: boolean } = {},
   accountId?: string | null,
 ) => {
   const qs = new URLSearchParams();
   if (opts.vaultId) qs.set('vaultId', opts.vaultId);
   if (opts.limit) qs.set('limit', String(opts.limit));
   if (opts.lang) qs.set('lang', opts.lang);
+  if (opts.profileOnly) qs.set('profileOnly', '1');
   const suffix = qs.toString() ? `?${qs}` : '';
   return jsonApiRequest<FeedDigestStateResponse>(`/feeds/digest${suffix}`, undefined, accountId);
 };

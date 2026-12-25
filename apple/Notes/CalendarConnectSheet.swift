@@ -183,9 +183,7 @@ final class CalendarAutoSyncService {
     private var activeAPI: ServerAPI?
     private var activeRepo: Repository?
     private var loopTask: Task<Void, Never>?
-    private var leaseTask: Task<Void, Never>?
     private var activeDeviceId: String?
-    private var hasLinkedSources = false
 
     private static var platformName: String {
         #if os(macOS)
@@ -228,26 +226,13 @@ final class CalendarAutoSyncService {
                 try? await Task.sleep(for: .seconds(600))
             }
         }
-        // Keep the 60s mac_desktop lease warm every 25s while this Mac owns calendar auto-sync.
-        leaseTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(40))
-            while !Task.isCancelled {
-                guard let self, self.accountId == targetAccount, let m = self.boundModel, let api = self.activeAPI else { return }
-                if self.hasLinkedSources && !m.viewOnly {
-                    _ = await api.claimIntegrationSyncLease(provider: "google_calendar", deviceId: devId, platform: Self.platformName)
-                }
-                try? await Task.sleep(for: .seconds(25))
-            }
-        }
+        // Acquire the lease inside `runPass` right before each 10-minute sync cycle instead of polling every 25s 24/7.
         #endif
     }
 
     func stop() {
         loopTask?.cancel()
         loopTask = nil
-        leaseTask?.cancel()
-        leaseTask = nil
-        hasLinkedSources = false
         if let devId = activeDeviceId, let api = activeAPI {
             activeDeviceId = nil
             Task { await api.releaseIntegrationSyncLease(provider: "google_calendar", deviceId: devId) }
@@ -264,7 +249,6 @@ final class CalendarAutoSyncService {
         guard self.accountId == expectedAccount, !model.viewOnly else { return }
         let links = await CalendarSyncEngine.syncLinksRegistry(model: model)
         guard self.accountId == expectedAccount else { return }
-        hasLinkedSources = !links.isEmpty
         guard !links.isEmpty, let api = activeAPI, let repo = activeRepo else { return }
         guard let lease = await api.claimIntegrationSyncLease(provider: "google_calendar", deviceId: deviceId, platform: Self.platformName),
               self.accountId == expectedAccount,

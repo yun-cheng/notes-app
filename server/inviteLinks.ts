@@ -6,6 +6,7 @@ import type { InviteLinkPreview, JoinInviteResult, VaultInviteLink } from '../sr
 import { ROLE_SQL } from './access';
 import { randomToken } from './auth';
 import type { AppEnv, Database } from './db';
+import { notifyVaultMembers, wakeUsers } from './live';
 import { logSettings, peopleChange } from './settingsLog';
 
 /** Maximum number of active invite links a single space can hold at once. */
@@ -346,6 +347,7 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
          WHERE vault_id = ? AND lower(email) = ?
            AND EXISTS (SELECT 1 FROM vault_members WHERE vault_id = ? AND user_id = ?)`,
       ).bind(r.vault_id, me.email.toLowerCase(), r.vault_id, me.id),
+      c.env.DB.prepare(`UPDATE feed_taste_profiles SET last_auto_digest_seq = 0 WHERE user_id = ?`).bind(me.id),
     ]);
     if (!joinBatch[0].results.length) {
       // Refund the claimed use when a concurrent join or vault deletion beat our insert.
@@ -366,6 +368,8 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
     await logSettings(c.env.DB, { id: me.id }, at, [
       peopleChange(r.vault_id, me.id, alias ?? me.email, null, r.role),
     ]);
+    await notifyVaultMembers(c.env.DB, [r.vault_id]).catch(() => undefined);
+    await wakeUsers(c.env.DB, [me.id]).catch(() => undefined);
 
     return c.json<JoinInviteResult>({
       vaultId: r.vault_id,

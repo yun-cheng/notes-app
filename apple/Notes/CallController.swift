@@ -354,7 +354,12 @@ final class CallController {
             }
             while !Task.isCancelled {
                 guard let self, let model, model.phase == .signedIn, model.account?.id == expectedAccount, self.appActive else { break }
-                await self.refreshActiveCalls(model: model)
+                let hasShared = model.vaults.contains { ($0.members ?? 1) > 1 && !$0.isWithheld }
+                if hasShared || self.currentCall != nil {
+                    await self.refreshActiveCalls(model: model)
+                } else if !self.activeCalls.isEmpty {
+                    self.activeCalls = []
+                }
                 try? await Task.sleep(for: Self.pollInterval)
             }
         }
@@ -940,7 +945,7 @@ final class CallController {
         IceServerEntry(urls: ["stun:stun.cloudflare.com:3478"]),
         IceServerEntry(urls: ["stun:stun.l.google.com:19302"]),
     ]
-    private static let pollInterval: Duration = .seconds(10)
+    private static let pollInterval: Duration = .seconds(90)
     private static let heartbeatInterval: Duration = .seconds(15)
 
     private static func makePeerId(prefix: String = "apple") -> String {

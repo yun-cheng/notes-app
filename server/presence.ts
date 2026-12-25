@@ -6,8 +6,8 @@ import type { AppEnv, Database } from './db';
 import { dailyUserHash } from './telemetry';
 import { utcDay } from './translate';
 
-/** A user whose last activity was within this window counts as Online. */
-export const ONLINE_WINDOW_MS = 90_000;
+/** A user whose last activity was within this window counts as Online (2x headroom over 90s client poll). */
+export const ONLINE_WINDOW_MS = 180_000;
 /** Minimum gap between `last_seen_at` D1 writes per user to keep write volume low. */
 export const PRESENCE_WRITE_GAP_MS = 30_000;
 /** How long a typing indicator remains active without renewal. */
@@ -31,17 +31,34 @@ export function parseAvatar(raw: unknown): string | null | undefined {
   return trimmed;
 }
 
+const lastSeenTouchByDb = new WeakMap<Database, Map<string, { at: number; day: string }>>();
+
 /** Updates `users.last_seen_at` at most once per `PRESENCE_WRITE_GAP_MS` and records an unlinkable daily active bucket. */
 export async function touchLastSeen(db: Database, userId: string, at: number): Promise<void> {
   const day = utcDay(at);
-  const hash = await dailyUserHash(day, userId).catch(() => null);
+  let perUser = lastSeenTouchByDb.get(db);
+  if (!perUser) {
+    perUser = new Map();
+    lastSeenTouchByDb.set(db, perUser);
+  }
+  const prev = perUser.get(userId);
+  if (prev && prev.day === day && at >= prev.at && at - prev.at < PRESENCE_WRITE_GAP_MS) {
+    return;
+  }
+  if (perUser.size > 1000) perUser.clear();
+  const hash = prev?.day === day ? null : await dailyUserHash(day, userId).catch(() => null);
   const update = db
     .prepare(`UPDATE users SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)`)
     .bind(at, userId, at - PRESENCE_WRITE_GAP_MS);
   const work = hash
     ? db.batch([update, db.prepare(`INSERT OR IGNORE INTO active_users_daily (day, user_hash) VALUES (?, ?)`).bind(day, hash)])
     : update.run();
-  await work.catch(() => undefined);
+  try {
+    await work;
+    perUser.set(userId, { at, day });
+  } catch {
+    // Presence tracking is best-effort.
+  }
 }
 
 async function readPrivacy(db: Database, userId: string): Promise<ChatPrivacy> {

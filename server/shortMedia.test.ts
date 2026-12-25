@@ -3,6 +3,7 @@ import {
   allowlistedShortMediaReferer,
   extractShortMediaFromHtml,
   extractUploadDateMmdd,
+  isDestructiveShortMediaUrl,
   parsePasswordForm,
   resolveShortMediaLink,
   sanitizeShortMediaPassword,
@@ -1157,11 +1158,14 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       reason: 'challenge',
     });
 
-    // 9. Adversarial unclosed HTML tags & challenge strings finish in linear time (no polynomial ReDoS).
+    // 9. Adversarial unclosed HTML tags, deeply nested hidden divs, & challenge strings finish in linear time (no ReDoS / O(N^2)).
     const evilHtml =
       '<input '.repeat(4000) +
       '<meta '.repeat(4000) +
       '<img '.repeat(4000) +
+      '<div hidden>' +
+      '<div>'.repeat(20_000) +
+      '</div>' +
       '<div class="' +
       'x'.repeat(20_000) +
       '/cdn-cgi/challenge-platform/' +
@@ -1171,5 +1175,162 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
     extractShortMediaFromHtml(evilHtml, 'https://lurl.cc/Redos1');
     extractUploadDateMmdd(evilHtml);
     expect(Date.now() - t0).toBeLessThan(500);
+  });
+
+  it('blocks obfuscated delete URLs, destructive form fields/methods, extracted destructive media, +xml MIME polyglots, and credentialed referers', async () => {
+    const neverFetch: WebFetch = async () => {
+      throw new Error('must never fetch');
+    };
+
+    // 1. Hardened destructive URL detection catches malformed percent-encoding, double-encoding, matrix params,
+    //    backslashes/NULs, script extensions, compound segments, valueless query flags, and encoded query params.
+    const destructiveCases = [
+      'https://drrop.cc/%64/tok%ZZ',
+      'https://drrop.cc/%2564/tok',
+      'https://oktw.cc/%2564elete/tok',
+      'https://drrop.cc/d;x=1/tok',
+      'https://oktw.cc/delete;v=1/tok',
+      'https://drrop.cc/d%5ctok',
+      'https://drrop.cc/d%00/tok',
+      'https://drrop.cc/%20delete%20/tok',
+      'https://drrop.cc/d.php/tok',
+      'https://drrop.cc/delete.php?id=tok',
+      'https://oktw.cc/delete-file/tok',
+      'https://oktw.cc/delete_confirm/tok',
+      'https://drrop.cc/confirm-delete/Secret1',
+      'https://oktw.cc/file_delete/Secret1',
+      'https://drrop.cc/v/AbCd123?action=confirm_delete',
+      'https://drrop.cc/v/AbCd123?%61ction=delete',
+      'https://drrop.cc/v/AbCd123?action=%64elete',
+      'https://drrop.cc/v/AbCd123?%64elete=1',
+      'https://drrop.cc/v/AbCd123?action=%2564elete',
+      'https://oktw.cc/OkDemo1?delete',
+      'https://oktw.cc/OkDemo1?del',
+      'https://drrop.cc/v/AbCd123?action=delete_file',
+      'https://drrop.cc/v/AbCd123?_method=DELETE',
+      'https://drrop.cc/v/AbCd123?do=revoke',
+      'https://drrop.cc/v/AbCd123?delete_token=abc',
+      'https://drrop.cc/v/AbCd123?a=1;delete=1',
+      'https://api.drrop.cc/D/Secret1/',
+      'https://m.oktw.cc/Remove/Secret1',
+    ];
+    for (const u of destructiveCases) {
+      expect(isDestructiveShortMediaUrl(u), u).toBe(true);
+      expect(allowlistedShortMediaReferer(u), `referer: ${u}`).toBeNull();
+      expect(await resolveShortMediaLink(u, neverFetch), `resolve: ${u}`).toBeNull();
+    }
+
+    // Legitimate non-destructive short-codes and CDN media stay allowed, while destructive paths (even with raster ext) stay blocked.
+    expect(isDestructiveShortMediaUrl('https://cdn.drrop.cc/uploads/safe-photo-demo.png')).toBe(false);
+    expect(isDestructiveShortMediaUrl('https://drrop.cc/d_Ab12')).toBe(false);
+    expect(isDestructiveShortMediaUrl('https://drrop.cc/del_9x')).toBe(false);
+    expect(isDestructiveShortMediaUrl('https://oktw.cc/edition1')).toBe(false);
+    expect(isDestructiveShortMediaUrl('https://cdn.drrop.cc/uploads/delete-button-demo.png')).toBe(true);
+    expect(isDestructiveShortMediaUrl('https://drrop.cc/d/tok.jpg')).toBe(true);
+    expect(isDestructiveShortMediaUrl('https://drrop.cc/v/AbCd123')).toBe(false);
+    expect(isDestructiveShortMediaUrl('https://oktw.cc/OkDemo1')).toBe(false);
+
+    // 2. Redirect from innocuous drrop.cc/l/Trap2 to obfuscated delete URL aborts before fetching target.
+    const visited: string[] = [];
+    const obfRedirectFetch: WebFetch = async (url) => {
+      visited.push(url);
+      if (url === 'https://drrop.cc/l/Trap2') {
+        return new Response(null, { status: 302, headers: { location: 'https://drrop.cc/%64/VictimTok%ZZ' } });
+      }
+      throw new Error(`must never follow ${url}`);
+    };
+    expect(await resolveShortMediaLink('https://drrop.cc/l/Trap2', obfRedirectFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'unreachable',
+    });
+    expect(visited).toEqual(['https://drrop.cc/l/Trap2']);
+
+    // 3. Destructive hidden fields, method=DELETE, encoded actions, formaction, label/form id, and bare delete input are rejected.
+    const badPasswordForms = [
+      '<form method="POST" action="/OkDemo1"><input type="hidden" name="action" value="delete" /><input type="password" name="pwd" /><button>OK</button></form>',
+      '<form method="POST" action="/OkDemo1"><input type="hidden" name="_method" value="DELETE" /><input type="password" name="pwd" /></form>',
+      '<form method="POST" action="/OkDemo1"><input type="submit" name="delete" value="OK" /><input type="password" name="pwd" /></form>',
+      '<form method="DELETE" action="/OkDemo1"><input type="password" name="pwd" /></form>',
+      '<form method="POST" action="/%64/tok%ZZ"><input type="password" name="pwd" /></form>',
+      '<form method="POST" action="/%6cogin"><input type="password" name="pwd" /></form>',
+      '<form method="POST" action="/OkDemo1"><input type="password" name="pwd" /><button formaction="/d/VictimTok">Go</button></form>',
+      '<form id="delete-file-form" method="POST" action="/OkDemo1"><input type="password" name="pwd" /></form>',
+      '<form method="POST" action="/OkDemo1"><label>請輸入刪除密碼</label><input type="password" name="pwd" /></form>',
+      '<form method="POST" action="/OkDemo1"><h5>刪除檔案</h5><input type="password" name="pwd" /><button type="submit">確認</button></form>',
+      '<form method="POST" action="/OkDemo1"><p>請輸入刪除密碼</p><input type="password" name="pwd" /><button type="submit">確認</button></form>',
+      '<form method="POST" action="/OkDemo1"><input type="hidden" name="action" value="confirm_delete" /><input type="password" name="pwd" /></form>',
+      '<form method="POST" action="/OkDemo1"><input type="password" id="del_pwd" /></form>',
+      '<input type="password" name="del_pwd" placeholder="請輸入密碼" />',
+      '<input type="password" name="delete_password" placeholder="輸入刪除密碼" />',
+    ];
+    for (const html of badPasswordForms) {
+      expect(parsePasswordForm(`<html><body>${html}</body></html>`, 'https://oktw.cc/OkDemo1', 'oktw.cc'), html).toBeNull();
+    }
+    // Positive control: a legitimate unlock form noting automatic expiry ("檔案將於 7 天後自動刪除") is STILL parsed!
+    expect(
+      parsePasswordForm(
+        '<html><body><form method="POST" action="/OkDemo1"><p>檔案將於 7 天後自動刪除</p><input type="password" name="pwd" placeholder="請輸入密碼" /><button type="submit">確認</button></form></body></html>',
+        'https://oktw.cc/OkDemo1',
+        'oktw.cc',
+      ),
+    ).not.toBeNull();
+
+    // Age-verify form with hidden action=delete or DELETE text is NEVER auto-submitted.
+    let ageCalls = 0;
+    const trapAgeFetch: WebFetch = async () => {
+      ageCalls++;
+      return htmlRes(
+        '<html><body><form method="POST" action="/v/AbCd123"><p>年滿 18 歲</p><input type="hidden" name="action" value="delete" /><button type="submit">確認</button></form></body></html>',
+      );
+    };
+    expect(await resolveShortMediaLink('https://drrop.cc/v/AbCd123', trapAgeFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'no_image',
+    });
+    expect(ageCalls).toBe(1);
+
+    // 4. Extracted images/videos/poster drop destructive short-media URLs.
+    const mediaTrapHtml = `
+      <html>
+        <head><link rel="preload" as="image" href="/d/VictimPreload" /></head>
+        <body>
+          <img src="https://drrop.cc/d/VictimImg" />
+          <img src="https://drrop.cc/%64/VictimEnc%ZZ" />
+          <img src="https://cdn.drrop.cc/uploads/real-photo.jpg" />
+          <video poster="https://drrop.cc/d/VictimPoster" src="https://drrop.cc/d/VictimVideo.mp4"></video>
+        </body>
+      </html>
+    `;
+    const mediaTrap = extractShortMediaFromHtml(mediaTrapHtml, 'https://drrop.cc/v/AbCd123');
+    expect(mediaTrap.images).toEqual(['https://cdn.drrop.cc/uploads/real-photo.jpg']);
+    expect(mediaTrap.videos).toEqual([]);
+    expect(mediaTrap.poster).toBeUndefined();
+
+    // 5. Polyglot `image/png+xml` and `video/mp4+xml` MIME types are NOT treated as direct raster/video.
+    const polyglotImgFetch: WebFetch = async () =>
+      new Response('<svg xmlns="http://www.w3.org/2000/svg"/>', {
+        status: 200,
+        headers: { 'content-type': 'image/png+xml' },
+      });
+    expect(await resolveShortMediaLink('https://drrop.cc/v/Poly1', polyglotImgFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'no_image',
+    });
+
+    // 6. Credentialed URLs rejected by allowlistedShortMediaReferer, and drrop.cc/oktw.cc boilerplate titles stripped.
+    expect(allowlistedShortMediaReferer('https://user:pass@cdn.drrop.cc/uploads/a.jpg')).toBeNull();
+    expect(allowlistedShortMediaReferer('https://cdn.drrop.cc/uploads/a.jpg')).toBe('https://drrop.cc/');
+    expect(
+      extractShortMediaFromHtml(
+        '<html><head><title>drrop.cc 縮網址</title></head><body><img src="https://cdn.drrop.cc/uploads/a.jpg" /></body></html>',
+        'https://drrop.cc/v/AbCd123',
+      ).title,
+    ).toBeUndefined();
+    expect(
+      extractShortMediaFromHtml(
+        '<html><head><title>oktw.cc 短網址</title></head><body><img src="https://i.oktw.cc/uploads/a.jpg" /></body></html>',
+        'https://oktw.cc/OkDemo1',
+      ).title,
+    ).toBeUndefined();
   });
 });

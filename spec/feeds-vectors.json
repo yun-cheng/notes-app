@@ -747,17 +747,70 @@
         "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Vid_42", "canonicalUrl": "https://meee.com.tw/v/Vid_42" }
       },
       {
-        "name": "drrop.cc media view link (/v/<code>)",
-        "input": "https://drrop.cc/v/DrDemo1",
-        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "DrDemo1", "canonicalUrl": "https://drrop.cc/v/DrDemo1" }
+        "name": "drrop.cc /v/ share page",
+        "input": "https://drrop.cc/v/AbCd123",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "AbCd123", "canonicalUrl": "https://drrop.cc/v/AbCd123" }
       },
       {
-        "name": "oktw.cc share link",
+        "name": "drrop.cc /L/ uppercase prefix with www and trailing CJK punctuation canonicalized to lowercase https",
+        "input": "http://www.drrop.cc/L/XyZ_99。",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "XyZ_99", "canonicalUrl": "https://drrop.cc/l/XyZ_99" }
+      },
+      {
+        "name": "drrop.cc /f/ file share page",
+        "input": "https://drrop.cc/f/File_42",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "File_42", "canonicalUrl": "https://drrop.cc/f/File_42" }
+      },
+      {
+        "name": "drrop.cc /i/ image share page",
+        "input": "https://drrop.cc/i/Img_77",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "Img_77", "canonicalUrl": "https://drrop.cc/i/Img_77" }
+      },
+      {
+        "name": "drrop.cc /p/ post share page",
+        "input": "https://drrop.cc/p/Post_88",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "Post_88", "canonicalUrl": "https://drrop.cc/p/Post_88" }
+      },
+      {
+        "name": "drrop.cc /s/ short share page",
+        "input": "https://drrop.cc/s/Share_9",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "Share_9", "canonicalUrl": "https://drrop.cc/s/Share_9" }
+      },
+      {
+        "name": "drrop.cc /a/ album share page",
+        "input": "https://drrop.cc/a/Alb_11",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "Alb_11", "canonicalUrl": "https://drrop.cc/a/Alb_11" }
+      },
+      {
+        "name": "drrop.cc single-segment share code",
+        "input": "https://drrop.cc/Single99",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "Single99", "canonicalUrl": "https://drrop.cc/Single99" }
+      },
+      {
+        "name": "oktw.cc standard share link",
         "input": "https://oktw.cc/OkDemo1",
         "expected": { "host": "oktw.cc", "label": "oktw.cc", "code": "OkDemo1", "canonicalUrl": "https://oktw.cc/OkDemo1" }
       },
-      { "name": "rejects drrop.cc delete token link (/d/<token>)", "input": "https://drrop.cc/d/SecretDel1", "expected": null },
+      {
+        "name": "http www.oktw.cc with query and trailing bracket canonicalized to https",
+        "input": "http://www.oktw.cc/Ok_987?ref=ptt】",
+        "expected": { "host": "oktw.cc", "label": "oktw.cc", "code": "Ok_987", "canonicalUrl": "https://oktw.cc/Ok_987" }
+      },
+      { "name": "rejects drrop.cc /d/ self-serve delete link", "input": "https://drrop.cc/d/SecretDelete123", "expected": null },
+      { "name": "rejects drrop.cc uppercase /D/ delete link", "input": "https://drrop.cc/D/SecretDelete123", "expected": null },
+      { "name": "rejects drrop.cc percent-encoded /%64/ delete link", "input": "https://drrop.cc/%64/SecretDelete123", "expected": null },
+      { "name": "rejects drrop.cc /delete/ management link", "input": "https://drrop.cc/delete/SecretDelete123", "expected": null },
+      { "name": "rejects drrop.cc /v/ share link with ?action=delete", "input": "https://drrop.cc/v/AbCd123?action=delete", "expected": null },
+      { "name": "rejects drrop.cc unknown prefix /x/", "input": "https://drrop.cc/x/AbCd123", "expected": null },
+      { "name": "rejects drrop.cc reserved code under /v/", "input": "https://drrop.cc/v/login", "expected": null },
+      { "name": "rejects drrop.cc raster extension under /v/", "input": "https://drrop.cc/v/pic123.jpg", "expected": null },
+      { "name": "rejects oktw.cc /delete/ link", "input": "https://oktw.cc/delete/Secret1", "expected": null },
       { "name": "rejects oktw.cc management route", "input": "https://oktw.cc/manage", "expected": null },
+      { "name": "rejects oktw.cc /manage/ link", "input": "https://oktw.cc/manage/Secret1", "expected": null },
+      { "name": "rejects oktw.cc share link with ?del=1", "input": "https://oktw.cc/OkDemo1?del=1", "expected": null },
+      { "name": "rejects oktw.cc nested path", "input": "https://oktw.cc/v/OkDemo1", "expected": null },
+      { "name": "rejects cross-scheme port https://drrop.cc:80", "input": "https://drrop.cc:80/v/AbCd123", "expected": null },
+      { "name": "rejects prototype-property host constructor", "input": "https://constructor/AbC123", "expected": null },
       { "name": "rejects single-segment meee.com.tw direct image page (handled as inline image)", "input": "https://meee.com.tw/XyZ987", "expected": null },
       { "name": "rejects unknown 2-segment meee.com.tw prefix", "input": "https://meee.com.tw/x/Demo123", "expected": null },
       { "name": "rejects direct duk.tw raster image URL (handled as inline image)", "input": "https://duk.tw/Abc123.jpg", "expected": null },
@@ -791,6 +844,15 @@
       { "input": "https://duk.tw/AbC987", "expected": true },
       { "input": "https://duk.tw/assets/og-card.png", "expected": true },
       { "input": "https://duk.tw/Abc123.jpg", "expected": false },
+      { "input": "https://drrop.cc/v/AbCd123", "expected": true },
+      { "input": "https://drrop.cc/images/og-card.png", "expected": true },
+      { "input": "https://drrop.cc/photo.jpg", "expected": true },
+      { "input": "https://cdn.drrop.cc/images/photo.jpg", "expected": true },
+      { "input": "https://cdn.drrop.cc/uploads/photo.webp", "expected": true },
+      { "input": "https://oktw.cc/OkDemo1", "expected": true },
+      { "input": "https://oktw.cc/assets/share.png", "expected": true },
+      { "input": "https://oktw.cc/photo.png", "expected": true },
+      { "input": "https://i.oktw.cc/photo.webp", "expected": true },
       { "input": "https://i.imgur.com/abc123.jpg", "expected": false },
       { "input": "javascript:alert(1)", "expected": false }
     ],
@@ -811,25 +873,25 @@
       }
     ],
     "extractFromDocs": {
-      "name": "extracts all 8 short-media hosts from paragraph, link mark, image src, and extraTexts while skipping codeBlock, inline meee/duk images, and deduplicating",
+      "name": "extracts all 8 short-media hosts from paragraph, link mark, image src, and extraTexts while skipping delete URLs, codeBlock, inline meee/duk images, and deduplicating",
       "doc": {
         "type": "doc",
         "content": [
           {
             "type": "paragraph",
             "content": [
-              { "type": "text", "text": "看這裡 https://lurl.cc/First01 https://ppt.cc/fPpt05 https://duk.tw/Duk06 https://duk.tw/DirectImg.jpg https://meee.com.tw/InlineOnly 以及 " },
+              { "type": "text", "text": "看這裡 https://lurl.cc/First01 https://ppt.cc/fPpt05 https://duk.tw/Duk06 https://duk.tw/DirectImg.jpg https://meee.com.tw/InlineOnly https://drrop.cc/d/MustSkipDel https://oktw.cc/delete/SkipOkDel 以及 " },
               {
                 "type": "text",
                 "text": "連結",
                 "marks": [{ "type": "link", "attrs": { "href": "http://www.myppt.cc/Second2" } }]
               },
-              { "type": "text", "text": " 和 https://risu.io/Risu07 與 https://meee.com.tw/a/Meee08" }
+              { "type": "text", "text": " 和 https://risu.io/Risu07 與 https://meee.com.tw/a/Meee08 還有 https://drrop.cc/v/Drrop09 與 https://oktw.cc/Oktw10" }
             ]
           },
           {
             "type": "codeBlock",
-            "content": [{ "type": "text", "text": "https://lurl.cc/IgnoreCode https://risu.io/IgnoreRisu" }]
+            "content": [{ "type": "text", "text": "https://lurl.cc/IgnoreCode https://risu.io/IgnoreRisu https://drrop.cc/v/IgnoreDrrop https://oktw.cc/IgnoreOktw" }]
           },
           {
             "type": "image",
@@ -846,6 +908,8 @@
         "https://myppt.cc/Second2",
         "https://risu.io/Risu07",
         "https://meee.com.tw/a/Meee08",
+        "https://drrop.cc/v/Drrop09",
+        "https://oktw.cc/Oktw10",
         "https://lurl.cc/Third03"
       ]
     }

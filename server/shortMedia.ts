@@ -1,7 +1,5 @@
 import { decodeEntities } from '../src/domain/feedParser';
 import {
-  DESTRUCTIVE_SHORT_MEDIA_PATH_RE,
-  DESTRUCTIVE_SHORT_MEDIA_QUERY_RE,
   formatTaipeiMmdd,
   isShortMediaDestructiveUrl,
   parseShortMediaLink,
@@ -61,8 +59,8 @@ export interface ShortMediaResolveResult {
   message?: string;
 }
 
-const RASTER_CT_RE = /^image\/(jpeg|png|gif|webp|avif|bmp|heic|heif)\b/i;
-const VIDEO_CT_RE = /^video\/(mp4|webm|quicktime|ogg)\b/i;
+const RASTER_CT_RE = /^image\/(jpeg|png|gif|webp|avif|bmp|heic|heif)(?:$|;|\s)/i;
+const VIDEO_CT_RE = /^video\/(mp4|webm|quicktime|ogg)(?:$|;|\s)/i;
 const DIRECT_VIDEO_URL_RE = /\.(?:mp4|webm|m3u8|mov)(?:$|[?#])/i;
 
 const MAX_COOKIE_HEADER_BYTES = 4096;
@@ -87,6 +85,178 @@ const ALLOWED_SHORT_MEDIA_HOSTS = new Set<ShortMediaHost>([
 /** Defensive runtime allowlist check (guards against prototype property lookups like `constructor` / `__proto__`). */
 export function isAllowedShortMediaHost(host: unknown): host is ShortMediaHost {
   return typeof host === 'string' && ALLOWED_SHORT_MEDIA_HOSTS.has(host as ShortMediaHost);
+}
+
+const ASCII_CTRL_RE = /[\u0000-\u001f\u007f]/g;
+const MEDIA_FILENAME_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif|mp4|webm|mov|m3u8)$/i;
+const DESTRUCTIVE_PATH_SEGMENTS = new Set([
+  'd',
+  'del',
+  'delete',
+  'remove',
+  'rm',
+  'destroy',
+  'revoke',
+  'purge',
+  'erase',
+  'manage',
+  'admin',
+  'edit',
+  'report',
+  'abuse',
+  'logout',
+]);
+const AUTH_PATH_SEGMENTS = new Set(['login', 'signin', 'sign-in', 'register', 'signup', 'sign-up', 'auth']);
+const AGE_GATE_EXTRA_BLOCKED_SEGMENTS = new Set([...AUTH_PATH_SEGMENTS, 'contact', 'search']);
+const DESTRUCTIVE_SCRIPT_SEGMENT_RE =
+  /^(?:d|del|delete|remove|rm|destroy|revoke|purge|erase|manage|admin|edit|report|abuse|logout)\.(?:php|phtml|asp|aspx|jsp|cgi|do|action|html?|json|xml)$/;
+const DESTRUCTIVE_COMPOUND_SEGMENT_RE =
+  /^(?:delete|remove|destroy|revoke|purge|erase|manage|admin)[-_][a-z0-9_.-]+$|^del[-_](?:file|item|link|media|post|img|image|video|url|token|key|id|entry|photo|pic|record|share|all|confirm|now|me)(?:[._-][a-z0-9_.-]*)?$|^[a-z0-9_.-]+[-_](?:delete|remove|destroy|revoke|purge|erase)(?:\.(?:php|phtml|asp|aspx|jsp|cgi|do|action|html?|json|xml))?$/;
+const DESTRUCTIVE_QUERY_KEYS = new Set([
+  'del',
+  'delete',
+  'remove',
+  'destroy',
+  'revoke',
+  'purge',
+  'erase',
+  'manage',
+  'admin',
+  'edit',
+  'report',
+  'abuse',
+  'logout',
+]);
+const DESTRUCTIVE_QUERY_KEY_COMPOUND_RE =
+  /^(?:del|delete|remove|destroy|revoke|purge|erase|manage|admin)[-_][a-z0-9_-]+$|^[a-z0-9_-]+[-_](?:delete|remove|destroy|revoke|purge|erase)$/;
+const ACTION_METHOD_KEYS = new Set([
+  'action',
+  'act',
+  'mode',
+  'op',
+  'cmd',
+  'do',
+  'task',
+  'method',
+  '_method',
+  'func',
+  'type',
+  'command',
+  'event',
+]);
+
+/**
+ * Non-throwing iterative percent-decoder: decodes valid `%XX` byte runs independently so a malformed `%ZZ`
+ * elsewhere in the URL can never prevent decoding `%64` -> `d`, and catches double/triple encoding.
+ */
+function safeDecodePercentRounds(raw: string, maxRounds = 3): string[] {
+  const rounds = [raw];
+  let cur = raw;
+  for (let i = 0; i < maxRounds; i++) {
+    const next = cur.replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        // Fallback byte-by-byte for invalid UTF-8 sequences like `%ff` alongside `%64`.
+        return seq.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+      }
+    });
+    if (next === cur) break;
+    rounds.push(next);
+    cur = next;
+  }
+  return rounds;
+}
+
+function isShortMediaHostName(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.+$/, '');
+  for (const root of ALLOWED_SHORT_MEDIA_HOSTS) {
+    if (h === root || h.endsWith(`.${root}`)) return true;
+  }
+  return false;
+}
+
+function normalizedDecodedSegments(pathname: string): string[] {
+  const out: string[] = [];
+  for (const round of safeDecodePercentRounds(pathname, 3)) {
+    for (const rawSeg of round.split(/[\/\\]+/)) {
+      const cleaned = rawSeg.replace(ASCII_CTRL_RE, '').split(';')[0]?.trim().toLowerCase() ?? '';
+      if (cleaned) out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+function hasDestructivePathSegment(pathname: string): boolean {
+  for (const seg of normalizedDecodedSegments(pathname)) {
+    if (DESTRUCTIVE_PATH_SEGMENTS.has(seg)) return true;
+    if (DESTRUCTIVE_SCRIPT_SEGMENT_RE.test(seg)) return true;
+    if (!MEDIA_FILENAME_EXT_RE.test(seg) && DESTRUCTIVE_COMPOUND_SEGMENT_RE.test(seg)) return true;
+  }
+  return false;
+}
+
+function hasBlockedPathSegment(pathname: string, blocked: ReadonlySet<string>): boolean {
+  for (const seg of normalizedDecodedSegments(pathname)) {
+    if (blocked.has(seg)) return true;
+  }
+  return false;
+}
+
+function isDestructiveFormField(rawKey: string, rawVal: string): boolean {
+  const normKeyRounds = safeDecodePercentRounds(rawKey.replace(/\+/g, ' '), 3).map((s) =>
+    s.replace(ASCII_CTRL_RE, '').trim().toLowerCase(),
+  );
+  const normValRounds = safeDecodePercentRounds(rawVal.replace(/\+/g, ' '), 3).map((s) =>
+    s.replace(ASCII_CTRL_RE, '').trim().toLowerCase(),
+  );
+  for (const key of normKeyRounds) {
+    if (!key) continue;
+    if (DESTRUCTIVE_QUERY_KEYS.has(key) || DESTRUCTIVE_QUERY_KEY_COMPOUND_RE.test(key)) return true;
+    if (ACTION_METHOD_KEYS.has(key)) {
+      for (const val of normValRounds) {
+        if (!val) continue;
+        if (DESTRUCTIVE_PATH_SEGMENTS.has(val) || DESTRUCTIVE_COMPOUND_SEGMENT_RE.test(val)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasDestructiveQuery(search: string): boolean {
+  const raw = search.startsWith('?') ? search.slice(1) : search;
+  if (!raw) return false;
+  for (const token of raw.split(/[&;]/)) {
+    if (!token) continue;
+    const eq = token.indexOf('=');
+    const key = eq >= 0 ? token.slice(0, eq) : token;
+    const val = eq >= 0 ? token.slice(eq + 1) : '';
+    if (isDestructiveFormField(key, val)) return true;
+  }
+  return false;
+}
+
+/**
+ * Hardened server-side destructive URL detector for all allowlisted short-media host families.
+ * Defends against malformed percent-encoding, double/triple encoding, matrix params, encoded backslashes/NULs,
+ * script extensions, valueless destructive query flags, and encoded query keys/values.
+ */
+export function isDestructiveShortMediaUrl(raw: string | null | undefined): boolean {
+  if (isShortMediaDestructiveUrl(raw)) return true;
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  let u: URL;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  if (!isShortMediaHostName(u.hostname)) return false;
+  if (hasDestructivePathSegment(u.pathname)) return true;
+  if (hasDestructiveQuery(u.search)) return true;
+  return false;
 }
 
 const CHALLENGE_HTML_RE =
@@ -130,7 +300,6 @@ const LAZY_PLACEHOLDER_ATTR_RE = /(?:^|[\s_-])(?:spinner|loading|placeholder)(?:
 
 const SVG_OR_ICO_PATH_RE = /\.(?:svgz?|ico)$/i;
 
-const AUTH_FORM_ACTION_RE = /\/(?:login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i;
 const ACCOUNT_FIELD_RE = /(?:email|e-mail|username|user_name|userid|account|帳號|信箱)/i;
 const NON_TEXT_INPUT_TYPES = new Set([
   'hidden',
@@ -158,11 +327,11 @@ function isSameShortMediaFamily(urlStr: string, host: ShortMediaHost): boolean {
 
 /** Allowed same-host Referer for `POST /api/fetch-image` when loading images resolved from allowlisted short-media hosts. */
 export function allowlistedShortMediaReferer(imageUrl: string): string | null {
-  if (isShortMediaDestructiveUrl(imageUrl)) return null;
+  if (isDestructiveShortMediaUrl(imageUrl)) return null;
   try {
     const u = new URL(imageUrl);
-    if (u.protocol !== 'https:' || u.port) return null;
-    const h = u.hostname.toLowerCase();
+    if (u.protocol !== 'https:' || u.port || u.username || u.password) return null;
+    const h = u.hostname.toLowerCase().replace(/\.+$/, '');
     if (h === 'lurl.cc' || h.endsWith('.lurl.cc')) return 'https://lurl.cc/';
     if (h === 'myppt.cc' || h.endsWith('.myppt.cc')) return 'https://myppt.cc/';
     if (h === 'ppt.cc' || h.endsWith('.ppt.cc')) return 'https://ppt.cc/';
@@ -367,7 +536,7 @@ async function fetchAllowlistedStep(
   let leftHostFamily = false;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!isPublicWebUrl(current) || isShortMediaDestructiveUrl(current)) return null;
+    if (!isPublicWebUrl(current) || isDestructiveShortMediaUrl(current)) return null;
     const sameFamily = !leftHostFamily && isSameShortMediaFamily(current, hostFamily);
     if (!sameFamily) leftHostFamily = true;
     // Never send POST requests off the allowlisted HTTPS short-media host family.
@@ -414,7 +583,7 @@ async function fetchAllowlistedStep(
       } catch {
         return null;
       }
-      if (!isPublicWebUrl(nextUrl) || isShortMediaDestructiveUrl(nextUrl)) return null;
+      if (!isPublicWebUrl(nextUrl) || isDestructiveShortMediaUrl(nextUrl)) return null;
 
       let nextMethod = method;
       let nextBody = body;
@@ -533,10 +702,80 @@ function isEditablePasswordCandidate(attrs: Map<string, string>): boolean {
 }
 
 const AGE_GATE_HINT_RE = /(?:over\s*18|over18|age[_-]?sync|age[_-]?verify|adult|年滿\s*18|滿\s*18\s*歲|18\s*歲以上|成年)/i;
-const AGE_GATE_BLOCKED_ACTION_RE =
-  /(?:^|\/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout|contact|search|login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i;
 const DESTRUCTIVE_FORM_HINT_RE = /(?:delete|remove|destroy|revoke|刪除|移除)/i;
+const DESTRUCTIVE_FORM_PHRASE_RE =
+  /(?:刪除|移除)\s*(?:密碼|檔案|連結|圖片|影片|貼文|此)|(?:delete|remove|destroy|revoke)\s+(?:password|file|link|image|photo|video|post|this)/i;
 const AGE_GATE_NEGATIVE_VALUE_RE = /^(?:no|false|0|decline|leave|cancel|exit|back|under18|離開|取消|未滿|否)$/i;
+
+function formHasDestructiveControls(
+  formAttrs: Map<string, string>,
+  formInner: string,
+  inputs: readonly Map<string, string>[],
+  pageUrl: string,
+): boolean {
+  const formMeta = `${formAttrs.get('id') ?? ''} ${formAttrs.get('name') ?? ''} ${formAttrs.get('class') ?? ''} ${formAttrs.get('aria-label') ?? ''} ${formAttrs.get('data-action') ?? ''}`;
+  if (DESTRUCTIVE_FORM_HINT_RE.test(formMeta)) return true;
+
+  const buttons = extractPairedTagBlocks(formInner, 'button', 16);
+  const labelsAndHeadings = [
+    ...extractPairedTagBlocks(formInner, 'label', 16),
+    ...extractPairedTagBlocks(formInner, 'legend', 8),
+    ...extractPairedTagBlocks(formInner, 'h1', 4),
+    ...extractPairedTagBlocks(formInner, 'h2', 4),
+    ...extractPairedTagBlocks(formInner, 'h3', 4),
+    ...extractPairedTagBlocks(formInner, 'h4', 4),
+    ...extractPairedTagBlocks(formInner, 'h5', 4),
+    ...extractPairedTagBlocks(formInner, 'h6', 4),
+  ];
+  for (const blk of labelsAndHeadings) {
+    const txt = decodeEntities(blk.inner.replace(/<[^<>]+>/g, ' '));
+    if (DESTRUCTIVE_FORM_HINT_RE.test(txt)) return true;
+  }
+  const innerPlainText = decodeEntities(formInner.replace(/<[^<>]+>/g, ' '));
+  if (DESTRUCTIVE_FORM_PHRASE_RE.test(innerPlainText)) return true;
+
+  for (const inp of inputs) {
+    const type = (inp.get('type') ?? '').toLowerCase();
+    const name = (inp.get('name') ?? '').trim();
+    const id = (inp.get('id') ?? '').trim();
+    const val = (inp.get('value') ?? '').trim();
+    if (name && isDestructiveFormField(name, val)) return true;
+    if (id && isDestructiveFormField(id, val)) return true;
+    const rawFormAction = (inp.get('formaction') ?? '').trim();
+    if (rawFormAction && !rawFormAction.startsWith('#') && !/^javascript:/i.test(rawFormAction)) {
+      try {
+        const resolved = new URL(rawFormAction, pageUrl);
+        if (isDestructiveShortMediaUrl(resolved.href) || hasDestructivePathSegment(resolved.pathname)) return true;
+      } catch {
+        return true;
+      }
+    }
+    if (type === 'submit' || type === 'button' || type === 'image') {
+      const btnText = `${name} ${val} ${inp.get('id') ?? ''} ${inp.get('aria-label') ?? ''}`;
+      if (DESTRUCTIVE_FORM_HINT_RE.test(btnText)) return true;
+    }
+  }
+
+  for (const btn of buttons) {
+    const bAttrs = parseTagAttrs(btn.openAttrs);
+    const bName = (bAttrs.get('name') ?? '').trim();
+    const bVal = (bAttrs.get('value') ?? '').trim();
+    if (bName && isDestructiveFormField(bName, bVal)) return true;
+    const rawFormAction = (bAttrs.get('formaction') ?? '').trim();
+    if (rawFormAction && !rawFormAction.startsWith('#') && !/^javascript:/i.test(rawFormAction)) {
+      try {
+        const resolved = new URL(rawFormAction, pageUrl);
+        if (isDestructiveShortMediaUrl(resolved.href) || hasDestructivePathSegment(resolved.pathname)) return true;
+      } catch {
+        return true;
+      }
+    }
+    const bText = `${bName} ${bVal} ${bAttrs.get('id') ?? ''} ${bAttrs.get('aria-label') ?? ''} ${decodeEntities(btn.inner.replace(/<[^<>]+>/g, ' '))}`;
+    if (DESTRUCTIVE_FORM_HINT_RE.test(bText)) return true;
+  }
+
+  return false;
+}
 
 interface ParsedAgeVerifyForm {
   actionUrl: string;
@@ -551,12 +790,17 @@ function parseAgeVerifyForm(html: string, pageUrl: string, hostFamily: ShortMedi
   for (const fm of forms) {
     const formAttrs = parseTagAttrs(fm.openAttrs);
     if (isHiddenByAttrs(formAttrs)) continue;
+    const rawMethod = (formAttrs.get('method') ?? '').trim().toUpperCase();
+    if (rawMethod && rawMethod !== 'GET' && rawMethod !== 'POST') continue;
+    const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
     const rawAction = (formAttrs.get('action') ?? '').trim();
     const formText = `${fm.openAttrs} ${decodeEntities(fm.inner.replace(/<[^<>]+>/g, ' '))}`;
     if (!AGE_GATE_HINT_RE.test(formText)) continue;
+    if (DESTRUCTIVE_FORM_HINT_RE.test(formText)) continue;
     if (/<textarea\b/i.test(fm.inner)) continue;
     const inputs = [...fm.inner.matchAll(/<input\b[^<>]*>/gi)].map((m) => parseTagAttrs(m[0]));
     if (inputs.some((a) => isEditablePasswordCandidate(a))) continue;
+    if (formHasDestructiveControls(formAttrs, fm.inner, inputs, pageUrl)) continue;
     // Reject any form that accepts free-text/email/account input (e.g. report/contact/login forms mentioning "adult").
     const hasEditableTextOrAccount = inputs.some((a) => {
       if (a.has('disabled') || a.has('readonly') || isHiddenOrHoneypotInput(a)) return false;
@@ -571,16 +815,22 @@ function parseAgeVerifyForm(html: string, pageUrl: string, hostFamily: ShortMedi
       try {
         const resolved = new URL(rawAction, pageUrl);
         if (!isPublicWebUrl(resolved.href) || !isSameShortMediaFamily(resolved.href, hostFamily)) continue;
-        if (AGE_GATE_BLOCKED_ACTION_RE.test(resolved.pathname) || DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(resolved.search) || isShortMediaDestructiveUrl(resolved.href)) {
-          continue;
-        }
         actionUrl = resolved.href;
       } catch {
         continue;
       }
     }
-    const rawMethod = (formAttrs.get('method') ?? 'POST').trim().toUpperCase();
-    const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
+    try {
+      const parsedAction = new URL(actionUrl);
+      if (
+        isDestructiveShortMediaUrl(parsedAction.href) ||
+        hasBlockedPathSegment(parsedAction.pathname, AGE_GATE_EXTRA_BLOCKED_SEGMENTS)
+      ) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
     const fields: Record<string, string> = Object.create(null);
     let fieldCount = 0;
     let totalChars = 0;
@@ -599,6 +849,7 @@ function parseAgeVerifyForm(html: string, pageUrl: string, hostFamily: ShortMedi
         if (!Object.hasOwn(fields, name)) val = candidateVal;
       }
       if (val === null || val.length > MAX_FORM_FIELD_VALUE) continue;
+      if (isDestructiveFormField(name, val)) continue;
       const prevLen = Object.hasOwn(fields, name) ? fields[name].length : 0;
       const delta = Object.hasOwn(fields, name) ? val.length - prevLen : name.length + val.length;
       if (totalChars + delta > MAX_FORM_TOTAL_CHARS) continue;
@@ -619,6 +870,9 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
   for (const fm of forms) {
     const formAttrs = parseTagAttrs(fm.openAttrs);
     if (isHiddenByAttrs(formAttrs)) continue;
+    const rawMethod = (formAttrs.get('method') ?? '').trim().toUpperCase();
+    if (rawMethod && rawMethod !== 'GET' && rawMethod !== 'POST') continue;
+    const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
     const inputs = [...fm.inner.matchAll(/<input\b[^<>]*>/gi)].map((m) => parseTagAttrs(m[0]));
     const pwdInput =
       inputs.find(
@@ -642,15 +896,9 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
     if (hasAccountField) continue;
 
     // Skip destructive/management forms (e.g. uploader delete-password forms on drrop.cc/oktw.cc).
-    const pwdHay = `${pwdInput.get('name') ?? ''} ${pwdInput.get('id') ?? ''} ${pwdInput.get('placeholder') ?? ''}`;
+    const pwdHay = `${pwdInput.get('name') ?? ''} ${pwdInput.get('id') ?? ''} ${pwdInput.get('placeholder') ?? ''} ${pwdInput.get('aria-label') ?? ''}`;
     if (DESTRUCTIVE_FORM_HINT_RE.test(pwdHay)) continue;
-    const submitTexts = [
-      ...inputs
-        .filter((a) => (a.get('type') ?? '').toLowerCase() === 'submit')
-        .map((a) => a.get('value') ?? ''),
-      ...extractPairedTagBlocks(fm.inner, 'button', 16).map((b) => decodeEntities(b.inner.replace(/<[^<>]+>/g, ' '))),
-    ].join(' ');
-    if (DESTRUCTIVE_FORM_HINT_RE.test(submitTexts)) continue;
+    if (formHasDestructiveControls(formAttrs, fm.inner, inputs, pageUrl)) continue;
 
     const rawAction = (formAttrs.get('action') ?? '').trim();
     let actionUrl = pageUrl;
@@ -659,22 +907,23 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
       try {
         const resolved = new URL(rawAction, pageUrl);
         if (!isPublicWebUrl(resolved.href) || !isSameShortMediaFamily(resolved.href, hostFamily)) continue;
-        if (
-          AUTH_FORM_ACTION_RE.test(resolved.pathname) ||
-          DESTRUCTIVE_SHORT_MEDIA_PATH_RE.test(resolved.pathname) ||
-          DESTRUCTIVE_SHORT_MEDIA_QUERY_RE.test(resolved.search) ||
-          isShortMediaDestructiveUrl(resolved.href)
-        ) {
-          continue;
-        }
         actionUrl = resolved.href;
         hasExplicitAction = true;
       } catch {
         continue;
       }
     }
-    const rawMethod = (formAttrs.get('method') ?? 'POST').trim().toUpperCase();
-    const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
+    try {
+      const parsedAction = new URL(actionUrl);
+      if (
+        isDestructiveShortMediaUrl(parsedAction.href) ||
+        hasBlockedPathSegment(parsedAction.pathname, AUTH_PATH_SEGMENTS)
+      ) {
+        continue;
+      }
+    } catch {
+      continue;
+    }
     const rawPwdField = (pwdInput.get('name') || pwdInput.get('id') || 'password').trim();
     const passwordFieldName =
       rawPwdField && rawPwdField.length <= MAX_FORM_FIELD_NAME && !FORBIDDEN_FORM_KEYS.has(rawPwdField)
@@ -693,6 +942,7 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
       if (type === 'hidden' || type === 'submit') {
         const val = inp.get('value') ?? '';
         if (val.length > MAX_FORM_FIELD_VALUE) continue;
+        if (isDestructiveFormField(name, val)) continue;
         const prevLen = Object.hasOwn(hiddenFields, name) ? hiddenFields[name].length : 0;
         const delta = Object.hasOwn(hiddenFields, name) ? val.length - prevLen : name.length + val.length;
         if (totalChars + delta > MAX_FORM_TOTAL_CHARS) continue;
@@ -712,10 +962,21 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
   }
 
   // Fallback for JS-driven lock pages with a bare editable password `<input>` strictly outside any `<form>`.
+  if (isDestructiveShortMediaUrl(pageUrl)) return null;
   const withoutForms = stripPairedTagBlocks(cleaned, ['form']);
   for (const m of withoutForms.matchAll(/<input\b[^<>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     if (isEditablePasswordCandidate(attrs)) {
+      const bareName = (attrs.get('name') ?? '').trim();
+      const bareId = (attrs.get('id') ?? '').trim();
+      const bareHay = `${bareName} ${bareId} ${attrs.get('placeholder') ?? ''} ${attrs.get('aria-label') ?? ''}`;
+      if (
+        DESTRUCTIVE_FORM_HINT_RE.test(bareHay) ||
+        (bareName && isDestructiveFormField(bareName, '')) ||
+        (bareId && isDestructiveFormField(bareId, ''))
+      ) {
+        continue;
+      }
       const rawPwdField = (attrs.get('name') || attrs.get('id') || 'password').trim();
       const passwordFieldName =
         rawPwdField && rawPwdField.length <= MAX_FORM_FIELD_NAME && !FORBIDDEN_FORM_KEYS.has(rawPwdField)
@@ -881,14 +1142,20 @@ function stripHiddenElements(html: string): string {
         cursor = openEnd + 1;
         continue;
       }
-      // Advance past matching closing `</tagName>` tracking same-tag nesting depth.
+      // Advance past matching closing `</tagName>` tracking same-tag nesting depth in strict O(N) time.
       let depth = 1;
       let scan = openEnd + 1;
       const openTok = `<${tagName}`;
       const closeTok = `</${tagName}`;
+      let nextOpen = -2;
+      let nextClose = -2;
       while (scan < len && depth > 0) {
-        const nextOpen = lower.indexOf(openTok, scan);
-        const nextClose = lower.indexOf(closeTok, scan);
+        if (nextOpen === -2 || (nextOpen >= 0 && nextOpen < scan)) {
+          nextOpen = lower.indexOf(openTok, scan);
+        }
+        if (nextClose === -2 || (nextClose >= 0 && nextClose < scan)) {
+          nextClose = lower.indexOf(closeTok, scan);
+        }
         if (nextClose < 0) {
           scan = len;
           break;
@@ -999,7 +1266,7 @@ function extractRawTitle(html: string): string | undefined {
 }
 
 const GENERIC_SITE_TITLE_RE =
-  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|ppt(?:\.cc)?|meee(?:\.com\.tw)?|duk(?:\.tw)?|圖鴨上床|risu(?:\.io)?|drrop(?:\.cc)?|oktw(?:\.cc)?|短網址|縮網址|免費縮網址|免費圖床|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址|ppt\s*縮網址|drrop\s*[縮短]網址|oktw\s*[縮短]網址)$/i;
+  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|ppt(?:\.cc)?|meee(?:\.com\.tw)?|duk(?:\.tw)?|圖鴨上床|risu(?:\.io)?|drrop(?:\.cc)?|oktw(?:\.cc)?|短網址|縮網址|免費縮網址|免費圖床|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址|ppt\s*縮網址|drrop(?:\.cc)?\s*[縮短]網址|oktw(?:\.cc)?\s*[縮短]網址)$/i;
 
 const GENERIC_SITE_DESC_RE =
   /(?:免費縮網址|短網址產生器|縮短網址|免費圖床|lurl\.cc|myppt\.cc|ppt\.cc|meee\.com\.tw|duk\.tw|risu\.io|drrop\.cc|oktw\.cc|free url shortener|shorten your url)/i;
@@ -1112,7 +1379,7 @@ function normalizeCandidateVideoUrl(
   }
   const resolved = parsed.href;
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (!isPublicWebUrl(resolved)) return null;
+  if (!isPublicWebUrl(resolved) || isDestructiveShortMediaUrl(resolved)) return null;
   if (requireVideoPathExt && !DIRECT_VIDEO_URL_RE.test(parsed.pathname)) return null;
   if (NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
   return resolved;
@@ -1154,7 +1421,7 @@ function normalizeCandidateImageUrl(raw: string | undefined, pageUrl: string): s
   }
   const resolved = parsed.href;
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  if (!isPublicWebUrl(resolved)) return null;
+  if (!isPublicWebUrl(resolved) || isDestructiveShortMediaUrl(resolved)) return null;
   if (SVG_OR_ICO_PATH_RE.test(parsed.pathname) || NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
   if (isSiteAssetImageUrl(parsed, pageUrlObj)) return null;
   return resolved;
@@ -1697,7 +1964,7 @@ export async function resolveShortMediaLink(
   } = {},
 ): Promise<ShortMediaResolveResult | null> {
   const trimmedRaw = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!isPublicWebUrl(trimmedRaw)) return null;
+  if (!isPublicWebUrl(trimmedRaw) || isDestructiveShortMediaUrl(trimmedRaw)) return null;
   const parsed: ParsedShortMediaLink | null = parseShortMediaLink(trimmedRaw);
   if (!parsed || !isAllowedShortMediaHost(parsed.host)) return null;
 

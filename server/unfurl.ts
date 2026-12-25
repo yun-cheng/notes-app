@@ -1,8 +1,8 @@
 import type { Hono } from 'hono';
-import { isShortMediaDestructiveUrl, isShortMediaHostedUrl } from '../src/domain/shortMediaLink';
+import { isShortMediaHostedUrl } from '../src/domain/shortMediaLink';
 import type { LinkPreview } from '../src/sync/protocol';
 import type { AppEnv } from './db';
-import { allowlistedShortMediaReferer } from './shortMedia';
+import { allowlistedShortMediaReferer, isDestructiveShortMediaUrl } from './shortMedia';
 
 /** How a link preview fetches pages, replaced in tests. */
 export type WebFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -138,7 +138,11 @@ export function parsePreview(html: string, pageUrl: string): LinkPreview {
   const meta = new Map<string, string>();
   for (const tag of html.matchAll(/<meta\b[^<>]*>/gi)) {
     const attrs = new Map<string, string>();
-    for (const a of tag[0].matchAll(/([a-z:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s<>]+))/gi)) attrs.set(a[1].toLowerCase(), a[3] ?? a[4] ?? a[5] ?? '');
+    // Optional value group prevents quadratic backtracking on long `<meta aaaa...>` inputs without `=`.
+    for (const a of tag[0].matchAll(/([a-z:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi)) {
+      const val = a[2] ?? a[3] ?? a[4];
+      if (val !== undefined) attrs.set(a[1].toLowerCase(), val);
+    }
     const key = (attrs.get('property') ?? attrs.get('name'))?.toLowerCase();
     const content = attrs.get('content');
     if (key && content !== undefined && !meta.has(key)) meta.set(key, content);
@@ -155,7 +159,14 @@ export function parsePreview(html: string, pageUrl: string): LinkPreview {
     url: pageUrl,
     title: tidy(title),
     description: tidy(description),
-    image: image && /^https:\/\//.test(image) && isPublicWebUrl(image) ? image : undefined,
+    image:
+      image &&
+      /^https:\/\//.test(image) &&
+      isPublicWebUrl(image) &&
+      !isDestructiveShortMediaUrl(image) &&
+      !isShortMediaHostedUrl(image)
+        ? image
+        : undefined,
     site: tidy(meta.get('og:site_name')),
   };
 }
@@ -204,12 +215,13 @@ async function fetchPublic(
   accept: string,
   type: RegExp,
   timeout: number,
-  opts: { allowShortMediaReferer?: boolean } = {},
+  opts: { allowShortMediaReferer?: boolean; blockShortMediaHosted?: boolean } = {},
 ): Promise<{ res: Response; url: string } | null> {
   const signal = AbortSignal.timeout(timeout);
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!isPublicWebUrl(current) || isShortMediaDestructiveUrl(current)) return null;
+    if (!isPublicWebUrl(current) || isDestructiveShortMediaUrl(current)) return null;
+    if (opts.blockShortMediaHosted && isShortMediaHostedUrl(current)) return null;
     const headers: Record<string, string> = { accept, 'user-agent': 'Mozilla/5.0 (compatible; notes-app link preview)' };
     if (opts.allowShortMediaReferer) {
       const ref = allowlistedShortMediaReferer(current);
@@ -244,7 +256,9 @@ async function fetchPublic(
 }
 
 async function fetchPage(url: string, fetcher: WebFetch): Promise<{ html: string; url: string } | null> {
-  const page = await fetchPublic(url, fetcher, 'text/html,application/xhtml+xml', /html/i, TIMEOUT_MS);
+  const page = await fetchPublic(url, fetcher, 'text/html,application/xhtml+xml', /html/i, TIMEOUT_MS, {
+    blockShortMediaHosted: true,
+  });
   return page && { html: new TextDecoder().decode((await readUpTo(page.res, MAX_BYTES)).bytes), url: page.url };
 }
 
@@ -491,7 +505,7 @@ export function htmlToReadableMarkdown(html: string, pageUrl: string): string {
 
 /** Fetches a public webpage and returns its Open Graph preview plus readable Markdown body. */
 export async function clipWebUrl(url: string, fetcher: WebFetch): Promise<ClippedArticle | null> {
-  if (!isPublicWebUrl(url)) return null;
+  if (!isPublicWebUrl(url) || isDestructiveShortMediaUrl(url)) return null;
   const page = await fetchPublic(url, fetcher, 'text/html,application/xhtml+xml,text/plain;q=0.8', /(?:html|text\/plain)/i, 8_000);
   if (!page) return null;
   const { bytes } = await readUpTo(page.res, MAX_CLIP_BYTES);
@@ -517,7 +531,7 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
   app.post('/clip-url', async (c) => {
     const body = await c.req.json<{ url?: unknown }>().catch(() => null);
     const url = typeof body?.url === 'string' ? body.url.trim() : '';
-    if (!isPublicWebUrl(url) || isShortMediaDestructiveUrl(url)) return c.json({ error: 'That address can’t be clipped.' }, 400);
+    if (!isPublicWebUrl(url) || isDestructiveShortMediaUrl(url)) return c.json({ error: 'That address can’t be clipped.' }, 400);
     try {
       const clipped = await clipWebUrl(url, fetcher);
       if (!clipped) return c.json({ error: 'Could not read that webpage.' }, 422);
@@ -532,7 +546,7 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
     const url = typeof body?.url === 'string' ? body.url.trim() : '';
     if (!isPublicWebUrl(url)) return c.json({ error: 'That address can’t be previewed' }, 400);
     // Never auto-fetch short-media share pages or destructive/management endpoints (e.g. drrop.cc/d/<token>) via /unfurl.
-    if (isShortMediaHostedUrl(url) || isShortMediaDestructiveUrl(url)) return c.json({ url });
+    if (isShortMediaHostedUrl(url) || isDestructiveShortMediaUrl(url)) return c.json({ url });
 
     const cache = edgeCache();
     const key = new Request(`https://link-preview.invalid/${encodeURIComponent(url)}`);
@@ -553,8 +567,8 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
   });
 }
 
-/** Pictures a device can shrink and keep: not SVG, which is code as much as a picture. */
-const RASTER = /^image\/(jpeg|png|gif|webp|avif|heic|heif|bmp|tiff)\b/i;
+/** Pictures a device can shrink and keep: not SVG or `+xml` polyglots, which are executable documents. */
+const RASTER = /^image\/(jpeg|png|gif|webp|avif|heic|heif|bmp|tiff)(?:$|;|\s)/i;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 10_000;
 
@@ -567,7 +581,7 @@ export function imageRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
   app.post('/fetch-image', async (c) => {
     const body = await c.req.json<{ url?: unknown }>().catch(() => null);
     const url = typeof body?.url === 'string' ? body.url.trim() : '';
-    if (!isPublicWebUrl(url) || isShortMediaDestructiveUrl(url)) return c.json({ error: 'That picture’s address can’t be fetched.' }, 400);
+    if (!isPublicWebUrl(url) || isDestructiveShortMediaUrl(url)) return c.json({ error: 'That picture’s address can’t be fetched.' }, 400);
     try {
       const image = await fetchPublic(
         url,
@@ -578,6 +592,11 @@ export function imageRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
         { allowShortMediaReferer: true },
       );
       if (!image) return c.json({ error: 'There’s no picture this app can keep at that address.' }, 422);
+      const ctMatch = RASTER.exec((image.res.headers.get('content-type') ?? '').trim());
+      if (!ctMatch) {
+        await image.res.body?.cancel().catch(() => undefined);
+        return c.json({ error: 'There’s no picture this app can keep at that address.' }, 422);
+      }
       const declaredLen = Number(image.res.headers.get('content-length'));
       if (Number.isFinite(declaredLen) && declaredLen > MAX_IMAGE_BYTES) {
         await image.res.body?.cancel().catch(() => undefined);
@@ -587,9 +606,10 @@ export function imageRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
       if (more) return c.json({ error: 'That picture is larger than 10 MB.' }, 413);
       return new Response(bytes, {
         headers: {
-          'content-type': image.res.headers.get('content-type')!.split(';')[0].trim(),
+          'content-type': `image/${ctMatch[1].toLowerCase()}`,
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
         },
       });
     } catch {

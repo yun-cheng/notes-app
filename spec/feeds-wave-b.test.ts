@@ -23,6 +23,7 @@ import {
 } from '../src/domain/feedDigest';
 import {
   extractShortMediaLinksFromDocs,
+  isShortMediaDestructiveUrl,
   isShortMediaHostedUrl,
   parseShortMediaLink,
 } from '../src/domain/shortMediaLink';
@@ -152,6 +153,11 @@ interface WaveBVectors {
       name: string;
       input: string;
       expected: { host: string; label: string; code: string; canonicalUrl: string } | null;
+    }[];
+    isDestructiveUrl: {
+      name: string;
+      input: string;
+      expected: boolean;
     }[];
     isHostedUrl: { input: string; expected: boolean }[];
     extractFromDocs: {
@@ -369,6 +375,12 @@ describe('spec/vectors/feeds-wave-b.json cross-platform golden vectors', () => {
     for (const c of vectors.shortMediaLinks.parseLink) {
       it(`parseShortMediaLink: ${c.name}`, () => {
         expect(parseShortMediaLink(c.input)).toEqual(c.expected);
+      });
+    }
+
+    for (const c of vectors.shortMediaLinks.isDestructiveUrl) {
+      it(`isShortMediaDestructiveUrl: ${c.name}`, () => {
+        expect(isShortMediaDestructiveUrl(c.input)).toBe(c.expected);
       });
     }
 

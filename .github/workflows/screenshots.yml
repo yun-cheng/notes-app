@@ -477,7 +477,7 @@ jobs:
     needs: [prepare, web, android-jvm, android-emulator, apple-ios, apple-macos]
     if: always() && (needs.web.result == 'success' || needs.android-jvm.result == 'success' || needs.android-emulator.result == 'success' || needs.apple-ios.result == 'success' || needs.apple-macos.result == 'success')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:
@@ -497,7 +497,19 @@ jobs:
         run: |
           mkdir -p gallery-site
           if git ls-remote --exit-code --heads origin screenshots >/dev/null 2>&1; then
-            git fetch origin screenshots --depth=1
+            FETCHED=0
+            for attempt in 1 2 3; do
+              if git fetch origin screenshots --depth=1; then
+                FETCHED=1
+                break
+              fi
+              echo "git fetch origin screenshots failed on attempt ${attempt}; retrying..." >&2
+              sleep 5
+            done
+            if [ "$FETCHED" -ne 1 ]; then
+              echo "Failed to fetch origin/screenshots after 3 attempts" >&2
+              exit 1
+            fi
             git archive origin/screenshots | tar -x -C gallery-site
           fi
       - name: Build static comparison gallery
@@ -516,11 +528,13 @@ jobs:
             DEFAULT_LABEL="${DEFAULT_LABEL:+${DEFAULT_LABEL}+}videos:${RAW_VIDEOS}"
           fi
           EFFECTIVE_LABEL="${SNAP_LABEL:-$DEFAULT_LABEL}"
-          EXTRA_ARGS=()
+          EXTRA_ARGS=(--validate-images)
           if [ -n "$CAPTURE_SCREENS" ]; then
             EXTRA_ARGS+=(--screens "$CAPTURE_SCREENS" --carry-forward)
           elif [ -n "$PARTIAL_PLATFORMS" ]; then
             EXTRA_ARGS+=(--carry-forward)
+          else
+            EXTRA_ARGS+=(--strict-parity --require-all-variants)
           fi
           if [ -n "$CAPTURE_VIDEOS" ]; then
             EXTRA_ARGS+=(--videos "$CAPTURE_VIDEOS")

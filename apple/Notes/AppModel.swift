@@ -21,6 +21,7 @@ final class AppModel {
             loadFeedReadState()
             loadFeaturesCache()
             if oldValue?.id != account?.id {
+                FeedSignalsStore.shared.setAccount(account?.id ?? "")
                 FeedAutoSummarizeStore.shared.clear(accountId: oldValue?.id)
                 FeedInteractionsStore.shared.clear(accountId: oldValue?.id)
                 if let leavingId = oldValue?.id {
@@ -1168,6 +1169,7 @@ final class AppModel {
         Trail.shared.clear()
         LinkPreviews.shared.reset()
         PhotoShapes.shared.reset()
+        FeedSignalsStore.shared.setAccount("")
         FeedAutoSummarizeStore.shared.clear()
         FeedInteractionsStore.shared.clear()
         FeedDigestCacheStore.shared.clearMemory()
@@ -1588,6 +1590,7 @@ final class AppModel {
         Trail.shared.clear()
         LinkPreviews.shared.reset()
         PhotoShapes.shared.reset()
+        FeedSignalsStore.shared.setAccount("")
         FeedAutoSummarizeStore.shared.clear(accountId: leaving.id)
         FeedInteractionsStore.shared.clear(accountId: leaving.id)
         FeedDigestCacheStore.shared.clear(accountId: leaving.id)
@@ -1724,6 +1727,22 @@ final class AppModel {
         let sorted = vaults.sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
         // A newer refresh, lock transition, or account switch has begun: discard stale results.
         guard repo === repoRef, run == refreshes, lockEpoch == startEpoch else { return }
+        let prevVaults = self.vaults
+        let vaultsChanged = prevVaults != sorted
+        if vaultsChanged {
+            let prevById = Dictionary(prevVaults.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
+            let isRestricted: (Vault) -> Bool = { v in
+                v.isWithheld || v.hidden || v.isPrivate || v.isEncrypted || v.pin != nil || v.members_need_pin == true
+            }
+            let newlyRestrictedIds = Set(sorted.compactMap { v -> String? in
+                guard isRestricted(v) else { return nil }
+                if let prev = prevById[v.id], isRestricted(prev) { return nil }
+                return v.id
+            })
+            if !newlyRestrictedIds.isEmpty {
+                Reminders.clearDeliveredForVaults(newlyRestrictedIds)
+            }
+        }
         setIfChanged(\.today, DateKey.today())
         setIfChanged(\.vaults, sorted)
         Translations.shared.purgeDisallowedVaults(sorted) { [index] id in index.byId[id]?.vaultId ?? index.lockedCards[id] }
@@ -1731,8 +1750,13 @@ final class AppModel {
             let eligibleFeedCacheIds = Set(sorted.filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: lockedVaults) }.map(\.id))
             let ineligibleFeedIds = Set(sorted.map(\.id)).subtracting(eligibleFeedCacheIds)
             FeedDigestCacheStore.shared.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleFeedCacheIds)
+            let spaceLangMap = Dictionary(
+                uniqueKeysWithValues: sorted.map { ($0.id, FeedDigest.canonicalFeedLang($0.chat?.feed?.summaryLang)) }
+            )
+            FeedDigestCacheStore.shared.pruneMismatchedSpaceLangs(accountId: accountId, spaceSummaryLangByVault: spaceLangMap)
             if !ineligibleFeedIds.isEmpty {
                 FeedAutoSummarizeStore.shared.purgeLockedVaults(ineligibleFeedIds)
+                FeedSignalsStore.shared.purgeVaults(ineligibleFeedIds)
             }
         }
         setIfChanged(\.shared, shared)
@@ -1747,6 +1771,17 @@ final class AppModel {
         guard marks != indexed.marks || locked != indexed.locked else {
             loaded = true
             syncAllWindows()
+            if vaultsChanged {
+                Reminders.reschedule(
+                    index,
+                    vaults: sorted,
+                    locked: locked,
+                    entryReminders: entryReminders.reminders,
+                    entryRemindersLoaded: entryReminders.loaded,
+                    clockOffsetMs: entryReminders.clockOffsetMs,
+                    accountId: accountId
+                )
+            }
             autoArchiveIfDue()
             return
         }
@@ -1773,8 +1808,16 @@ final class AppModel {
             }
         }
         Transcriber.shared.apply(model: self)
-        if !sameLock || index.todos != prevTodos {
-            Reminders.reschedule(index, vaults: sorted, locked: locked, accountId: accountId)
+        if !sameLock || vaultsChanged || index.todos != prevTodos || !entryReminders.reminders.isEmpty || !entryReminders.loaded {
+            Reminders.reschedule(
+                index,
+                vaults: sorted,
+                locked: locked,
+                entryReminders: entryReminders.reminders,
+                entryRemindersLoaded: entryReminders.loaded,
+                clockOffsetMs: entryReminders.clockOffsetMs,
+                accountId: accountId
+            )
         }
         entryReminders.pruneDeletedCards(index.byId, model: self)
         autoArchiveIfDue()
@@ -1918,11 +1961,22 @@ final class AppModel {
         LinkPreviews.shared.clearMemory()
         PhotoShapes.shared.clearPrivate()
         looks.forget()
+        FeedSignalsStore.shared.resetSession()
         FeedAutoSummarizeStore.shared.purgeLockedVaults(lockedIds)
         FeedInteractionsStore.shared.purgeLockedVaults(lockedIds) { [index] id in
             index.byId[id]?.vaultId ?? index.lockedCards[id]
         }
         FeedDigestCacheStore.shared.clearMemoryOnLock(accountId: accountId, lockedVaultIds: lockedIds)
+        Reminders.clearDeliveredForVaults(lockedIds)
+        Reminders.reschedule(
+            index,
+            vaults: vaults,
+            locked: lockedVaults,
+            entryReminders: entryReminders.reminders,
+            entryRemindersLoaded: entryReminders.loaded,
+            clockOffsetMs: entryReminders.clockOffsetMs,
+            accountId: accountId
+        )
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()

@@ -50,6 +50,11 @@ final class FakeNotesHttpServer: Sendable {
         var feedSaved: [String: Int64] = [:]
         var feedConfiguredSources: [FeedConfiguredSource] = []
         var failNextFeedFeedback = false
+        var feedBatchEvents: [[FeedFeedbackEvent]] = []
+        var feedRefetchCalls: [(vaultId: String, cardId: String)] = []
+        var feedAskCalls: [(question: String, vaultId: String?, lang: String?)] = []
+        var feedBriefingCalls: [(windowKey: String, vaultId: String?, lang: String?, force: Bool)] = []
+        var feedLogsByVault: [String: [FeedFetchLogItem]] = [:]
         var feedTasteProfile = FeedTasteProfile(
             lang: "",
             interestPrompt: "",
@@ -488,6 +493,23 @@ final class FakeNotesHttpServer: Sendable {
                     let keepPinned = obj["keepPinned"]?.boolValue ?? true
                     return encodeJSON(ClearSpaceFeedResponse(cleared: 5, keptPinned: keepPinned ? 2 : 0, hasMore: false))
                 }
+                if rest.hasSuffix("/feeds/refetch-card") && method == "POST" {
+                    let vid = String(rest.dropLast("/feeds/refetch-card".count))
+                    let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                    let cid = obj["cardId"]?.stringValue ?? ""
+                    s.feedRefetchCalls.append((vid, cid))
+                    return encodeJSON(RefetchFeedCardResponse(ok: true, syncedAt: 1_760_000_123_000, updated: true, commentCount: 7))
+                }
+                if rest.hasSuffix("/feeds/logs") {
+                    let vid = String(rest.dropLast("/feeds/logs".count))
+                    if method == "GET" {
+                        return encodeJSON(SpaceFeedLogsResponse(logs: s.feedLogsByVault[vid] ?? []))
+                    }
+                    if method == "DELETE" {
+                        s.feedLogsByVault[vid] = []
+                        return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                    }
+                }
                 if let range = rest.range(of: "/feeds/") {
                     let vid = String(rest[..<range.lowerBound])
                     let tail = String(rest[range.upperBound...])
@@ -848,6 +870,51 @@ final class FakeNotesHttpServer: Sendable {
                 let vote = s.feedVotes[cid] ?? 0
                 let saved = (s.feedSaved[cid] ?? 0) > 0
                 return encodeJSON(FeedFeedbackResponse(profile: s.feedTasteProfile, vote: vote, saved: saved))
+            }
+            if path == "/api/feeds/feedback/batch" && method == "POST" {
+                struct BatchBody: Decodable { let events: [FeedFeedbackEvent] }
+                let parsed = try? JSONDecoder().decode(BatchBody.self, from: body)
+                let events = parsed?.events ?? []
+                s.feedBatchEvents.append(events)
+                return encodeJSON(FeedFeedbackBatchResponse(profile: s.feedTasteProfile, processed: events.count))
+            }
+            if path == "/api/feeds/ask" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let q = obj["question"]?.stringValue ?? ""
+                let vid = obj["vaultId"]?.stringValue
+                let lang = obj["lang"]?.stringValue
+                s.feedAskCalls.append((q, vid, lang))
+                return encodeJSON(FeedAskResponse(
+                    answer: "Synthesized answer for \(q) (\(lang ?? "auto"))",
+                    citations: [FeedAskCitation(cardId: "card-ask-1", note: "Key evidence")],
+                    cardCount: 3,
+                    usage: FeedAiUsage(used: 4, limit: 100, remaining: 96, resetsAt: "2026-12-25T00:00:00Z")
+                ))
+            }
+            if path == "/api/feeds/briefing" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let wk = obj["windowKey"]?.stringValue ?? "7d"
+                let vid = obj["vaultId"]?.stringValue
+                let lang = obj["lang"]?.stringValue
+                let force = obj["force"]?.boolValue == true
+                s.feedBriefingCalls.append((wk, vid, lang, force))
+                let briefing = FeedBriefing(
+                    scopeKey: "[\"\(wk)\",\"\(vid ?? "all")\",\"all\",\"\(lang ?? "en")\"]",
+                    windowKey: wk,
+                    label: obj["label"]?.stringValue ?? "",
+                    lang: lang ?? "en",
+                    headline: "Top trends (\(wk))",
+                    summary: "Briefing overview",
+                    highlights: [FeedBriefingHighlight(title: "Highlight A", summary: "Details", cardIds: ["card-ask-1"], labels: ["Tech"])],
+                    contrarian: "Counterpoint note",
+                    cardCount: 5,
+                    generatedAt: 1_760_000_000_000,
+                    cached: !force
+                )
+                return encodeJSON(FeedBriefingResponse(
+                    briefing: briefing,
+                    usage: FeedAiUsage(used: 5, limit: 100, remaining: 95, resetsAt: "2026-12-25T00:00:00Z")
+                ))
             }
             if path == "/api/chat-folders" && method == "PUT" {
                 struct FoldersBody: Codable { let folders: [ChatFolder] }

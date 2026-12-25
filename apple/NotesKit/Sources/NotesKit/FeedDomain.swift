@@ -698,6 +698,29 @@ public enum DcardFeeds {
         return forumNameByAlias[alias] ?? alias
     }
 
+    private static let stickerPathRe = try! NSRegularExpression(pattern: "/stickers?/", options: [.caseInsensitive])
+
+    /// True when `raw` points to a Dcard sticker asset (`sticker-assets.dcard.tw` or `*.dcard.tw/stickers/...`).
+    public static func isStickerURL(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let rawHost = url.host() else {
+            return false
+        }
+        var host = rawHost.lowercased()
+        while host.hasSuffix(".") { host.removeLast() }
+        if host == "sticker-assets.dcard.tw" { return true }
+        if host == "dcard.tw" || host.hasSuffix(".dcard.tw") {
+            let path = url.path()
+            return stickerPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
+        }
+        return false
+    }
+
     public static func forumURL(_ alias: String) -> String {
         let norm = normalizeForumAlias(alias) ?? "trending"
         return norm == "trending" ? "https://www.dcard.tw/f" : "https://www.dcard.tw/f/\(norm)"
@@ -981,18 +1004,35 @@ public struct ParsedShortMediaLink: Sendable, Hashable {
 }
 
 public enum ShortMediaLink {
-    private static let trailingPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]）】」』》。，、；：！？]+$")
+    private static let trailingPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]｝}）】」』》\"'”’>…，。、；：！？]+$")
     private static let codeRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{3,40}$")
     private static let rasterExtRe = try! NSRegularExpression(pattern: "\\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$", options: [.caseInsensitive])
-    private static let genericAssetPathRe = try! NSRegularExpression(pattern: "(?:^|/)(?:images?|static|assets|og|share|meta|logo|brand|default)\\b", options: [.caseInsensitive])
+    private static let siteAssetPathRe = try! NSRegularExpression(
+        pattern: "(?:^|/)(?:img|images?|static|assets|public|og|share|meta|logo|brand|default|preview|card|banner|cover|thumb|icons?|site|ui|_next|_nuxt)\\b",
+        options: [.caseInsensitive]
+    )
     private static let destructivePathRe = try! NSRegularExpression(
-        pattern: "(?:^|/)(?:d|del|delete|remove|destroy|revoke|manage|admin|edit|report|abuse|logout)(?:/|$)",
+        pattern: "(?:^|[/\\\\])(?:(?:d|del|edit)(?:[/\\\\;.]|$)|(?:delete|remove|destroy|revoke|manage|admin|report|abuse|logout)(?:[/\\\\;._-]|$)|del[_-](?:file|item|link|media|post|img|image|video|url|token|key|id)\\b)",
         options: [.caseInsensitive]
     )
     private static let destructiveQueryRe = try! NSRegularExpression(
-        pattern: "(?:^|[?&])(?:action|mode|op|cmd)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)=",
+        pattern: "(?:^|[?&])(?:action|mode|op|cmd|do|act|method|task)=(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)\\b|(?:^|[?&])(?:delete|del|remove|destroy|revoke|manage)(?:$|&|=|[_-]?(?:token|key|id|code|hash|file|link|url)\\b)",
         options: [.caseInsensitive]
     )
+    private static let destructiveQueryKeyRe = try! NSRegularExpression(
+        pattern: "^(?:delete|del|remove|destroy|revoke|manage)(?:$|[_-]?(?:token|key|id|code|hash|file|link|url))$",
+        options: [.caseInsensitive]
+    )
+    private static let destructiveActionKeyRe = try! NSRegularExpression(
+        pattern: "^(?:action|mode|op|cmd|do|act|method|task)$",
+        options: [.caseInsensitive]
+    )
+    private static let destructiveActionValRe = try! NSRegularExpression(
+        pattern: "^(?:d|del|delete|remove|destroy|revoke|manage|admin|edit)$",
+        options: [.caseInsensitive]
+    )
+    private static let percentRunRe = try! NSRegularExpression(pattern: "(?:%[0-9A-Fa-f]{2})+")
+    private static let asciiHexRe = try! NSRegularExpression(pattern: "%([0-9A-Fa-f]{2})")
     private static let meeeSubpathPrefixes: Set<String> = ["a", "v", "album", "s", "p"]
     // Intentionally excludes "d" (drrop.cc/d/<token> is a destructive delete endpoint).
     private static let drropSubpathPrefixes: Set<String> = ["v", "l", "f", "i", "p", "s", "a"]
@@ -1036,9 +1076,130 @@ public enum ShortMediaLink {
         return rootHosts.contains { h == $0 || h.hasSuffix(".\($0)") }
     }
 
+    /// Multi-pass percent-decoder with printable-ASCII fallback on malformed UTF-8 sequences,
+    /// matching Web's `safeDecodePercent(raw, maxPasses = 3)` so `%2f`, `%5c`, and `%252f` are always caught.
+    private static func safeDecodePercent(_ raw: String, maxPasses: Int = 3) -> String {
+        var cur = raw
+        for _ in 0..<maxPasses {
+            guard cur.contains("%") else { break }
+            let ns = cur as NSString
+            let matches = percentRunRe.matches(in: cur, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { break }
+            var next = ""
+            var cursor = 0
+            for m in matches {
+                if m.range.location > cursor {
+                    next += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                }
+                let run = ns.substring(with: m.range)
+                if let decoded = run.removingPercentEncoding {
+                    next += decoded
+                } else {
+                    // Fallback: decode printable ASCII bytes (`0x20...0x7E`) individually so malformed UTF-8 can't hide `%2f`/`%5c`.
+                    let runNs = run as NSString
+                    var sub = ""
+                    var subCursor = 0
+                    for hm in asciiHexRe.matches(in: run, range: NSRange(location: 0, length: runNs.length)) {
+                        if hm.range.location > subCursor {
+                            sub += runNs.substring(with: NSRange(location: subCursor, length: hm.range.location - subCursor))
+                        }
+                        let hex = runNs.substring(with: hm.range(at: 1))
+                        if let byte = UInt8(hex, radix: 16), byte >= 0x20 && byte <= 0x7E {
+                            sub.append(Character(UnicodeScalar(byte)))
+                        } else {
+                            sub += runNs.substring(with: hm.range)
+                        }
+                        subCursor = hm.range.location + hm.range.length
+                    }
+                    if subCursor < runNs.length { sub += runNs.substring(from: subCursor) }
+                    next += sub
+                }
+                cursor = m.range.location + m.range.length
+            }
+            if cursor < ns.length { next += ns.substring(from: cursor) }
+            if next == cur { break }
+            cur = next
+        }
+        return cur
+    }
+
+    private static func matches(_ regex: NSRegularExpression, _ value: String) -> Bool {
+        regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+    }
+
+    private static func checkSingleDestructiveCandidate(_ candidate: String) -> Bool {
+        // Match WHATWG URL parsing for HTTP(S): raw `\` is a path delimiter (whereas `%5C` stays encoded until safeDecodePercent).
+        let parseInput = candidate.contains("\\") ? candidate.replacingOccurrences(of: "\\", with: "/") : candidate
+        guard let url = URL(string: parseInput),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let rawHost = url.host(),
+              isHostFamily(rawHost) else {
+            return false
+        }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+
+        var pathCandidates: [String] = []
+        if let rawPath = comps?.percentEncodedPath, !rawPath.isEmpty {
+            pathCandidates.append(rawPath)
+            let decoded = safeDecodePercent(rawPath)
+            if decoded != rawPath { pathCandidates.append(decoded) }
+        }
+        let plainPath = url.path(percentEncoded: false)
+        if !plainPath.isEmpty && !pathCandidates.contains(plainPath) {
+            pathCandidates.append(plainPath)
+            let decoded = safeDecodePercent(plainPath)
+            if decoded != plainPath { pathCandidates.append(decoded) }
+        }
+        for p in pathCandidates where matches(destructivePathRe, p) {
+            return true
+        }
+
+        var queryCandidates: [String] = []
+        if let rawQuery = comps?.percentEncodedQuery, !rawQuery.isEmpty {
+            queryCandidates.append("?\(rawQuery)")
+            let decoded = safeDecodePercent(rawQuery)
+            if decoded != rawQuery { queryCandidates.append("?\(decoded)") }
+        }
+        if let plainQuery = url.query(percentEncoded: false), !plainQuery.isEmpty {
+            let q = "?\(plainQuery)"
+            if !queryCandidates.contains(q) { queryCandidates.append(q) }
+            let decoded = "?\(safeDecodePercent(plainQuery))"
+            if !queryCandidates.contains(decoded) { queryCandidates.append(decoded) }
+        }
+        for q in queryCandidates where matches(destructiveQueryRe, q) {
+            return true
+        }
+
+        // Structured query parameter scan (handles bare flags like `?delete`, `?del&x=1`, encoded keys/values).
+        if let rawQuery = comps?.percentEncodedQuery, !rawQuery.isEmpty {
+            for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: true) {
+                let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                let rawKey = String(kv[0]).replacingOccurrences(of: "+", with: " ")
+                let rawVal = kv.count > 1 ? String(kv[1]).replacingOccurrences(of: "+", with: " ") : ""
+                let k = safeDecodePercent(rawKey).trimmingCharacters(in: .whitespacesAndNewlines)
+                let v = safeDecodePercent(rawVal).trimmingCharacters(in: .whitespacesAndNewlines)
+                if matches(destructiveQueryKeyRe, k) { return true }
+                if matches(destructiveActionKeyRe, k) && matches(destructiveActionValRe, v) { return true }
+            }
+        }
+
+        // SPA hash routes (`#/delete/abc`, `#/d/token`, `#?action=delete`).
+        if let rawFragment = comps?.percentEncodedFragment, !rawFragment.isEmpty {
+            let hashCandidates = [rawFragment, safeDecodePercent(rawFragment)]
+            for h in hashCandidates {
+                if matches(destructivePathRe, h) || matches(destructiveQueryRe, h) {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
     /// Returns true for destructive/management endpoints on short-media hosts (e.g. `drrop.cc/d/<token>`,
-    /// `/delete`, `/manage`, `?action=delete`, percent-encoded `/d%2f...`). Callers must NEVER auto-fetch,
-    /// preview, proxy, or unfurl these URLs.
+    /// `/delete.php`, `/d;v=1`, `/d%5ctoken`, `?delete`, `#/delete/abc`, `m.drrop.cc/d/...`).
+    /// Callers must NEVER auto-fetch, preview, proxy, clip, or unfurl these URLs.
     public static func isDestructiveURL(_ raw: String?) -> Bool {
         guard let raw else { return false }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1048,46 +1209,8 @@ public enum ShortMediaLink {
             range: NSRange(trimmed.startIndex..., in: trimmed),
             withTemplate: ""
         )
-        guard let url = URL(string: cleaned),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let rawHost = url.host(),
-              isHostFamily(rawHost) else {
-            return false
-        }
-        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        var pathCandidates: [String] = []
-        if let rawPath = comps?.percentEncodedPath, !rawPath.isEmpty {
-            pathCandidates.append(rawPath)
-            if let decoded = rawPath.removingPercentEncoding, decoded != rawPath {
-                pathCandidates.append(decoded)
-            }
-        }
-        let decodedPath = url.path(percentEncoded: false)
-        if !decodedPath.isEmpty && !pathCandidates.contains(decodedPath) {
-            pathCandidates.append(decodedPath)
-        }
-        for p in pathCandidates {
-            if destructivePathRe.firstMatch(in: p, range: NSRange(p.startIndex..., in: p)) != nil {
-                return true
-            }
-        }
-        var queryCandidates: [String] = []
-        if let rawQuery = comps?.percentEncodedQuery, !rawQuery.isEmpty {
-            queryCandidates.append("?\(rawQuery)")
-            if let decoded = rawQuery.removingPercentEncoding, decoded != rawQuery {
-                queryCandidates.append("?\(decoded)")
-            }
-        }
-        if let decodedQuery = url.query(percentEncoded: false), !decodedQuery.isEmpty {
-            let q = "?\(decodedQuery)"
-            if !queryCandidates.contains(q) { queryCandidates.append(q) }
-        }
-        for q in queryCandidates {
-            if destructiveQueryRe.firstMatch(in: q, range: NSRange(q.startIndex..., in: q)) != nil {
-                return true
-            }
-        }
+        if !cleaned.isEmpty, checkSingleDestructiveCandidate(cleaned) { return true }
+        if cleaned != trimmed, checkSingleDestructiveCandidate(trimmed) { return true }
         return false
     }
 
@@ -1151,40 +1274,50 @@ public enum ShortMediaLink {
         return ParsedShortMediaLink(host: canonicalHost, code: code, canonicalUrl: "https://\(canonicalHost)/\(code)")
     }
 
+    /// Stricter default-suppress hosted URL check matching `src/domain/shortMediaLink.ts` (#140):
+    /// suppresses destructive URLs, short-media site assets/OG images, and ALL `lurl.cc`/`myppt.cc`/`risu.io`/
+    /// `drrop.cc`/`oktw.cc` URLs (including subdomains like `cdn.drrop.cc`, `i.oktw.cc`, `m.drrop.cc`, `m.oktw.cc`).
     public static func isHostedURL(_ raw: String?) -> Bool {
-        guard let raw, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let rawHost = url.host() else {
+        guard let raw else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if isDestructiveURL(trimmed) { return true }
+        let parseInput = trimmed.contains("\\") ? trimmed.replacingOccurrences(of: "\\", with: "/") : trimmed
+        guard let url = URL(string: parseInput),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let rawHost = url.host(),
+              isHostFamily(rawHost) else {
             return false
         }
         let host = normalizeHost(rawHost)
-        if host == "lurl.cc" || host.hasSuffix(".lurl.cc")
-            || host == "myppt.cc" || host.hasSuffix(".myppt.cc")
-            || host == "risu.io" || host.hasSuffix(".risu.io") {
-            return true
-        }
         let path = url.path()
+
         if host == "ppt.cc" || host.hasSuffix(".ppt.cc") {
-            if rasterExtRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil {
-                return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
-            }
+            if matches(rasterExtRe, path) { return matches(siteAssetPathRe, path) }
             return true
         }
-        if host == "meee.com.tw" || host == "www.meee.com.tw" {
+        if host == "meee.com.tw" || host.hasSuffix(".meee.com.tw") {
+            if host == "i.meee.com.tw" {
+                if matches(rasterExtRe, path) { return matches(siteAssetPathRe, path) }
+                return true
+            }
+            if host != "meee.com.tw" && host != "www.meee.com.tw" {
+                return true
+            }
             let segs = path.split(separator: "/").map(String.init)
             if segs.count == 2 && meeeSubpathPrefixes.contains(segs[0].lowercased()) {
                 return true
             }
-            return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
+            return matches(siteAssetPathRe, path)
         }
-        if host == "duk.tw" || host == "www.duk.tw"
-            || host == "drrop.cc" || host == "www.drrop.cc"
-            || host == "oktw.cc" || host == "www.oktw.cc" {
-            if rasterExtRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil {
-                return genericAssetPathRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
-            }
+        if host == "duk.tw" || host.hasSuffix(".duk.tw") {
+            if matches(rasterExtRe, path) { return matches(siteAssetPathRe, path) }
             return true
         }
-        return false
+        // All other short-media families (`lurl.cc`, `myppt.cc`, `risu.io`, `drrop.cc`, `oktw.cc` & all subdomains)
+        // are suppressed from inline image rendering by default.
+        return true
     }
 
     /// Extracts deduplicated short-media links from a card's TipTap content (links + plain text) and title.
@@ -1955,14 +2088,20 @@ public enum FeedDisplay {
         return (1...86_400).contains(total) ? total : nil
     }
 
+    /// True when `raw` points to a Dcard sticker image (`sticker-assets.dcard.tw` or `*.dcard.tw/stickers/...`).
+    public static func isDcardStickerUrl(_ raw: String?) -> Bool {
+        DcardFeeds.isStickerURL(raw)
+    }
+
     public static func feedPreviewExcerpt(
         content: JSONValue,
         feedImages: [String] = [],
         maxChars: Int = 360,
-        platform: String? = nil
+        platform: String? = nil,
+        reflowPtt: Bool = false
     ) -> String {
         let imageSet = Set(feedImages)
-        let effectiveDoc = platform?.lowercased() == "ptt"
+        let effectiveDoc = (reflowPtt && platform?.lowercased() == "ptt")
             ? PttReflow.reflowDoc(content) { resolveInlineImageUrl($0, feedImageSet: imageSet) != nil }
             : content
         var parts: [String] = []
@@ -2905,5 +3044,166 @@ public enum FeedDigest {
         if vote > 0 { score += 10.0 }
         else if vote < 0 { score -= 24.0 }
         return score
+    }
+
+    // MARK: - Per-Space AI Summary Language Resolution (`src/domain/feedDigest.ts`, `src/domain/translatePieces.ts`)
+
+    public static let summaryLangAuto = "auto"
+
+    private static let validFeedLangRe = try! NSRegularExpression(pattern: "^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,4}$")
+    private static let stripUrlRe = try! NSRegularExpression(pattern: "https?://\\S+", options: [.caseInsensitive])
+    private static let traditionalOnlyHan: Set<Character> = Set(
+        "這為說時會來國學對點體經發現車門開問關無與從實進還後裡給讓應當網電廣臺灣機過動買賣話讀寫記聽見長萬兩書專區討論報聞標題圖連結評覆網轉關薦遊電樂資價漲業個們麼沒產數據設計華軟樣種場總認變聯際運億錢"
+    )
+    private static let simplifiedOnlyHan: Set<Character> = Set(
+        "这为说时会来国学对点体经发现车门开问关无与从实进还后里给让应当网电广台湾机过动买卖话读写记听见长万两书专区讨论报闻标题图连结评复转荐游乐资价涨业个们么没产数据设计华软样种场总认变联际运亿钱"
+    )
+
+    /// Canonicalizes a Feed AI summary language tag (`"auto"`, `"zh-Hant"`, `"zh-Hans"`, or primary BCP-47 tag; `""` if empty/invalid).
+    public static func canonicalFeedLang(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-")
+        guard !trimmed.isEmpty, trimmed.count <= 35 else { return "" }
+        if trimmed.lowercased() == summaryLangAuto { return summaryLangAuto }
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard let first = parts.first else { return "" }
+        let normalizedTag = ([first.lowercased()] + parts.dropFirst()).joined(separator: "-")
+        guard validFeedLangRe.firstMatch(in: normalizedTag, range: NSRange(normalizedTag.startIndex..., in: normalizedTag)) != nil else {
+            return ""
+        }
+        let lowerParts = parts.map { $0.lowercased() }
+        if lowerParts[0] == "zh" {
+            if lowerParts.contains("hant") || lowerParts.contains("tw") || lowerParts.contains("hk") || lowerParts.contains("mo") {
+                return "zh-Hant"
+            }
+            return "zh-Hans"
+        }
+        return lowerParts[0]
+    }
+
+    /// Lightweight deterministic platform/script detector matching `detectFeedPostLang` in `src/domain/feedDigest.ts`.
+    public static func detectFeedPostLang(
+        platform: String? = nil,
+        title: String? = nil,
+        text: String? = nil,
+        url: String? = nil,
+        browserLang: String? = nil
+    ) -> String? {
+        let lowerPlatform = (platform ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerPlatform == "ptt" || lowerPlatform == "dcard" { return "zh-Hant" }
+        let rawSample = "\(title ?? "") \(String((text ?? "").prefix(600)))"
+        let sample = stripUrlRe.stringByReplacingMatches(
+            in: rawSample,
+            range: NSRange(rawSample.startIndex..., in: rawSample),
+            withTemplate: " "
+        )
+        var kana = 0
+        var hangul = 0
+        var han = 0
+        var trad = 0
+        var simp = 0
+        for ch in sample {
+            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { continue }
+            let code = scalar.value
+            if (code >= 0x3040 && code <= 0x309F) || (code >= 0x30A0 && code <= 0x30FF) {
+                kana += 1
+            } else if code >= 0xAC00 && code <= 0xD7AF {
+                hangul += 1
+            } else if code >= 0x4E00 && code <= 0x9FFF {
+                han += 1
+                let isT = traditionalOnlyHan.contains(ch)
+                let isS = simplifiedOnlyHan.contains(ch)
+                if isT && !isS { trad += 1 }
+                else if isS && !isT { simp += 1 }
+            }
+        }
+        if kana >= 3 { return "ja" }
+        if hangul >= 3 { return "ko" }
+        if han >= 4 {
+            if simp > trad { return "zh-Hans" }
+            if trad > simp { return "zh-Hant" }
+            if let url, let parsed = URL(string: url), let host = parsed.host()?.lowercased() {
+                if host.hasSuffix(".cn") { return "zh-Hans" }
+                if host.hasSuffix(".tw") || host.hasSuffix(".hk") || host.hasSuffix(".mo") { return "zh-Hant" }
+            }
+            if canonicalFeedLang(browserLang) == "zh-Hans" { return "zh-Hans" }
+            return "zh-Hant"
+        }
+        return nil
+    }
+
+    /// Resolves the canonical BCP-47 target language for summarizing a single feed post:
+    /// 1. Explicit per-space `summaryLang` wins.
+    /// 2. Per-space `"auto"` matches the post's language/script (bypassing `profileLang`).
+    /// 3. Account-level `profileLang` applies when the space has no override.
+    /// 4. Smart auto fallback (PTT/Dcard -> `zh-Hant`, CJK detection, browser/device lang, fallback `en`).
+    public static func resolveFeedCardSummaryLang(
+        spaceSummaryLang: String? = nil,
+        profileLang: String? = nil,
+        browserLang: String? = nil,
+        platform: String? = nil,
+        title: String? = nil,
+        text: String? = nil,
+        url: String? = nil,
+        fallback: String = "en"
+    ) -> String {
+        let fb = {
+            let c = canonicalFeedLang(fallback)
+            return (!c.isEmpty && c != summaryLangAuto) ? c : "en"
+        }()
+        let spaceLang = canonicalFeedLang(spaceSummaryLang)
+        if !spaceLang.isEmpty && spaceLang != summaryLangAuto { return spaceLang }
+
+        let browser = canonicalFeedLang(browserLang)
+        let browserExplicit = (!browser.isEmpty && browser != summaryLangAuto) ? browser : ""
+
+        if spaceLang == summaryLangAuto {
+            return detectFeedPostLang(platform: platform, title: title, text: text, url: url, browserLang: browserExplicit)
+                ?? (browserExplicit.isEmpty ? fb : browserExplicit)
+        }
+
+        let profLang = canonicalFeedLang(profileLang)
+        if !profLang.isEmpty && profLang != summaryLangAuto { return profLang }
+
+        return detectFeedPostLang(platform: platform, title: title, text: text, url: url, browserLang: browserExplicit)
+            ?? (browserExplicit.isEmpty ? fb : browserExplicit)
+    }
+
+    /// Resolves a Feed Space's default summary language for Space-level briefings, Ask My Feed, cache keying, and settings UI.
+    public static func resolveFeedSpaceDefaultLang(
+        spaceSummaryLang: String? = nil,
+        profileLang: String? = nil,
+        browserLang: String? = nil,
+        platforms: [String] = [],
+        fallback: String = "en"
+    ) -> String {
+        let fb = {
+            let c = canonicalFeedLang(fallback)
+            return (!c.isEmpty && c != summaryLangAuto) ? c : "en"
+        }()
+        let spaceLang = canonicalFeedLang(spaceSummaryLang)
+        if !spaceLang.isEmpty && spaceLang != summaryLangAuto { return spaceLang }
+
+        if spaceLang != summaryLangAuto {
+            let profLang = canonicalFeedLang(profileLang)
+            if !profLang.isEmpty && profLang != summaryLangAuto { return profLang }
+        }
+
+        let cleanPlatforms = platforms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        if !cleanPlatforms.isEmpty && cleanPlatforms.allSatisfy({ $0 == "ptt" || $0 == "dcard" }) {
+            return "zh-Hant"
+        }
+        let browser = canonicalFeedLang(browserLang)
+        if !browser.isEmpty && browser != summaryLangAuto { return browser }
+        return fb
+    }
+
+    public static func feedLangDisplayName(_ code: String) -> String {
+        let canon = canonicalFeedLang(code)
+        if canon == summaryLangAuto { return "Match each post's language" }
+        if let opt = TranslationCore.languages.first(where: { $0.code == canon }) {
+            return opt.nativeLabel
+        }
+        return canon.isEmpty ? "Auto" : canon
     }
 }

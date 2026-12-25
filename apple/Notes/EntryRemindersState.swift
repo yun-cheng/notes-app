@@ -11,7 +11,7 @@ final class EntryRemindersState {
     private(set) var scheduled: [ScheduledCardItem] = []
     private(set) var loaded = false
 
-    @ObservationIgnored private var clockOffsetMs: Int64 = 0
+    @ObservationIgnored private(set) var clockOffsetMs: Int64 = 0
     @ObservationIgnored private var generation: Int = 0
     @ObservationIgnored private var active: Bool = true
     @ObservationIgnored private var refreshAgain: Bool = false
@@ -52,23 +52,42 @@ final class EntryRemindersState {
         Set(scheduled.map(\.vaultId))
     }
 
+    /// Syncs `UNUserNotificationCenter` local notifications (`erem:<id>`) alongside Todo due dates.
+    private func syncLocalNotifications(model: AppModel) {
+        Reminders.reschedule(
+            model.index,
+            vaults: model.vaults,
+            locked: model.lockedVaults,
+            entryReminders: reminders,
+            entryRemindersLoaded: loaded,
+            clockOffsetMs: clockOffsetMs,
+            accountId: model.accountId
+        )
+    }
+
     /// Drops reminders for cards known deleted locally so badges/rows disappear immediately on trash.
     func pruneDeletedCards(_ byId: [String: Card], model: AppModel) {
         guard !reminders.isEmpty else { return }
+        let removedIds = reminders.filter { byId[$0.cardId]?.deleted == true }.map(\.id)
         let next = reminders.filter { byId[$0.cardId]?.deleted != true }
         if next.count != reminders.count {
             reminders = next
+            Reminders.cancelEntryReminders(ids: removedIds)
+            syncLocalNotifications(model: model)
             armWatcher(model: model)
         }
     }
 
     /// Drops reminders and scheduled cards belonging to a deleted space immediately.
     func pruneVault(_ vaultId: String, model: AppModel) {
+        let removedIds = reminders.filter { $0.vaultId == vaultId }.map(\.id)
         let nextRem = reminders.filter { $0.vaultId != vaultId }
         let nextSched = scheduled.filter { $0.vaultId != vaultId }
         if nextRem.count != reminders.count || nextSched.count != scheduled.count {
             reminders = nextRem
             scheduled = nextSched
+            Reminders.cancelEntryReminders(ids: removedIds)
+            syncLocalNotifications(model: model)
             armWatcher(model: model)
         }
     }
@@ -136,6 +155,7 @@ final class EntryRemindersState {
                     self.reminders = nextRem
                     self.scheduled = nextSched
                     self.loaded = true
+                    self.syncLocalNotifications(model: model)
                     self.armWatcher(model: model)
                 } catch {
                     // Offline or transient error: keep current snapshot.
@@ -232,6 +252,8 @@ final class EntryRemindersState {
                 }
                 let firedSet = Set(dueReminders.map(\.id))
                 reminders.removeAll { firedSet.contains($0.id) }
+                Reminders.cancelEntryReminders(ids: Array(firedSet))
+                syncLocalNotifications(model: model)
             }
 
             if !dueScheduled.isEmpty && res.published == 0 {
@@ -271,7 +293,7 @@ final class EntryRemindersState {
         retryAfter.removeValue(forKey: created.id)
         retryAttempt.removeValue(forKey: created.id)
         reminders = (reminders.filter { $0.id != created.id } + [created]).sorted { $0.remindAt < $1.remindAt }
-        loaded = true
+        syncLocalNotifications(model: model)
         armWatcher(model: model)
         return created
     }
@@ -297,6 +319,7 @@ final class EntryRemindersState {
             return true
         } + [updated]
         reminders.sort { $0.remindAt < $1.remindAt }
+        syncLocalNotifications(model: model)
         armWatcher(model: model)
         return updated
     }
@@ -309,6 +332,8 @@ final class EntryRemindersState {
         retryAfter.removeValue(forKey: id)
         retryAttempt.removeValue(forKey: id)
         reminders.removeAll { $0.id == id }
+        Reminders.cancelEntryReminders(ids: [id])
+        syncLocalNotifications(model: model)
         armWatcher(model: model)
     }
 
@@ -335,7 +360,6 @@ final class EntryRemindersState {
         retryAfter.removeValue(forKey: created.id)
         retryAttempt.removeValue(forKey: created.id)
         scheduled = (scheduled.filter { $0.id != created.id } + [created]).sorted { $0.sendAt < $1.sendAt }
-        loaded = true
         armWatcher(model: model)
         return created
     }

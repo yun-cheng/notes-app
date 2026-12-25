@@ -14,6 +14,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        FeedSignalsStore.shared.setAccount("")
         if let model, let server {
             FeedAutoSummarizeStore.shared.clear()
             FeedInteractionsStore.shared.clear()
@@ -448,5 +449,80 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         // Clearing vault wipes cached space entry
         FeedDigestCacheStore.shared.clearForVault(accountId: account.id, vaultId: feedSpace.id)
         XCTAssertNil(FeedDigestCacheStore.shared.entry(accountId: account.id, vaultId: feedSpace.id, expectedLang: "en"))
+    }
+
+    func testWaveCImplicitSignalsBatchRefetchBriefingAskAndLogs() async throws {
+        let account = try XCTUnwrap(model.account)
+        let feedSpace = FakeNotesHttpServer.makeVault(
+            id: "v-wavec-\(account.id)",
+            name: "Wave C Feeds",
+            ownerId: account.id,
+            chat: Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true, summaryLang: "ja"))
+        )
+        let logItem = FeedFetchLogItem(
+            id: "log-1",
+            at: 1_760_000_000_000,
+            kind: "post",
+            platform: "ptt",
+            target: "PTT Stock",
+            source: "refetch",
+            status: "ok",
+            imported: 0,
+            updated: 1,
+            count: 7,
+            message: nil
+        )
+        server.withState {
+            $0.vaults.append(feedSpace)
+            $0.feedLogsByVault[feedSpace.id] = [logItem]
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(feedSpace.id) != nil }
+
+        // 1. Batched implicit signals: expand_summary suppresses skip and flushes cleanly
+        FeedSignalsStore.shared.setAccount(account.id)
+        FeedSignalsStore.shared.queue(
+            accountId: account.id,
+            cardId: "card-sig-1",
+            signal: "expand_summary",
+            api: model.api,
+            isCurrentAccount: { self.model.accountId == account.id }
+        )
+        // Skip on already-engaged card is ignored
+        FeedSignalsStore.shared.queue(
+            accountId: account.id,
+            cardId: "card-sig-1",
+            signal: "skip",
+            api: model.api,
+            isCurrentAccount: { self.model.accountId == account.id }
+        )
+        FeedSignalsStore.shared.flushNow()
+        try await NotesTestEnv.waitUntil { !self.server.snapshot().feedBatchEvents.isEmpty }
+        let batches = server.snapshot().feedBatchEvents
+        XCTAssertEqual(batches.first, [FeedFeedbackEvent(cardId: "card-sig-1", signal: "expand_summary")])
+        FeedSignalsStore.shared.setAccount("")
+
+        // 2. Refetch card, Briefing, Ask My Feed, and Fetch Logs endpoints
+        let refetched = try await model.api.refetchFeedCard(vaultId: feedSpace.id, cardId: "card-ptt-1")
+        XCTAssertTrue(refetched.ok)
+        XCTAssertEqual(refetched.commentCount, 7)
+
+        let briefingRes = try await model.api.fetchFeedBriefing(windowKey: "7d", vaultId: feedSpace.id, lang: "ja", force: true)
+        XCTAssertEqual(briefingRes.briefing.lang, "ja")
+        XCTAssertEqual(briefingRes.briefing.cached, false)
+
+        let askRes = try await model.api.askMyFeed(question: "What happened?", windowKey: "30d", vaultId: feedSpace.id, lang: "ja")
+        XCTAssertEqual(askRes.citations.first?.cardId, "card-ask-1")
+
+        let logsBefore = try await model.api.listSpaceFeedLogs(vaultId: feedSpace.id)
+        XCTAssertEqual(logsBefore.count, 1)
+        try await model.api.clearSpaceFeedLogs(vaultId: feedSpace.id)
+        let logsAfter = try await model.api.listSpaceFeedLogs(vaultId: feedSpace.id)
+        XCTAssertTrue(logsAfter.isEmpty)
+
+        // 3. Entry reminder notification identifier recognition
+        XCTAssertTrue(Reminders.isManagedReminderId("due:c1"))
+        XCTAssertTrue(Reminders.isManagedReminderId("erem:r1"))
+        XCTAssertFalse(Reminders.isManagedReminderId("chat:v1:123"))
     }
 }

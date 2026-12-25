@@ -922,12 +922,12 @@ struct FeedDomainTests {
         #expect(!ShortMediaLink.isDestructiveURL("https://oktw.cc/AbCd123"))
         #expect(!ShortMediaLink.isDestructiveURL("https://example.com/d/delete"))
 
-        // Hosted URL suppression preserves CDN subdomains & ppt.cc direct raster images
+        // Hosted URL suppression enforces #140 default-suppress on all drrop.cc/oktw.cc subdomains while preserving ppt.cc direct raster images
         #expect(ShortMediaLink.isHostedURL("https://drrop.cc/v/AbCd123"))
         #expect(ShortMediaLink.isHostedURL("https://www.oktw.cc/AbCd123"))
         #expect(ShortMediaLink.isHostedURL("https://drrop.cc/images/og.jpg"))
-        #expect(!ShortMediaLink.isHostedURL("https://cdn.drrop.cc/images/photo1.jpg"))
-        #expect(!ShortMediaLink.isHostedURL("https://i.oktw.cc/uploads/photo2.png"))
+        #expect(ShortMediaLink.isHostedURL("https://cdn.drrop.cc/images/photo1.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://i.oktw.cc/uploads/photo2.png"))
         #expect(!ShortMediaLink.isHostedURL("https://ppt.cc/fAbC12x@.jpg"))
         #expect(ShortMediaLink.isHostedURL("https://ppt.cc/images/og.jpg"))
         #expect(ShortMediaLink.isHostedURL("https://ppt.cc/fAbC12x"))
@@ -1105,5 +1105,239 @@ struct FeedDomainTests {
         engine.put(accountId: "u1", vaultId: "v-feed", response: resp1, lang: "zh-Hant", persistable: true, preserveRankingSnapshot: false, nowMs: t0)
         engine.patchProfile(accountId: "u1", profile: makeProfile(lang: "en"), rerankAll: true, nowMs: t0 + 1_000)
         #expect(engine.entry(accountId: "u1", vaultId: "v-feed") == nil)
+    }
+
+    // MARK: - Wave C Parity (#136/#137/#140/#141/#142), Interactive Crop & Entry Reminders Notifications
+
+    @Test("Per-space summaryLang model normalization, language resolution, and SWR cache invalidation")
+    func testPerSpaceSummaryLangAndCacheInvalidation() throws {
+        // 1. Vault.FeedSettings summaryLang normalization & Codable round-trip
+        let fsRaw = Vault.FeedSettings(enabled: true, summaryLang: "zh-TW")
+        #expect(fsRaw.summaryLang == "zh-Hant")
+        let encoded = try JSONEncoder().encode(fsRaw)
+        let decoded = try JSONDecoder().decode(Vault.FeedSettings.self, from: encoded)
+        #expect(decoded.summaryLang == "zh-Hant")
+
+        #expect(Vault.FeedSettings(enabled: true, summaryLang: "AUTO").summaryLang == "auto")
+        #expect(Vault.FeedSettings(enabled: true, summaryLang: "  ").summaryLang == nil)
+        #expect(Vault.FeedSettings(enabled: true, summaryLang: "not valid lang!!").summaryLang == nil)
+
+        // 2. Language detection & precedence
+        #expect(FeedDigest.canonicalFeedLang("zh_CN") == "zh-Hans")
+        #expect(FeedDigest.canonicalFeedLang("zh-HK") == "zh-Hant")
+        #expect(FeedDigest.canonicalFeedLang("en-US") == "en")
+        #expect(FeedDigest.detectFeedPostLang(platform: "ptt", title: "Hello", text: "World") == "zh-Hant")
+        #expect(FeedDigest.detectFeedPostLang(platform: "dcard", title: "Hello", text: "World") == "zh-Hant")
+        #expect(FeedDigest.detectFeedPostLang(platform: "rss", title: "テスト記事", text: "これはテストです") == "ja")
+        #expect(FeedDigest.detectFeedPostLang(platform: "rss", title: "한국어 뉴스", text: "테스트 내용입니다") == "ko")
+        #expect(FeedDigest.detectFeedPostLang(platform: "rss", title: "臺灣經濟討論", text: "這是一個關於軟硬體設計與資訊價值的評論") == "zh-Hant")
+        #expect(FeedDigest.detectFeedPostLang(platform: "rss", title: "软件设计讨论", text: "这是一个关于数据发展与资讯价值的评论") == "zh-Hans")
+
+        // Explicit per-space summaryLang beats account profileLang
+        #expect(FeedDigest.resolveFeedCardSummaryLang(spaceSummaryLang: "ja", profileLang: "en", browserLang: "zh-Hant", platform: "ptt") == "ja")
+        // Per-space "auto" matches post language & bypasses account profileLang
+        #expect(FeedDigest.resolveFeedCardSummaryLang(spaceSummaryLang: "auto", profileLang: "en", browserLang: "en", platform: "ptt") == "zh-Hant")
+        // Inherit account profileLang when spaceSummaryLang is empty
+        #expect(FeedDigest.resolveFeedCardSummaryLang(spaceSummaryLang: "", profileLang: "ko", browserLang: "en", platform: "ptt") == "ko")
+        // Space default lang for all-PTT space resolves to zh-Hant when both space & profile are empty
+        #expect(FeedDigest.resolveFeedSpaceDefaultLang(spaceSummaryLang: "", profileLang: "", browserLang: "en", platforms: ["ptt", "dcard"]) == "zh-Hant")
+        #expect(FeedDigest.resolveFeedSpaceDefaultLang(spaceSummaryLang: "en", profileLang: "ja", browserLang: "zh-Hant", platforms: ["ptt"]) == "en")
+
+        // 3. Cache invalidation when per-space summaryLang changes, while preserving overridden spaces on global profile.lang change
+        func makeProfile(lang: String) -> FeedTasteProfile {
+            FeedTasteProfile(
+                lang: lang, interestPrompt: "", labelWeights: [:], authorWeights: [:], kindWeights: [:],
+                learnedLabels: [:], learnedAuthors: [:], learnedKinds: [:], learnedKeywords: [:],
+                serendipity: 0.15, autoDigest: false, tzOffsetMinutes: 480, timeZone: "Asia/Taipei",
+                morningBriefingPush: false, lastMorningBriefingDay: "", checkinDismissedAt: 0, updatedAt: 1
+            )
+        }
+        let usage = FeedAiUsage(used: 1, limit: 100, remaining: 99, resetsAt: "2026-12-25T00:00:00Z")
+        let t0: Int64 = 1_760_000_000_000
+        let aiInherited = FeedCardAi(cardId: "c-inh", vaultId: "v-inh", lang: "en", labels: [], summary: "S1", clusterKey: "k1", clusterTitle: "K1", kind: "news", quality: 4, entities: [], updatedAt: t0)
+        let aiOverride = FeedCardAi(cardId: "c-ovr", vaultId: "v-ovr", lang: "ja", labels: [], summary: "S2", clusterKey: "k2", clusterTitle: "K2", kind: "news", quality: 4, entities: [], updatedAt: t0)
+        var engine = FeedDigestCacheEngine()
+        engine.put(
+            accountId: "u1", vaultId: "v-inh",
+            response: FeedDigestStateResponse(enrichments: [aiInherited], profile: makeProfile(lang: "en"), votes: [:], unenrichedCount: 0, usage: usage, aiAvailable: true),
+            lang: "en", spaceSummaryLang: "", persistable: true, preserveRankingSnapshot: false, nowMs: t0
+        )
+        engine.put(
+            accountId: "u1", vaultId: "v-ovr",
+            response: FeedDigestStateResponse(enrichments: [aiOverride], profile: makeProfile(lang: "en"), votes: [:], unenrichedCount: 0, usage: usage, aiAvailable: true),
+            lang: "ja", spaceSummaryLang: "ja", persistable: true, preserveRankingSnapshot: false, nowMs: t0
+        )
+        #expect(engine.entry(accountId: "u1", vaultId: "v-ovr", expectedLang: "ja", expectedSpaceSummaryLang: "ja") != nil)
+        #expect(engine.entry(accountId: "u1", vaultId: "v-ovr", expectedLang: "ja", expectedSpaceSummaryLang: "en") == nil)
+
+        // Global profile.lang change invalidates inherited space but preserves space with explicit override
+        engine.patchProfile(accountId: "u1", profile: makeProfile(lang: "zh-Hant"), rerankAll: true, nowMs: t0 + 1_000)
+        #expect(engine.entry(accountId: "u1", vaultId: "v-inh") == nil)
+        #expect(engine.entry(accountId: "u1", vaultId: "v-ovr", expectedLang: "ja", expectedSpaceSummaryLang: "ja") != nil)
+
+        // Syncing a new vault.chat.feed.summaryLang evicts mismatched space
+        let evicted = engine.pruneMismatchedSpaceLangs(accountId: "u1", spaceSummaryLangByVault: ["v-ovr": "ko"])
+        #expect(evicted)
+        #expect(engine.entry(accountId: "u1", vaultId: "v-ovr") == nil)
+
+        // patchEnrichments accepts per-post language summaries in "auto" spaces
+        engine.put(
+            accountId: "u1", vaultId: "v-auto",
+            response: FeedDigestStateResponse(enrichments: [], profile: makeProfile(lang: "en"), votes: [:], unenrichedCount: 0, usage: usage, aiAvailable: true),
+            lang: "en", spaceSummaryLang: FeedDigest.summaryLangAuto, persistable: true, preserveRankingSnapshot: false, nowMs: t0
+        )
+        let autoPostAi = FeedCardAi(cardId: "c-ptt-auto", vaultId: "v-auto", lang: "zh-Hant", labels: [], summary: "繁中摘要", detailSummary: "• 重點", clusterKey: "ka", clusterTitle: "KA", kind: "news", quality: 4, entities: [], updatedAt: t0 + 5)
+        engine.patchEnrichments(accountId: "u1", items: [autoPostAi], persistableVaultIds: ["v-auto"])
+        #expect(engine.entry(accountId: "u1", vaultId: "v-auto", expectedLang: "en", expectedSpaceSummaryLang: FeedDigest.summaryLangAuto)?.enrichments["c-ptt-auto"]?.detailSummary == "• 重點")
+    }
+
+    @Test("Hardened short-media destructive URLs (#141), stricter hosted URLs (#140), Dcard stickers (#140), and PTT excerpt line breaks (#137)")
+    func testHardenedShortMediaStickersAndPttLineBreaks() {
+        // Hardened destructive URLs (#141)
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc\\d\\secretTok"))
+        #expect(ShortMediaLink.isHostedURL("https://drrop.cc\\photo.jpg"))
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc/d%5csecretTok"))
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc/d%252fsecretTok"))
+        #expect(ShortMediaLink.isDestructiveURL("https://oktw.cc/delete.php?id=1"))
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc/d;v=1/tok"))
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc/abc123?delete"))
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc/abc123?del&foo=1"))
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc/abc123#/delete/tok"))
+        #expect(ShortMediaLink.isDestructiveURL("https://drrop.cc/abc123#/d/tok"))
+        #expect(ShortMediaLink.isDestructiveURL("https://m.drrop.cc/d/secret123"))
+        #expect(ShortMediaLink.isDestructiveURL("https://m.oktw.cc/abc?action=delete"))
+        #expect(ShortMediaLink.isDestructiveURL("https://lurl.cc/abc?delete_token=xyz"))
+        #expect(!ShortMediaLink.isDestructiveURL("https://drrop.cc/abc123"))
+        #expect(!ShortMediaLink.isDestructiveURL("https://example.com/delete/123"))
+
+        // Stricter isHostedURL (#140)
+        #expect(ShortMediaLink.isHostedURL("https://cdn.drrop.cc/photo.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://i.oktw.cc/img.png"))
+        #expect(ShortMediaLink.isHostedURL("https://m.drrop.cc/thumb.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://m.oktw.cc/cover.webp"))
+        #expect(ShortMediaLink.isHostedURL("https://drrop.cc/photo.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://oktw.cc/photo.png"))
+        #expect(ShortMediaLink.isHostedURL("https://ppt.cc/images/og.png"))
+        #expect(!ShortMediaLink.isHostedURL("https://ppt.cc/fAbC1x@.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://duk.tw/assets/og-card.png"))
+        #expect(!ShortMediaLink.isHostedURL("https://duk.tw/Abc123.jpg"))
+        #expect(ShortMediaLink.isHostedURL("https://assets.meee.com.tw/logo.png"))
+        #expect(!ShortMediaLink.isHostedURL("https://i.meee.com.tw/Abc123.jpg"))
+        #expect(!ShortMediaLink.isHostedURL("https://meee.com.tw/Abc123"))
+        #expect(ShortMediaLink.isHostedURL("https://meee.com.tw/a/Abc123"))
+
+        // Dcard sticker detection (#140)
+        #expect(DcardFeeds.isStickerURL("https://sticker-assets.dcard.tw/images/abc.png"))
+        #expect(FeedDisplay.isDcardStickerUrl("https://cdn.dcard.tw/stickers/cat/01.webp"))
+        #expect(FeedDisplay.isDcardStickerUrl("https://dcard.tw/sticker/hello.png"))
+        #expect(!FeedDisplay.isDcardStickerUrl("https://megapx-assets.dcard.tw/images/uuid/full.jpeg"))
+        #expect(!FeedDisplay.isDcardStickerUrl("https://evil-dcard.tw/stickers/foo.png"))
+
+        // feedPreviewExcerpt preserves original PTT line breaks by default (#137)
+        let pttDoc: JSONValue = [
+            "type": "doc",
+            "content": [
+                ["type": "paragraph", "content": [["type": "text", "text": "第一行標題內容在這裡"]]],
+                ["type": "paragraph", "content": [["type": "text", "text": "第二行應該保留換行"]]],
+            ],
+        ]
+        let preserved = FeedDisplay.feedPreviewExcerpt(content: pttDoc, platform: "ptt")
+        #expect(preserved.contains("\n"))
+        #expect(preserved == "第一行標題內容在這裡\n第二行應該保留換行")
+    }
+
+    @Test("PhotoCrop interactive drag & aspect-locked corner resize math")
+    func testPhotoCropInteractiveDragMath() {
+        // Move clamps cleanly inside [0, 1] without shrinking box
+        let box = PhotoCrop(x: 0.2, y: 0.2, w: 0.4, h: 0.4)
+        let movedRight = box.applyingDrag(handle: .move, dx: 0.9, dy: -0.9, imageAspect: 1.5, lockedAspect: nil)
+        #expect(abs(movedRight.x - 0.6) < 0.001)
+        #expect(abs(movedRight.y - 0.0) < 0.001)
+        #expect(abs(movedRight.w - 0.4) < 0.001)
+        #expect(abs(movedRight.h - 0.4) < 0.001)
+
+        // Free-form SE corner resize enforces interactiveMinCrop (0.08)
+        let shrunk = box.applyingDrag(handle: .se, dx: -0.9, dy: -0.9, imageAspect: 1.5, lockedAspect: nil)
+        #expect(shrunk.w >= PhotoCrop.interactiveMinCrop - 0.0001)
+        #expect(shrunk.h >= PhotoCrop.interactiveMinCrop - 0.0001)
+
+        // Aspect-locked 1:1 resize on a 2:1 landscape image keeps opposite corner (NW) anchored and pixel ratio 1:1
+        let startSquare = PhotoCrop.forAspect(imageAspect: 2.0, targetAspect: 1.0) // x=0.25, y=0, w=0.5, h=1.0
+        let resized = startSquare.applyingDrag(handle: .se, dx: -0.1, dy: -0.1, imageAspect: 2.0, lockedAspect: 1.0)
+        #expect(abs(resized.x - startSquare.x) < 0.001)
+        #expect(abs(resized.y - startSquare.y) < 0.001)
+        let pixelRatio = (resized.w * 2.0) / resized.h
+        #expect(abs(pixelRatio - 1.0) < 0.01)
+
+        // NW corner resize anchors SE corner (right & bottom)
+        let nwResized = box.applyingDrag(handle: .nw, dx: 0.1, dy: 0.05, imageAspect: 1.0, lockedAspect: 1.0)
+        #expect(abs((nwResized.x + nwResized.w) - (box.x + box.w)) < 0.002)
+        #expect(abs((nwResized.y + nwResized.h) - (box.y + box.h)) < 0.002)
+
+        // Purely vertical drag under locked aspect still resizes smoothly while keeping aspect ratio & anchor
+        let vertResized = box.applyingDrag(handle: .se, dx: 0.0, dy: 0.2, imageAspect: 1.0, lockedAspect: 1.0)
+        #expect(abs(vertResized.h - 0.6) < 0.002)
+        #expect(abs(vertResized.w - 0.6) < 0.002)
+        #expect(abs(vertResized.x - box.x) < 0.002)
+        #expect(abs(vertResized.y - box.y) < 0.002)
+    }
+
+    @Test("EntryReminders local notification planner redacts private/locked and suppresses hidden/viewOnce/expired")
+    func testEntryRemindersLocalNotificationPlan() {
+        let nowMs: Int64 = 1_760_000_000_000
+        let openVault = Vault(id: "v-open", name: "Open", owner_id: "u1", lock: .none, ai_access: .write, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil)
+        let privVault = Vault(id: "v-priv", name: "Secret", owner_id: "u1", lock: .pin, ai_access: .off, created_at: 1, pin: nil, hidden: false, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil)
+        let hiddenVault = Vault(id: "v-hid", name: "Hidden", owner_id: "u1", lock: .pin, ai_access: .off, created_at: 1, pin: nil, hidden: true, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil)
+        let unlockedHiddenVault = Vault(id: "v-uhid", name: "Stealth", owner_id: "u1", lock: .none, ai_access: .off, created_at: 1, pin: nil, hidden: true, role: .owner, members: 1, encryption: nil, waiting: nil, members_need_pin: nil, withheld: nil)
+        let withheldVault = Vault(id: "v-withheld", name: "Withheld", owner_id: "u1", lock: .none, ai_access: .off, created_at: 1, pin: nil, hidden: false, role: .viewer, members: 2, encryption: nil, waiting: nil, members_need_pin: nil, withheld: true)
+
+        let normalCard = Card(id: "c-ok", vaultId: "v-open", updatedAt: nowMs, deleted: false, seq: 1, payload: ["type": "note", "title": "Dentist appointment", "createdAt": .int(nowMs)])
+        let viewOnceCard = Card(id: "c-vo", vaultId: "v-open", updatedAt: nowMs, deleted: false, seq: 2, payload: ["type": "note", "title": "Burn after reading", "viewOnce": true, "createdAt": .int(nowMs)])
+        let expiredCard = Card(id: "c-exp", vaultId: "v-open", updatedAt: nowMs, deleted: false, seq: 3, payload: ["type": "note", "title": "Expired note", "expiresAt": .int(nowMs - 1_000), "createdAt": .int(nowMs - 60_000)])
+        let futureExpiringCard = Card(id: "c-fexp", vaultId: "v-open", updatedAt: nowMs, deleted: false, seq: 5, payload: ["type": "note", "title": "Disappears before remind", "expiresAt": .int(nowMs + 10_000), "createdAt": .int(nowMs)])
+        let privCard = Card(id: "c-priv", vaultId: "v-priv", updatedAt: nowMs, deleted: false, seq: 4, payload: ["type": "note", "title": "Top Secret PIN", "createdAt": .int(nowMs)])
+        let unlockedHiddenCard = Card(id: "c-uhid", vaultId: "v-uhid", updatedAt: nowMs, deleted: false, seq: 6, payload: ["type": "note", "title": "Stealth Secret", "createdAt": .int(nowMs)])
+
+        let items: [EntryReminderItem] = [
+            EntryReminderItem(id: "r-ok", cardId: "c-ok", vaultId: "v-open", userId: "u1", remindAt: nowMs + 60_000, scope: "me", title: "Fallback", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-past", cardId: "c-ok", vaultId: "v-open", userId: "u1", remindAt: nowMs - 5_000, scope: "me", title: "Past", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-vo", cardId: "c-vo", vaultId: "v-open", userId: "u1", remindAt: nowMs + 70_000, scope: "me", title: "VO", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-exp", cardId: "c-exp", vaultId: "v-open", userId: "u1", remindAt: nowMs + 80_000, scope: "me", title: "Exp", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-fexp", cardId: "c-fexp", vaultId: "v-open", userId: "u1", remindAt: nowMs + 90_000, scope: "me", title: "FutureExp", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-missing", cardId: "c-purged", vaultId: "v-open", userId: "u1", remindAt: nowMs + 95_000, scope: "me", title: "Purged", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-priv", cardId: "c-priv", vaultId: "v-priv", userId: "u1", remindAt: nowMs + 30_000, scope: "me", title: "Secret Title", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-hid", cardId: "c-hid", vaultId: "v-hid", userId: "u1", remindAt: nowMs + 40_000, scope: "me", title: "Hidden Title", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-uhid", cardId: "c-uhid", vaultId: "v-uhid", userId: "u1", remindAt: nowMs + 45_000, scope: "me", title: "Stealth Title", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-withheld", cardId: "c-ok", vaultId: "v-withheld", userId: "u1", remindAt: nowMs + 50_000, scope: "me", title: "Withheld Title", createdAt: nowMs, updatedAt: nowMs),
+            EntryReminderItem(id: "r-unknown", cardId: "c-ok", vaultId: "v-missing", userId: "u1", remindAt: nowMs + 55_000, scope: "me", title: "Unknown Title", createdAt: nowMs, updatedAt: nowMs),
+        ]
+
+        let plan = EntryReminders.planLocalNotifications(
+            reminders: items,
+            cardsById: ["c-ok": normalCard, "c-vo": viewOnceCard, "c-exp": expiredCard, "c-fexp": futureExpiringCard, "c-priv": privCard, "c-uhid": unlockedHiddenCard],
+            vaults: [openVault, privVault, hiddenVault, unlockedHiddenVault, withheldVault],
+            lockedVaults: ["v-priv", "v-hid"],
+            nowMs: nowMs,
+            clockOffsetMs: 0
+        )
+
+        #expect(plan.count == 3)
+        // Soonest first: r-priv (+30s, masked), r-uhid (+45s, masked hidden), r-ok (+60s, plaintext)
+        #expect(plan[0].identifier == "erem:r-priv")
+        #expect(plan[0].isPrivate == true)
+        #expect(plan[0].includeCardId == false)
+        #expect(plan[0].title == "Private reminder")
+        #expect(plan[0].body == "Entry reminder")
+
+        #expect(plan[1].identifier == "erem:r-uhid")
+        #expect(plan[1].isPrivate == true)
+        #expect(plan[1].isHidden == true)
+        #expect(plan[1].includeCardId == false)
+        #expect(plan[1].title == "Private reminder")
+
+        #expect(plan[2].identifier == "erem:r-ok")
+        #expect(plan[2].isPrivate == false)
+        #expect(plan[2].includeCardId == true)
+        #expect(plan[2].title == "Dentist appointment")
     }
 }

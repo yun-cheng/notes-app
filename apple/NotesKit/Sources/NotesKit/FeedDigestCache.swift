@@ -18,6 +18,8 @@ public struct FeedRankingSnapshot: Codable, Sendable, Equatable {
 public struct FeedDigestCacheEntry: Sendable, Equatable {
     public let scopeKey: String
     public let lang: String
+    /// Canonical per-space `vault.chat.feed.summaryLang` (`""` when inheriting account default, `"auto"`, or BCP-47 tag).
+    public let spaceSummaryLang: String
     /// `0` when hydrated from disk so the UI renders immediately at t=0ms and triggers one background revalidation.
     public var fetchedAt: Int64
     public var aiAvailable: Bool
@@ -28,10 +30,12 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
     public var rankingSnapshot: FeedRankingSnapshot
     public var seededFromGlobal: Bool
     public var persistable: Bool
+    public var latestMorningBriefing: FeedBriefing?
 
     public init(
         scopeKey: String,
         lang: String,
+        spaceSummaryLang: String = "",
         fetchedAt: Int64,
         aiAvailable: Bool,
         profile: FeedTasteProfile,
@@ -40,10 +44,12 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
         saved: [String: Int64],
         rankingSnapshot: FeedRankingSnapshot,
         seededFromGlobal: Bool,
-        persistable: Bool
+        persistable: Bool,
+        latestMorningBriefing: FeedBriefing? = nil
     ) {
         self.scopeKey = scopeKey
         self.lang = lang
+        self.spaceSummaryLang = FeedDigest.canonicalFeedLang(spaceSummaryLang)
         self.fetchedAt = fetchedAt
         self.aiAvailable = aiAvailable
         self.profile = profile
@@ -53,12 +59,14 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
         self.rankingSnapshot = rankingSnapshot
         self.seededFromGlobal = seededFromGlobal
         self.persistable = persistable
+        self.latestMorningBriefing = latestMorningBriefing
     }
 }
 
 public struct PersistedFeedDigestScope: Codable, Sendable, Equatable {
     public let scopeKey: String
     public let lang: String
+    public let spaceSummaryLang: String?
     public let fetchedAt: Int64
     public let aiAvailable: Bool
     public let profile: FeedTasteProfile
@@ -70,6 +78,7 @@ public struct PersistedFeedDigestScope: Codable, Sendable, Equatable {
     public init(
         scopeKey: String,
         lang: String,
+        spaceSummaryLang: String? = nil,
         fetchedAt: Int64,
         aiAvailable: Bool,
         profile: FeedTasteProfile,
@@ -80,6 +89,8 @@ public struct PersistedFeedDigestScope: Codable, Sendable, Equatable {
     ) {
         self.scopeKey = scopeKey
         self.lang = lang
+        let canon = FeedDigest.canonicalFeedLang(spaceSummaryLang)
+        self.spaceSummaryLang = canon.isEmpty ? nil : canon
         self.fetchedAt = fetchedAt
         self.aiAvailable = aiAvailable
         self.profile = profile
@@ -149,10 +160,21 @@ public struct FeedDigestCacheEngine: Sendable {
         !accountId.isEmpty && accountId != "local"
     }
 
-    public func entry(accountId: String, vaultId: String?, expectedLang: String? = nil) -> FeedDigestCacheEntry? {
+    public func entry(
+        accountId: String,
+        vaultId: String?,
+        expectedLang: String? = nil,
+        expectedSpaceSummaryLang: String? = nil
+    ) -> FeedDigestCacheEntry? {
         guard Self.isValidAccount(accountId), let acc = accounts[accountId] else { return nil }
         let key = Self.scopeKey(for: vaultId)
         guard let hit = acc.scopes[key] else { return nil }
+        if let expectedSpaceSummaryLang {
+            let expectedCanon = FeedDigest.canonicalFeedLang(expectedSpaceSummaryLang)
+            if hit.spaceSummaryLang != expectedCanon {
+                return nil
+            }
+        }
         if let expectedLang, !expectedLang.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !hit.lang.isEmpty,
            !TranslationCore.sameLanguageCode(hit.lang, expectedLang) {
@@ -178,6 +200,7 @@ public struct FeedDigestCacheEngine: Sendable {
             let entry = FeedDigestCacheEntry(
                 scopeKey: scope.scopeKey,
                 lang: scope.lang,
+                spaceSummaryLang: scope.spaceSummaryLang ?? "",
                 fetchedAt: 0,
                 aiAvailable: scope.aiAvailable,
                 profile: scope.profile,
@@ -235,6 +258,7 @@ public struct FeedDigestCacheEngine: Sendable {
             return PersistedFeedDigestScope(
                 scopeKey: entry.scopeKey,
                 lang: entry.lang,
+                spaceSummaryLang: entry.spaceSummaryLang.isEmpty ? nil : entry.spaceSummaryLang,
                 fetchedAt: entry.fetchedAt,
                 aiAvailable: entry.aiAvailable,
                 profile: entry.profile,
@@ -253,6 +277,7 @@ public struct FeedDigestCacheEngine: Sendable {
         vaultId: String?,
         response: FeedDigestStateResponse,
         lang: String,
+        spaceSummaryLang: String = "",
         persistable: Bool,
         preserveRankingSnapshot: Bool,
         seededFromGlobal: Bool = false,
@@ -273,6 +298,7 @@ public struct FeedDigestCacheEngine: Sendable {
         let entry = FeedDigestCacheEntry(
             scopeKey: key,
             lang: lang,
+            spaceSummaryLang: spaceSummaryLang,
             fetchedAt: nowMs,
             aiAvailable: response.aiAvailable,
             profile: response.profile,
@@ -281,7 +307,8 @@ public struct FeedDigestCacheEngine: Sendable {
             saved: response.saved ?? [:],
             rankingSnapshot: snapshot,
             seededFromGlobal: seededFromGlobal,
-            persistable: persistable
+            persistable: persistable,
+            latestMorningBriefing: response.latestMorningBriefing
         )
         state.scopes[key] = entry
         touchLRU(&state, scopeKey: key)
@@ -297,6 +324,8 @@ public struct FeedDigestCacheEngine: Sendable {
         response: FeedDigestStateResponse,
         eligibleFeedVaultIds: Set<String>,
         lang: String,
+        spaceSummaryLangByVault: [String: String] = [:],
+        effectiveLangByVault: [String: String] = [:],
         preserveRankingSnapshot: Bool = true,
         nowMs: Int64
     ) {
@@ -322,6 +351,7 @@ public struct FeedDigestCacheEngine: Sendable {
         state.scopes[Self.allScopeKey] = FeedDigestCacheEntry(
             scopeKey: Self.allScopeKey,
             lang: lang,
+            spaceSummaryLang: "",
             fetchedAt: nowMs,
             aiAvailable: response.aiAvailable,
             profile: response.profile,
@@ -330,18 +360,31 @@ public struct FeedDigestCacheEngine: Sendable {
             saved: allSaved,
             rankingSnapshot: allSnap,
             seededFromGlobal: false,
-            persistable: !allEnrichments.isEmpty
+            persistable: !allEnrichments.isEmpty,
+            latestMorningBriefing: response.latestMorningBriefing
         )
         touchLRU(&state, scopeKey: Self.allScopeKey)
 
         for vid in eligibleFeedVaultIds.sorted() {
             let existing = state.scopes[vid]
-            // Never downgrade a fresher direct per-space cache entry.
-            if let existing, !existing.seededFromGlobal, Self.isFresh(existing, nowMs: nowMs) {
+            let vaultSummaryLang = FeedDigest.canonicalFeedLang(spaceSummaryLangByVault[vid])
+            let effectiveScopeLang: String = {
+                if let explicit = effectiveLangByVault[vid]?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                    return explicit
+                }
+                if !vaultSummaryLang.isEmpty && vaultSummaryLang != FeedDigest.summaryLangAuto {
+                    return vaultSummaryLang
+                }
+                return lang
+            }()
+            // Never downgrade a fresher direct per-space cache entry matching the current space language.
+            if let existing, !existing.seededFromGlobal, Self.isFresh(existing, nowMs: nowMs),
+               existing.spaceSummaryLang == vaultSummaryLang {
                 continue
             }
             var merged: [String: FeedCardAi] = [:]
-            if let existing, TranslationCore.sameLanguageCode(existing.lang, lang) || existing.lang.isEmpty || lang.isEmpty {
+            if let existing, existing.spaceSummaryLang == vaultSummaryLang,
+               TranslationCore.sameLanguageCode(existing.lang, effectiveScopeLang) || existing.lang.isEmpty || effectiveScopeLang.isEmpty {
                 merged = existing.enrichments
             }
             if let incoming = byVault[vid] {
@@ -362,7 +405,8 @@ public struct FeedDigestCacheEngine: Sendable {
                 : FeedRankingSnapshot(profile: response.profile, votes: scopedVotes, nowMs: nowMs)
             state.scopes[vid] = FeedDigestCacheEntry(
                 scopeKey: vid,
-                lang: lang,
+                lang: effectiveScopeLang,
+                spaceSummaryLang: vaultSummaryLang,
                 fetchedAt: nowMs,
                 aiAvailable: response.aiAvailable,
                 profile: response.profile,
@@ -409,7 +453,9 @@ public struct FeedDigestCacheEngine: Sendable {
                 continue
             }
             if var scoped = state.scopes[item.vaultId] {
-                if scoped.lang.isEmpty || item.lang.isEmpty || TranslationCore.sameLanguageCode(scoped.lang, item.lang) {
+                let scopedAllowsPerPostLang = scoped.spaceSummaryLang == FeedDigest.summaryLangAuto
+                    || (scoped.spaceSummaryLang.isEmpty && FeedDigest.canonicalFeedLang(scoped.profile.lang).isEmpty)
+                if scopedAllowsPerPostLang || scoped.lang.isEmpty || item.lang.isEmpty || TranslationCore.sameLanguageCode(scoped.lang, item.lang) {
                     scoped.enrichments[item.cardId] = item
                     scoped.persistable = true
                     state.scopes[item.vaultId] = scoped
@@ -417,7 +463,9 @@ public struct FeedDigestCacheEngine: Sendable {
                 }
             }
             if var all = state.scopes[Self.allScopeKey] {
-                if all.lang.isEmpty || item.lang.isEmpty || TranslationCore.sameLanguageCode(all.lang, item.lang) {
+                let allAllowsPerPostLang = FeedDigest.canonicalFeedLang(all.profile.lang).isEmpty
+                    || !(state.scopes[item.vaultId]?.spaceSummaryLang.isEmpty ?? true)
+                if allAllowsPerPostLang || all.lang.isEmpty || item.lang.isEmpty || TranslationCore.sameLanguageCode(all.lang, item.lang) {
                     all.enrichments[item.cardId] = item
                     all.persistable = true
                     state.scopes[Self.allScopeKey] = all
@@ -436,12 +484,20 @@ public struct FeedDigestCacheEngine: Sendable {
         nowMs: Int64
     ) {
         guard Self.isValidAccount(accountId), var state = accounts[accountId] else { return }
-        let nextLang = profile.lang.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextLang = FeedDigest.canonicalFeedLang(profile.lang)
         var toRemove: [String] = []
         for (key, var entry) in state.scopes {
-            if !nextLang.isEmpty, !entry.lang.isEmpty, !TranslationCore.sameLanguageCode(entry.lang, nextLang) {
-                toRemove.append(key)
-                continue
+            let prevProfileLang = FeedDigest.canonicalFeedLang(entry.profile.lang)
+            let profileLangChanged = prevProfileLang != nextLang
+            // Global profile.lang changes invalidate "__all__" and every space inheriting account default
+            // (spaceSummaryLang.isEmpty), while preserving spaces with an explicit per-space override.
+            let inheritsProfileLang = (key == Self.allScopeKey) || entry.spaceSummaryLang.isEmpty
+            if inheritsProfileLang {
+                if profileLangChanged
+                    || (!nextLang.isEmpty && !entry.lang.isEmpty && !TranslationCore.sameLanguageCode(entry.lang, nextLang)) {
+                    toRemove.append(key)
+                    continue
+                }
             }
             entry.profile = profile
             if rerankAll || rerankScopeKey == key {
@@ -454,6 +510,48 @@ public struct FeedDigestCacheEngine: Sendable {
             state.lruOrder.removeAll { $0 == key }
         }
         accounts[accountId] = state
+    }
+
+    /// Evicts any cached space whose persisted `vault.chat.feed.summaryLang` changed (e.g. via sync from another device).
+    @discardableResult
+    public mutating func pruneMismatchedSpaceLangs(accountId: String, spaceSummaryLangByVault: [String: String]) -> Bool {
+        guard Self.isValidAccount(accountId), var state = accounts[accountId] else { return false }
+        var evictedVaultIds = Set<String>()
+        for (key, entry) in state.scopes where key != Self.allScopeKey {
+            let expected = FeedDigest.canonicalFeedLang(spaceSummaryLangByVault[key])
+            if entry.spaceSummaryLang != expected {
+                evictedVaultIds.insert(key)
+            }
+        }
+        guard !evictedVaultIds.isEmpty else { return false }
+        for vid in evictedVaultIds {
+            state.scopes.removeValue(forKey: vid)
+            state.lruOrder.removeAll { $0 == vid }
+        }
+        if var all = state.scopes[Self.allScopeKey] {
+            all.enrichments = all.enrichments.filter { !evictedVaultIds.contains($0.value.vaultId) }
+            let remainingIds = Set(all.enrichments.keys)
+            all.votes = all.votes.filter { remainingIds.contains($0.key) }
+            all.saved = all.saved.filter { remainingIds.contains($0.key) }
+            all.persistable = !all.enrichments.isEmpty
+            all.latestMorningBriefing = nil
+            state.scopes[Self.allScopeKey] = all
+        }
+        accounts[accountId] = state
+        return true
+    }
+
+    /// Promotes an already-fetched RAM entry to persistable once vault metadata syncs and confirms eligibility.
+    @discardableResult
+    public mutating func promoteToPersistableIfEligible(accountId: String, vaultId: String, expectedSpaceSummaryLang: String) -> Bool {
+        guard Self.isValidAccount(accountId), !vaultId.isEmpty, var state = accounts[accountId] else { return false }
+        guard var entry = state.scopes[vaultId], !entry.persistable, entry.fetchedAt > 0 else { return false }
+        let canon = FeedDigest.canonicalFeedLang(expectedSpaceSummaryLang)
+        guard entry.spaceSummaryLang == canon else { return false }
+        entry.persistable = true
+        state.scopes[vaultId] = entry
+        accounts[accountId] = state
+        return true
     }
 
     public mutating func patchVote(
@@ -521,6 +619,7 @@ public struct FeedDigestCacheEngine: Sendable {
             all.votes = all.votes.filter { remainingIds.contains($0.key) }
             all.saved = all.saved.filter { remainingIds.contains($0.key) }
             all.persistable = !all.enrichments.isEmpty
+            all.latestMorningBriefing = nil
             state.scopes[Self.allScopeKey] = all
         }
         accounts[accountId] = state
@@ -547,8 +646,10 @@ public struct FeedDigestCacheEngine: Sendable {
             let prevSaved = all.saved.count
             all.votes = all.votes.filter { !removedIds.contains($0.key) && (remainingIds.isEmpty ? false : remainingIds.contains($0.key)) }
             all.saved = all.saved.filter { !removedIds.contains($0.key) && (remainingIds.isEmpty ? false : remainingIds.contains($0.key)) }
-            if all.enrichments.count != before || all.votes.count != prevVotes || all.saved.count != prevSaved {
+            let scopeMutated = changed || all.enrichments.count != before || all.votes.count != prevVotes || all.saved.count != prevSaved
+            if scopeMutated {
                 all.persistable = !all.enrichments.isEmpty
+                all.latestMorningBriefing = nil
                 state.scopes[Self.allScopeKey] = all
                 changed = true
             }

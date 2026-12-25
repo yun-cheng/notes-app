@@ -543,4 +543,107 @@ public enum EntryReminders {
         let body = Doc.plainText(card.content)
         return "\(card.displayTitle) \(body)".lowercased()
     }
+
+    public static let localNotificationPrefix = "erem:"
+
+    public struct LocalNotificationPlan: Sendable, Equatable {
+        public let identifier: String
+        public let reminderId: String
+        public let cardId: String
+        public let vaultId: String
+        public let fireAtMs: Int64
+        public let title: String
+        public let body: String
+        public let isPrivate: Bool
+        public let isHidden: Bool
+        public let includeCardId: Bool
+
+        public init(
+            identifier: String,
+            reminderId: String,
+            cardId: String,
+            vaultId: String,
+            fireAtMs: Int64,
+            title: String,
+            body: String,
+            isPrivate: Bool,
+            isHidden: Bool,
+            includeCardId: Bool
+        ) {
+            self.identifier = identifier
+            self.reminderId = reminderId
+            self.cardId = cardId
+            self.vaultId = vaultId
+            self.fireAtMs = fireAtMs
+            self.title = title
+            self.body = body
+            self.isPrivate = isPrivate
+            self.isHidden = isHidden
+            self.includeCardId = includeCardId
+        }
+    }
+
+    /// Pure local OS notification planner for `entry_reminders`:
+    /// - Formats identifiers as `erem:<id>`
+    /// - Adjusts server `remindAt` by `clockOffsetMs` to local device time (`remindAt - clockOffsetMs`)
+    /// - Suppresses past-due items, deleted/view-once/expired cards, and locked hidden vaults
+    /// - Redacts title/body and omits `cardId` for private, encrypted, hidden, or locked vaults
+    public static func planLocalNotifications(
+        reminders: [EntryReminderItem],
+        cardsById: [String: Card],
+        vaults: [Vault],
+        lockedVaults: Set<String>,
+        nowMs: Int64,
+        clockOffsetMs: Int64 = 0
+    ) -> [LocalNotificationPlan] {
+        let vaultById = Dictionary(vaults.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let serverNowMs = nowMs + clockOffsetMs
+        var out: [LocalNotificationPlan] = []
+        for rem in reminders {
+            guard !rem.id.isEmpty, !rem.cardId.isEmpty else { continue }
+            let deviceFireMs = rem.remindAt - clockOffsetMs
+            guard deviceFireMs > nowMs else { continue }
+            // Fail closed: unknown or withheld vaults must never schedule plaintext notifications.
+            guard let vault = vaultById[rem.vaultId], !vault.isWithheld else { continue }
+            let isLocked = lockedVaults.contains(rem.vaultId)
+            let isHidden = vault.hidden
+            if isHidden && isLocked { continue }
+            let expiryCheckAt = max(serverNowMs, rem.remindAt)
+            if let card = cardsById[rem.cardId] {
+                if card.deleted || card.viewOnce || card.isExpired(chat: vault.chat, now: expiryCheckAt) {
+                    continue
+                }
+            } else if !isLocked {
+                // Unlocked space whose card is missing (purged after delete/view-once/expiry): do not leak `rem.title`.
+                continue
+            }
+            let isPrivate = vault.isPrivate || vault.isEncrypted || vault.pin != nil || vault.members_need_pin == true || isHidden || isLocked
+            let title: String
+            let body: String
+            if isPrivate {
+                title = "Private reminder"
+                body = "Entry reminder"
+            } else {
+                let cardTitle = cardsById[rem.cardId]?.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let remTitle = rem.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                title = !cardTitle.isEmpty ? cardTitle : (!remTitle.isEmpty ? remTitle : "Entry reminder")
+                body = rem.scope == "everyone" ? "Space reminder" : "Reminder"
+            }
+            out.append(LocalNotificationPlan(
+                identifier: "\(localNotificationPrefix)\(rem.id)",
+                reminderId: rem.id,
+                cardId: rem.cardId,
+                vaultId: rem.vaultId,
+                fireAtMs: deviceFireMs,
+                title: title,
+                body: body,
+                isPrivate: isPrivate,
+                isHidden: isHidden,
+                includeCardId: !isHidden && !isPrivate
+            ))
+        }
+        return out.sorted { a, b in
+            a.fireAtMs != b.fireAtMs ? a.fireAtMs < b.fireAtMs : a.reminderId < b.reminderId
+        }
+    }
 }

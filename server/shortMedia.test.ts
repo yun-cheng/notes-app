@@ -970,6 +970,71 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
         'oktw.cc',
       ),
     ).toBeNull();
+
+    // Systematic site-image filtering on oktw.cc (and all hosts): each rule independently proven with neutral filenames.
+    const oktwChromeHtml = `
+      <html>
+        <head>
+          <meta property="og:image:secure_url" content="https://oktw.cc/og-graphic.png?v=2" />
+          <link rel="preload" as="image" href="https://oktw.cc/og-graphic.png" />
+        </head>
+        <body>
+          <div class="header"><img src="https://oktw.cc/c1.png" /></div>
+          <div class="nav"><img src="https://oktw.cc/c2.png" /></div>
+          <div class="navbar"><img src="https://oktw.cc/c3.png" /></div>
+          <div class="promo-banner"><img src="https://thirdparty.example/c4.jpg" /></div>
+          <section class="tutorial"><img src="https://oktw.cc/c5.png" /></section>
+          <button type="button"><img src="https://oktw.cc/c6.png" /></button>
+          <img src="https://oktw.cc/img/c7.png" />
+          <img src="https://oktw.cc/images/c8.webp" />
+          <img src="https://oktw.cc/oktw-c9.jpg" />
+          <img src="https://oktw.cc/og-graphic.png" />
+          <img src="https://oktw.cc/c10.png" style="width: 24px; height: 24px" />
+          <img src="https://oktw.cc/c11.png" class="w-6 h-6 inline" />
+          <img src="https://oktw.cc/c12.png" class="sm:size-6" />
+          <img src="https://oktw.cc/c13.png" class="w-[24px] h-[24px]" />
+          <img src="https://oktw.cc/c14.png" width="24px" height="24px" />
+          <div class="footer"><img src="https://oktw.cc/c15.png" /></div>
+        </body>
+      </html>
+    `;
+    expect(extractShortMediaFromHtml(oktwChromeHtml, 'https://oktw.cc/OkDemo1').images).toEqual([]);
+
+    // Real uploaded image on CDN subdomain inside the same page is still extracted cleanly,
+    // including `<button>` lightbox wrappers, `alt="My Hero Academia"`, and `/uploads/images/`.
+    const oktwMixedHtml = oktwChromeHtml.replace(
+      '</body>',
+      `
+        <p class="copyright">Copyright 2026
+        <main class="layout-with-sidebar has-sidebar">
+          <div class="share-content">
+            <button type="button"><img src="https://i.oktw.cc/uploads/my-hero-academia.jpg" alt="My Hero Academia" class="w-full" /></button>
+            <img src="https://oktw.cc/uploads/images/real-photo.jpg" />
+          </div>
+        </main>
+      </body>`,
+    );
+    expect(extractShortMediaFromHtml(oktwMixedHtml, 'https://oktw.cc/OkDemo1').images).toEqual([
+      'https://i.oktw.cc/uploads/my-hero-academia.jpg',
+      'https://oktw.cc/uploads/images/real-photo.jpg',
+    ]);
+
+    // Video-only page does not fall back to ambiguous bare-host decorative graphics.
+    const oktwVideoHtml = `
+      <html><body>
+        <img src="https://oktw.cc/ambiguous-graphic.png" />
+        <video src="https://cdn.oktw.cc/uploads/clip.mp4"></video>
+      </body></html>
+    `;
+    const oktwVideoExtracted = extractShortMediaFromHtml(oktwVideoHtml, 'https://oktw.cc/OkVid1');
+    expect(oktwVideoExtracted.videos).toEqual(['https://cdn.oktw.cc/uploads/clip.mp4']);
+    expect(oktwVideoExtracted.images).toEqual([]);
+
+    // Deeply nested unclosed chrome `<div>` blocks complete in linear `O(N)` time (no quadratic indexOf scan).
+    const nestedChrome = '<div class="navbar">' + '<div>'.repeat(8000) + '<span>x</span>';
+    const chromeT0 = Date.now();
+    expect(extractShortMediaFromHtml(nestedChrome, 'https://oktw.cc/OkPerf').images).toEqual([]);
+    expect(Date.now() - chromeT0).toBeLessThan(300);
   });
 
   it('hardens against redirect bounce-back, cookie injection/bloat, prototype hosts, form caps, query-string image traps, cross-scheme ports, lone surrogates, and ReDoS', async () => {

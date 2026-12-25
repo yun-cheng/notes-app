@@ -256,6 +256,25 @@ const DCARD_MEGAPX_BARE_RE = /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(
 const DCARD_MEGAPX_VARIANT_RE = /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/([^/?#]+)$/i;
 const BARE_URL_RE = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
 
+/**
+ * True when `raw` points to a Dcard built-in sticker asset (e.g. `https://sticker-assets.dcard.tw/images/...`).
+ * Stickers render at compact native sticker size without a full-width frame or border, matching Dcard's real layout.
+ */
+export function isDcardStickerUrl(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const h = u.hostname.toLowerCase().replace(/\.+$/, '');
+    if (h === 'sticker-assets.dcard.tw') return true;
+    return (h === 'dcard.tw' || h.endsWith('.dcard.tw')) && /\/stickers?\//i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function rankDcardMegapxVariant(url: string): number {
   if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return 4;
   if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return 3;

@@ -746,6 +746,18 @@
         "input": "https://meee.com.tw/v/Vid_42",
         "expected": { "host": "meee.com.tw", "label": "meee.com.tw", "code": "Vid_42", "canonicalUrl": "https://meee.com.tw/v/Vid_42" }
       },
+      {
+        "name": "drrop.cc media view link (/v/<code>)",
+        "input": "https://drrop.cc/v/DrDemo1",
+        "expected": { "host": "drrop.cc", "label": "drrop.cc", "code": "DrDemo1", "canonicalUrl": "https://drrop.cc/v/DrDemo1" }
+      },
+      {
+        "name": "oktw.cc share link",
+        "input": "https://oktw.cc/OkDemo1",
+        "expected": { "host": "oktw.cc", "label": "oktw.cc", "code": "OkDemo1", "canonicalUrl": "https://oktw.cc/OkDemo1" }
+      },
+      { "name": "rejects drrop.cc delete token link (/d/<token>)", "input": "https://drrop.cc/d/SecretDel1", "expected": null },
+      { "name": "rejects oktw.cc management route", "input": "https://oktw.cc/manage", "expected": null },
       { "name": "rejects single-segment meee.com.tw direct image page (handled as inline image)", "input": "https://meee.com.tw/XyZ987", "expected": null },
       { "name": "rejects unknown 2-segment meee.com.tw prefix", "input": "https://meee.com.tw/x/Demo123", "expected": null },
       { "name": "rejects direct duk.tw raster image URL (handled as inline image)", "input": "https://duk.tw/Abc123.jpg", "expected": null },
@@ -762,11 +774,20 @@
       { "input": "https://myppt.cc/images/link-card.png", "expected": true },
       { "input": "https://cdn.lurl.cc/thumb.webp", "expected": true },
       { "input": "https://ppt.cc/fAbC1x", "expected": true },
+      { "input": "https://ppt.cc/fAbC12x@.jpg", "expected": false },
+      { "input": "https://ppt.cc/images/og.png", "expected": true },
       { "input": "https://risu.io/images/og.png", "expected": true },
+      { "input": "https://oktw.cc/img/og.png", "expected": true },
+      { "input": "https://oktw.cc/oktw-preview.jpg", "expected": true },
+      { "input": "https://cdn.oktw.cc/share.jpg", "expected": true },
+      { "input": "https://drrop.cc/images/og.png", "expected": true },
+      { "input": "https://cdn.drrop.cc/card.webp", "expected": true },
       { "input": "https://meee.com.tw/a/Album99", "expected": true },
       { "input": "https://meee.com.tw/images/og.png", "expected": true },
       { "input": "https://meee.com.tw/XyZ987", "expected": false },
       { "input": "https://i.meee.com.tw/XyZ987.jpg", "expected": false },
+      { "input": "https://i.meee.com.tw/assets/logo.png", "expected": true },
+      { "input": "https://assets.meee.com.tw/card.png", "expected": true },
       { "input": "https://duk.tw/AbC987", "expected": true },
       { "input": "https://duk.tw/assets/og-card.png", "expected": true },
       { "input": "https://duk.tw/Abc123.jpg", "expected": false },
@@ -790,7 +811,7 @@
       }
     ],
     "extractFromDocs": {
-      "name": "extracts all 6 short-media hosts from paragraph, link mark, image src, and extraTexts while skipping codeBlock, inline meee/duk images, and deduplicating",
+      "name": "extracts all 8 short-media hosts from paragraph, link mark, image src, and extraTexts while skipping codeBlock, inline meee/duk images, and deduplicating",
       "doc": {
         "type": "doc",
         "content": [

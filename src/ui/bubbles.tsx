@@ -29,7 +29,7 @@ import { feedMuteReason, isFeedCardSensitive } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
-import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
+import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, isDcardStickerUrl, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { useLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
@@ -331,11 +331,12 @@ function FeedMediaTile({
     if (broken) onBroken(src);
   }, [broken, src, onBroken]);
   if (broken || !displaySrc) return null;
+  const isSticker = isDcardStickerUrl(src);
   return (
     <button
       type="button"
-      className="bubble__feed-img-link bubble__feed-img-btn"
-      aria-label={label}
+      className={`bubble__feed-img-link bubble__feed-img-btn${isSticker ? ' bubble__feed-img-link--sticker' : ''}`}
+      aria-label={isSticker ? 'View sticker' : label}
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onClick={(e) => {
@@ -345,10 +346,10 @@ function FeedMediaTile({
     >
       <img
         src={displaySrc}
-        alt={alt}
+        alt={isSticker ? 'Dcard sticker' : alt}
         loading="lazy"
         referrerPolicy="no-referrer"
-        className="bubble__feed-img"
+        className={`bubble__feed-img${isSticker ? ' bubble__feed-img--sticker' : ''}`}
         onError={onError}
       />
     </button>

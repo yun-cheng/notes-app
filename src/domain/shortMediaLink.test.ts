@@ -226,19 +226,21 @@ describe('shortMediaLink', () => {
     expect(isShortMediaDestructiveUrl('https://drrop.cc/v/AbCd123')).toBe(false);
     expect(isShortMediaDestructiveUrl('https://oktw.cc/OkDemo1')).toBe(false);
 
-    // Share pages & site OG/brand assets are suppressed from inline <img> rendering; direct CDN uploads stay inline.
+    // Default-suppress: ALL hosted URLs & subdomains on drrop.cc and oktw.cc are suppressed from raw feed photos
+    // (just like lurl.cc, myppt.cc, and risu.io) so site/OG link-card graphics never leak into posts!
     expect(isShortMediaHostedUrl('https://drrop.cc/v/AbCd123')).toBe(true);
     expect(isShortMediaHostedUrl('https://drrop.cc./v/AbCd123')).toBe(true);
     expect(isShortMediaHostedUrl('https://drrop.cc/images/og.png')).toBe(true);
+    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe(true);
     expect(isShortMediaHostedUrl('https://oktw.cc/OkDemo1')).toBe(true);
+    expect(isShortMediaHostedUrl('https://oktw.cc/img/og.png')).toBe(true);
+    expect(isShortMediaHostedUrl('https://oktw.cc/oktw-card.jpg')).toBe(true);
     expect(isShortMediaHostedUrl('https://oktw.cc/static/share.jpg')).toBe(true);
-    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/uploads/photo1.jpg')).toBe(false);
-    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe(false);
-    expect(isShortMediaHostedUrl('https://i.oktw.cc/uploads/photo2.png')).toBe(false);
-    expect(isShortMediaHostedUrl('https://i.oktw.cc/files/abc123?format=webp')).toBe(false);
+    expect(isShortMediaHostedUrl('https://i.oktw.cc/uploads/photo2.png')).toBe(true);
     expect(resolveInlineImageUrl('https://drrop.cc/v/AbCd123')).toBeNull();
     expect(resolveInlineImageUrl('https://oktw.cc/OkDemo1')).toBeNull();
-    expect(resolveInlineImageUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe('https://cdn.drrop.cc/images/photo1.jpg');
+    expect(resolveInlineImageUrl('https://oktw.cc/img/og.png')).toBeNull();
+    expect(resolveInlineImageUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBeNull();
 
     const extracted = extractShortMediaLinksFromDocs(
       [
@@ -305,14 +307,14 @@ describe('shortMediaLink', () => {
       expect(resolveInlineImageUrl(u), `expected inline blocked: ${u}`).toBeNull();
     }
 
-    // Mobile share hosts are suppressed from auto-unfurl/inline img; direct CDN images remain allowed.
+    // Mobile share hosts and drrop.cc/oktw.cc CDN subdomains are default-suppressed from raw feed photos/inline img.
     expect(isShortMediaHostedUrl('https://m.drrop.cc/v/AbCd123')).toBe(true);
     expect(isShortMediaHostedUrl('https://m.oktw.cc/OkDemo1')).toBe(true);
     expect(isShortMediaDestructiveUrl('https://drrop.cc/d_Ab12')).toBe(false);
     expect(isShortMediaDestructiveUrl('https://drrop.cc/del_9x')).toBe(false);
     expect(isShortMediaDestructiveUrl('https://oktw.cc/edition1')).toBe(false);
-    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe(false);
-    expect(isShortMediaHostedUrl('https://i.oktw.cc/uploads/photo2.webp')).toBe(false);
+    expect(isShortMediaHostedUrl('https://cdn.drrop.cc/images/photo1.jpg')).toBe(true);
+    expect(isShortMediaHostedUrl('https://i.oktw.cc/uploads/photo2.webp')).toBe(true);
 
     // Expanded trailing punctuation stripping (`》`, `}`, `”`, `…`).
     expect(parseShortMediaLink('https://drrop.cc/v/AbCd123》')?.canonicalUrl).toBe('https://drrop.cc/v/AbCd123');

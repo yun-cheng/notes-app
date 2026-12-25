@@ -6,6 +6,7 @@ import { formatDcardLikeLabel, parseDcardPostUrl } from '../domain/dcardParser';
 import {
   feedImageDedupeKey,
   formatRelativeFeedTime,
+  isDcardStickerUrl,
   isGenericAnonymousAuthor,
   parseYouTubeEmbed,
   type YouTubeEmbedInfo,
@@ -88,11 +89,12 @@ function DcardCommentThumb({
     if (broken) onBroken(src);
   }, [broken, src, onBroken]);
   if (broken || !displaySrc) return null;
+  const isSticker = isDcardStickerUrl(src);
   return (
     <button
       type="button"
-      className="feed-comment__thumb-link feed-comment__thumb-btn"
-      aria-label="View comment photo"
+      className={`feed-comment__thumb-link feed-comment__thumb-btn${isSticker ? ' feed-comment__thumb-btn--sticker' : ''}`}
+      aria-label={isSticker ? 'View sticker' : 'View comment photo'}
       onClick={(e) => {
         e.stopPropagation();
         onOpen(src);
@@ -100,10 +102,10 @@ function DcardCommentThumb({
     >
       <img
         src={displaySrc}
-        alt="Comment image"
+        alt={isSticker ? 'Dcard sticker' : 'Comment image'}
         loading="lazy"
         referrerPolicy="no-referrer"
-        className="feed-comment__thumb"
+        className={`feed-comment__thumb${isSticker ? ' feed-comment__thumb--sticker' : ''}`}
         onError={onError}
       />
     </button>

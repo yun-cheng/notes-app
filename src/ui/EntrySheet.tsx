@@ -24,7 +24,6 @@ import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLa
 import { canRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
-import { openOutside } from './translate';
 import { ReminderDialog } from './ReminderPicker';
 import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
 import { StyleMenu } from './EntryStyle';
@@ -1036,7 +1035,6 @@ function EntryDetail({
           can={can}
           isFeedReader
           safeFeedUrl={safeFeedUrl}
-          canSaveToSpace={!viewOnly && saveDestinations.length > 0}
           preserveLineBreaks={preserveLineBreaks}
           onTogglePreserveLineBreaks={() => setPreserveLineBreaks((v) => !v)}
           canRefetchFeedPost={canRefetchFeedPost}
@@ -1062,7 +1060,6 @@ function EntryDetail({
           onSchedule={() => setScheduling(true)}
           onRemind={() => setReminding(true)}
           activeReminderLabel={activeReminder ? formatReminderTime(activeReminder.remindAt) : undefined}
-          onSaveToSpace={() => setSavingToSpace(true)}
           onClose={onClose}
           onCloseWithoutSaving={closeWithoutSaving}
         />
@@ -1322,7 +1319,6 @@ function EntryDetail({
         can={can}
         isFeedReader={false}
         safeFeedUrl={safeFeedUrl}
-        canSaveToSpace={false}
         page={page}
         storedCount={stored.length}
         showTitle={showTitle}
@@ -1332,7 +1328,6 @@ function EntryDetail({
         onShare={() => setSharing(true)}
         onSchedule={() => setScheduling(true)}
         onRemind={() => setReminding(true)}
-        onSaveToSpace={() => setSavingToSpace(true)}
         onClose={onClose}
         onCloseWithoutSaving={closeWithoutSaving}
       />
@@ -1515,7 +1510,6 @@ function EntrySheetHeader({
   can,
   isFeedReader,
   safeFeedUrl,
-  canSaveToSpace,
   preserveLineBreaks,
   onTogglePreserveLineBreaks,
   canRefetchFeedPost,
@@ -1535,7 +1529,6 @@ function EntrySheetHeader({
   onSchedule,
   onRemind,
   activeReminderLabel,
-  onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
 }: {
@@ -1544,7 +1537,6 @@ function EntrySheetHeader({
   can: Permissions;
   isFeedReader: boolean;
   safeFeedUrl?: string;
-  canSaveToSpace: boolean;
   preserveLineBreaks?: boolean;
   onTogglePreserveLineBreaks?: () => void;
   canRefetchFeedPost?: boolean;
@@ -1564,7 +1556,6 @@ function EntrySheetHeader({
   onSchedule: () => void;
   onRemind: () => void;
   activeReminderLabel?: string;
-  onSaveToSpace: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
 }) {
@@ -1611,7 +1602,6 @@ function EntrySheetHeader({
           can={can}
           isFeedReader={isFeedReader}
           safeFeedUrl={safeFeedUrl}
-          canSaveToSpace={canSaveToSpace}
           preserveLineBreaks={preserveLineBreaks}
           onTogglePreserveLineBreaks={onTogglePreserveLineBreaks}
           page={page}
@@ -1629,7 +1619,6 @@ function EntrySheetHeader({
           onSchedule={onSchedule}
           onRemind={onRemind}
           activeReminderLabel={activeReminderLabel}
-          onSaveToSpace={onSaveToSpace}
           onClose={onClose}
           onCloseWithoutSaving={onCloseWithoutSaving}
         />
@@ -1738,7 +1727,6 @@ function EntryOverflowMenu({
   can,
   isFeedReader,
   safeFeedUrl,
-  canSaveToSpace,
   preserveLineBreaks,
   onTogglePreserveLineBreaks,
   page,
@@ -1756,7 +1744,6 @@ function EntryOverflowMenu({
   onSchedule,
   onRemind,
   activeReminderLabel,
-  onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
 }: {
@@ -1765,7 +1752,6 @@ function EntryOverflowMenu({
   can: Permissions;
   isFeedReader: boolean;
   safeFeedUrl?: string;
-  canSaveToSpace: boolean;
   preserveLineBreaks?: boolean;
   onTogglePreserveLineBreaks?: () => void;
   page: number;
@@ -1783,7 +1769,6 @@ function EntryOverflowMenu({
   onSchedule: () => void;
   onRemind: () => void;
   activeReminderLabel?: string;
-  onSaveToSpace: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
 }) {
@@ -1841,28 +1826,29 @@ function EntryOverflowMenu({
   );
 
   if (isFeedReader) {
+    const showLineBreakToggle = card.feed?.platform === 'ptt' && !!onTogglePreserveLineBreaks;
+    const showRemind = !viewOnly && !card.archived;
+    const hasPrimaryGroup = showLineBreakToggle || canPin || showRemind;
     return (
       <div ref={ref} className="style-menu context-menu note-sheet__menu" role="menu" aria-label="More options" style={style} onKeyDown={onKeyDown}>
-        <div className="style-menu__group">
-          {safeFeedUrl && item({ icon: 'open', label: 'Open original', onSelect: () => openOutside(safeFeedUrl) })}
-          {card.feed?.platform === 'ptt' &&
-            onTogglePreserveLineBreaks &&
-            item({
-              icon: 'note',
-              label: 'Original line breaks',
-              checked: !!preserveLineBreaks,
-              onSelect: onTogglePreserveLineBreaks,
-            })}
-          {canPin && item({ icon: 'pin', label: card.pinnedAt ? 'Unpin' : 'Pin', onSelect: () => void pin([card.id], !card.pinnedAt) })}
-          {canSaveToSpace && item({ icon: 'forward', label: 'Save to Space…', onSelect: () => afterClosing(onSaveToSpace) })}
-          {!viewOnly &&
-            !card.archived &&
-            item({
-              icon: 'bell',
-              label: activeReminderLabel ? `Remind (${activeReminderLabel})` : 'Remind…',
-              onSelect: () => afterClosing(onRemind),
-            })}
-        </div>
+        {hasPrimaryGroup && (
+          <div className="style-menu__group">
+            {showLineBreakToggle &&
+              item({
+                icon: 'note',
+                label: 'Original line breaks',
+                checked: !!preserveLineBreaks,
+                onSelect: onTogglePreserveLineBreaks,
+              })}
+            {canPin && item({ icon: 'pin', label: card.pinnedAt ? 'Unpin' : 'Pin', onSelect: () => void pin([card.id], !card.pinnedAt) })}
+            {showRemind &&
+              item({
+                icon: 'bell',
+                label: activeReminderLabel ? `Remind (${activeReminderLabel})` : 'Remind…',
+                onSelect: () => afterClosing(onRemind),
+              })}
+          </div>
+        )}
         <div className="style-menu__group">
           {item({ icon: 'copy', label: 'Copy', onSelect: () => copy([card.id]) })}
           {item({

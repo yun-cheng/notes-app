@@ -4,6 +4,7 @@ import { displayTitle, splitLinks } from '../domain/content';
 import { parseDcardPostUrl } from '../domain/dcardParser';
 import {
   feedImageDedupeKey,
+  isDcardStickerUrl,
   parseYouTubeEmbed,
   resolveInlineImageUrl,
   stripImageUrlsFromExcerpt,
@@ -122,12 +123,13 @@ function FeedInlineImage({
       </p>
     );
   }
+  const isSticker = isDcardStickerUrl(src);
   return (
-    <figure className="feed-inline-img">
+    <figure className={`feed-inline-img${isSticker ? ' feed-inline-img--sticker' : ''}`}>
       <button
         type="button"
-        className="feed-inline-img__link feed-inline-img__btn"
-        aria-label={`View ${alt}`}
+        className={`feed-inline-img__link feed-inline-img__btn${isSticker ? ' feed-inline-img__btn--sticker' : ''}`}
+        aria-label={isSticker ? 'View sticker' : `View ${alt}`}
         onClick={(e) => {
           e.stopPropagation();
           onOpen(src);
@@ -135,10 +137,10 @@ function FeedInlineImage({
       >
         <img
           src={displaySrc}
-          alt={alt}
+          alt={isSticker ? 'Dcard sticker' : alt}
           loading="lazy"
           referrerPolicy="no-referrer"
-          className="feed-inline-img__img"
+          className={`feed-inline-img__img${isSticker ? ' feed-inline-img__img--sticker' : ''}`}
           onError={onError}
         />
       </button>

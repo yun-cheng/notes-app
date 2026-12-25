@@ -287,13 +287,18 @@ export function isShortMediaDestructiveUrl(raw: string | null | undefined): bool
   return false;
 }
 
+const SITE_ASSET_PATH_RE =
+  /(?:^|\/)(?:img|images?|static|assets|public|og|share|meta|logo|brand|default|preview|card|banner|cover|thumb|icons?|site|ui|_next|_nuxt)\b/i;
+
 /**
- * True when `raw` is a generic link-card / site-hosted preview graphic on an allowlisted short-media host
- * (such as `https://myppt.cc/images/link-card.png` or `https://lurl.cc/...`), OR any destructive/delete URL
- * on an allowlisted short-media host family (even with a `.jpg` suffix or CDN subdomain).
- * Note: non-destructive direct raster image URLs on image-hosting CDN subdomains (e.g. `https://i.meee.com.tw/abc.jpg`,
- * `https://duk.tw/abc.jpg`, `https://cdn.drrop.cc/images/a.jpg`, `https://i.oktw.cc/a.webp`) are NOT
- * suppressed so direct uploaded images still render inline!
+ * True when `raw` is a share page, destructive/delete URL, or site-hosted link-card/preview graphic on an
+ * allowlisted short-media host (such as `https://myppt.cc/images/link-card.png`, `https://oktw.cc/img/og.png`,
+ * or `https://drrop.cc/...`).
+ *
+ * Default-suppress design: EVERY allowlisted short-media host (and its subdomains) returns `true` automatically
+ * so newly added hosts can NEVER leak site link-card graphics into feed photos. Only the three hosts that
+ * natively double as direct inline image URLs (`ppt.cc/<id>@.jpg`, `meee.com.tw/<id>` / `i.meee.com.tw/<id>.jpg`,
+ * and `duk.tw/<id>.jpg`) carry narrow direct-raster exemptions outside site-asset paths (and never for destructive URLs).
  */
 export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
   if (typeof raw !== 'string') return false;
@@ -305,52 +310,40 @@ export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     const h = u.hostname.toLowerCase().replace(/\.+$/, '');
-    if (
-      h === 'lurl.cc' ||
-      h.endsWith('.lurl.cc') ||
-      h === 'myppt.cc' ||
-      h.endsWith('.myppt.cc') ||
-      h === 'risu.io' ||
-      h.endsWith('.risu.io')
-    ) {
-      return true;
-    }
+    if (!isShortMediaHostFamily(h)) return false;
+
     if (h === 'ppt.cc' || h.endsWith('.ppt.cc')) {
       const path = u.pathname.toLowerCase();
       // Keep direct raster images (`https://ppt.cc/<id>@.jpg`) inline; suppress share pages & site assets.
       if (RASTER_EXT_RE.test(path)) {
-        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+        return SITE_ASSET_PATH_RE.test(path);
       }
       return true;
     }
-    if (h === 'meee.com.tw' || h === 'www.meee.com.tw') {
+    if (h === 'meee.com.tw' || h.endsWith('.meee.com.tw')) {
+      if (h === 'i.meee.com.tw') {
+        // Direct CDN raster images (`i.meee.com.tw/<id>.jpg`) stay inline unless under a site-asset path.
+        return RASTER_EXT_RE.test(u.pathname) ? SITE_ASSET_PATH_RE.test(u.pathname) : true;
+      }
+      if (h !== 'meee.com.tw' && h !== 'www.meee.com.tw') {
+        // Non-CDN subdomains (`assets.meee.com.tw`, etc.) default-suppress.
+        return true;
+      }
       const segs = u.pathname.split('/').filter(Boolean);
-      // Keep single-segment `meee.com.tw/<id>` direct image links untouched; only flag album/video/share pages or OG assets.
+      // Keep single-segment `meee.com.tw/<id>` direct image links untouched; only flag album/video/share pages or site assets.
       if (segs.length === 2 && MEEE_SUBPATH_PREFIXES.has(segs[0].toLowerCase())) return true;
-      return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(u.pathname);
+      return SITE_ASSET_PATH_RE.test(u.pathname);
     }
-    if (h === 'duk.tw' || h === 'www.duk.tw') {
+    if (h === 'duk.tw' || h.endsWith('.duk.tw')) {
       const path = u.pathname.toLowerCase();
       if (RASTER_EXT_RE.test(path)) {
-        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
+        return SITE_ASSET_PATH_RE.test(path);
       }
       return true;
     }
-    if (
-      h === 'drrop.cc' ||
-      h === 'www.drrop.cc' ||
-      h === 'm.drrop.cc' ||
-      h === 'oktw.cc' ||
-      h === 'www.oktw.cc' ||
-      h === 'm.oktw.cc'
-    ) {
-      const path = u.pathname.toLowerCase();
-      if (RASTER_EXT_RE.test(path)) {
-        return /(?:^|\/)(?:images?|static|assets|og|share|meta|logo|brand|default)\b/i.test(path);
-      }
-      return true;
-    }
-    return false;
+    // All other allowlisted short-media hosts (`lurl.cc`, `myppt.cc`, `risu.io`, `drrop.cc`, `oktw.cc`, and any future host)
+    // suppress all hosted URLs/subdomains from raw feed photos so link-card/OG graphics never leak.
+    return true;
   } catch {
     return false;
   }

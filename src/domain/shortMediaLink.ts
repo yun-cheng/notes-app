@@ -1,6 +1,6 @@
 /**
  * Pure domain helpers for Taiwan short-link media hosts (`lurl.cc`, `myppt.cc`, `ppt.cc`,
- * `meee.com.tw`, `duk.tw`, `risu.io`, `drrop.cc`, and `oktw.cc`) frequently shared on Dcard and PTT posts/comments.
+ * `meee.com.tw`, `duk.tw`, `risu.io`, `drrop.cc`, `oktw.cc`, `liurl.cc`, and `urlo.cc`) frequently shared on Dcard and PTT posts/comments.
  *
  * These URLs point to standalone HTML share pages (often protected by an `MMDD` date password
  * such as `1221` for Dec 21) rather than direct raster images, so they must NEVER be treated
@@ -18,7 +18,9 @@ export type ShortMediaHost =
   | 'duk.tw'
   | 'risu.io'
   | 'drrop.cc'
-  | 'oktw.cc';
+  | 'oktw.cc'
+  | 'liurl.cc'
+  | 'urlo.cc';
 
 export interface ParsedShortMediaLink {
   host: ShortMediaHost;
@@ -44,6 +46,10 @@ const HOST_MAP: ReadonlyMap<string, { host: ShortMediaHost; label: string }> = n
   ['www.drrop.cc', { host: 'drrop.cc', label: 'drrop.cc' }],
   ['oktw.cc', { host: 'oktw.cc', label: 'oktw.cc' }],
   ['www.oktw.cc', { host: 'oktw.cc', label: 'oktw.cc' }],
+  ['liurl.cc', { host: 'liurl.cc', label: 'liurl.cc' }],
+  ['www.liurl.cc', { host: 'liurl.cc', label: 'liurl.cc' }],
+  ['urlo.cc', { host: 'urlo.cc', label: 'urlo.cc' }],
+  ['www.urlo.cc', { host: 'urlo.cc', label: 'urlo.cc' }],
 ]);
 
 const SHORT_MEDIA_ROOT_HOSTS: readonly ShortMediaHost[] = [
@@ -55,6 +61,8 @@ const SHORT_MEDIA_ROOT_HOSTS: readonly ShortMediaHost[] = [
   'risu.io',
   'drrop.cc',
   'oktw.cc',
+  'liurl.cc',
+  'urlo.cc',
 ];
 
 const RESERVED_PATHS = new Set([
@@ -185,7 +193,10 @@ export function parseShortMediaLink(raw: string | null | undefined): ParsedShort
       canonicalUrl: `https://${mapped.host}/${prefix}/${code}`,
     };
   }
-  if (mapped.host === 'drrop.cc' && segments.length === 2) {
+  if (
+    (mapped.host === 'drrop.cc' || mapped.host === 'liurl.cc' || mapped.host === 'urlo.cc') &&
+    segments.length === 2
+  ) {
     const prefix = segments[0].toLowerCase();
     const code = segments[1];
     if (

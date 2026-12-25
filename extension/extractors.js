@@ -435,9 +435,16 @@
       const u = new URL(trimmed);
       const host = u.hostname.toLowerCase();
       const path = u.pathname;
-      if (host === 'megapx-assets.dcard.tw' || host === 'megapx.dcard.tw') {
+      if (
+        host === 'megapx-assets.dcard.tw' ||
+        host === 'megapx.dcard.tw' ||
+        host === 'sticker-assets.dcard.tw' ||
+        host.endsWith('.sticker-assets.dcard.tw')
+      ) {
         const m = path.match(/\/images\/([a-z0-9_-]{8,80})(?:\/|$)/i);
         if (m?.[1]) return `dcard-megapx:${m[1].toLowerCase()}`;
+        const sm = path.match(/\/stickers?\/([a-z0-9_/-]{4,120})(?:\/(?:orig|full|\d+)\.[a-z]+)?$/i);
+        if (sm?.[1]) return `dcard-sticker:${sm[1].toLowerCase()}`;
         return `${host}${path.toLowerCase()}`;
       }
       if (host === 'imgur.dcard.tw' || host === 'i.imgur.com' || host === 'imgur.com' || host === 'm.imgur.com') {
@@ -451,15 +458,17 @@
   }
 
   const DCARD_MEGAPX_BARE_IMG_RE =
-    /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/?$/i;
+    /^https?:\/\/(?:megapx-assets|megapx|sticker-assets)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/?$/i;
 
   function rankDcardImageUrl(url) {
-    if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return 4;
-    if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return 3;
-    if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return 2;
-    if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return 1;
-    if (DCARD_MEGAPX_BARE_IMG_RE.test(url)) return 0;
-    return 2;
+    // Prefer `sticker-assets.dcard.tw` over `megapx-assets.dcard.tw` duplicates sharing the same image UUID.
+    const stickerBonus = /^https?:\/\/(?:[a-z0-9-]+\.)*sticker-assets\.dcard\.tw\//i.test(url) ? 10 : 0;
+    if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 4;
+    if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 3;
+    if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 2;
+    if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 1;
+    if (DCARD_MEGAPX_BARE_IMG_RE.test(url)) return stickerBonus;
+    return stickerBonus + 2;
   }
 
   function dedupeImageUrls(urls) {
@@ -482,7 +491,11 @@
       .map((k) => {
         const chosen = byKey.get(k);
         const bare = chosen ? chosen.match(DCARD_MEGAPX_BARE_IMG_RE) : null;
-        return bare ? `https://megapx-assets.dcard.tw/images/${bare[1]}/full.jpeg` : chosen;
+        if (!bare) return chosen;
+        const isSticker = /^https?:\/\/sticker-assets\.dcard\.tw\//i.test(chosen);
+        return isSticker
+          ? `https://sticker-assets.dcard.tw/images/${bare[1]}/orig.png`
+          : `https://megapx-assets.dcard.tw/images/${bare[1]}/full.jpeg`;
       })
       .slice(0, MAX_IMAGES);
   }
@@ -1087,6 +1100,8 @@
     'risu.io',
     'drrop.cc',
     'oktw.cc',
+    'liurl.cc',
+    'urlo.cc',
   ];
   const SHORT_MEDIA_SITE_ASSET_PATH_RE =
     /(?:^|\/)(?:img|images?|static|assets|public|og|share|meta|logo|brand|default|preview|card|banner|cover|thumb|icons?|site|ui|_next|_nuxt)\b/i;
@@ -1166,6 +1181,10 @@
         host === 'www.drrop.cc' ||
         host === 'oktw.cc' ||
         host === 'www.oktw.cc' ||
+        host === 'liurl.cc' ||
+        host === 'www.liurl.cc' ||
+        host === 'urlo.cc' ||
+        host === 'www.urlo.cc' ||
         host === 'youtu.be' ||
         host === 'youtube.com' ||
         host === 'www.youtube.com' ||
@@ -1208,9 +1227,14 @@
         }
         // Skip non-image link cards (`type: "link"`, `type: "external"`, etc.) so short-link pages never pollute `images`.
         if (type && !type.startsWith('image')) continue;
-        // Prefer `normalizedUrl` / `orig` over downscaled thumbnails; dedupeImageUrls keeps the highest-res variant per image UUID.
-        pushUrl(m.normalizedUrl);
-        pushUrl(m.url);
+        // Prefer `sticker-assets` `m.url` for sticker items, and `normalizedUrl` / `orig` for photos.
+        if (type.includes('sticker')) {
+          pushUrl(m.url);
+          pushUrl(m.normalizedUrl);
+        } else {
+          pushUrl(m.normalizedUrl);
+          pushUrl(m.url);
+        }
       }
     }
     if (Array.isArray(media)) {
@@ -2736,6 +2760,7 @@
 
   const api = {
     DEFAULT_PUSH_URL,
+    SHORT_MEDIA_ROOT_HOSTS,
     detectPlatformFromUrl,
     hasDcardPageContent,
     isCloudflareChallengeDocument,

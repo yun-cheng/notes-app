@@ -373,13 +373,21 @@ export function FeedMedia({
   const images = useMemo(() => {
     if (!rawImages?.length) return [];
     const out: string[] = [];
-    const seenKeys = new Set<string>();
+    const keyToIdx = new Map<string, number>();
     for (const raw of rawImages) {
       const src = typeof raw === 'string' ? (safeHttpHref(raw) ?? '') : '';
       if (!src || isShortMediaHostedUrl(src) || excludeUrls?.has(src)) continue;
       const key = feedImageDedupeKey(src);
-      if (key && (excludeKeys?.has(key) || seenKeys.has(key))) continue;
-      if (key) seenKeys.add(key);
+      if (key && excludeKeys?.has(key)) continue;
+      if (key && keyToIdx.has(key)) {
+        const prevIdx = keyToIdx.get(key)!;
+        // Prefer `sticker-assets` over a duplicate `megapx-assets` entry sharing the same UUID.
+        if (isDcardStickerUrl(src) && !isDcardStickerUrl(out[prevIdx])) {
+          out[prevIdx] = src;
+        }
+        continue;
+      }
+      if (key) keyToIdx.set(key, out.length);
       out.push(src);
     }
     return out;

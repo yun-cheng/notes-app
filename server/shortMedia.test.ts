@@ -1333,4 +1333,120 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       ).title,
     ).toBeUndefined();
   });
+
+  it('supports liurl.cc & urlo.cc and unlocks lurl.cc script cookies, POST Set-Cookie reloads, and pages with static wrong-password modals', async () => {
+    // 1. liurl.cc & urlo.cc allowlisted Referer + generic title stripping.
+    expect(allowlistedShortMediaReferer('https://cdn.liurl.cc/uploads/pic.jpg')).toBe('https://liurl.cc/');
+    expect(allowlistedShortMediaReferer('https://cdn.urlo.cc/uploads/pic.jpg')).toBe('https://urlo.cc/');
+    expect(
+      extractShortMediaFromHtml(
+        '<html><head><title>liurl.cc 縮網址</title></head><body><img src="https://cdn.liurl.cc/uploads/a.jpg" /></body></html>',
+        'https://liurl.cc/LiDemo1',
+      ).title,
+    ).toBeUndefined();
+    expect(
+      extractShortMediaFromHtml(
+        '<html><head><title>urlo.cc 短網址</title></head><body><img src="https://cdn.urlo.cc/uploads/a.jpg" /></body></html>',
+        'https://urlo.cc/UrlDemo1',
+      ).title,
+    ).toBeUndefined();
+
+    // 2. extractUploadDateMmdd skips both leading and trailing expiry dates and picks the real upload date.
+    expect(
+      extractUploadDateMmdd(
+        '<div>有效期限：2026-12-30</div><div>2026-12-25 14:20</div>',
+      ),
+    ).toBe('1225');
+    expect(
+      extractUploadDateMmdd(
+        '<div>2026-12-30 到期</div><div>2026-12-25 14:20</div>',
+      ),
+    ).toBe('1225');
+
+    // 3. lurl.cc with a script-declared custom cookie name (`document.cookie = "custom_pwd_key=" + val`) unlocks via date password
+    //    without clobbering server-issued session cookies or static UI cookies!
+    const scriptCookieFetch: WebFetch = async (_url, init) => {
+      const cookie = String((init?.headers as Record<string, string> | undefined)?.cookie ?? '');
+      if (cookie.includes('custom_pwd_key=1225') && cookie.includes('app_sess=keep_me')) {
+        return new Response(
+          `<html>
+            <head><link rel="preload" as="image" href="https://img1.lurl.cc/uploads/unlocked-pic.jpg" /></head>
+            <body>
+              <div class="modal">密碼錯誤</div>
+              <img src="https://img1.lurl.cc/uploads/unlocked-pic.jpg" />
+            </body>
+          </html>`,
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response(
+        `<html>
+          <body>
+            <span class="login_span">2026-12-25 10:00</span>
+            <div class="modal">密碼錯誤</div>
+            <input type="password" id="password" />
+            <script>
+              document.cookie = "notice_seen=1; path=/";
+              document.cookie = "app_sess=" + "ignored";
+              function unlock(v){ document.cookie = "custom_pwd_key=" + v + "; path=/"; location.reload(); }
+            </script>
+          </body>
+        </html>`,
+        {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'app_sess=keep_me; Path=/' },
+        },
+      );
+    };
+    const resCookie = await resolveShortMediaLink('https://lurl.cc/AbCd1', scriptCookieFetch);
+    expect(resCookie).toMatchObject({
+      status: 'ok',
+      host: 'lurl.cc',
+      unlockedWith: '1225',
+      images: ['https://img1.lurl.cc/uploads/unlocked-pic.jpg'],
+    });
+
+    // 4. lurl.cc where cookie-GET returns wrong-password text, POST returns 200 OK + Set-Cookie + location.reload(),
+    //    and follow-up GET with the new session cookie reveals the uploaded photo!
+    const postReloadFetch: WebFetch = async (_url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const cookie = String((init?.headers as Record<string, string> | undefined)?.cookie ?? '');
+      if (method === 'POST') {
+        const body = String(init?.body ?? '');
+        if (body.includes('password=1225')) {
+          return new Response('<script>location.reload();</script>', {
+            status: 200,
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              'set-cookie': 'unlock_sess=granted_1225; Path=/',
+            },
+          });
+        }
+        return new Response('<p>密碼錯誤</p>', { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (cookie.includes('unlock_sess=granted_1225')) {
+        return new Response(
+          '<html><body><img src="https://img2.lurl.cc/uploads/after-reload.jpg" /></body></html>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (cookie.includes('psc_Post1=')) {
+        return new Response(
+          '<html><body><p>密碼錯誤</p><form method="post"><input type="password" name="password" /><button type="submit" name="go" value="1">Unlock</button></form></body></html>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response(
+        '<html><body><span class="login_span">2026-12-25</span><form method="post"><input type="password" name="password" /><button type="submit" name="go" value="1">Unlock</button></form></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    };
+    const resPostReload = await resolveShortMediaLink('https://lurl.cc/Post1', postReloadFetch);
+    expect(resPostReload).toMatchObject({
+      status: 'ok',
+      host: 'lurl.cc',
+      unlockedWith: '1225',
+      images: ['https://img2.lurl.cc/uploads/after-reload.jpg'],
+    });
+  });
 });

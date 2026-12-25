@@ -30,14 +30,12 @@ const EMPTY_BROKEN_SET = new Set<string>();
 function ResolvedShortImage({
   src,
   alt,
-  fallbackUrl,
   onOpen,
   onBroken,
   onRetry,
 }: {
   src: string;
   alt: string;
-  fallbackUrl: string;
   onOpen: (src: string) => void;
   onBroken: (src: string) => void;
   onRetry?: () => void;
@@ -50,9 +48,10 @@ function ResolvedShortImage({
   if (broken || !displaySrc) {
     return (
       <p className="short-media-card__img-fallback">
-        <span>Preview image could not be displayed.</span>{' '}
+        <span>Preview image could not be displayed.</span>
         {onRetry && (
           <>
+            {' '}
             <button
               type="button"
               className="btn btn--quiet short-media-card__load"
@@ -62,12 +61,9 @@ function ResolvedShortImage({
               }}
             >
               Retry
-            </button>{' '}
+            </button>
           </>
         )}
-        <a href={fallbackUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
-          Open link ↗
-        </a>
       </p>
     );
   }
@@ -99,7 +95,6 @@ function ResolvedShortVideo({
   fallbackUrl,
   label,
   preferNewTab = false,
-  hideDirectLink = false,
   dateHint,
   onOpenWithDate,
 }: {
@@ -108,7 +103,6 @@ function ResolvedShortVideo({
   fallbackUrl: string;
   label: string;
   preferNewTab?: boolean;
-  hideDirectLink?: boolean;
   dateHint?: string;
   onOpenWithDate?: () => void;
 }) {
@@ -140,11 +134,6 @@ function ResolvedShortVideo({
               Open {label} ↗
             </a>
           )}
-          {!hideDirectLink && (
-            <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
-              Direct video ↗
-            </a>
-          )}
         </div>
       </div>
     );
@@ -161,27 +150,6 @@ function ResolvedShortVideo({
         preload="metadata"
         onError={() => setFailed(true)}
       />
-      {(onOpenWithDate || !hideDirectLink) && (
-        <div className="short-media-card__video-bar">
-          {onOpenWithDate && (
-            <button
-              type="button"
-              className="btn btn--quiet short-media-card__load"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenWithDate();
-              }}
-            >
-              {dateHint ? `Open & unlock (${dateHint}) ↗` : `Open on ${label} ↗`}
-            </button>
-          )}
-          {!hideDirectLink && (
-            <a href={src} target="_blank" rel="noopener noreferrer">
-              Direct video link ↗
-            </a>
-          )}
-        </div>
-      )}
     </div>
   );
 }
@@ -662,15 +630,9 @@ export function ShortMediaLinkCard({
     >
       <div className="short-media-card__bar">
         <span className="short-media-card__host">{link.label}</span>
-        <a
-          className="short-media-card__url"
-          href={link.canonicalUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={link.canonicalUrl}
-        >
+        <span className="short-media-card__url" title={link.canonicalUrl}>
           {result?.title ? result.title : link.canonicalUrl.replace(/^https?:\/\//, '')}
-        </a>
+        </span>
         {isExpired && (
           <span className="short-media-card__expired-badge" role="status">
             Expired
@@ -787,7 +749,7 @@ export function ShortMediaLinkCard({
       {effectiveAllowServerPreview && (isExternalOnly || errorMsg) && !loading && (
         <div className="short-media-card__status" role="status">
           <span>{errorMsg || result?.message || `Open ${link.label} directly to view.`}</span>
-          {result?.reason === 'video' ? (
+          {result?.reason === 'video' && (
             <button
               type="button"
               className="btn btn--quiet short-media-card__load"
@@ -795,10 +757,6 @@ export function ShortMediaLinkCard({
             >
               {primaryDateHint ? `Open & unlock (${primaryDateHint}) ↗` : `Open on ${link.label} ↗`}
             </button>
-          ) : (
-            <a href={link.canonicalUrl} target="_blank" rel="noopener noreferrer">
-              Open on {link.label} ↗
-            </a>
           )}
         </div>
       )}
@@ -813,7 +771,6 @@ export function ShortMediaLinkCard({
               fallbackUrl={link.canonicalUrl}
               label={link.label}
               preferNewTab={link.host === 'myppt.cc'}
-              hideDirectLink={link.host === 'myppt.cc'}
               dateHint={primaryDateHint}
               onOpenWithDate={handleOpenWithDateInNewTab}
             />
@@ -823,7 +780,6 @@ export function ShortMediaLinkCard({
               key={`${retryNonce}:${src}`}
               src={src}
               alt={result?.title ? `${result.title} (${idx + 1})` : `${link.label} image ${idx + 1}`}
-              fallbackUrl={link.canonicalUrl}
               onOpen={setViewingUrl}
               onBroken={markBroken}
               onRetry={canFetch ? handleRetryMedia : undefined}

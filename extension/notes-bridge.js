@@ -128,4 +128,52 @@
 
     forwardToBackground(action, msg.payload, reply);
   });
+
+  // Opt-in Developer link-domain tracker: when enabled in the extension popup, records ONLY the hostname
+  // of trusted external link clicks inside a non-encrypted Dcard Space so unsupported media hosts can be spotted.
+  let devTrackDcardLinks = false;
+  try {
+    chrome.storage?.local?.get?.(['devTrackDcardLinks'], (data) => {
+      void chrome.runtime?.lastError;
+      devTrackDcardLinks = data?.devTrackDcardLinks === true;
+    });
+    chrome.storage?.onChanged?.addListener?.((changes, area) => {
+      if (area === 'local' && changes.devTrackDcardLinks) {
+        devTrackDcardLinks = changes.devTrackDcardLinks.newValue === true;
+      }
+    });
+  } catch {
+    // ignore storage errors
+  }
+
+  function handleDcardLinkClick(ev) {
+    if (!devTrackDcardLinks) return;
+    if (!ev.isTrusted) return;
+    if (ev.type === 'auxclick' && ev.button !== 1) return;
+    const anchor = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('a[href]') : null;
+    if (!anchor || !anchor.closest('[data-dcard-link-scope="1"]')) return;
+    const rawHref = (anchor.getAttribute('href') || '').trim();
+    if (!rawHref || /^(?:javascript|about|blob|data|mailto|tel):/i.test(rawHref)) return;
+    let parsed;
+    try {
+      parsed = new URL(rawHref, location.href);
+    } catch {
+      return;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+    if (parsed.origin === location.origin) return;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (!host || host === 'dcard.tw' || host.endsWith('.dcard.tw')) return;
+    if (typeof chrome === 'undefined' || !chrome?.runtime?.id) return;
+    try {
+      chrome.runtime.sendMessage({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  document.addEventListener('click', handleDcardLinkClick, true);
+  document.addEventListener('auxclick', handleDcardLinkClick, true);
 })();

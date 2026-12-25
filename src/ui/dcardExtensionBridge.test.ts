@@ -2212,4 +2212,414 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
     }
   });
+
+  it('popup-scoped fetch log handlers enforce extension-page sender & vault scoping, and popup.js renders tabbed logs without boards/sync button', async () => {
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const extId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'tok-dcard' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        spaceName: 'Dcard 討論',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['relationship', 'tech_job'],
+      },
+      stats: {
+        dcard: { lastSyncedAt: Date.now() - 120_000, totalImported: 42, needsVerification: true },
+        shortMediaPopupsBlocked: 3,
+      },
+      dcardFetchLog: [
+        {
+          id: 'log-1',
+          at: Date.now() - 30_000,
+          vaultId: 'vault-A',
+          kind: 'comments',
+          target: '工程師面試心得分享',
+          source: 'passive-only',
+          status: 'skipped',
+          message: 'Deferred to avoid Cloudflare verify',
+        },
+        {
+          id: 'log-2',
+          at: Date.now() - 60_000,
+          vaultId: 'vault-A',
+          kind: 'board',
+          target: 'tech_job',
+          source: 'passive',
+          status: 'ok',
+          imported: 5,
+          updated: 2,
+        },
+        {
+          id: 'log-3',
+          at: Date.now() - 90_000,
+          vaultId: 'vault-B',
+          kind: 'post',
+          target: 'Other Vault Post',
+          source: 'passive',
+          status: 'ok',
+        },
+      ],
+    };
+
+    const runtimeMock: Record<string, unknown> = {
+      id: extId,
+      getURL: (p = '') => `chrome-extension://${extId}/${String(p).replace(/^\//, '')}`,
+      getManifest: () => ({ version: '0.15.3' }),
+      lastError: undefined,
+    };
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: runtimeMock,
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+        session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      },
+      alarms: { clear: async () => undefined, create: async () => undefined },
+      tabs: { query: async () => [], create: async () => ({ id: 1 }) },
+    };
+
+    try {
+      const bg = await importBackgroundModule();
+      const callBg = (msg: Record<string, unknown>, sender: Record<string, unknown>) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          const asyncPending = bg.handleExtensionRuntimeMessage(msg, sender, (res: unknown) =>
+            resolve(res as Record<string, unknown>),
+          );
+          if (!asyncPending) {
+            setTimeout(() => resolve({ ok: false, syncRejected: true }), 5);
+          }
+        });
+
+      const popupSender = { id: extId, url: `chrome-extension://${extId}/popup.html` };
+      const tabSender = { id: extId, tab: { id: 9, url: 'https://www.dcard.tw/f' }, url: 'https://www.dcard.tw/f' };
+      const wrongExtSender = { id: 'cccccccccccccccccccccccccccccccc', url: `chrome-extension://${extId}/popup.html` };
+
+      // 1. Unauthorized senders cannot read or clear fetch logs.
+      expect(await callBg({ type: 'NOTES_DCARD_GET_FETCH_LOG' }, tabSender)).toMatchObject({ ok: false });
+      expect(await callBg({ type: 'NOTES_DCARD_GET_FETCH_LOG' }, wrongExtSender)).toMatchObject({ ok: false });
+      expect(await callBg({ type: 'NOTES_DCARD_CLEAR_FETCH_LOG' }, tabSender)).toMatchObject({ ok: false });
+
+      // 2. Popup sender reads only vault-A logs (vault-B excluded).
+      const getRes = await callBg({ type: 'NOTES_DCARD_GET_FETCH_LOG', limit: 100 }, popupSender);
+      expect(getRes.ok).toBe(true);
+      expect((getRes.logs as Array<{ id: string }>).map((l) => l.id)).toEqual(['log-1', 'log-2']);
+
+      // 3. Verify popup.html structure: no board chips, no syncDcardBgBtn, 3 tabs present.
+      const popupHtml = readFileSync(resolve(process.cwd(), 'extension/popup.html'), 'utf8');
+      expect(popupHtml).not.toContain('dcardBoardChips');
+      expect(popupHtml).not.toContain('syncDcardBgBtn');
+      expect(popupHtml).toContain('id="tab-logs"');
+      expect(popupHtml).toContain('id="tab-features"');
+      expect(popupHtml).toContain('id="tab-settings"');
+
+      // 4. Execute REAL `extension/popup.js` with a lightweight DOM built from popup.html IDs & filter pills.
+      class MockEl {
+        tagName: string;
+        id: string;
+        hidden = false;
+        disabled = false;
+        checked = false;
+        value = '';
+        tabIndex = 0;
+        title = '';
+        dateTime = '';
+        focused = false;
+        private _text = '';
+        children: MockEl[] = [];
+        attrs = new Map<string, string>();
+        classes = new Set<string>();
+        listeners = new Map<string, Array<(ev: Record<string, unknown>) => void>>();
+        classList = {
+          add: (...names: string[]) => names.forEach((n) => this.classes.add(n)),
+          remove: (...names: string[]) => names.forEach((n) => this.classes.delete(n)),
+          toggle: (name: string, force?: boolean) => {
+            const on = force === undefined ? !this.classes.has(name) : !!force;
+            if (on) this.classes.add(name);
+            else this.classes.delete(name);
+            return on;
+          },
+          contains: (name: string) => this.classes.has(name),
+        };
+        constructor(tag: string, id = '') {
+          this.tagName = tag.toUpperCase();
+          this.id = id;
+        }
+        set className(v: string) {
+          this.classes = new Set(String(v).split(/\s+/).filter(Boolean));
+        }
+        get className() {
+          return [...this.classes].join(' ');
+        }
+        set textContent(v: string) {
+          this._text = String(v ?? '');
+          if (this._text === '') this.children = [];
+        }
+        get textContent(): string {
+          return this.children.length ? this.children.map((c) => c.textContent).join(' ') : this._text;
+        }
+        appendChild(child: MockEl) {
+          this.children.push(child);
+          return child;
+        }
+        setAttribute(k: string, v: string) {
+          this.attrs.set(k, String(v));
+        }
+        getAttribute(k: string) {
+          return this.attrs.get(k) ?? null;
+        }
+        addEventListener(type: string, fn: (ev: Record<string, unknown>) => void) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(fn);
+          this.listeners.set(type, list);
+        }
+        dispatch(type: string, ev: Record<string, unknown> = {}) {
+          for (const fn of this.listeners.get(type) ?? []) fn({ preventDefault: () => {}, ...ev });
+        }
+        focus() {
+          this.focused = true;
+        }
+      }
+
+      const byId = new Map<string, MockEl>();
+      for (const m of popupHtml.matchAll(/id="([^"]+)"/g)) {
+        const id = m[1];
+        if (!byId.has(id)) byId.set(id, new MockEl('div', id));
+      }
+      const filterPills = ['all', 'board', 'post', 'comments', 'topic'].map((kind) => {
+        const el = new MockEl('button');
+        el.setAttribute('data-log-kind', kind);
+        el.setAttribute('aria-pressed', kind === 'all' ? 'true' : 'false');
+        return el;
+      });
+      const openedUrls: string[] = [];
+      const storageListeners: Array<(changes: Record<string, unknown>, area: string) => void> = [];
+
+      const popupSandbox: Record<string, unknown> = {
+        document: {
+          getElementById: (id: string) => byId.get(id) ?? null,
+          querySelectorAll: (sel: string) => (sel === '[data-log-kind]' ? filterPills : []),
+          createElement: (tag: string) => new MockEl(tag),
+        },
+        chrome: {
+          runtime: {
+            ...runtimeMock,
+            sendMessage: (msg: Record<string, unknown>, cb?: (res: unknown) => void) => {
+              void callBg(msg, popupSender).then((res) => cb?.(res));
+            },
+          },
+          storage: {
+            local: {
+              get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+              set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+            },
+            onChanged: {
+              addListener: (fn: (changes: Record<string, unknown>, area: string) => void) => storageListeners.push(fn),
+            },
+          },
+          tabs: {
+            query: async () => [{ id: 12, url: 'https://www.instagram.com/' }],
+            create: async (opts: { url?: string }) => {
+              openedUrls.push(opts.url || '');
+              return { id: 99 };
+            },
+            sendMessage: (_id: number, _m: unknown, cb?: (r: unknown) => void) => cb?.({ count: 3 }),
+          },
+          permissions: { contains: async () => true, request: async () => true },
+        },
+        URL,
+        Date,
+        Math,
+        Set,
+        Map,
+        Number,
+        String,
+        Array,
+        Object,
+        JSON,
+        Promise,
+        Error,
+        encodeURIComponent,
+        setTimeout,
+        clearTimeout,
+      };
+      popupSandbox.globalThis = popupSandbox;
+      popupSandbox.window = popupSandbox;
+
+      const extractorsSrc = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+      const popupSrc = readFileSync(resolve(process.cwd(), 'extension/popup.js'), 'utf8');
+      vm.runInNewContext(extractorsSrc, popupSandbox);
+      vm.runInNewContext(popupSrc, popupSandbox);
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Default tab is Logs, space title & verify alert bar & both vault-A logs render, Clear is visible!
+      expect(byId.get('panel-logs')?.hidden).toBe(false);
+      expect(byId.get('panel-features')?.hidden).toBe(true);
+      expect(byId.get('panel-settings')?.hidden).toBe(true);
+      expect(byId.get('dcardSpaceTitle')?.textContent).toBe('Dcard 討論');
+      expect(byId.get('dcardBgBadge')?.textContent).toBe('Verify');
+      expect(byId.get('dcardAlertBar')?.hidden).toBe(false);
+      expect(byId.get('fetchLogList')?.children).toHaveLength(2);
+      expect(byId.get('clearLogsBtn')?.hidden).toBe(false);
+      expect(byId.get('versionFooter')?.textContent).toBe('v0.15.3');
+
+      // Clicking "Settings in Notes ↗" opens the paired Dcard Space feeds URL.
+      byId.get('openNotesBtn')?.dispatch('click');
+      expect(openedUrls).toEqual(['https://notes-app.yuncheng-dev.workers.dev/vault/vault-A/feeds']);
+
+      // Filtering by "Comments" shows only the comments log and updates aria-pressed.
+      filterPills[3]!.dispatch('click');
+      expect(filterPills[3]!.getAttribute('aria-pressed')).toBe('true');
+      expect(filterPills[0]!.getAttribute('aria-pressed')).toBe('false');
+      expect(byId.get('fetchLogList')?.children).toHaveLength(1);
+      expect(byId.get('fetchLogList')?.children[0]?.textContent).toContain('工程師面試心得分享');
+
+      // Keyboard navigation: ArrowRight from Logs moves to Features and focuses tab-features.
+      byId.get('tab-logs')?.dispatch('keydown', { key: 'ArrowRight' });
+      expect(byId.get('panel-features')?.hidden).toBe(false);
+      expect(byId.get('panel-logs')?.hidden).toBe(true);
+      expect(byId.get('tab-features')?.focused).toBe(true);
+      expect(byId.get('shortMediaBadge')?.textContent).toBe('3 blocked');
+
+      // Switch back to Logs and click Clear: clears vault-A logs while preserving vault-B logs!
+      byId.get('tab-logs')?.dispatch('click');
+      await new Promise((r) => setTimeout(r, 20));
+      byId.get('clearLogsBtn')?.dispatch('click');
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(byId.get('fetchLogList')?.hidden).toBe(true);
+      expect(byId.get('fetchLogEmpty')?.hidden).toBe(false);
+      expect(byId.get('clearLogsBtn')?.hidden).toBe(true);
+      const remaining = (store.dcardFetchLog as Array<{ id: string; vaultId: string }>) ?? [];
+      expect(remaining.map((l) => l.id)).toEqual(['log-3']);
+
+      // 5. Pass 3 regression: unpaired / Reset Dcard pairing MUST NOT leak or wipe other vaults' logs!
+      filterPills[0]!.dispatch('click');
+      store.dcardFetchLog = [
+        { id: 'vB-1', at: Date.now() - 10_000, vaultId: 'vault-B', kind: 'post', target: 'Vault B Post', source: 'passive', status: 'ok' },
+        { id: 'unscoped-1', at: Date.now() - 20_000, vaultId: null, kind: 'board', target: 'unscoped', source: 'passive', status: 'ok' },
+      ];
+      byId.get('resetDcardPairingBtn')?.dispatch('click');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(byId.get('dcardSettingsMsg')?.hidden).toBe(false);
+      // Only unscoped log is visible; vault-B log is NOT leaked.
+      expect(byId.get('fetchLogList')?.children).toHaveLength(1);
+      expect(byId.get('fetchLogList')?.children[0]?.textContent).toContain('unscoped');
+      // Clearing while unpaired wipes only unscoped logs and preserves vault-B!
+      byId.get('clearLogsBtn')?.dispatch('click');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(((store.dcardFetchLog as Array<{ id: string }>) ?? []).map((l) => l.id)).toEqual(['vB-1']);
+
+      // 6. Developer Dcard link-domain tracker: strictly opt-in, rejects untrusted/subframe/non-tab/dcard.tw, records hostnames only, supports copy & clear.
+      const notesTabSender = {
+        id: extId,
+        frameId: 0,
+        tab: { id: 50, url: 'https://notes-app.yuncheng-dev.workers.dev/journal?vault=vault-A' },
+        url: 'https://notes-app.yuncheng-dev.workers.dev/journal?vault=vault-A',
+      };
+      const evilTabSender = {
+        id: extId,
+        frameId: 0,
+        tab: { id: 51, url: 'https://evil.example/' },
+        url: 'https://evil.example/',
+      };
+      // Off by default -> does not record.
+      expect(
+        await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'newsite.tw' }, notesTabSender),
+      ).toEqual({ ok: true, recorded: false });
+      expect(store.devDcardLinkHosts).toBeUndefined();
+
+      // Enable developer tracking toggle in popup.
+      byId.get('tab-features')?.dispatch('click');
+      await new Promise((r) => setTimeout(r, 20));
+      byId.get('devTrackLinksCheck')!.checked = true;
+      byId.get('devTrackLinksCheck')?.dispatch('change');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(store.devTrackDcardLinks).toBe(true);
+
+      // Untrusted origin, subframe, dcard.tw, localhost, IP, and Notes own origin are rejected/ignored.
+      expect(await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'newsite.tw' }, evilTabSender)).toEqual({
+        ok: false,
+      });
+      expect(
+        await callBg(
+          { type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'newsite.tw' },
+          { ...notesTabSender, frameId: 2 },
+        ),
+      ).toEqual({ ok: false });
+      expect(
+        await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'www.dcard.tw' }, notesTabSender),
+      ).toEqual({ ok: true, recorded: false });
+      expect(
+        await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: '127.0.0.1' }, notesTabSender),
+      ).toEqual({ ok: true, recorded: false });
+      expect(
+        await callBg(
+          { type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'notes-app.yuncheng-dev.workers.dev' },
+          notesTabSender,
+        ),
+      ).toEqual({ ok: true, recorded: false });
+
+      // Valid external hosts normalize `www.`, increment count, and classify liurl.cc/urlo.cc as Supported vs unknown as New!
+      expect(
+        await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'www.newimg.tw' }, notesTabSender),
+      ).toEqual({ ok: true, recorded: true, host: 'newimg.tw' });
+      expect(
+        await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'newimg.tw' }, notesTabSender),
+      ).toEqual({ ok: true, recorded: true, host: 'newimg.tw' });
+      expect(
+        await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'liurl.cc' }, notesTabSender),
+      ).toEqual({ ok: true, recorded: true, host: 'liurl.cc' });
+      expect(
+        await callBg({ type: 'NOTES_DEV_RECORD_DCARD_LINK_HOST', host: 'urlo.cc' }, notesTabSender),
+      ).toEqual({ ok: true, recorded: true, host: 'urlo.cc' });
+
+      // Unauthorized tab cannot read/clear dev hosts; popup can.
+      expect(await callBg({ type: 'NOTES_DEV_GET_DCARD_LINK_HOSTS' }, tabSender)).toMatchObject({ ok: false });
+      expect(await callBg({ type: 'NOTES_DEV_CLEAR_DCARD_LINK_HOSTS' }, tabSender)).toMatchObject({ ok: false });
+
+      // Trigger storage live update in popup and verify New/Supported badges & counts!
+      for (const fn of storageListeners) fn({ devDcardLinkHosts: { newValue: store.devDcardLinkHosts } }, 'local');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(byId.get('devTrackLinksBadge')?.textContent).toBe('1 new');
+      const devRows = byId.get('devLinkList')?.children ?? [];
+      expect(devRows).toHaveLength(3);
+      expect(devRows[0]?.textContent).toContain('newimg.tw');
+      expect(devRows[0]?.textContent).toContain('New');
+      expect(devRows[0]?.textContent).toContain('2×');
+      expect(devRows.some((r) => r.textContent.includes('liurl.cc') && r.textContent.includes('Supported'))).toBe(true);
+      expect(devRows.some((r) => r.textContent.includes('urlo.cc') && r.textContent.includes('Supported'))).toBe(true);
+
+      // Clear tracked domains via popup Clear button.
+      byId.get('clearDevLinksBtn')?.dispatch('click');
+      await new Promise((r) => setTimeout(r, 30));
+      expect(byId.get('devLinkListWrap')?.hidden).toBe(true);
+      expect(store.devDcardLinkHosts).toEqual([]);
+
+      // 7. Verify extractors.js dedupes sticker-assets + megapx-assets duplicates preferring sticker-assets.
+      const extApi = (popupSandbox as { NotesFeedExtractors: Record<string, (...args: unknown[]) => unknown> })
+        .NotesFeedExtractors;
+      const stickerUuid = '11223344-5566-7788-99aa-bbccddeeff00';
+      const extractedPost = extApi.extractDcardApiPost({
+        id: 262699999,
+        title: 'Sticker Dedup Test',
+        content: `Hello https://sticker-assets.dcard.tw/images/${stickerUuid}/orig.png`,
+        forumAlias: 'tech_job',
+        mediaMeta: [
+          {
+            type: 'image/sticker',
+            url: `https://sticker-assets.dcard.tw/images/${stickerUuid}/orig.png`,
+            normalizedUrl: `https://megapx-assets.dcard.tw/images/${stickerUuid}/full.jpeg`,
+          },
+        ],
+      }) as { images?: string[] };
+      expect(extractedPost.images).toEqual([`https://sticker-assets.dcard.tw/images/${stickerUuid}/orig.png`]);
+    } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
 });

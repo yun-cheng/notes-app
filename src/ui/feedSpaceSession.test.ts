@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  applyFrozenFeedClusterOrder,
   captureFeedListScroll,
+  clearRememberedFeedOrder,
+  getRememberedFeedOrder,
   getRememberedFeedPost,
   getRememberedFeedScroll,
+  rememberFeedOrder,
   rememberFeedPost,
   rememberFeedScroll,
   resetFeedSpaceSession,
@@ -112,5 +116,33 @@ describe('feedSpaceSession', () => {
     expect(disconnects).toEqual([1, 2]);
     expect(clearTimeoutSpy).toHaveBeenCalledWith(2);
     expect(removeEventListenerSpy).toHaveBeenCalledTimes(8);
+  });
+
+  it('freezes feed cluster order per Space & filter signature and clears cleanly on refresh or account reset', () => {
+    rememberFeedOrder('acct1', 'v1', 'v1|for-you|unread', ['c2', 'c1', 'c3']);
+    expect(getRememberedFeedOrder('acct1', 'v1')).toEqual({
+      viewKey: 'v1|for-you|unread',
+      ids: ['c2', 'c1', 'c3'],
+    });
+
+    // Even if fresh algorithm scoring puts c3 first and c1 second (plus a brand-new c4), frozen order keeps [c2, c1, c3, c4].
+    const freshlyRanked = [
+      { primary: { card: { id: 'c3' } }, related: [] },
+      { primary: { card: { id: 'c4' } }, related: [] },
+      { primary: { card: { id: 'c1' } }, related: [] },
+      { primary: { card: { id: 'c2' } }, related: [] },
+    ];
+    const stabilized = applyFrozenFeedClusterOrder(freshlyRanked, getRememberedFeedOrder('acct1', 'v1')?.ids);
+    expect(stabilized.map((c) => c.primary.card.id)).toEqual(['c2', 'c1', 'c3', 'c4']);
+
+    // Clearing on explicit refresh removes the frozen snapshot; resetFeedSpaceSession clears by account.
+    clearRememberedFeedOrder('acct1', 'v1');
+    expect(getRememberedFeedOrder('acct1', 'v1')).toBeUndefined();
+
+    rememberFeedOrder('acct1', 'v1', 'k1', ['a']);
+    rememberFeedOrder('acct2', 'v1', 'k1', ['b']);
+    resetFeedSpaceSession('acct1');
+    expect(getRememberedFeedOrder('acct1', 'v1')).toBeUndefined();
+    expect(getRememberedFeedOrder('acct2', 'v1')?.ids).toEqual(['b']);
   });
 });

@@ -20,6 +20,8 @@
     'risu.io',
     'drrop.cc',
     'oktw.cc',
+    'liurl.cc',
+    'urlo.cc',
   ];
   const TRUSTED_ROOTS = ['dcard.tw', 'ptt.cc', 'youtube.com', 'youtu.be', 'notes-app.yuncheng-dev.workers.dev'];
   const DIRECT_MEDIA_PATH_RE = /\.(?:mp4|webm|m3u8|mov|m4v|mp3|m4a|ogg|wav|jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;

@@ -1089,7 +1089,18 @@ function EntryDetail({
           onClose={onClose}
           onCloseWithoutSaving={closeWithoutSaving}
         />
-        <div ref={feedBodyRef} className="feed-post-page__body">
+        <div
+          ref={feedBodyRef}
+          className="feed-post-page__body"
+          data-dcard-link-scope={
+            !!homeVault &&
+            !homeVault.encryption &&
+            !keyring.isEncrypted(card.vaultId) &&
+            (card.feed?.platform === 'dcard' || isDcardArticleCard(card))
+              ? '1'
+              : undefined
+          }
+        >
           <article className="feed-post-page__col">
             <div className="feed-post-page__post">
               {card.template && <TemplateNote card={card} />}

@@ -252,7 +252,7 @@ export function formatFeedHeader(
 }
 
 const EXTRA_IMAGE_HOST_RE = /^https?:\/\/(?:(?:megapx-assets|megapx|imgur|sticker-assets)\.dcard\.tw|pbs\.twimg\.com\/media)\//i;
-const DCARD_MEGAPX_BARE_RE = /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/?$/i;
+const DCARD_MEGAPX_BARE_RE = /^https?:\/\/(?:megapx-assets|megapx|sticker-assets)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/?$/i;
 const DCARD_MEGAPX_VARIANT_RE = /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/([^/?#]+)$/i;
 const BARE_URL_RE = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
 
@@ -287,19 +287,20 @@ export function isDcardStickerUrl(raw: string | null | undefined): boolean {
 }
 
 function rankDcardMegapxVariant(url: string): number {
-  if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return 4;
-  if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return 3;
-  if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return 2;
-  if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return 1;
-  if (DCARD_MEGAPX_BARE_RE.test(url)) return 0;
-  return 2;
+  const stickerBonus = isDcardStickerUrl(url) ? 10 : 0;
+  if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 4;
+  if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 3;
+  if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 2;
+  if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return stickerBonus + 1;
+  if (DCARD_MEGAPX_BARE_RE.test(url)) return stickerBonus;
+  return stickerBonus + 2;
 }
 
 /**
- * Normalizes a bare-UUID Dcard CDN URL (`https://megapx-assets.dcard.tw/images/<uuid>` or
- * `https://megapx.dcard.tw/v1/images/<uuid>`) into a directly renderable HTTPS image URL,
- * preferring any concrete variant already present in `feedImageSet` (e.g. `/orig.jpeg`, `/orig.png`, `/1280.webp`)
- * and otherwise falling back to `/full.jpeg`.
+ * Normalizes a bare-UUID Dcard CDN URL (`https://megapx-assets.dcard.tw/images/<uuid>`,
+ * `https://megapx.dcard.tw/v1/images/<uuid>`, or `https://sticker-assets.dcard.tw/images/<uuid>`) into a
+ * directly renderable HTTPS image URL, preferring any concrete variant already present in `feedImageSet`
+ * (preferring `sticker-assets` when both exist) and otherwise falling back to `/orig.png` (stickers) or `/full.jpeg`.
  */
 export function normalizeDcardMegapxImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   const safe = cleanHttpUrl(raw);
@@ -321,6 +322,9 @@ export function normalizeDcardMegapxImageUrl(raw: string, feedImageSet?: Readonl
       }
     }
     if (best) return best;
+  }
+  if (isDcardStickerUrl(safe)) {
+    return `https://sticker-assets.dcard.tw/images/${uuid}/orig.png`;
   }
   return `https://megapx-assets.dcard.tw/images/${uuid}/full.jpeg`;
 }
@@ -345,17 +349,41 @@ export function dcardMegapxFallbackUrls(raw: string | undefined): string[] {
   return candidates.filter((u) => u.toLowerCase() !== raw.toLowerCase());
 }
 
+function upgradeDcardStickerFromSet(url: string, feedImageSet?: ReadonlySet<string>): string {
+  if (!isDcardStickerUrl(url) && feedImageSet?.size) {
+    const key = feedImageDedupeKey(url);
+    if (key.startsWith('dcard-megapx:')) {
+      let best: string | null = null;
+      let bestRank = -1;
+      for (const cand of feedImageSet) {
+        if (!isDcardStickerUrl(cand) || feedImageDedupeKey(cand) !== key) continue;
+        const r = rankDcardMegapxVariant(cand);
+        if (r > bestRank) {
+          bestRank = r;
+          best = cand;
+        }
+      }
+      if (best) {
+        return normalizeDcardMegapxImageUrl(best, feedImageSet) ?? cleanHttpUrl(best) ?? url;
+      }
+    }
+  }
+  return url;
+}
+
 /** Resolves a raw link/URL into a safe public HTTP(S) image URL if it points to a direct image, Imgur/meee page, Dcard megapx asset, or known feed image. */
 export function resolveInlineImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   const trimmed = raw.trim().replace(/[.,;:!?)】」）。，、]+$/, '');
   if (!trimmed || isShortMediaLinkUrl(trimmed) || isShortMediaHostedUrl(trimmed)) return null;
   const dcardBare = normalizeDcardMegapxImageUrl(trimmed, feedImageSet);
-  if (dcardBare) return dcardBare;
+  if (dcardBare) return upgradeDcardStickerFromSet(dcardBare, feedImageSet);
   const pttImg = normalizePttImageUrl(trimmed);
-  if (pttImg) return pttImg;
+  if (pttImg) return upgradeDcardStickerFromSet(pttImg, feedImageSet);
   const safe = cleanHttpUrl(trimmed);
   if (!safe) return null;
-  if (feedImageSet?.has(safe) || EXTRA_IMAGE_HOST_RE.test(safe)) return safe;
+  if (feedImageSet?.has(safe) || EXTRA_IMAGE_HOST_RE.test(safe)) {
+    return upgradeDcardStickerFromSet(safe, feedImageSet);
+  }
   return null;
 }
 
@@ -718,9 +746,16 @@ export function feedImageDedupeKey(raw: string): string {
     const u = new URL(norm);
     const host = u.hostname.toLowerCase();
     const path = u.pathname;
-    if (host === 'megapx-assets.dcard.tw' || host === 'megapx.dcard.tw') {
+    if (
+      host === 'megapx-assets.dcard.tw' ||
+      host === 'megapx.dcard.tw' ||
+      host === 'sticker-assets.dcard.tw' ||
+      host.endsWith('.sticker-assets.dcard.tw')
+    ) {
       const m = path.match(/\/images\/([a-z0-9_-]{8,80})(?:\/|$)/i);
       if (m?.[1]) return `dcard-megapx:${m[1].toLowerCase()}`;
+      const sm = path.match(/\/stickers?\/([a-z0-9_/-]{4,120})(?:\/(?:orig|full|\d+)\.[a-z]+)?$/i);
+      if (sm?.[1]) return `dcard-sticker:${sm[1].toLowerCase()}`;
       return `${host}${path.toLowerCase()}`;
     }
     if (host === 'imgur.dcard.tw' || host === 'i.imgur.com' || host === 'imgur.com' || host === 'm.imgur.com') {
@@ -732,7 +767,7 @@ export function feedImageDedupeKey(raw: string): string {
       const m = path.match(/^\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})(?:\/|$)/);
       if (m?.[1]) return `ytimg:${m[1]}`;
     }
-    if (host === 'sticker-assets.dcard.tw' || host === 'i.redd.it' || host === 'pbs.twimg.com') {
+    if (host === 'i.redd.it' || host === 'pbs.twimg.com') {
       return `${host}${path.toLowerCase()}`;
     }
     return `${host}${path}${u.search}`;

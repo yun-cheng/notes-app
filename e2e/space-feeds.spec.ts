@@ -1703,7 +1703,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     );
 
     // 3. Open the Feed Space -> single unified FilterBar row PINNED inside `.page__head` (For You dropdown, Source dropdown, Read status, Time dropdown),
-    //    zero stacked bars, zero Tune Algo inline button, zero composer, zero Layout/Type/Calls, has Sync feeds.
+    //    zero stacked bars, zero Tune Algo inline button, zero composer, zero Layout/Type/Calls, has Refresh feed in topbar & Sync feeds in More menu.
     await page.goto(`/journal?vault=${encodeURIComponent(feedVaultId)}`);
     await expect(page.locator('.page__head .feed-filter-bar')).toHaveCount(1, { timeout: 15_000 });
     await expect(page.locator('.newsroom-bar')).toHaveCount(0);
@@ -1716,7 +1716,8 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.getByRole('button', { name: 'Layout' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Type of entry' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Voice call/i })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Sync feeds' })).toBeVisible();
+    await expect(page.locator('.page__head').getByRole('button', { name: 'Refresh feed' })).toBeVisible();
+    await expect(page.locator('.page__head').getByRole('button', { name: 'Sync feeds' })).toHaveCount(0);
 
     // Feed Spaces automatically appear under the built-in `Feeds` tab in the sidebar space list (and stay out of `Personal`).
     const folderTablist = page.getByRole('tablist', { name: 'Folders' });
@@ -3020,10 +3021,11 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await assertLayoutInvariants(page, 'Dcard FeedSourcesSection Desktop Dark', { expectDark: true });
 
     // Navigate back to the Dcard space via SPA back link (keeps our in-page bridge mock listener alive!),
-    // click Sync feeds -> triggers SYNC_DCARD_BOARDS in background -> click new post -> triggers SYNC_DCARD_POST on click!
+    // open More menu -> Sync feeds -> triggers SYNC_DCARD_BOARDS in background -> click new post -> triggers SYNC_DCARD_POST on click!
     await page.getByRole('link', { name: spaceName }).first().click();
     await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 10_000 });
-    await page.getByRole('button', { name: 'Sync feeds' }).click();
+    await page.getByRole('button', { name: `More in ${spaceName}` }).click();
+    await page.getByRole('menuitem', { name: 'Sync feeds' }).click();
     await expect(page.locator('.newsroom-card', { hasText: bgPostTitle })).toBeVisible({ timeout: 15_000 });
     await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { boardSyncCount: number } }).__dcardExtMock.boardSyncCount)).toBeGreaterThanOrEqual(1);
     const boardPayload = await page.evaluate(
@@ -3955,13 +3957,15 @@ test('Global short-media (personal notes): auto-loads date-unlocked video + rich
     const cards = sheet.locator('.note-sheet__short-media .short-media-card');
     await expect(cards).toHaveCount(4);
 
-    // 1. AutoVid1 auto-unlocked with date password -> shows rich metadata (title, date, size, description) & direct video URL!
+    // 1. AutoVid1 auto-unlocked with date password -> shows rich metadata (title, date, size, description), video/fallback (0-byte mock triggers fallback), NO broken Direct video link, and a single header ↗ open link!
     const vidCard = cards.nth(0);
     await expect(vidCard).toContainText('合歡山日出縮時', { timeout: 10_000 });
     await expect(vidCard).toContainText('2026-12-21 05:30');
     await expect(vidCard).toContainText('6.4 MB');
     await expect(vidCard).toContainText('清晨五點拍攝的雲海日出');
-    await expect(vidCard.locator('a[href="https://cdn.lurl.cc/demo-clip.mp4"]')).toBeVisible();
+    await expect(vidCard.locator('.short-media-card__video, .short-media-card__video-fallback')).toBeVisible();
+    await expect(vidCard.locator('a[href="https://cdn.lurl.cc/demo-clip.mp4"]')).toHaveCount(0);
+    await expect(vidCard.locator('a[target="_blank"]')).toHaveCount(1);
 
     // 2. Expired1 cleanly shows "Expired" badge with NO Load button!
     const expCard = cards.nth(3);

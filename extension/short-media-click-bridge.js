@@ -24,6 +24,8 @@
     'risu.io',
     'drrop.cc',
     'oktw.cc',
+    'liurl.cc',
+    'urlo.cc',
   ];
 
   function isShortMediaHost(hostname) {

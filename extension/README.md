@@ -12,8 +12,9 @@ Sync posts directly from your **already-logged-in Instagram, Threads, X, Faceboo
 
 ## How to use
 
-- **1-click Sync:** Open Instagram, Threads, X, Facebook, or Dcard (`www.dcard.tw`) and click **Sync visible posts**. Sponsored ads are skipped automatically, posts are deduplicated server-side by ID, and opening a Dcard article tab also captures B1/B2 comments.
-- **Auto-capture while scrolling:** Toggle **Auto-capture while scrolling this site** per platform to quietly capture new posts as you browse.
+- **Logs tab (default):** Monitor live Dcard fetch activity (boards, posts, comments, topics, Cloudflare verification alerts, and rate-limit status) and jump straight to your Notes Space settings.
+- **Features tab:** Control **Image & video links** (auto date-password unlock + ad-popup blocking on `lurl.cc`, `myppt.cc`, `oktw.cc`, `drrop.cc`, `liurl.cc`, `urlo.cc`, etc.), **Current tab capture** (**Sync visible posts** + **Auto-capture while scrolling this site** for Instagram, Threads, X, Facebook, and Dcard), and the opt-in **Developer · Dcard link tracker** (records only hostnames opened from your Dcard Space so you can spot new sites to support next).
+- **Settings tab:** Jump to **Notes Space settings**, reset Dcard pairing, or configure manual platform tokens and a custom Notes Push URL.
 - **Right-click any link/page:** Choose **Save link/post to Notes** to open `/capture` pre-filled with the link, title, and highlighted text.
 
 ## Privacy

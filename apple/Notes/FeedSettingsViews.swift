@@ -395,6 +395,8 @@ struct FeedSourcesHubView: View {
             }
 
             refetchAndClearSection(vault)
+
+            FeedFetchLogsSection(vaultId: vault.id)
         }
         .themedForm()
         .task(id: "\(model.accountId):\(vaultId):\(cloudAiEnabled)") {
@@ -2022,14 +2024,8 @@ struct FeedAlgorithmSettingsView: View {
     private enum WeightBucket { case sources, kinds, labels, authors }
     private enum BoardAiKind: String { case digest, post, comments }
 
-    private static let langOptions: [(code: String, label: String)] = [
-        ("", "Follow device language"),
-        ("zh-Hant", "繁體中文"),
-        ("zh-Hans", "简体中文"),
-        ("en", "English"),
-        ("ja", "日本語"),
-        ("ko", "한국어"),
-    ]
+    private static let langOptions: [(code: String, label: String)] =
+        [("", "Auto (follow post / device language)")] + TranslationCore.languages.map { ($0.code, $0.nativeLabel) }
 
     @State private var loading = true
     @State private var loadError: String?
@@ -2040,10 +2036,12 @@ struct FeedAlgorithmSettingsView: View {
     @State private var usage: FeedAiUsage?
     @State private var aiAvailable = false
     @State private var saving = false
+    @State private var savingSpaceLang = false
     @State private var resetting = false
 
     @State private var interestPrompt = ""
     @State private var aiLang = ""
+    @State private var spaceSummaryLang = ""
     @State private var serendipity: Double = 0.15
     @State private var morningHour: Int = -1 // -1 = Off
     @State private var morningPush = false
@@ -2116,14 +2114,62 @@ struct FeedAlgorithmSettingsView: View {
         profileSeq &+= 1
         mutationQueue?.cancel()
         mutationQueue = nil
+        loading = true
         saving = false
+        savingSpaceLang = false
         resetting = false
+        spaceSummaryLang = ""
         profile = nil
         lastConfirmedProfile = nil
         enrichments = []
         configuredSources = []
         spaceFeeds = []
         aiSavingCounts = [:]
+    }
+
+    private var spacePlatforms: [String] {
+        var set = Set<String>()
+        for sf in spaceFeeds where !sf.platform.isEmpty { set.insert(sf.platform.lowercased()) }
+        if !(vault?.chat?.feed?.dcardBoards ?? []).isEmpty { set.insert("dcard") }
+        for c in model.index.live where c.vaultId == vaultId && !c.deleted && !c.archived && !c.template {
+            if let p = c.feed?.platform, !p.isEmpty { set.insert(p.lowercased()) }
+        }
+        return Array(set)
+    }
+
+    private var resolvedSpaceAutoLangLabel: String {
+        let resolved = FeedDigest.resolveFeedSpaceDefaultLang(
+            spaceSummaryLang: "",
+            profileLang: profile?.lang,
+            browserLang: TranslationCore.deviceLanguage(),
+            platforms: spacePlatforms
+        )
+        return FeedDigest.feedLangDisplayName(resolved)
+    }
+
+    private var spaceLangOptions: [(code: String, label: String)] {
+        let hasAccountLang = !FeedDigest.canonicalFeedLang(profile?.lang).isEmpty
+        let inheritLabel = hasAccountLang
+            ? "Account default (\(resolvedSpaceAutoLangLabel))"
+            : "Auto (\(resolvedSpaceAutoLangLabel))"
+        var opts: [(code: String, label: String)] = [
+            ("", inheritLabel),
+            (FeedDigest.summaryLangAuto, "Match each post's language"),
+        ] + TranslationCore.languages.map { ($0.code, $0.nativeLabel) }
+        let saved = FeedDigest.canonicalFeedLang(spaceSummaryLang)
+        if !saved.isEmpty && !opts.contains(where: { $0.code == saved }) {
+            opts.append((saved, saved))
+        }
+        return opts
+    }
+
+    private var accountLangOptions: [(code: String, label: String)] {
+        var opts = Self.langOptions
+        let saved = FeedDigest.canonicalFeedLang(aiLang)
+        if !saved.isEmpty && saved != FeedDigest.summaryLangAuto && !opts.contains(where: { $0.code == saved }) {
+            opts.append((saved, saved))
+        }
+        return opts
     }
 
     private var algorithmForm: some View {
@@ -2167,8 +2213,32 @@ struct FeedAlgorithmSettingsView: View {
                         TextField("Describe topics, industries, or writing styles you want prioritized…", text: $interestPrompt, axis: .vertical)
                             .lineLimit(3...6)
                     }
-                    Picker("AI labels & summaries language", selection: $aiLang) {
-                        ForEach(Self.langOptions, id: \.code) { opt in
+                    if let currentVault = vault, currentVault.isAdmin && !model.viewOnly {
+                        Picker(
+                            "AI summary language (this space)",
+                            selection: Binding(
+                                get: { spaceSummaryLang },
+                                set: { nextVal in
+                                    let target = FeedDigest.canonicalFeedLang(nextVal)
+                                    spaceSummaryLang = target
+                                    let stored = FeedDigest.canonicalFeedLang(currentVault.chat?.feed?.summaryLang)
+                                    guard target != stored else { return }
+                                    Task { await saveSpaceSummaryLang(target, for: currentVault) }
+                                }
+                            )
+                        ) {
+                            ForEach(spaceLangOptions, id: \.code) { opt in
+                                Text(opt.label).tag(opt.code)
+                            }
+                        }
+                        .disabled(savingSpaceLang || model.viewOnly)
+                        .onChange(of: vault?.chat?.feed?.summaryLang) { _, synced in
+                            guard !savingSpaceLang else { return }
+                            spaceSummaryLang = FeedDigest.canonicalFeedLang(synced)
+                        }
+                    }
+                    Picker("Default AI summary language (all Feed Spaces)", selection: $aiLang) {
+                        ForEach(accountLangOptions, id: \.code) { opt in
                             Text(opt.label).tag(opt.code)
                         }
                     }
@@ -2541,10 +2611,41 @@ struct FeedAlgorithmSettingsView: View {
 
     private func syncFields(from p: FeedTasteProfile) {
         interestPrompt = p.interestPrompt
-        aiLang = p.lang
+        let canonProfile = FeedDigest.canonicalFeedLang(p.lang)
+        aiLang = canonProfile == FeedDigest.summaryLangAuto ? "" : canonProfile
+        spaceSummaryLang = FeedDigest.canonicalFeedLang(vault?.chat?.feed?.summaryLang)
         serendipity = min(0.5, max(0.0, p.serendipity))
         morningHour = p.morningBriefingHour ?? -1
         morningPush = p.morningBriefingPush
+    }
+
+    @MainActor
+    private func saveSpaceSummaryLang(_ nextLang: String, for targetVault: Vault) async {
+        guard targetVault.isAdmin, !model.viewOnly else { return }
+        let expectedAccount = model.accountId
+        let targetVaultId = targetVault.id
+        savingSpaceLang = true
+        defer {
+            if model.accountId == expectedAccount && vaultId == targetVaultId {
+                savingSpaceLang = false
+            }
+        }
+        var chat = targetVault.chat ?? Vault.ChatSettings()
+        var fs = chat.feed ?? Vault.FeedSettings(enabled: targetVault.isFeedSpace ? true : nil)
+        fs.summaryLang = nextLang.isEmpty ? nil : nextLang
+        chat.feed = fs.normalized ?? (targetVault.isFeedSpace ? Vault.FeedSettings(enabled: true) : nil)
+        do {
+            try await VaultEncryption(model: model).save(targetVault, VaultChanges(chat: .some(chat.normalized)), sync: false)
+            await model.sync?.sync()
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
+            FeedDigestCacheStore.shared.clearForVault(accountId: expectedAccount, vaultId: targetVaultId)
+            FeedAutoSummarizeStore.shared.clearForVault(accountId: expectedAccount, vaultId: targetVaultId)
+            model.say(nextLang.isEmpty ? "Space summary language set to account default" : "Space summary language updated")
+        } catch {
+            guard model.accountId == expectedAccount, vaultId == targetVaultId else { return }
+            spaceSummaryLang = FeedDigest.canonicalFeedLang(vault?.chat?.feed?.summaryLang)
+            model.say(PttFeeds.friendlyError(error, fallback: "Could not save space summary language."))
+        }
     }
 
     private static func fetchSpaceFeedsForScope(api: ServerAPI, vaultId targetVaultId: String, allowed: Bool) async -> [SpaceFeedItem] {
@@ -2778,6 +2879,7 @@ struct FeedAlgorithmSettingsView: View {
                 if seq == profileSeq {
                     profile = saved
                     syncFields(from: saved)
+                    FeedSignalsStore.shared.resetSession()
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
                     FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)

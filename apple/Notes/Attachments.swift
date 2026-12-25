@@ -2760,8 +2760,9 @@ struct TrashedAttachments: View {
     }
 }
 
-/// Non-destructive Photo Editor sheet: rotate 90°, flip horizontally, crop aspect presets, brightness/contrast/
-/// saturation/warmth sliders, hold-to-compare original, Reset, Revert to original, and Save with Undo.
+/// Non-destructive Photo Editor sheet: interactive draggable & corner-resizable crop overlay (free-form or
+/// aspect-locked), rotate 90°, flip horizontally, brightness/contrast/saturation/warmth sliders, hold-to-compare
+/// original, Reset, Revert to original, and Save with Undo.
 struct PhotoEditorSheet: View {
     @Environment(AppModel.self) private var model
     let photoId: String
@@ -2769,26 +2770,70 @@ struct PhotoEditorSheet: View {
     let facts: PhotoFacts?
     let dismiss: () -> Void
 
+    private enum EditorTab: String, CaseIterable, Identifiable {
+        case crop = "Crop & rotate"
+        case adjust = "Adjust"
+        var id: String { rawValue }
+    }
+
+    private enum CropAspectPreset: String, CaseIterable, Identifiable {
+        case free = "Free"
+        case original = "Original"
+        case square = "1:1"
+        case fourThree = "4:3"
+        case threeTwo = "3:2"
+        case sixteenNine = "16:9"
+        case threeFour = "3:4"
+
+        var id: String { rawValue }
+
+        func targetAspect(orientedImageAspect: Double) -> Double? {
+            switch self {
+            case .free: nil
+            case .original: max(0.01, orientedImageAspect)
+            case .square: 1.0
+            case .fourThree: 4.0 / 3.0
+            case .threeTwo: 3.0 / 2.0
+            case .sixteenNine: 16.0 / 9.0
+            case .threeFour: 3.0 / 4.0
+            }
+        }
+    }
+
+    @State private var tab: EditorTab = .crop
+    @State private var aspectPreset: CropAspectPreset = .free
     @State private var edit: PhotoEdit = PhotoEdit()
     @State private var sourceData: Data?
     @State private var sourceImage: PlatformImage?
     @State private var previewImage: PlatformImage?
+    @State private var previewRenderedRotate: Int?
+    @State private var previewRenderedCropped = false
+    @State private var previewSeq = 0
     @State private var sourceAspect: Double = 1.0
     @GestureState private var comparingOriginal = false
     @State private var saving = false
 
-    private static let aspectPresets: [(label: String, ratio: Double?)] = [
-        ("Full", nil),
-        ("1:1", 1.0),
-        ("4:3", 4.0 / 3.0),
-        ("3:2", 3.0 / 2.0),
-        ("16:9", 16.0 / 9.0),
-        ("3:4", 3.0 / 4.0),
-    ]
     private static let editorBg = Color(red: 0.09, green: 0.10, blue: 0.10)
     private static let chipFill = Color.white.opacity(0.14)
     private static let chipText = Color.white.opacity(0.85)
     private static let labelMuted = Color.white.opacity(0.65)
+
+    private var orientedAspect: Double {
+        let base = (sourceAspect.isFinite && sourceAspect > 0.01) ? sourceAspect : 1.0
+        return (edit.rotate == 90 || edit.rotate == 270) ? (1.0 / base) : base
+    }
+
+    /// Edit used for the canvas preview: uncropped while on Crop & rotate (so the live interactive overlay sits
+    /// directly over the full rotated/flipped/adjusted photo), and cropped while on Adjust.
+    private var previewEdit: PhotoEdit {
+        var e = edit
+        if tab == .crop { e.crop = nil }
+        return e
+    }
+
+    private var lockedAspectRatio: Double? {
+        aspectPreset.targetAspect(orientedImageAspect: orientedAspect)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2818,9 +2863,12 @@ struct PhotoEditorSheet: View {
                     .buttonStyle(DarkEditorButtonStyle())
                     .disabled(saving)
                 }
-                Button("Reset") { edit = PhotoEdit() }
-                    .buttonStyle(DarkEditorButtonStyle())
-                    .disabled(edit.isEmpty || saving)
+                Button("Reset") {
+                    edit = PhotoEdit()
+                    aspectPreset = .free
+                }
+                .buttonStyle(DarkEditorButtonStyle())
+                .disabled(edit.isEmpty || saving)
                 Button("Cancel", action: dismiss)
                     .buttonStyle(DarkEditorButtonStyle())
                     .disabled(saving)
@@ -2836,7 +2884,40 @@ struct PhotoEditorSheet: View {
             ZStack {
                 Color.black.opacity(0.92)
                 if let img = (comparingOriginal ? sourceImage : (previewImage ?? sourceImage)) {
-                    Image(platform: img).resizable().scaledToFit().padding(14)
+                    GeometryReader { geo in
+                        let pad: CGFloat = 14
+                        let availW = max(1, geo.size.width - pad * 2)
+                        let availH = max(1, geo.size.height - pad * 2)
+                        // Size the canvas image using its actual rendered aspect ratio so in-flight tab/rotation
+                        // renders never stretch a stale preview frame.
+                        let imgAspect: CGFloat = {
+                            if img.size.height > 0 {
+                                return max(0.01, img.size.width / img.size.height)
+                            }
+                            return CGFloat(max(0.01, orientedAspect))
+                        }()
+                        let fitW = min(availW, availH * imgAspect)
+                        let fitH = fitW / max(0.01, imgAspect)
+                        let originX = (geo.size.width - fitW) / 2
+                        let originY = (geo.size.height - fitH) / 2
+                        let overlayAligned = !previewRenderedCropped && previewRenderedRotate == edit.rotate
+
+                        ZStack(alignment: .topLeading) {
+                            Image(platform: img)
+                                .resizable()
+                                .frame(width: fitW, height: fitH)
+                                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+
+                            if tab == .crop && !comparingOriginal && overlayAligned {
+                                PhotoCropOverlay(
+                                    crop: $edit.crop,
+                                    imageRect: CGRect(x: originX, y: originY, width: fitW, height: fitH),
+                                    imageAspect: Double(imgAspect),
+                                    lockedAspect: lockedAspectRatio
+                                )
+                            }
+                        }
+                    }
                 } else {
                     ProgressView().tint(.white)
                 }
@@ -2851,84 +2932,115 @@ struct PhotoEditorSheet: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 240, maxHeight: .infinity)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Transform + Compare (stacked cleanly so "Hold to compare" never clips on 390pt phones)
-                    VStack(alignment: .leading, spacing: 8) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                Group {
-                                    Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90) } label: {
-                                        Label("Rotate left", systemImage: "rotate.left").lineLimit(1)
-                                    }
-                                    Button { edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90) } label: {
-                                        Label("Rotate right", systemImage: "rotate.right").lineLimit(1)
-                                    }
-                                    Button { edit.flipH.toggle() } label: {
-                                        Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right").lineLimit(1)
-                                    }
-                                }
-                                .buttonStyle(DarkEditorButtonStyle()).fixedSize()
-                            }
-                        }
-                        HStack(spacing: 8) {
-                            Text("Hold to compare")
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                                .fixedSize()
-                                .padding(.horizontal, 10).padding(.vertical, 5)
-                                .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Self.chipFill))
-                                .foregroundStyle(comparingOriginal ? Theme.accent : Self.chipText)
-                                .gesture(DragGesture(minimumDistance: 0)
-                                    .updating($comparingOriginal) { _, state, _ in state = true })
-                            #if os(iOS)
-                            Spacer(minLength: 4)
-                            if facts?.edit != nil {
-                                Button("Revert") {
-                                    model.revertPhotoEdit(cardId: card.id, mediaId: photoId)
-                                    dismiss()
-                                }
-                                .buttonStyle(DarkEditorButtonStyle())
-                                .disabled(saving)
-                            }
-                            Button("Reset") { edit = PhotoEdit() }
-                                .buttonStyle(DarkEditorButtonStyle())
-                                .disabled(edit.isEmpty || saving)
-                            #endif
-                        }
+            VStack(spacing: 0) {
+                Picker("Mode", selection: $tab) {
+                    ForEach(EditorTab.allCases) { item in
+                        Text(item.rawValue).tag(item)
                     }
+                }
+                .pickerStyle(.segmented)
+                .segmentedAccentTint()
+                .labelsHidden()
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
 
-                    // Aspect crop presets
-                    HStack(spacing: 6) {
-                        Text("Crop").font(.caption.weight(.semibold)).foregroundStyle(Self.labelMuted)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(Self.aspectPresets, id: \.label) { preset in
-                                    Button(preset.label) {
-                                        if let r = preset.ratio {
-                                            let oriented = (edit.rotate == 90 || edit.rotate == 270) ? (1.0 / max(0.01, sourceAspect)) : sourceAspect
-                                            edit.crop = PhotoCrop.forAspect(imageAspect: oriented, targetAspect: r).normalized
-                                        } else {
-                                            edit.crop = nil
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if tab == .crop {
+                            // Transform + Compare (stacked cleanly so "Hold to compare" never clips on 390pt phones)
+                            VStack(alignment: .leading, spacing: 8) {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        Group {
+                                            Button {
+                                                edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: -90)
+                                                edit.crop = nil
+                                                aspectPreset = .free
+                                            } label: {
+                                                Label("Rotate left", systemImage: "rotate.left").lineLimit(1)
+                                            }
+                                            Button {
+                                                edit.rotate = PhotoEdit.rotateBy(edit.rotate, delta: 90)
+                                                edit.crop = nil
+                                                aspectPreset = .free
+                                            } label: {
+                                                Label("Rotate right", systemImage: "rotate.right").lineLimit(1)
+                                            }
+                                            Button { edit.flipH.toggle() } label: {
+                                                Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right").lineLimit(1)
+                                            }
                                         }
+                                        .buttonStyle(DarkEditorButtonStyle()).fixedSize()
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    comparePill
+                                    #if os(iOS)
+                                    Spacer(minLength: 4)
+                                    if facts?.edit != nil {
+                                        Button("Revert") {
+                                            model.revertPhotoEdit(cardId: card.id, mediaId: photoId)
+                                            dismiss()
+                                        }
+                                        .buttonStyle(DarkEditorButtonStyle())
+                                        .disabled(saving)
+                                    }
+                                    Button("Reset") {
+                                        edit = PhotoEdit()
+                                        aspectPreset = .free
                                     }
                                     .buttonStyle(DarkEditorButtonStyle())
+                                    .disabled(edit.isEmpty || saving)
+                                    #endif
                                 }
                             }
+
+                            // Interactive aspect crop presets (`Free`, `Original`, `1:1`, `4:3`, `3:2`, `16:9`, `3:4`)
+                            HStack(spacing: 6) {
+                                Text("Aspect").font(.caption.weight(.semibold)).foregroundStyle(Self.labelMuted)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(CropAspectPreset.allCases) { preset in
+                                            let selected = aspectPreset == preset
+                                            Button(preset.rawValue) {
+                                                aspectPreset = preset
+                                                if let ratio = preset.targetAspect(orientedImageAspect: orientedAspect) {
+                                                    edit.crop = PhotoCrop.forAspect(imageAspect: orientedAspect, targetAspect: ratio).normalized
+                                                }
+                                            }
+                                            .buttonStyle(DarkEditorButtonStyle(selected: selected))
+                                            .fixedSize()
+                                        }
+                                    }
+                                }
+                            }
+                            if edit.crop?.normalized != nil {
+                                Button("Reset crop") {
+                                    edit.crop = nil
+                                    aspectPreset = .free
+                                }
+                                .font(.caption.weight(.medium))
+                                .buttonStyle(DarkEditorButtonStyle())
+                            }
+                        } else {
+                            // Adjustments tab
+                            HStack(spacing: 8) {
+                                comparePill
+                                Spacer()
+                            }
+                            editSlider("Brightness", value: $edit.brightness)
+                            editSlider("Contrast", value: $edit.contrast)
+                            editSlider("Saturation", value: $edit.saturation)
+                            editSlider("Warmth", value: $edit.warmth)
                         }
                     }
-
-                    // Adjustments
-                    editSlider("Brightness", value: $edit.brightness)
-                    editSlider("Contrast", value: $edit.contrast)
-                    editSlider("Saturation", value: $edit.saturation)
-                    editSlider("Warmth", value: $edit.warmth)
+                    .padding(16)
                 }
-                .padding(16)
+                .frame(maxHeight: 240)
             }
-            .frame(maxHeight: 280)
         }
         #if os(macOS)
         .frame(minWidth: 540, idealWidth: 680, minHeight: 580)
@@ -2938,6 +3050,7 @@ struct PhotoEditorSheet: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             edit = facts?.edit ?? PhotoEdit()
+            aspectPreset = .free
         }
         .task(id: photoId) {
             // Always edit from the untouched source photo (original if present, else unedited photoId).
@@ -2949,15 +3062,40 @@ struct PhotoEditorSheet: View {
                 raw = await Attachments.shared.data(photoId, model: model)
             }
             sourceData = raw
-            if let raw, let img = PlatformImage(data: raw) {
-                sourceImage = img
-                if img.size.height > 0 { sourceAspect = Double(img.size.width / img.size.height) }
+            if let raw {
+                // Bake EXIF orientation into sourceImage off-main so macOS NSImage (which ignores EXIF orientation)
+                // matches CoreImage's oriented coordinate space 1:1 with PhotoCropOverlay and renderEditedPhoto.
+                let oriented = await Task.detached { Attachments.renderEditedPhoto(raw, edit: PhotoEdit(), maxEdge: 1600) }.value
+                guard !Task.isCancelled else { return }
+                if let oriented, let img = PlatformImage(data: oriented.data) {
+                    sourceImage = img
+                    if oriented.height > 0 {
+                        sourceAspect = Double(oriented.width) / Double(oriented.height)
+                    } else if img.size.height > 0 {
+                        sourceAspect = Double(img.size.width / img.size.height)
+                    }
+                } else if let img = PlatformImage(data: raw) {
+                    sourceImage = img
+                    if img.size.height > 0 { sourceAspect = Double(img.size.width / img.size.height) }
+                }
             }
             await refreshPreview()
         }
-        .onChange(of: edit) { _, _ in
-            Task { await refreshPreview() }
+        .task(id: previewEdit) {
+            await refreshPreview()
         }
+    }
+
+    private var comparePill: some View {
+        Text("Hold to compare")
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Self.chipFill))
+            .foregroundStyle(comparingOriginal ? Theme.accent : Self.chipText)
+            .gesture(DragGesture(minimumDistance: 0)
+                .updating($comparingOriginal) { _, state, _ in state = true })
     }
 
     private func editSlider(_ title: String, value: Binding<Int>) -> some View {
@@ -2975,14 +3113,21 @@ struct PhotoEditorSheet: View {
 
     private func refreshPreview() async {
         guard let raw = sourceData else { return }
-        if edit.isEmpty {
+        previewSeq &+= 1
+        let seq = previewSeq
+        let targetEdit = previewEdit
+        if targetEdit.isEmpty {
             previewImage = sourceImage
+            previewRenderedRotate = targetEdit.rotate
+            previewRenderedCropped = false
             return
         }
-        let currentEdit = edit
-        let rendered = await Task.detached { Attachments.renderEditedPhoto(raw, edit: currentEdit, maxEdge: 900) }.value
+        let rendered = await Task.detached { Attachments.renderEditedPhoto(raw, edit: targetEdit, maxEdge: 900) }.value
+        guard !Task.isCancelled, seq == previewSeq else { return }
         if let data = rendered?.data, let img = PlatformImage(data: data) {
             previewImage = img
+            previewRenderedRotate = targetEdit.rotate
+            previewRenderedCropped = targetEdit.crop?.normalized != nil
         }
     }
 
@@ -3005,17 +3150,163 @@ struct PhotoEditorSheet: View {
     }
 }
 
+/// Interactive draggable & corner-resizable crop overlay rendered directly on top of the oriented photo frame.
+private struct PhotoCropOverlay: View {
+    @Binding var crop: PhotoCrop?
+    let imageRect: CGRect
+    let imageAspect: Double
+    let lockedAspect: Double?
+
+    @State private var dragStart: (handle: PhotoCrop.CropHandle, startLocation: CGPoint, crop: PhotoCrop)?
+
+    private var activeCrop: PhotoCrop {
+        crop ?? .full
+    }
+
+    var body: some View {
+        let c = activeCrop
+        let boxX = imageRect.minX + CGFloat(c.x) * imageRect.width
+        let boxY = imageRect.minY + CGFloat(c.y) * imageRect.height
+        let boxW = max(1, CGFloat(c.w) * imageRect.width)
+        let boxH = max(1, CGFloat(c.h) * imageRect.height)
+        let boxRect = CGRect(x: boxX, y: boxY, width: boxW, height: boxH)
+
+        ZStack(alignment: .topLeading) {
+            // Outside scrim (4 bands clipped to imageRect)
+            scrimBand(x: imageRect.minX, y: imageRect.minY, w: imageRect.width, h: max(0, boxRect.minY - imageRect.minY))
+            scrimBand(x: imageRect.minX, y: boxRect.maxY, w: imageRect.width, h: max(0, imageRect.maxY - boxRect.maxY))
+            scrimBand(x: imageRect.minX, y: boxRect.minY, w: max(0, boxRect.minX - imageRect.minX), h: boxRect.height)
+            scrimBand(x: boxRect.maxX, y: boxRect.minY, w: max(0, imageRect.maxX - boxRect.maxX), h: boxRect.height)
+
+            // Crop box body (move drag + rule-of-thirds grid + crisp white frame)
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: boxW / 3, y: 0))
+                    path.addLine(to: CGPoint(x: boxW / 3, y: boxH))
+                    path.move(to: CGPoint(x: boxW * 2 / 3, y: 0))
+                    path.addLine(to: CGPoint(x: boxW * 2 / 3, y: boxH))
+                    path.move(to: CGPoint(x: 0, y: boxH / 3))
+                    path.addLine(to: CGPoint(x: boxW, y: boxH / 3))
+                    path.move(to: CGPoint(x: 0, y: boxH * 2 / 3))
+                    path.addLine(to: CGPoint(x: boxW, y: boxH * 2 / 3))
+                }
+                .stroke(Color.white.opacity(0.35), lineWidth: 1)
+
+                Rectangle()
+                    .strokeBorder(Color.white, lineWidth: 1.5)
+            }
+            .frame(width: boxW, height: boxH)
+            .contentShape(Rectangle())
+            .offset(x: boxX, y: boxY)
+            .gesture(dragGesture(for: .move))
+
+            // 4 L-bracket corner handles (`nw`, `ne`, `sw`, `se`)
+            cornerHandle(.nw, at: CGPoint(x: boxRect.minX, y: boxRect.minY))
+            cornerHandle(.ne, at: CGPoint(x: boxRect.maxX, y: boxRect.minY))
+            cornerHandle(.sw, at: CGPoint(x: boxRect.minX, y: boxRect.maxY))
+            cornerHandle(.se, at: CGPoint(x: boxRect.maxX, y: boxRect.maxY))
+        }
+        .coordinateSpace(name: "photoCropSpace")
+        .onChange(of: lockedAspect) { _, _ in dragStart = nil }
+        .onDisappear { dragStart = nil }
+    }
+
+    @ViewBuilder
+    private func scrimBand(x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> some View {
+        if w > 0 && h > 0 {
+            Rectangle()
+                .fill(Color.black.opacity(0.56))
+                .frame(width: w, height: h)
+                .offset(x: x, y: y)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func cornerHandle(_ handle: PhotoCrop.CropHandle, at pt: CGPoint) -> some View {
+        let hit: CGFloat = 32
+        let arm: CGFloat = 16
+        let thickness: CGFloat = 3.5
+        ZStack {
+            Path { path in
+                switch handle {
+                case .nw:
+                    path.move(to: CGPoint(x: hit / 2, y: hit / 2 + arm))
+                    path.addLine(to: CGPoint(x: hit / 2, y: hit / 2))
+                    path.addLine(to: CGPoint(x: hit / 2 + arm, y: hit / 2))
+                case .ne:
+                    path.move(to: CGPoint(x: hit / 2 - arm, y: hit / 2))
+                    path.addLine(to: CGPoint(x: hit / 2, y: hit / 2))
+                    path.addLine(to: CGPoint(x: hit / 2, y: hit / 2 + arm))
+                case .sw:
+                    path.move(to: CGPoint(x: hit / 2, y: hit / 2 - arm))
+                    path.addLine(to: CGPoint(x: hit / 2, y: hit / 2))
+                    path.addLine(to: CGPoint(x: hit / 2 + arm, y: hit / 2))
+                case .se:
+                    path.move(to: CGPoint(x: hit / 2 - arm, y: hit / 2))
+                    path.addLine(to: CGPoint(x: hit / 2, y: hit / 2))
+                    path.addLine(to: CGPoint(x: hit / 2, y: hit / 2 - arm))
+                case .move:
+                    break
+                }
+            }
+            .stroke(Color.white, style: StrokeStyle(lineWidth: thickness, lineCap: .square, lineJoin: .miter))
+        }
+        .frame(width: hit, height: hit)
+        .contentShape(Rectangle())
+        .accessibilityLabel("Crop corner \(handle.rawValue)")
+        .highPriorityGesture(dragGesture(for: handle))
+        .position(x: pt.x, y: pt.y)
+    }
+
+    private func dragGesture(for handle: PhotoCrop.CropHandle) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("photoCropSpace"))
+            .onChanged { value in
+                guard imageRect.width > 1, imageRect.height > 1 else { return }
+                let start: PhotoCrop
+                if let existing = dragStart, existing.handle == handle, existing.startLocation == value.startLocation {
+                    start = existing.crop
+                } else {
+                    start = activeCrop
+                    dragStart = (handle, value.startLocation, start)
+                }
+                let dx = Double(value.translation.width / imageRect.width)
+                let dy = Double(value.translation.height / imageRect.height)
+                let next = start.applyingDrag(
+                    handle: handle,
+                    dx: dx,
+                    dy: dy,
+                    imageAspect: imageAspect,
+                    lockedAspect: lockedAspect
+                )
+                crop = next.normalized
+            }
+            .onEnded { _ in
+                dragStart = nil
+                crop = crop?.normalized
+            }
+    }
+}
+
 /// Explicit bright-ink secondary button style for the dark photo editor so Light-mode `NSAppearance` never renders dark-on-dark labels.
 private struct DarkEditorButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    var selected: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(isEnabled ? Color.white.opacity(0.92) : Color.white.opacity(0.45))
+            .font(.subheadline.weight(selected ? .semibold : .medium))
+            .foregroundStyle(
+                selected
+                    ? Theme.accent
+                    : (isEnabled ? Color.white.opacity(0.92) : Color.white.opacity(0.45))
+            )
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(isEnabled ? 0.16 : 0.08)))
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(selected ? Theme.accentSoft : Color.white.opacity(isEnabled ? 0.16 : 0.08))
+            )
             .opacity(configuration.isPressed ? 0.78 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }

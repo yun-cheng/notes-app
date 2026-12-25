@@ -1371,6 +1371,7 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
     public let usage: FeedAiUsage
     public let aiAvailable: Bool
     public let configuredSources: [FeedConfiguredSource]?
+    public let latestMorningBriefing: FeedBriefing?
 
     public init(
         enrichments: [FeedCardAi],
@@ -1380,7 +1381,8 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
         unenrichedCount: Int,
         usage: FeedAiUsage,
         aiAvailable: Bool,
-        configuredSources: [FeedConfiguredSource]? = nil
+        configuredSources: [FeedConfiguredSource]? = nil,
+        latestMorningBriefing: FeedBriefing? = nil
     ) {
         self.enrichments = enrichments
         self.profile = profile
@@ -1390,6 +1392,7 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
         self.usage = usage
         self.aiAvailable = aiAvailable
         self.configuredSources = configuredSources
+        self.latestMorningBriefing = latestMorningBriefing
     }
 }
 
@@ -1431,6 +1434,178 @@ public struct FeedFeedbackResponse: Codable, Sendable, Equatable {
         self.profile = profile
         self.vote = vote
         self.saved = saved
+    }
+}
+
+public struct FeedFeedbackEvent: Codable, Sendable, Equatable, Hashable {
+    public let cardId: String
+    public let signal: String
+
+    public init(cardId: String, signal: String) {
+        self.cardId = cardId
+        self.signal = signal
+    }
+}
+
+public struct FeedFeedbackBatchResponse: Codable, Sendable, Equatable {
+    public let profile: FeedTasteProfile
+    public let processed: Int
+
+    public init(profile: FeedTasteProfile, processed: Int) {
+        self.profile = profile
+        self.processed = processed
+    }
+}
+
+public struct RefetchFeedCardResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let syncedAt: Int64
+    public let updated: Bool
+    public let commentCount: Int?
+
+    public init(ok: Bool = true, syncedAt: Int64, updated: Bool, commentCount: Int? = nil) {
+        self.ok = ok
+        self.syncedAt = syncedAt
+        self.updated = updated
+        self.commentCount = commentCount
+    }
+}
+
+public struct FeedAskCitation: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let cardId: String
+    public let note: String
+    public var id: String { cardId }
+
+    public init(cardId: String, note: String) {
+        self.cardId = cardId
+        self.note = note
+    }
+}
+
+public struct FeedAskResponse: Codable, Sendable, Equatable {
+    public let answer: String
+    public let citations: [FeedAskCitation]
+    public let cardCount: Int
+    public let usage: FeedAiUsage
+
+    public init(answer: String, citations: [FeedAskCitation], cardCount: Int, usage: FeedAiUsage) {
+        self.answer = answer
+        self.citations = citations
+        self.cardCount = cardCount
+        self.usage = usage
+    }
+}
+
+public struct FeedBriefingHighlight: Codable, Sendable, Equatable, Identifiable {
+    public let title: String
+    public let summary: String
+    public let cardIds: [String]
+    public let labels: [String]
+    public var id: String { "\(title)::\(cardIds.joined(separator: ","))" }
+
+    public init(title: String, summary: String, cardIds: [String], labels: [String]) {
+        self.title = title
+        self.summary = summary
+        self.cardIds = cardIds
+        self.labels = labels
+    }
+}
+
+public struct FeedBriefing: Codable, Sendable, Equatable {
+    public let scopeKey: String
+    public let windowKey: String
+    public let label: String
+    public let lang: String
+    public let headline: String
+    public let summary: String
+    public let highlights: [FeedBriefingHighlight]
+    public let contrarian: String
+    public let cardCount: Int
+    public let generatedAt: Int64
+    public let cached: Bool?
+
+    public init(
+        scopeKey: String,
+        windowKey: String,
+        label: String,
+        lang: String,
+        headline: String,
+        summary: String,
+        highlights: [FeedBriefingHighlight],
+        contrarian: String,
+        cardCount: Int,
+        generatedAt: Int64,
+        cached: Bool? = nil
+    ) {
+        self.scopeKey = scopeKey
+        self.windowKey = windowKey
+        self.label = label
+        self.lang = lang
+        self.headline = headline
+        self.summary = summary
+        self.highlights = highlights
+        self.contrarian = contrarian
+        self.cardCount = cardCount
+        self.generatedAt = generatedAt
+        self.cached = cached
+    }
+}
+
+public struct FeedBriefingResponse: Codable, Sendable, Equatable {
+    public let briefing: FeedBriefing
+    public let usage: FeedAiUsage
+
+    public init(briefing: FeedBriefing, usage: FeedAiUsage) {
+        self.briefing = briefing
+        self.usage = usage
+    }
+}
+
+public struct FeedFetchLogItem: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let at: Int64
+    public let kind: String
+    public let platform: String
+    public let target: String
+    public let source: String
+    public let status: String
+    public let imported: Int?
+    public let updated: Int?
+    public let count: Int?
+    public let message: String?
+
+    public init(
+        id: String,
+        at: Int64,
+        kind: String,
+        platform: String,
+        target: String,
+        source: String,
+        status: String,
+        imported: Int? = nil,
+        updated: Int? = nil,
+        count: Int? = nil,
+        message: String? = nil
+    ) {
+        self.id = id
+        self.at = at
+        self.kind = kind
+        self.platform = platform
+        self.target = target
+        self.source = source
+        self.status = status
+        self.imported = imported
+        self.updated = updated
+        self.count = count
+        self.message = message
+    }
+}
+
+public struct SpaceFeedLogsResponse: Codable, Sendable, Equatable {
+    public let logs: [FeedFetchLogItem]
+
+    public init(logs: [FeedFetchLogItem]) {
+        self.logs = logs
     }
 }
 
@@ -1730,5 +1905,100 @@ public extension ServerAPI {
             method: "POST",
             body: Body(cardId: cardId, signal: signal)
         )
+    }
+
+    func sendFeedFeedbackBatch(events: [FeedFeedbackEvent]) async throws -> FeedFeedbackBatchResponse {
+        struct Body: Encodable, Sendable {
+            let events: [FeedFeedbackEvent]
+        }
+        let capped = Array(events.prefix(20))
+        return try await feedJson(
+            FeedFeedbackBatchResponse.self,
+            "/feeds/feedback/batch",
+            method: "POST",
+            body: Body(events: capped)
+        )
+    }
+
+    func refetchFeedCard(vaultId: String, cardId: String) async throws -> RefetchFeedCardResponse {
+        struct Body: Encodable, Sendable {
+            let cardId: String
+        }
+        return try await feedJson(
+            RefetchFeedCardResponse.self,
+            "/vaults/\(Self.part(vaultId))/feeds/refetch-card",
+            method: "POST",
+            body: Body(cardId: cardId)
+        )
+    }
+
+    func askMyFeed(
+        question: String,
+        windowKey: String = "30d",
+        label: String? = nil,
+        vaultId: String? = nil,
+        lang: String? = nil
+    ) async throws -> FeedAskResponse {
+        struct Body: Encodable, Sendable {
+            let question: String
+            let windowKey: String
+            let label: String?
+            let vaultId: String?
+            let lang: String?
+        }
+        return try await feedJson(
+            FeedAskResponse.self,
+            "/feeds/ask",
+            method: "POST",
+            body: Body(
+                question: String(question.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500)),
+                windowKey: windowKey,
+                label: label?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                vaultId: vaultId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                lang: lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            )
+        )
+    }
+
+    func fetchFeedBriefing(
+        windowKey: String = "7d",
+        label: String? = nil,
+        vaultId: String? = nil,
+        lang: String? = nil,
+        force: Bool = false
+    ) async throws -> FeedBriefingResponse {
+        struct Body: Encodable, Sendable {
+            let windowKey: String
+            let label: String?
+            let vaultId: String?
+            let lang: String?
+            let force: Bool?
+        }
+        return try await feedJson(
+            FeedBriefingResponse.self,
+            "/feeds/briefing",
+            method: "POST",
+            body: Body(
+                windowKey: windowKey,
+                label: label?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                vaultId: vaultId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                lang: lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                force: force ? true : nil
+            )
+        )
+    }
+
+    func listSpaceFeedLogs(vaultId: String, kind: String? = nil, limit: Int = 80) async throws -> [FeedFetchLogItem] {
+        var params = ["limit=\(max(1, min(100, limit)))"]
+        if let kind = kind?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            params.append("kind=\(Self.feedQueryPart(kind))")
+        }
+        let q = "?\(params.joined(separator: "&"))"
+        return try await feedJson(SpaceFeedLogsResponse.self, "/vaults/\(Self.part(vaultId))/feeds/logs\(q)").logs
+    }
+
+    func clearSpaceFeedLogs(vaultId: String) async throws {
+        let (data, status) = try await send("/vaults/\(Self.part(vaultId))/feeds/logs", method: "DELETE")
+        guard (200..<300).contains(status) else { throw Self.feedError(data: data, status: status) }
     }
 }

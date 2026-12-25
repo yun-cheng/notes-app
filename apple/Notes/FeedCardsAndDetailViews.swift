@@ -670,10 +670,46 @@ final class FeedDigestCacheStore {
 
     /// Synchronously reads cached SWR entry for `(accountId, vaultId)` (hydrating from disk on first access)
     /// so Feed Spaces paint summaries & For You ranking at t=0ms with zero flash.
-    func entry(accountId: String, vaultId: String?, expectedLang: String? = nil) -> FeedDigestCacheEntry? {
+    func entry(
+        accountId: String,
+        vaultId: String?,
+        expectedLang: String? = nil,
+        expectedSpaceSummaryLang: String? = nil
+    ) -> FeedDigestCacheEntry? {
         _ = revision
         ensureDiskHydrated(accountId: accountId)
-        return engine.entry(accountId: accountId, vaultId: vaultId, expectedLang: expectedLang)
+        return engine.entry(
+            accountId: accountId,
+            vaultId: vaultId,
+            expectedLang: expectedLang,
+            expectedSpaceSummaryLang: expectedSpaceSummaryLang
+        )
+    }
+
+    /// Resolves the strict cache-lookup language for a Feed Space:
+    /// - Explicit per-space `summaryLang` -> that canonical tag
+    /// - `"auto"` -> `nil` (validated via `expectedSpaceSummaryLang: "auto"`)
+    /// - Inheriting account default (`""`) -> resolved space default ONLY once `profile.lang` has hydrated,
+    ///   or `nil` on cold start / offline so persisted disk summaries still render at t=0ms.
+    static func cacheExpectedLang(
+        accountId: String,
+        spaceSummaryLang: String,
+        platforms: [String]
+    ) -> String? {
+        let canonSpace = FeedDigest.canonicalFeedLang(spaceSummaryLang)
+        if !canonSpace.isEmpty {
+            return canonSpace == FeedDigest.summaryLangAuto ? nil : canonSpace
+        }
+        guard let knownProfileLang = FeedAutoSummarizeStore.shared.prefs(for: accountId)?.lang
+            ?? FeedInteractionsStore.shared.cachedProfile(accountId: accountId)?.lang else {
+            return nil
+        }
+        return FeedDigest.resolveFeedSpaceDefaultLang(
+            spaceSummaryLang: "",
+            profileLang: knownProfileLang,
+            browserLang: TranslationCore.deviceLanguage(),
+            platforms: platforms
+        )
     }
 
     /// SWR revalidation for a single Feed Space: skips network when `< 30s` fresh (unless `force == true`),
@@ -685,6 +721,7 @@ final class FeedDigestCacheStore {
         lockedVaults: Set<String>,
         api: ServerAPI,
         expectedLang: String? = nil,
+        platforms: [String] = [],
         force: Bool = false,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
         isStillEligible: (@MainActor @Sendable () -> Bool)? = nil
@@ -694,8 +731,26 @@ final class FeedDigestCacheStore {
         guard eligible, isStillEligible?() ?? true else { return }
         ensureDiskHydrated(accountId: accountId)
 
+        let spaceSummaryLang = FeedDigest.canonicalFeedLang(vault.chat?.feed?.summaryLang)
+        let profileLang = FeedAutoSummarizeStore.shared.prefs(for: accountId)?.lang
+            ?? FeedInteractionsStore.shared.cachedProfile(accountId: accountId)?.lang
+        let cacheLookupLang = expectedLang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? Self.cacheExpectedLang(accountId: accountId, spaceSummaryLang: spaceSummaryLang, platforms: platforms)
+        let reqLang = expectedLang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? FeedDigest.resolveFeedSpaceDefaultLang(
+                spaceSummaryLang: spaceSummaryLang,
+                profileLang: profileLang,
+                browserLang: TranslationCore.deviceLanguage(),
+                platforms: platforms
+            )
+
         let nowMs = Repository.milliseconds()
-        let existing = engine.entry(accountId: accountId, vaultId: vault.id, expectedLang: expectedLang)
+        let existing = engine.entry(
+            accountId: accountId,
+            vaultId: vault.id,
+            expectedLang: cacheLookupLang,
+            expectedSpaceSummaryLang: spaceSummaryLang
+        )
         let hadCache = existing != nil
         if let existing {
             FeedInteractionsStore.shared.hydrate(
@@ -718,7 +773,7 @@ final class FeedDigestCacheStore {
             return
         }
 
-        let inflightKey = "\(accountId):\(vault.id)"
+        let inflightKey = "\(accountId):\(vault.id):\(spaceSummaryLang)"
         if !force, let running = inflight[inflightKey] {
             await running.task.value
             return
@@ -726,10 +781,6 @@ final class FeedDigestCacheStore {
         if force {
             inflight.removeValue(forKey: inflightKey)?.task.cancel()
         }
-
-        let reqLang = expectedLang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? FeedAutoSummarizeStore.shared.prefs(for: accountId)?.resolvedLang
-            ?? TranslationCore.deviceLanguage()
 
         let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accountId)
         nextInflightToken &+= 1
@@ -763,14 +814,21 @@ final class FeedDigestCacheStore {
                     unenrichedCount: res.unenrichedCount,
                     usage: res.usage,
                     aiAvailable: res.aiAvailable,
-                    configuredSources: res.configuredSources
+                    configuredSources: res.configuredSources,
+                    latestMorningBriefing: res.latestMorningBriefing
                 )
-                let resolvedLang = res.profile.lang.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? reqLang
+                let resolvedLang = FeedDigest.resolveFeedSpaceDefaultLang(
+                    spaceSummaryLang: spaceSummaryLang,
+                    profileLang: res.profile.lang,
+                    browserLang: TranslationCore.deviceLanguage(),
+                    platforms: platforms
+                )
                 self.engine.put(
                     accountId: accountId,
                     vaultId: vault.id,
                     response: mergedResponse,
                     lang: resolvedLang,
+                    spaceSummaryLang: spaceSummaryLang,
                     persistable: true,
                     preserveRankingSnapshot: hadCache && !force,
                     seededFromGlobal: false,
@@ -857,14 +915,46 @@ final class FeedDigestCacheStore {
                     unenrichedCount: res.unenrichedCount,
                     usage: res.usage,
                     aiAvailable: res.aiAvailable,
-                    configuredSources: res.configuredSources
+                    configuredSources: res.configuredSources,
+                    latestMorningBriefing: res.latestMorningBriefing
                 )
                 let resolvedLang = res.profile.lang.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? lang
+                var platformsByVault: [String: Set<String>] = [:]
+                for card in model.index.live where !card.deleted && !card.archived && !card.template && stillEligible.contains(card.vaultId) {
+                    if let p = card.feed?.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !p.isEmpty {
+                        platformsByVault[card.vaultId, default: []].insert(p)
+                    }
+                }
+                for v in model.vaults where stillEligible.contains(v.id) {
+                    if !(v.chat?.feed?.dcardBoards ?? []).isEmpty {
+                        platformsByVault[v.id, default: []].insert("dcard")
+                    }
+                }
+                let spaceLangMap = Dictionary(
+                    uniqueKeysWithValues: model.vaults.compactMap { v -> (String, String)? in
+                        guard stillEligible.contains(v.id) else { return nil }
+                        return (v.id, FeedDigest.canonicalFeedLang(v.chat?.feed?.summaryLang))
+                    }
+                )
+                let effectiveLangMap = Dictionary(
+                    uniqueKeysWithValues: model.vaults.compactMap { v -> (String, String)? in
+                        guard stillEligible.contains(v.id) else { return nil }
+                        let eff = FeedDigest.resolveFeedSpaceDefaultLang(
+                            spaceSummaryLang: v.chat?.feed?.summaryLang,
+                            profileLang: res.profile.lang,
+                            browserLang: TranslationCore.deviceLanguage(),
+                            platforms: Array(platformsByVault[v.id] ?? [])
+                        )
+                        return (v.id, eff)
+                    }
+                )
                 self.engine.seedFromGlobal(
                     accountId: accId,
                     response: mergedResponse,
                     eligibleFeedVaultIds: stillEligible,
                     lang: resolvedLang,
+                    spaceSummaryLangByVault: spaceLangMap,
+                    effectiveLangByVault: effectiveLangMap,
                     preserveRankingSnapshot: true,
                     nowMs: Repository.milliseconds()
                 )
@@ -946,10 +1036,35 @@ final class FeedDigestCacheStore {
     func clearForVault(accountId: String, vaultId: String) {
         guard !accountId.isEmpty, accountId != "local", !vaultId.isEmpty else { return }
         ensureDiskHydrated(accountId: accountId)
-        inflight.removeValue(forKey: "\(accountId):\(vaultId)")?.task.cancel()
+        let prefix = "\(accountId):\(vaultId)"
+        for key in Array(inflight.keys) where key == prefix || key.hasPrefix("\(prefix):") {
+            inflight.removeValue(forKey: key)?.task.cancel()
+        }
         engine.clearForVault(accountId: accountId, vaultId: vaultId)
         persist(accountId: accountId)
         bump()
+    }
+
+    func pruneMismatchedSpaceLangs(accountId: String, spaceSummaryLangByVault: [String: String]) {
+        guard !accountId.isEmpty, accountId != "local" else { return }
+        ensureDiskHydrated(accountId: accountId)
+        let prefix = "\(accountId):"
+        for key in Array(inflight.keys) where key.hasPrefix(prefix) {
+            let rest = String(key.dropFirst(prefix.count))
+            let parts = rest.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let vid = parts[0]
+            let inflightLang = parts.count > 1 ? parts[1] : ""
+            if let liveRaw = spaceSummaryLangByVault[vid] {
+                let expected = FeedDigest.canonicalFeedLang(liveRaw)
+                if inflightLang != expected {
+                    inflight.removeValue(forKey: key)?.task.cancel()
+                }
+            }
+        }
+        if engine.pruneMismatchedSpaceLangs(accountId: accountId, spaceSummaryLangByVault: spaceSummaryLangByVault) {
+            persist(accountId: accountId)
+            bump()
+        }
     }
 
     func pruneIneligible(accountId: String, eligibleVaultIds: Set<String>) {
@@ -957,7 +1072,8 @@ final class FeedDigestCacheStore {
         ensureDiskHydrated(accountId: accountId)
         let prefix = "\(accountId):"
         for key in Array(inflight.keys) where key.hasPrefix(prefix) {
-            let vid = String(key.dropFirst(prefix.count))
+            let rest = String(key.dropFirst(prefix.count))
+            let vid = rest.split(separator: ":", maxSplits: 1).first.map(String.init) ?? rest
             if !eligibleVaultIds.contains(vid) {
                 inflight.removeValue(forKey: key)?.task.cancel()
             }
@@ -1175,6 +1291,17 @@ final class FeedAutoSummarizeStore {
         if changed { bump() }
     }
 
+    func clearForVault(accountId: String, vaultId: String) {
+        guard !accountId.isEmpty, accountId != "local", !vaultId.isEmpty else { return }
+        guard var cache = cardAiByAccount[accountId] else { return }
+        let removeSet = Set(cache.byCardId.values.filter { $0.vaultId == vaultId }.map(\.cardId))
+        guard !removeSet.isEmpty else { return }
+        for id in removeSet { cache.byCardId.removeValue(forKey: id) }
+        cache.order.removeAll { removeSet.contains($0) }
+        cardAiByAccount[accountId] = cache
+        bump()
+    }
+
     func purgeLockedVaults(_ lockedIds: Set<String>) {
         guard !lockedIds.isEmpty else { return }
         var changed = false
@@ -1235,12 +1362,24 @@ struct FeedPostAiSummaryView: View {
     @State private var lastHandledManualSeq = 0
 
     private var store: FeedAutoSummarizeStore { FeedAutoSummarizeStore.shared }
+    private var vault: Vault? { model.vault(card.vaultId) }
+    private var spaceSummaryLang: String {
+        FeedDigest.canonicalFeedLang(vault?.chat?.feed?.summaryLang)
+    }
     private var prefs: FeedAutoSummarizePrefs? {
         _ = store.revision
         return cloudAiAllowed ? store.prefs(for: model.accountId) : nil
     }
-    private var resolvedLang: String? {
-        prefs?.resolvedLang
+    private var resolvedLang: String {
+        FeedDigest.resolveFeedCardSummaryLang(
+            spaceSummaryLang: spaceSummaryLang,
+            profileLang: prefs?.lang,
+            browserLang: TranslationCore.deviceLanguage(),
+            platform: card.feed?.platform,
+            title: card.title,
+            text: Doc.plainText(card.content),
+            url: card.feed?.url
+        )
     }
     private var bodyLength: Int {
         Doc.plainText(card.content).trimmingCharacters(in: .whitespacesAndNewlines).count
@@ -1252,7 +1391,7 @@ struct FeedPostAiSummaryView: View {
                 contentView
             }
         }
-        .task(id: "\(model.accountId):\(card.id):\(cloudAiAllowed)") {
+        .task(id: "\(model.accountId):\(card.id):\(cloudAiAllowed):\(spaceSummaryLang)") {
             resetForCurrentCard()
             guard cloudAiAllowed else { return }
             _ = await store.ensurePrefsLoaded(accountId: model.accountId, api: model.api)
@@ -1419,7 +1558,7 @@ struct FeedPostAiSummaryView: View {
 
     private func syncCacheAndMaybeAutoSummarize() {
         guard cloudAiAllowed else { return }
-        if let resolvedLang, let current = ai, !current.lang.isEmpty,
+        if let current = ai, !current.lang.isEmpty,
            !TranslationCore.sameLanguageCode(current.lang, resolvedLang) {
             let match = store.cachedCardAi(accountId: model.accountId, cardId: card.id, expectedLang: resolvedLang)
             ai = match
@@ -1737,17 +1876,30 @@ struct FeedRemoteImageView: View {
     var allowProxy: Bool = true
     var maxHeight: CGFloat = 340
     var compactThumb: Bool = false
+    var stickerMaxEdge: CGFloat = 160
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
     @State private var cgImage: CGImage?
     @State private var failed = false
     @State private var resolvedUrl: String = ""
 
+    private var isSticker: Bool {
+        FeedDisplay.isDcardStickerUrl(urlString)
+    }
+
     var body: some View {
         Group {
             if let cgImage {
                 let img = Image(decorative: cgImage, scale: 1.0)
-                if compactThumb {
+                if isSticker {
+                    img
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: stickerMaxEdge, maxHeight: stickerMaxEdge, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("View sticker")
+                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                } else if compactThumb {
                     img
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -1776,6 +1928,10 @@ struct FeedRemoteImageView: View {
                         .padding(.vertical, 6)
                         .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 8))
                 }
+            } else if isSticker {
+                Color.clear
+                    .frame(width: min(stickerMaxEdge, 100), height: min(stickerMaxEdge, 100))
+                    .overlay { ProgressView().controlSize(.small) }
             } else {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Theme.sunken)
@@ -2475,6 +2631,7 @@ struct FeedStreamCardView: View {
                                     allowProxy: allowProxy,
                                     maxHeight: 160,
                                     compactThumb: previewImages.count > 1,
+                                    stickerMaxEdge: 140,
                                     onTapImage: { lightbox = $0 }
                                 )
                             }
@@ -2513,6 +2670,7 @@ struct FeedStreamCardView: View {
                         Button {
                             let appModel = model
                             let accId = appModel.accountId
+                            if !isLiked { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
                             FeedInteractionsStore.shared.setVote(
                                 accountId: accId,
                                 cardId: card.id,
@@ -2553,6 +2711,7 @@ struct FeedStreamCardView: View {
                         Button {
                             let appModel = model
                             let accId = appModel.accountId
+                            if !isSaved { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
                             FeedInteractionsStore.shared.setSaved(
                                 accountId: accId,
                                 cardId: card.id,
@@ -2689,10 +2848,10 @@ struct FeedStreamCardView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                     Text(summaryText)
-                        .font(.system(size: 13, weight: isAiExpanded ? .semibold : .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.text)
-                        .lineLimit(isAiExpanded ? nil : 1)
                         .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: isAiExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
@@ -2712,6 +2871,7 @@ struct FeedStreamCardView: View {
                         .foregroundStyle(Theme.text.opacity(0.9))
                         .lineSpacing(3)
                         .multilineTextAlignment(.leading)
+                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Full breakdown not generated for this older summary yet.")
@@ -2727,18 +2887,6 @@ struct FeedStreamCardView: View {
                         .disabled(generatingFullerSummary)
                     }
                 }
-                HStack {
-                    Spacer(minLength: 0)
-                    Button {
-                        openCard(scrollToComments: false)
-                    } label: {
-                        Text("Read full post →")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 2)
             }
         }
         .padding(.horizontal, 10)
@@ -2781,6 +2929,8 @@ struct FeedStreamCardView: View {
 struct FeedPostDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     let cardId: String
     var scrollToComments: Bool = false
     var onClose: (() -> Void)? = nil
@@ -2791,6 +2941,12 @@ struct FeedPostDetailView: View {
     @State private var shortMediaGroup = ShortMediaGroupCoordinator()
     @State private var postSummaryTrigger: ManualPostSummaryTrigger?
     @State private var postSummaryStatus = FeedPostAiSummaryStatus()
+    @State private var refetchingPost = false
+    @State private var pttRefreshSeq = 0
+    @State private var dwellVisibleAccumulated: TimeInterval = 0
+    @State private var dwellResumeInstant: ContinuousClock.Instant?
+    @State private var dwellSentForCardId: String?
+    @State private var dwellTask: Task<Void, Never>?
 
     private var card: Card? { model.card(cardId) }
     private var vault: Vault? { card.flatMap { model.vault($0.vaultId) } }
@@ -2812,11 +2968,25 @@ struct FeedPostDetailView: View {
     private var canInteract: Bool {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
     }
+    private var canTrackSignals: Bool {
+        FeedSignalsStore.canTrackCard(card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring)
+    }
     private var feedPostAiAllowed: Bool {
         guard let card, let v = vault, !model.viewOnly else { return false }
         guard !v.isEncrypted, !v.isWithheld, !model.lockedVaults.contains(v.id), v.allowsCloudTranslate else { return false }
         guard !model.repo.keyring.isEncrypted(card.vaultId) && model.repo.keyring.key(card.vaultId) == nil else { return false }
         return !card.deleted && !card.archived && !card.template && card.seq > 0
+    }
+    private var canRefetchFeedPost: Bool {
+        guard let card, let feed = card.feed, let v = vault, !model.viewOnly else { return false }
+        guard !v.isEncrypted, !v.isWithheld, !model.lockedVaults.contains(v.id) else { return false }
+        guard !model.repo.keyring.isEncrypted(card.vaultId) && model.repo.keyring.key(card.vaultId) == nil else { return false }
+        guard !card.deleted, !card.archived, !card.template, card.seq > 0 else { return false }
+        let platform = feed.platform.lowercased()
+        // Dcard posts refetch only through the Chrome extension; server endpoint rejects them with 400.
+        if platform == "dcard" { return false }
+        if platform == "ptt" { return v.canPost }
+        return v.isAdmin
     }
 
     var body: some View {
@@ -2839,7 +3009,23 @@ struct FeedPostDetailView: View {
         .task(id: "\(model.accountId):\(cardId)") {
             originalLineBreaks = false
             postSummaryStatus = FeedPostAiSummaryStatus()
+            refetchingPost = false
+            pttRefreshSeq = 0
+            resetDwellTracking()
             model.markFeedCardRead(cardId)
+            if canTrackSignals {
+                let appModel = model
+                let accId = appModel.accountId
+                FeedSignalsStore.shared.queue(
+                    accountId: accId,
+                    cardId: cardId,
+                    vaultId: card?.vaultId,
+                    signal: "open",
+                    api: appModel.api,
+                    isCurrentAccount: { appModel.accountId == accId }
+                )
+                resumeDwellTrackingIfActive()
+            }
             if canInteract, let vid = card?.vaultId {
                 let appModel = model
                 let accId = appModel.accountId
@@ -2851,8 +3037,121 @@ struct FeedPostDetailView: View {
                 )
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                resumeDwellTrackingIfActive()
+            } else {
+                pauseDwellTracking()
+                FeedSignalsStore.shared.flushNow()
+            }
+        }
         .onChange(of: feedPostAiAllowed) { _, allowed in
             if !allowed { postSummaryStatus = FeedPostAiSummaryStatus() }
+        }
+        .onDisappear {
+            pauseDwellTracking()
+            FeedSignalsStore.shared.flushNow()
+        }
+    }
+
+    private func resetDwellTracking() {
+        dwellTask?.cancel()
+        dwellTask = nil
+        dwellVisibleAccumulated = 0
+        dwellResumeInstant = nil
+        dwellSentForCardId = nil
+    }
+
+    private func elapsedSeconds(since start: ContinuousClock.Instant) -> TimeInterval {
+        let d = start.duration(to: ContinuousClock.now)
+        return Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+    }
+
+    private func pauseDwellTracking() {
+        dwellTask?.cancel()
+        dwellTask = nil
+        if let start = dwellResumeInstant {
+            dwellVisibleAccumulated += max(0, elapsedSeconds(since: start))
+            dwellResumeInstant = nil
+        }
+    }
+
+    private func resumeDwellTrackingIfActive() {
+        guard scenePhase == .active, canTrackSignals, dwellSentForCardId != cardId else { return }
+        if dwellVisibleAccumulated >= FeedSignalsStore.dwellThresholdSeconds {
+            emitDwellSignal()
+            return
+        }
+        guard dwellResumeInstant == nil else { return }
+        let remaining = max(0.05, FeedSignalsStore.dwellThresholdSeconds - dwellVisibleAccumulated)
+        let sleepMs = max(50, Int(ceil(remaining * 1000.0)))
+        dwellResumeInstant = ContinuousClock.now
+        let targetCardId = cardId
+        let targetAccountId = model.accountId
+        dwellTask?.cancel()
+        dwellTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(sleepMs))
+            guard !Task.isCancelled, cardId == targetCardId, model.accountId == targetAccountId, scenePhase == .active else { return }
+            if let start = dwellResumeInstant {
+                dwellVisibleAccumulated += max(0, elapsedSeconds(since: start))
+                dwellResumeInstant = nil
+            }
+            if dwellVisibleAccumulated >= FeedSignalsStore.dwellThresholdSeconds {
+                emitDwellSignal()
+            } else {
+                resumeDwellTrackingIfActive()
+            }
+        }
+    }
+
+    private func emitDwellSignal() {
+        guard canTrackSignals, dwellSentForCardId != cardId else { return }
+        dwellSentForCardId = cardId
+        dwellTask?.cancel()
+        dwellTask = nil
+        let appModel = model
+        let accId = appModel.accountId
+        FeedSignalsStore.shared.queue(
+            accountId: accId,
+            cardId: cardId,
+            vaultId: card?.vaultId,
+            signal: "dwell",
+            api: appModel.api,
+            isCurrentAccount: { appModel.accountId == accId }
+        )
+    }
+
+    @MainActor
+    private func refetchCurrentPost(_ card: Card) async {
+        guard canRefetchFeedPost, !refetchingPost else { return }
+        let targetAccount = model.accountId
+        let targetCardId = card.id
+        let targetVaultId = card.vaultId
+        let isPtt = card.feed?.platform.lowercased() == "ptt"
+        refetchingPost = true
+        defer {
+            if model.accountId == targetAccount && cardId == targetCardId {
+                refetchingPost = false
+            }
+        }
+        do {
+            let res = try await model.api.refetchFeedCard(vaultId: targetVaultId, cardId: targetCardId)
+            guard !Task.isCancelled, model.accountId == targetAccount, cardId == targetCardId else { return }
+            await model.sync?.sync()
+            guard !Task.isCancelled, model.accountId == targetAccount, cardId == targetCardId else { return }
+            if isPtt {
+                pttRefreshSeq &+= 1
+                if let c = res.commentCount {
+                    model.say("Refetched post · \(c) comment\(c == 1 ? "" : "s")")
+                } else {
+                    model.say("Refetched latest PTT post")
+                }
+            } else {
+                model.say("Refetched latest post")
+            }
+        } catch {
+            guard !Task.isCancelled, model.accountId == targetAccount, cardId == targetCardId else { return }
+            model.say(PttFeeds.friendlyError(error, fallback: "Could not refetch this post."))
         }
     }
 
@@ -2865,10 +3164,16 @@ struct FeedPostDetailView: View {
         let parsedTitle = FeedDisplay.parseFeedTitle(feed: feed, rawTitle: card.title)
         let impressions = DcardFeeds.formatImpressionsDisplay(count: feed.dcardImpressions, rawLabel: feed.dcardImpressionLabel)
         let nonFeedTargets = model.shownVaults.filter { !$0.isFeedSpace && !$0.isWithheld && $0.canPost && $0.id != card.vaultId }
+        let safeFeedUrl = feed.url.flatMap { PttFeeds.safeHttpURL($0) }
+        let activeReminder = model.entryReminders.remindersForCard(card.id).first
+        let remindLabel: String = {
+            guard let rem = activeReminder else { return "Remind…" }
+            return "Remind (\(EntryReminders.formatReminderBadge(rem.remindAt)))"
+        }()
 
         return VStack(spacing: 0) {
-            // Sticky top bar
-            HStack(spacing: 10) {
+            // Sticky top bar with promoted Summarize / Refetch / Original actions + cleaned More menu (#136, #140)
+            HStack(spacing: 8) {
                 Button { closeView() } label: {
                     Label("Back", systemImage: "chevron.left")
                         .font(.body.weight(.medium))
@@ -2876,65 +3181,114 @@ struct FeedPostDetailView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.accent)
 
-                Spacer(minLength: 8)
-
                 Text(vault?.name ?? header.sourceLabel)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 8)
-
-                Menu {
-                    if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
-                        Link("Open original ↗", destination: url)
-                    }
-                    if feed.platform.lowercased() == "ptt" {
-                        Toggle("Original line breaks", isOn: $originalLineBreaks)
-                    }
-                    if model.canPin(card) {
-                        Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
-                            model.pin([card], card.pinnedAt == nil)
+                HStack(spacing: 6) {
+                    if feedPostAiAllowed && !postSummaryStatus.hasSummary {
+                        Button {
+                            postSummaryTrigger = ManualPostSummaryTrigger(
+                                cardId: card.id,
+                                seq: (postSummaryTrigger?.seq ?? 0) + 1
+                            )
+                        } label: {
+                            #if os(macOS)
+                            Label(postSummaryStatus.summarizing ? "Summarizing…" : "Summarize", systemImage: "sparkles")
+                                .font(.caption.weight(.medium))
+                            #else
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 30, height: 30)
+                            #endif
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(postSummaryStatus.summarizing)
+                        .accessibilityLabel("Summarize post")
+                        .help("Summarize post")
                     }
-                    if !nonFeedTargets.isEmpty {
-                        Menu("Save to Space…") {
-                            ForEach(nonFeedTargets) { target in
-                                Button(target.name) {
-                                    Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
-                                }
+
+                    if canRefetchFeedPost {
+                        Button {
+                            Task { await refetchCurrentPost(card) }
+                        } label: {
+                            #if os(macOS)
+                            Label(refetchingPost ? "Refetching…" : "Refetch", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.medium))
+                            #else
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 30, height: 30)
+                            #endif
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(refetchingPost)
+                        .accessibilityLabel("Refetch post")
+                        .help("Refetch latest post content")
+                    }
+
+                    if let safeFeedUrl {
+                        Button {
+                            openURL(safeFeedUrl)
+                        } label: {
+                            #if os(macOS)
+                            Label("Original", systemImage: "arrow.up.right")
+                                .font(.caption.weight(.medium))
+                            #else
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 30, height: 30)
+                            #endif
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("Open original")
+                        .help("Open original ↗")
+                    }
+
+                    Menu {
+                        if feed.platform.lowercased() == "ptt" {
+                            Toggle("Original line breaks", isOn: $originalLineBreaks)
+                        }
+                        if model.canPin(card) {
+                            Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
+                                model.pin([card], card.pinnedAt == nil)
                             }
                         }
-                    }
-                    if !model.viewOnly {
-                        Button("Remind…") { window.panel = .remind(card.id) }
-                    }
-                    Divider()
-                    Button("Copy") {
-                        let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
-                        FeedClipboard.copy(text)
-                        model.say("Copied")
-                    }
-                    if let urlStr = feed.url, !urlStr.isEmpty {
-                        Button("Copy original link") {
-                            FeedClipboard.copy(urlStr)
-                            model.say("Link copied")
+                        if !model.viewOnly && !card.archived {
+                            Button(remindLabel) { window.panel = .remind(card.id) }
                         }
-                    }
-                    if model.canManage(card) {
                         Divider()
-                        Button("Move to Trash", role: .destructive) {
-                            model.trash([card.id])
-                            closeView()
+                        Button("Copy") {
+                            let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                            FeedClipboard.copy(text)
+                            model.say("Copied")
                         }
+                        if let urlStr = feed.url, !urlStr.isEmpty {
+                            Button("Copy original link") {
+                                FeedClipboard.copy(urlStr)
+                                model.say("Link copied")
+                            }
+                        }
+                        if model.canManage(card) {
+                            Divider()
+                            Button("Move to Trash", role: .destructive) {
+                                model.trash([card.id])
+                                closeView()
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Theme.muted)
                     }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 18))
-                        .foregroundStyle(Theme.muted)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -3061,100 +3415,64 @@ struct FeedPostDetailView: View {
                             .foregroundStyle(Theme.muted)
                         }
 
-                        // Action bar
+                        // Bottom action bar: Like, Save, Save to Space (Summarize / Refetch / Original live in sticky header; Pin / Remind in More menu)
                         let isLiked = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id) > 0
                         let isSaved = FeedInteractionsStore.shared.isSaved(accountId: model.accountId, cardId: card.id)
-                        FlowLayout(spacing: 8, fits: true) {
-                            if canInteract {
-                                Button {
-                                    let appModel = model
-                                    let accId = appModel.accountId
-                                    FeedInteractionsStore.shared.setVote(
-                                        accountId: accId,
-                                        cardId: card.id,
-                                        vaultId: card.vaultId,
-                                        nextVote: isLiked ? 0 : 1,
-                                        api: appModel.api,
-                                        isCurrentAccount: { appModel.accountId == accId },
-                                        onToast: { appModel.say($0) }
-                                    )
-                                } label: {
-                                    Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
-                                        .foregroundStyle(isLiked ? Theme.alert : Theme.text)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-
-                                Button {
-                                    let appModel = model
-                                    let accId = appModel.accountId
-                                    FeedInteractionsStore.shared.setSaved(
-                                        accountId: accId,
-                                        cardId: card.id,
-                                        vaultId: card.vaultId,
-                                        nextSaved: !isSaved,
-                                        api: appModel.api,
-                                        isCurrentAccount: { appModel.accountId == accId },
-                                        onToast: { appModel.say($0) }
-                                    )
-                                } label: {
-                                    Label(isSaved ? "Saved" : "Save", systemImage: isSaved ? "bookmark.fill" : "bookmark")
-                                        .foregroundStyle(isSaved ? Theme.accent : Theme.text)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                            if model.canPin(card) {
-                                Button {
-                                    model.pin([card], card.pinnedAt == nil)
-                                } label: {
-                                    Label(card.pinnedAt == nil ? "Pin" : "Pinned", systemImage: card.pinnedAt == nil ? "pin" : "pin.fill")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                            if !nonFeedTargets.isEmpty {
-                                Menu {
-                                    ForEach(nonFeedTargets) { target in
-                                        Button(target.name) {
-                                            Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
-                                        }
+                        if canInteract || (!model.viewOnly && !nonFeedTargets.isEmpty) {
+                            FlowLayout(spacing: 8, fits: true) {
+                                if canInteract {
+                                    Button {
+                                        let appModel = model
+                                        let accId = appModel.accountId
+                                        FeedInteractionsStore.shared.setVote(
+                                            accountId: accId,
+                                            cardId: card.id,
+                                            vaultId: card.vaultId,
+                                            nextVote: isLiked ? 0 : 1,
+                                            api: appModel.api,
+                                            isCurrentAccount: { appModel.accountId == accId },
+                                            onToast: { appModel.say($0) }
+                                        )
+                                    } label: {
+                                        Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
+                                            .foregroundStyle(isLiked ? Theme.alert : Theme.text)
                                     }
-                                } label: {
-                                    Label("Save to Space", systemImage: "folder.badge.plus")
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Button {
+                                        let appModel = model
+                                        let accId = appModel.accountId
+                                        FeedInteractionsStore.shared.setSaved(
+                                            accountId: accId,
+                                            cardId: card.id,
+                                            vaultId: card.vaultId,
+                                            nextSaved: !isSaved,
+                                            api: appModel.api,
+                                            isCurrentAccount: { appModel.accountId == accId },
+                                            onToast: { appModel.say($0) }
+                                        )
+                                    } label: {
+                                        Label(isSaved ? "Saved" : "Save", systemImage: isSaved ? "bookmark.fill" : "bookmark")
+                                            .foregroundStyle(isSaved ? Theme.accent : Theme.text)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                 }
-                                .menuStyle(.button)
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                            if feedPostAiAllowed && !postSummaryStatus.hasSummary {
-                                Button {
-                                    postSummaryTrigger = ManualPostSummaryTrigger(
-                                        cardId: card.id,
-                                        seq: (postSummaryTrigger?.seq ?? 0) + 1
-                                    )
-                                } label: {
-                                    Label(postSummaryStatus.summarizing ? "Summarizing…" : "Summarize post", systemImage: "sparkles")
+                                if !model.viewOnly && !nonFeedTargets.isEmpty {
+                                    Menu {
+                                        ForEach(nonFeedTargets) { target in
+                                            Button(target.name) {
+                                                Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
+                                            }
+                                        }
+                                    } label: {
+                                        Label("Save to Space", systemImage: "folder.badge.plus")
+                                    }
+                                    .menuStyle(.button)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(postSummaryStatus.summarizing)
-                            }
-                            if !model.viewOnly {
-                                Button {
-                                    window.panel = .remind(card.id)
-                                } label: {
-                                    Label("Remind", systemImage: "bell")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                            if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
-                                Link(destination: url) {
-                                    Label("Open original", systemImage: "arrow.up.right")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .padding(.leading, 4)
                             }
                         }
 
@@ -3164,7 +3482,12 @@ struct FeedPostDetailView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             if feed.isPttArticle {
                                 PttSeriesView(card: card)
-                                PttCommentsView(card: card, allowServerPreview: allowServerPreview, shortMediaGroup: shortMediaGroup)
+                                PttCommentsView(
+                                    card: card,
+                                    allowServerPreview: allowServerPreview,
+                                    shortMediaGroup: shortMediaGroup,
+                                    externalRefreshSeq: pttRefreshSeq
+                                )
                             } else if feed.isDcardPost {
                                 DcardCommentsSection(
                                     card: card,
@@ -3326,7 +3649,9 @@ struct FeedReaderBodyView: View {
                 }
             case "image":
                 if let src = obj["attrs"]?.objectValue?["src"]?.stringValue,
-                   let clean = FeedDisplay.resolveInlineImageUrl(src, feedImageSet: feedImageSet) ?? FeedDisplay.cleanPublicHttpUrl(src) {
+                   let clean = FeedDisplay.resolveInlineImageUrl(src, feedImageSet: feedImageSet) ?? FeedDisplay.cleanPublicHttpUrl(src),
+                   !ShortMediaLink.isHostedURL(clean),
+                   !ShortMediaLink.isDestructiveURL(clean) {
                     let key = FeedDisplay.feedImageDedupeKey(clean)
                     if renderedImageKeys.insert(key).inserted {
                         items.append(.image(id: nextId("img"), url: clean))
@@ -3771,6 +4096,14 @@ struct DcardCommentsSection: View {
         .onChange(of: FeedAutoSummarizeStore.shared.revision) { _, _ in
             maybeAutoSummarizeComments()
         }
+        .onChange(of: vault?.chat?.feed?.summaryLang) { _, _ in
+            summarySeq += 1
+            summary = nil
+            summaryError = nil
+            summarizing = false
+            autoSummarizedForCardId = nil
+            maybeAutoSummarizeComments()
+        }
         .onChange(of: feed.dcardComments.count) { _, _ in
             maybeAutoSummarizeComments()
         }
@@ -4113,7 +4446,17 @@ struct DcardCommentsSection: View {
         guard cloudAiAllowed, !summarizing else { return }
         let targetCardId = card.id
         let targetAccountId = model.accountId
-        let lang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.resolvedLang
+        let profileLang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.lang
+        let lang = FeedDigest.resolveFeedCardSummaryLang(
+            spaceSummaryLang: vault?.chat?.feed?.summaryLang,
+            profileLang: profileLang,
+            browserLang: TranslationCore.deviceLanguage(),
+            platform: "dcard",
+            title: card.title,
+            text: Doc.plainText(card.content),
+            url: card.feed?.url,
+            fallback: "zh-Hant"
+        )
         summarySeq += 1
         let seq = summarySeq
         autoSummarizedForCardId = targetCardId
@@ -4203,6 +4546,7 @@ struct CommentMediaTextView: View {
                             urlString: imgUrl,
                             allowProxy: allowServerPreview,
                             compactThumb: true,
+                            stickerMaxEdge: 120,
                             onTapImage: onTapImage
                         )
                     }

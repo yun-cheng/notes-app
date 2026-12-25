@@ -651,6 +651,12 @@ public struct PhotoCrop: Sendable, Hashable, Codable {
 
     public static let full = PhotoCrop(x: 0, y: 0, w: 1, h: 1)
     private static let minCrop = 0.05
+    /// Minimum normalized width/height enforced during interactive drag/resize (matches Web `PhotoEditor.tsx`).
+    public static let interactiveMinCrop = 0.08
+
+    public enum CropHandle: String, Sendable, Hashable, CaseIterable {
+        case move, nw, ne, sw, se
+    }
 
     public init(x: Double, y: Double, w: Double, h: Double) {
         self.x = x; self.y = y; self.w = w; self.h = h
@@ -665,6 +671,99 @@ public struct PhotoCrop: Sendable, Hashable, Codable {
         let nh = min(max(r4(h), Self.minCrop), 1 - ny)
         if nx <= 0.001 && ny <= 0.001 && nw >= 0.999 && nh >= 0.999 { return nil }
         return PhotoCrop(x: nx, y: ny, w: nw, h: nh)
+    }
+
+    /// Computes a new normalized crop box after dragging the crop body (`move`) or a corner handle (`nw`/`ne`/`sw`/`se`),
+    /// optionally locked to `lockedAspect` (width/height in pixel space, keeping the opposite corner anchored).
+    public func applyingDrag(
+        handle: CropHandle,
+        dx: Double,
+        dy: Double,
+        imageAspect: Double,
+        lockedAspect: Double? = nil
+    ) -> PhotoCrop {
+        guard dx.isFinite, dy.isFinite else { return self }
+        let safeImageAspect = (imageAspect.isFinite && imageAspect > 0) ? imageAspect : 1.0
+        let minEdge = Self.interactiveMinCrop
+        let r4: (Double) -> Double = { ($0 * 10_000).rounded() / 10_000 }
+        let clamp: (Double, Double, Double) -> Double = { v, lo, hi in min(max(v, lo), hi) }
+
+        if handle == .move {
+            let nx = clamp(x + dx, 0, max(0, 1 - w))
+            let ny = clamp(y + dy, 0, max(0, 1 - h))
+            return PhotoCrop(x: r4(nx), y: r4(ny), w: r4(w), h: r4(h))
+        }
+
+        var left = x
+        var right = x + w
+        var top = y
+        var bottom = y + h
+
+        if handle == .nw || handle == .sw {
+            left = clamp(x + dx, 0, max(0, right - minEdge))
+        }
+        if handle == .ne || handle == .se {
+            right = clamp(x + w + dx, min(1, left + minEdge), 1)
+        }
+        if handle == .nw || handle == .ne {
+            top = clamp(y + dy, 0, max(0, bottom - minEdge))
+        }
+        if handle == .sw || handle == .se {
+            bottom = clamp(y + h + dy, min(1, top + minEdge), 1)
+        }
+
+        var nw = right - left
+        var nh = bottom - top
+
+        if let target = lockedAspect, target.isFinite, target > 0 {
+            let maxW: Double = (handle == .nw || handle == .sw) ? max(minEdge, right) : max(minEdge, 1 - left)
+            let maxH: Double = (handle == .nw || handle == .ne) ? max(minEdge, bottom) : max(minEdge, 1 - top)
+            if abs(dx) >= abs(dy) {
+                let desiredH = (nw * safeImageAspect) / target
+                nh = clamp(desiredH, minEdge, maxH)
+                nw = (nh * target) / safeImageAspect
+            } else {
+                let desiredW = (nh * target) / safeImageAspect
+                nw = clamp(desiredW, minEdge, maxW)
+                nh = (nw * safeImageAspect) / target
+            }
+
+            if nw > maxW {
+                nw = maxW
+                nh = (nw * safeImageAspect) / target
+            }
+            if nh > maxH {
+                nh = maxH
+                nw = (nh * target) / safeImageAspect
+            }
+
+            if handle == .nw || handle == .ne {
+                top = bottom - nh
+            }
+            if handle == .nw || handle == .sw {
+                left = right - nw
+            }
+
+            if left < 0 {
+                left = 0
+                nw = min(nw, right)
+                nh = (nw * safeImageAspect) / target
+                if handle == .nw { top = bottom - nh }
+            } else if left + nw > 1 {
+                nw = max(0, 1 - left)
+                nh = (nw * safeImageAspect) / target
+                if handle == .ne { top = bottom - nh }
+            }
+            top = clamp(top, 0, max(0, 1 - nh))
+            left = clamp(left, 0, max(0, 1 - nw))
+        }
+
+        return PhotoCrop(
+            x: clamp(r4(left), 0, 1 - Self.minCrop),
+            y: clamp(r4(top), 0, 1 - Self.minCrop),
+            w: clamp(r4(nw), Self.minCrop, 1 - clamp(r4(left), 0, 1 - Self.minCrop)),
+            h: clamp(r4(nh), Self.minCrop, 1 - clamp(r4(top), 0, 1 - Self.minCrop))
+        )
     }
 
     public static func forAspect(imageAspect: Double, targetAspect: Double) -> PhotoCrop {

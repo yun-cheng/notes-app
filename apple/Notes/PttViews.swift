@@ -257,6 +257,7 @@ struct PttCommentsView: View {
     var compact = false
     var allowServerPreview = true
     var shortMediaGroup: ShortMediaGroupCoordinator? = nil
+    var externalRefreshSeq: Int = 0
 
     private static let initialVisibleCount = 80
 
@@ -402,6 +403,18 @@ struct PttCommentsView: View {
             }
             .onChange(of: FeedAutoSummarizeStore.shared.revision) { _, _ in
                 maybeAutoSummarizeComments()
+            }
+            .onChange(of: vault?.chat?.feed?.summaryLang) { _, _ in
+                summarySeq += 1
+                summary = nil
+                summarizing = false
+                summaryError = nil
+                autoSummarizedForCardId = nil
+                maybeAutoSummarizeComments()
+            }
+            .onChange(of: externalRefreshSeq) { _, seq in
+                guard seq > 0 else { return }
+                Task { await loadComments(refresh: true) }
             }
     }
 
@@ -735,7 +748,17 @@ struct PttCommentsView: View {
         guard cloudAiAllowed, canSummarize else { return }
         let targetCardId = card.id
         let targetAccountId = model.accountId
-        let lang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.resolvedLang
+        let profileLang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.lang
+        let lang = FeedDigest.resolveFeedCardSummaryLang(
+            spaceSummaryLang: vault?.chat?.feed?.summaryLang,
+            profileLang: profileLang,
+            browserLang: TranslationCore.deviceLanguage(),
+            platform: "ptt",
+            title: card.title,
+            text: Doc.plainText(card.content),
+            url: card.feed?.url,
+            fallback: "zh-Hant"
+        )
         summarySeq += 1
         let seq = summarySeq
         autoSummarizedForCardId = targetCardId

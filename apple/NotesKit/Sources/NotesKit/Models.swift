@@ -99,6 +99,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var dcardHotPrefetchLimit: Int?
         /// Canonical board/source keys marked as sensitive (hidden by default across streams, previews, search, and unread badges).
         public var sensitiveSources: [String]?
+        /// Optional per-space AI summary language override (`"auto"` = match each post's language, or canonical BCP-47 like `"zh-Hant"`/`"en"`; nil = inherit account default).
+        public var summaryLang: String?
         /// Unknown JSON keys preserved across Codable round-trips so newer Web/server fields are never dropped.
         public var extra: [String: JSONValue]
 
@@ -108,7 +110,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case enabled, defaultMode, retentionDays, mutedKeywords, mutedAuthors, calmMode
-            case dcardBoards, dcardPostsPerBoard, dcardAutoSyncMinutes, dcardHotPrefetchLimit, sensitiveSources
+            case dcardBoards, dcardPostsPerBoard, dcardAutoSyncMinutes, dcardHotPrefetchLimit, sensitiveSources, summaryLang
         }
 
         private static let knownKeyNames: Set<String> = Set(CodingKeys.allCases.map(\.stringValue))
@@ -125,6 +127,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             dcardAutoSyncMinutes: Int? = nil,
             dcardHotPrefetchLimit: Int? = nil,
             sensitiveSources: [String]? = nil,
+            summaryLang: String? = nil,
             extra: [String: JSONValue] = [:]
         ) {
             self.enabled = enabled == true ? true : nil
@@ -165,6 +168,8 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             } else {
                 self.sensitiveSources = nil
             }
+            let canonLang = FeedDigest.canonicalFeedLang(summaryLang)
+            self.summaryLang = canonLang.isEmpty ? nil : canonLang
             self.extra = extra.filter { !Self.knownKeyNames.contains($0.key) }
         }
 
@@ -181,6 +186,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             let dcardAutoSyncMinutes = try c.decodeIfPresent(Int.self, forKey: .dcardAutoSyncMinutes)
             let dcardHotPrefetchLimit = try c.decodeIfPresent(Int.self, forKey: .dcardHotPrefetchLimit)
             let sensitiveSources = try c.decodeIfPresent([String].self, forKey: .sensitiveSources)
+            let summaryLang = try c.decodeIfPresent(String.self, forKey: .summaryLang)
             var extra: [String: JSONValue] = [:]
             if let dyn = try? decoder.container(keyedBy: DynamicCodingKey.self) {
                 for key in dyn.allKeys where !Self.knownKeyNames.contains(key.stringValue) {
@@ -201,6 +207,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
                 dcardAutoSyncMinutes: dcardAutoSyncMinutes,
                 dcardHotPrefetchLimit: dcardHotPrefetchLimit,
                 sensitiveSources: sensitiveSources,
+                summaryLang: summaryLang,
                 extra: extra
             )
         }
@@ -226,6 +233,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             try c.encodeIfPresent(dcardAutoSyncMinutes, forKey: .dcardAutoSyncMinutes)
             try c.encodeIfPresent(dcardHotPrefetchLimit, forKey: .dcardHotPrefetchLimit)
             try c.encodeIfPresent(sensitiveSources, forKey: .sensitiveSources)
+            try c.encodeIfPresent(summaryLang, forKey: .summaryLang)
         }
 
         private static func normalizeMutedList(_ raw: [String]?, stripAt: Bool) -> [String]? {
@@ -261,6 +269,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
                 dcardAutoSyncMinutes: dcardAutoSyncMinutes,
                 dcardHotPrefetchLimit: dcardHotPrefetchLimit,
                 sensitiveSources: sensitiveSources,
+                summaryLang: summaryLang,
                 extra: extra
             )
             return f == FeedSettings() ? nil : f

@@ -41,6 +41,13 @@ struct JournalView: View {
     @State private var feedModeVaultId: String?
     @State private var expandedAiCardIds: Set<String> = []
     @State private var enrichingDetailCardIds: Set<String> = []
+    @State private var feedBriefingTarget: FeedBriefingTarget?
+    @State private var feedCardVisibleSince: [String: Int64] = [:]
+
+    private struct FeedBriefingTarget: Identifiable {
+        let vaultId: String
+        var id: String { vaultId }
+    }
 
     private enum FeedViewMode: String, CaseIterable {
         case forYou = "For You"
@@ -434,6 +441,26 @@ struct JournalView: View {
                     .accessibilityAddTraits(feedShowSensitive ? .isSelected : [])
                 }
 
+                // 9. On-demand AI Briefing & Ask My Feed trigger (fail-closed on locked/encrypted/Cloud-AI-off spaces)
+                if let vault = openReadableVault,
+                   !model.viewOnly,
+                   !model.repo.keyring.isEncrypted(vault.id),
+                   model.repo.keyring.key(vault.id) == nil,
+                   FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) {
+                    Button {
+                        feedBriefingTarget = FeedBriefingTarget(vaultId: vault.id)
+                    } label: {
+                        Label("Briefing & Ask", systemImage: "sparkles")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Theme.sunken, in: Capsule())
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open AI Briefing and Ask My Feed")
+                }
+
                 if hasActiveFilter {
                     Button("Clear all") {
                         feedReadFilter = .all
@@ -454,13 +481,34 @@ struct JournalView: View {
         }
         .background(Theme.surface)
         .overlay(alignment: .bottom) { Divider() }
+        .sheet(item: $feedBriefingTarget, onDismiss: { window.flushPendingOpenEntry() }) { target in
+            FeedNewsroomBriefingSheet(
+                vaultId: target.vaultId,
+                onOpenCard: { cid in
+                    model.markFeedCardRead(cid)
+                    window.openEntryScrollToComments = false
+                    window.openEntryAfterDismiss(cid)
+                },
+                onSelectTopic: { topic in
+                    feedTopicFilter = topic
+                }
+            )
+        }
         .onAppear { syncFeedSpaceModeIfNeeded() }
+        .onChange(of: filter) { _, _ in feedCardVisibleSince.removeAll() }
+        .onChange(of: feedViewMode) { _, _ in feedCardVisibleSince.removeAll() }
+        .onChange(of: model.accountId) { _, _ in feedCardVisibleSince.removeAll() }
+        .onChange(of: model.lockEpoch) { _, _ in feedCardVisibleSince.removeAll() }
+        .onChange(of: "\(feedReadFilter.rawValue)|\(feedSourceFilter ?? "")|\(feedCategoryFilter ?? "")|\(feedTopicFilter ?? "")|\(feedGenderFilter.rawValue)|\(feedSavedOnly)|\(feedShowSensitive)") { _, _ in
+            feedCardVisibleSince.removeAll()
+        }
+        .onDisappear { feedCardVisibleSince.removeAll() }
         .onChange(of: window.pendingFeedTopic) { _, topic in
             guard let topic, !topic.isEmpty else { return }
             feedTopicFilter = topic
             window.pendingFeedTopic = nil
         }
-        .task(id: "\(model.accountId):\(openReadableVault?.id ?? "")") {
+        .task(id: "\(model.accountId):\(openReadableVault?.id ?? ""):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang))") {
             guard isFeedSpaceStream, let vault = openReadableVault,
                   !model.viewOnly,
                   FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) else {
@@ -469,21 +517,36 @@ struct JournalView: View {
             let appModel = model
             let accId = appModel.accountId
             let targetVaultId = vault.id
-            let expectedLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang
+            let expectedSpaceLangTag = FeedDigest.canonicalFeedLang(vault.chat?.feed?.summaryLang)
+            let platforms = feedSpacePlatforms(for: vault)
             await FeedDigestCacheStore.shared.revalidateIfNeeded(
                 accountId: accId,
                 vault: vault,
                 lockedVaults: appModel.lockedVaults,
                 api: appModel.api,
-                expectedLang: expectedLang,
+                expectedLang: nil,
+                platforms: platforms,
                 force: false,
                 isCurrentAccount: { appModel.accountId == accId },
                 isStillEligible: {
                     guard !appModel.viewOnly, let liveVault = appModel.vault(targetVaultId) else { return false }
+                    guard FeedDigest.canonicalFeedLang(liveVault.chat?.feed?.summaryLang) == expectedSpaceLangTag else { return false }
                     return FeedDigestCacheEngine.isVaultEligible(liveVault, lockedVaults: appModel.lockedVaults)
                 }
             )
         }
+    }
+
+    private func feedSpacePlatforms(for vault: Vault?) -> [String] {
+        guard let vault else { return [] }
+        var set = Set<String>()
+        if !(vault.chat?.feed?.dcardBoards ?? []).isEmpty { set.insert("dcard") }
+        for card in model.index.live where card.vaultId == vault.id && !card.deleted && !card.archived && !card.template {
+            if let p = card.feed?.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !p.isEmpty {
+                set.insert(p)
+            }
+        }
+        return Array(set)
     }
 
     @MainActor
@@ -497,7 +560,15 @@ struct JournalView: View {
         let targetCardId = card.id
         let targetVaultId = card.vaultId
         let targetAccountId = model.accountId
-        let lang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.resolvedLang ?? TranslationCore.deviceLanguage()
+        let lang = FeedDigest.resolveFeedCardSummaryLang(
+            spaceSummaryLang: vault.chat?.feed?.summaryLang,
+            profileLang: FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.lang,
+            browserLang: TranslationCore.deviceLanguage(),
+            platform: card.feed?.platform,
+            title: card.title,
+            text: Doc.plainText(card.content),
+            url: card.feed?.url
+        )
         enrichingDetailCardIds.insert(targetCardId)
         Task { @MainActor in
             defer {
@@ -711,10 +782,22 @@ struct JournalView: View {
             _ = FeedAutoSummarizeStore.shared.revision
             _ = FeedDigestCacheStore.shared.revision
             let accId = model.accountId
-            let expectedLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang
+            let spaceSummaryLang = FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang)
+            let profileLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.lang
+            let platforms = feedSpacePlatforms(for: openReadableVault)
+            let cacheExpectedLang = FeedDigestCacheStore.cacheExpectedLang(
+                accountId: accId,
+                spaceSummaryLang: spaceSummaryLang,
+                platforms: platforms
+            )
             let vaultEligible = openReadableVault.map { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) } ?? false
             let cachedScope = vaultEligible ? openReadableVault.flatMap {
-                FeedDigestCacheStore.shared.entry(accountId: accId, vaultId: $0.id, expectedLang: expectedLang)
+                FeedDigestCacheStore.shared.entry(
+                    accountId: accId,
+                    vaultId: $0.id,
+                    expectedLang: cacheExpectedLang,
+                    expectedSpaceSummaryLang: spaceSummaryLang
+                )
             } : nil
             let nowMs = cachedScope?.rankingSnapshot.nowMs ?? Repository.milliseconds()
             let profile = cachedScope?.rankingSnapshot.profile ?? FeedInteractionsStore.shared.cachedProfile(accountId: accId)
@@ -722,10 +805,20 @@ struct JournalView: View {
             var scores: [String: Double] = [:]
             scores.reserveCapacity(list.count)
             for item in list {
-                let cardEligible = vaultEligible && (model.vault(item.card.vaultId).map { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) } ?? false)
+                let cardVault = model.vault(item.card.vaultId)
+                let cardEligible = vaultEligible && (cardVault.map { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) } ?? false)
+                let cardExpectedLang = FeedDigest.resolveFeedCardSummaryLang(
+                    spaceSummaryLang: cardVault?.chat?.feed?.summaryLang,
+                    profileLang: profileLang,
+                    browserLang: TranslationCore.deviceLanguage(),
+                    platform: item.card.feed?.platform,
+                    title: item.card.title,
+                    text: Doc.plainText(item.card.content),
+                    url: item.card.feed?.url
+                )
                 let ai: FeedCardAi? = cardEligible
                     ? (cachedScope?.enrichments[item.card.id]
-                        ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: item.card.id, expectedLang: expectedLang))
+                        ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: item.card.id, expectedLang: cardExpectedLang))
                     : nil
                 scores[item.card.id] = FeedDigest.scoreForYouCard(
                     card: item.card,
@@ -1818,16 +1911,37 @@ struct JournalView: View {
             let isSensitiveCard = isCardSensitiveInCurrentSpace(card)
             let cardSourceKey = FeedDigest.feedSourceKey(card.feed)
             let accId = model.accountId
-            let expectedLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang
+            let spaceSummaryLang = FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang)
+            let profileLang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.lang
+            let cacheExpectedLang = FeedDigestCacheStore.cacheExpectedLang(
+                accountId: accId,
+                spaceSummaryLang: spaceSummaryLang,
+                platforms: feedSpacePlatforms(for: openReadableVault)
+            )
             let cachedScope = openReadableVault.flatMap { vault -> FeedDigestCacheEntry? in
                 guard FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) else { return nil }
-                return FeedDigestCacheStore.shared.entry(accountId: accId, vaultId: vault.id, expectedLang: expectedLang)
+                return FeedDigestCacheStore.shared.entry(
+                    accountId: accId,
+                    vaultId: vault.id,
+                    expectedLang: cacheExpectedLang,
+                    expectedSpaceSummaryLang: spaceSummaryLang
+                )
             }
+            let cardVault = model.vault(card.vaultId)
+            let cardExpectedLang = FeedDigest.resolveFeedCardSummaryLang(
+                spaceSummaryLang: cardVault?.chat?.feed?.summaryLang,
+                profileLang: profileLang,
+                browserLang: TranslationCore.deviceLanguage(),
+                platform: card.feed?.platform,
+                title: card.title,
+                text: Doc.plainText(card.content),
+                url: card.feed?.url
+            )
             let cardAi: FeedCardAi? = {
-                guard let v = model.vault(card.vaultId),
+                guard let v = cardVault,
                       FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults) else { return nil }
                 return cachedScope?.enrichments[card.id]
-                    ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: card.id, expectedLang: expectedLang)
+                    ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: card.id, expectedLang: cardExpectedLang)
             }()
             FeedStreamCardView(
                 card: card,
@@ -1838,10 +1952,22 @@ struct JournalView: View {
                 isAiExpanded: expandedAiCardIds.contains(card.id),
                 generatingFullerSummary: enrichingDetailCardIds.contains(card.id),
                 onToggleAiExpanded: {
-                    if expandedAiCardIds.contains(card.id) {
-                        expandedAiCardIds.remove(card.id)
-                    } else {
+                    let willOpen = !expandedAiCardIds.contains(card.id)
+                    if willOpen {
                         expandedAiCardIds.insert(card.id)
+                        if FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) {
+                            let appModel = model
+                            FeedSignalsStore.shared.queue(
+                                accountId: accId,
+                                cardId: card.id,
+                                vaultId: card.vaultId,
+                                signal: "expand_summary",
+                                api: appModel.api,
+                                isCurrentAccount: { appModel.accountId == accId }
+                            )
+                        }
+                    } else {
+                        expandedAiCardIds.remove(card.id)
                     }
                 },
                 onGenerateFullerSummary: {
@@ -1854,6 +1980,32 @@ struct JournalView: View {
                 onFilterCategory: { cat in feedCategoryFilter = feedCategoryFilter == cat ? nil : cat },
                 onFilterTopic: { topic in feedTopicFilter = feedTopicFilter == topic ? nil : topic }
             )
+            .onAppear {
+                guard feedViewMode == .forYou,
+                      FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
+                feedCardVisibleSince[card.id] = Repository.milliseconds()
+            }
+            .onDisappear {
+                guard let appearedAt = feedCardVisibleSince.removeValue(forKey: card.id),
+                      feedViewMode == .forYou,
+                      window.page == .journal(filter),
+                      openReadableVault?.id == card.vaultId,
+                      window.openEntry != card.id,
+                      !FeedSignalsStore.shared.isEngaged(cardId: card.id),
+                      FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
+                let visibleMs = Repository.milliseconds() - appearedAt
+                if visibleMs >= FeedSignalsStore.skipVisibleMinMs {
+                    let appModel = model
+                    FeedSignalsStore.shared.queue(
+                        accountId: accId,
+                        cardId: card.id,
+                        vaultId: card.vaultId,
+                        signal: "skip",
+                        api: appModel.api,
+                        isCurrentAccount: { appModel.accountId == accId }
+                    )
+                }
+            }
         } else if MediaEntry.isPureMedia(card) {
             MediaBubbleView(
                 card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,

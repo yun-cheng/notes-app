@@ -31,30 +31,64 @@ struct VaultsPage: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Picker("Spaces and folders", selection: $segment) {
-                    ForEach(Segment.allCases) { item in
-                        Text(item.title).tag(item)
+        Group {
+            #if os(macOS)
+            VStack(spacing: 0) {
+                HStack {
+                    Picker("Spaces and folders", selection: $segment) {
+                        ForEach(Segment.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .segmentedAccentTint()
+                    .labelsHidden()
+                    .frame(maxWidth: 240)
+                    Spacer()
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 14)
+                .padding(.bottom, 2)
+                .frame(maxWidth: 740, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+                Form {
+                    if segment == .spaces {
+                        SpacesTabSection(onOpen: { route = $0 })
+                            .macGroupedCardSurface()
+                    } else {
+                        FoldersTabSection(onOpenFolder: { route = .folder($0) })
+                            .macGroupedCardSurface()
                     }
                 }
-                .pickerStyle(.segmented)
-                .segmentedAccentTint()
-                .labelsHidden()
-                #if os(iOS)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                #endif
+                .themedForm()
             }
-            if segment == .spaces {
-                SpacesTabSection(onOpen: { route = $0 })
-                    .macGroupedCardSurface()
-            } else {
-                FoldersTabSection(onOpenFolder: { route = .folder($0) })
-                    .macGroupedCardSurface()
+            .background(Theme.bg.ignoresSafeArea())
+            #else
+            Form {
+                Section {
+                    Picker("Spaces and folders", selection: $segment) {
+                        ForEach(Segment.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .segmentedAccentTint()
+                    .labelsHidden()
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                }
+                if segment == .spaces {
+                    SpacesTabSection(onOpen: { route = $0 })
+                        .macGroupedCardSurface()
+                } else {
+                    FoldersTabSection(onOpenFolder: { route = .folder($0) })
+                        .macGroupedCardSurface()
+                }
             }
+            .themedForm()
+            #endif
         }
-        .themedForm()
         .macSerifTitle("Spaces and folders", showSettingsBack: true)
         .navigationDestination(item: $route) { dest in
             switch dest {
@@ -425,6 +459,7 @@ private struct AiTemporarySessionControls: View {
                         ForEach(choices, id: \.self) { a in Text(a.label).tag(a) }
                     }
                     .pickerStyle(.segmented)
+                    .segmentedAccentTint()
                     .labelsHidden()
                 }
                 HStack(spacing: 6) {
@@ -1229,6 +1264,7 @@ struct VaultDetail: View {
                                         summary: feedsSourcesSummary(vault)
                                     )
                                 }
+                                .buttonStyle(.plain)
                                 if vault.isFeedSpace && !vault.isEncrypted {
                                     NavigationLink {
                                         FeedReaderSettingsView(vaultId: vault.id)
@@ -1239,6 +1275,7 @@ struct VaultDetail: View {
                                             summary: feedsReaderSummary(vault)
                                         )
                                     }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             if !model.viewOnly {
@@ -1251,6 +1288,7 @@ struct VaultDetail: View {
                                         summary: "Interest prompt, AI digest automation, morning briefing, source weights"
                                     )
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -1268,6 +1306,7 @@ struct VaultDetail: View {
                                         : "Name, icon, layout, room rules, auto-archive"
                                 )
                             }
+                            .buttonStyle(.plain)
                         }
                         NavigationLink {
                             Form {
@@ -1286,6 +1325,7 @@ struct VaultDetail: View {
                                 summary: memberCount <= 1 ? "Just you" : "\(memberCount) members"
                             )
                         }
+                        .buttonStyle(.plain)
                     }
 
                     let showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(FeatureFlags.privateSpaces)
@@ -1303,6 +1343,7 @@ struct VaultDetail: View {
                                         summary: privacySummary(vault)
                                     )
                                 }
+                                .buttonStyle(.plain)
                             }
                             if !vault.isWithheld {
                                 NavigationLink {
@@ -1326,6 +1367,7 @@ struct VaultDetail: View {
                                         summary: "Notifications for this space, location on this device"
                                     )
                                 }
+                                .buttonStyle(.plain)
                                 if !showFeedsGroup && admin {
                                     NavigationLink {
                                         FeedSourcesHubView(vaultId: vault.id)
@@ -1336,6 +1378,7 @@ struct VaultDetail: View {
                                             summary: "Connect RSS, PTT, Dcard, or push bridges"
                                         )
                                     }
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }

@@ -246,14 +246,16 @@ final class ScreenshotCaptureTests: XCTestCase {
                 case .spaceMenuOverlay(let vaultId, let includeCalls):
                     #if os(macOS)
                     let spaceMenuScrim: Double = 0
+                    let spaceMenuPadding = EdgeInsets(top: 6, leading: 16, bottom: 16, trailing: 16)
                     #else
                     let spaceMenuScrim: Double = 0.24
+                    let spaceMenuPadding = EdgeInsets(top: 56, leading: 16, bottom: 16, trailing: 16)
                     #endif
                     modalCardOverlay(
                         scrim: spaceMenuScrim,
                         cornerRadius: 14,
                         alignment: .topTrailing,
-                        cardPadding: EdgeInsets(top: 56, leading: 16, bottom: 16, trailing: 16)
+                        cardPadding: spaceMenuPadding
                     ) {
                         if let vault = model.vault(vaultId) {
                             let items = SpaceMenuButton.menuItems(
@@ -262,8 +264,14 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 window: window,
                                 includeCalls: includeCalls
                             )
+                            #if os(macOS)
+                            PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: items, fitContent: true, close: {})
+                                .frame(width: 240)
+                                .fixedSize(horizontal: false, vertical: true)
+                            #else
                             PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: items, close: {})
                                 .frame(width: 240, height: includeCalls ? 380 : 300)
+                            #endif
                         }
                     }
                 case .multiSelectOverlay(let ids):
@@ -306,7 +314,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                             .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 600 : (isDue ? 380 : (isShare ? 480 : 460)))
                         #else
                         EntryPanelView(panel: panel)
-                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 640 : (isDue ? 460 : (isShare ? 580 : 540)))
+                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 640 : (isDue ? 560 : (isShare ? 580 : 540)))
                         #endif
                     }
                 case .datePickerOverlay(let vaultId):
@@ -316,7 +324,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                             .frame(maxWidth: 460, maxHeight: 430)
                         #else
                         DatesDialog(filter: .constant(StreamFilter(vaultId: vaultId)))
-                            .frame(maxWidth: 440, maxHeight: 480)
+                            .frame(maxWidth: 440, maxHeight: 520)
                         #endif
                     }
                 case .photoEditorOverlay(let photoId, let cardId):
@@ -356,6 +364,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                         Divider()
                         NavigationStack {
                             HistoryPage(initialSettings: true)
+                                .environment(\.settingsBack, { window.page = .settings })
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }

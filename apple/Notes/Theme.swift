@@ -316,11 +316,19 @@ extension View {
 
     /// Grouped form on `Theme.bg` instead of the default system grouped-form background.
     func themedForm() -> some View {
+        #if os(macOS)
+        self
+            .formStyle(ThemedMacGroupedFormStyle())
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg.ignoresSafeArea())
+            .tint(Theme.accent)
+        #else
         self
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
             .background(Theme.bg.ignoresSafeArea())
             .tint(Theme.accent)
+        #endif
     }
 
     /// Gives rows/sections inside a macOS grouped `Form` crisp `Theme.surface` card fills instead of AppKit's darkened translucent group fill.
@@ -373,6 +381,119 @@ extension View {
 extension EnvironmentValues {
     @Entry var settingsBack: (() -> Void)? = nil
 }
+
+#if os(macOS)
+/// Elevated card-based grouped `FormStyle` for macOS so Light mode renders crisp elevated white (`#FCFBF7`)
+/// cards with subtle hairline borders over warm cream `Theme.bg` instead of AppKit's recessed darker beige group boxes.
+private struct ThemedMacGroupedFormStyle: FormStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        FormBody(configuration: configuration)
+    }
+
+    private struct FormBody: View {
+        @Environment(\.colorScheme) private var colorScheme
+        let configuration: Configuration
+
+        var body: some View {
+            let cardFill = colorScheme == .dark ? Theme.surface : Color(red: 0xFC / 255, green: 0xFB / 255, blue: 0xF7 / 255)
+            let borderColor = colorScheme == .dark ? Theme.line : Theme.line.opacity(0.95)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Group(sections: configuration.content) { sections in
+                        ForEach(sections) { section in
+                            if !section.content.isEmpty || !section.header.isEmpty || !section.footer.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if !section.header.isEmpty {
+                                        section.header
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Theme.muted)
+                                            .padding(.horizontal, 12)
+                                    }
+                                    if !section.content.isEmpty {
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            Group(subviews: section.content) { subviews in
+                                                ForEach(Array(subviews.enumerated()), id: \.element.id) { idx, subview in
+                                                    if idx > 0 {
+                                                        Divider()
+                                                            .overlay(Theme.line.opacity(0.75))
+                                                            .padding(.leading, 14)
+                                                    }
+                                                    subview
+                                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                                        .padding(.horizontal, 14)
+                                                        .padding(.vertical, 9)
+                                                }
+                                            }
+                                        }
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(cardFill)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(borderColor, lineWidth: 1)
+                                        )
+                                        .shadow(color: colorScheme == .dark ? .clear : .black.opacity(0.035), radius: 3, y: 1)
+                                    }
+                                    if !section.footer.isEmpty {
+                                        section.footer
+                                            .font(.footnote)
+                                            .foregroundStyle(Theme.muted)
+                                            .padding(.horizontal, 12)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+                .frame(maxWidth: 740, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .toggleStyle(MacFormRowToggleStyle())
+            .labeledContentStyle(MacFormRowLabeledContentStyle())
+        }
+    }
+}
+
+private struct MacFormRowToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Group(subviews: configuration.label) { subviews in
+                    ForEach(Array(subviews.enumerated()), id: \.element.id) { idx, subview in
+                        if idx == 0 {
+                            subview.foregroundStyle(Theme.text)
+                        } else {
+                            subview
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle("", isOn: configuration.$isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+    }
+}
+
+private struct MacFormRowLabeledContentStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            configuration.label
+                .foregroundStyle(Theme.text)
+            Spacer(minLength: 8)
+            configuration.content
+        }
+    }
+}
+#endif
 
 private struct MacSerifTitle: ViewModifier {
     #if os(macOS)

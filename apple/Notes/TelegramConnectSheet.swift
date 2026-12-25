@@ -135,6 +135,7 @@ struct TelegramConnectSheet: View {
                     ForEach(AuthTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                .segmentedAccentTint()
             }
 
             if authTab == .qr {
@@ -279,6 +280,7 @@ struct TelegramConnectSheet: View {
                     ForEach(SortBy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                .segmentedAccentTint()
                 .frame(maxWidth: 240)
                 if tg.loadingDialogs {
                     HStack(spacing: 8) {
@@ -425,6 +427,7 @@ private struct TelegramDialogRow: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .segmentedAccentTint()
                 .controlSize(.small)
             }
         }

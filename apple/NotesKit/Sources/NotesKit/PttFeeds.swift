@@ -1315,12 +1315,41 @@ public struct FeedCardAi: Codable, Sendable, Equatable {
     public let lang: String
     public let labels: [String]
     public let summary: String
+    public let detailSummary: String?
     public let clusterKey: String
     public let clusterTitle: String
     public let kind: String
     public let quality: Int
     public let entities: [String]
     public let updatedAt: Int64
+
+    public init(
+        cardId: String,
+        vaultId: String,
+        lang: String,
+        labels: [String],
+        summary: String,
+        detailSummary: String? = nil,
+        clusterKey: String,
+        clusterTitle: String,
+        kind: String,
+        quality: Int,
+        entities: [String],
+        updatedAt: Int64
+    ) {
+        self.cardId = cardId
+        self.vaultId = vaultId
+        self.lang = lang
+        self.labels = labels
+        self.summary = summary
+        self.detailSummary = detailSummary
+        self.clusterKey = clusterKey
+        self.clusterTitle = clusterTitle
+        self.kind = kind
+        self.quality = quality
+        self.entities = entities
+        self.updatedAt = updatedAt
+    }
 }
 
 public struct FeedConfiguredSource: Codable, Sendable, Equatable, Hashable {
@@ -1571,6 +1600,9 @@ public extension ServerAPI {
     }
 
     func fetchWebPicture(url: String) async throws -> Data {
+        if ShortMediaLink.isDestructiveURL(url) {
+            throw NSError(domain: "notes.feeds", code: 400, userInfo: [NSLocalizedDescriptionKey: "Cannot auto-fetch destructive or management URLs."])
+        }
         struct Body: Encodable, Sendable { let url: String }
         let (data, status) = try await send("/fetch-image", method: "POST", body: Body(url: url))
         guard (200..<300).contains(status) else { throw Self.feedError(data: data, status: status) }
@@ -1578,6 +1610,9 @@ public extension ServerAPI {
     }
 
     func resolveShortMedia(url: String, password: String? = nil, candidatePasswords: [String]? = nil) async throws -> ShortMediaResolveResponse {
+        if ShortMediaLink.isDestructiveURL(url) || ShortMediaLink.parse(url) == nil {
+            throw NSError(domain: "notes.feeds", code: 400, userInfo: [NSLocalizedDescriptionKey: "Unsupported or destructive short-media URL."])
+        }
         struct Body: Encodable, Sendable {
             let url: String
             let password: String?

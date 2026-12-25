@@ -239,6 +239,7 @@ struct TelegramImportSheet: View {
                         ForEach(SortBy.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    .segmentedAccentTint()
                     .frame(maxWidth: 180)
                     Spacer()
                     if !importableShown.isEmpty {

@@ -71,11 +71,20 @@ struct SettingsPage: View {
                                     Text(other.name).foregroundStyle(Theme.text).lineLimit(1)
                                     Text(other.email).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                                 }
+                                Spacer(minLength: 0)
                             }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Switch to \(other.name) (\(other.email))")
                     }
-                    Button { model.addingAccount = true } label: { Label("Add another account", systemImage: "plus") }
+                    Button { model.addingAccount = true } label: {
+                        Label("Add another account", systemImage: "plus")
+                            .foregroundStyle(Theme.accent)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             Section("Workspace") {
@@ -392,7 +401,9 @@ private struct SettingsAccountPage: View {
                         Spacer()
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted.opacity(0.6))
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
         .themedForm()
@@ -873,7 +884,8 @@ private struct SettingsPrivacyPage: View {
         .navigationDestination(isPresented: $openSettingsHistory) {
             SettingsHistoryView(vaultId: nil)
                 .pageBackground()
-                .macSerifTitle("Settings history")
+                .macSerifTitle("Settings history", showSettingsBack: true)
+                .environment(\.settingsBack, { openSettingsHistory = false })
         }
         .task { await load() }
     }

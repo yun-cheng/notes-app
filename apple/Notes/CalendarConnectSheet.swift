@@ -334,6 +334,7 @@ struct CalendarConnectSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .segmentedAccentTint()
                     Picker("Sync into", selection: $destVaultId) {
                         ForEach(writableVaults) { v in
                             Text(v.name).tag(Optional(v.id))

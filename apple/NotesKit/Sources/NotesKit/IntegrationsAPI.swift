@@ -435,6 +435,9 @@ public extension ServerAPI {
     // MARK: Web Clipper, Outgoing Calendar Feed & Google Drive Backup
 
     func clipWebUrl(url: String) async throws -> ClippedArticle {
+        if ShortMediaLink.isDestructiveURL(url) {
+            throw NSError(domain: "IntegrationsAPI", code: 400, userInfo: [NSLocalizedDescriptionKey: "Cannot clip destructive or management URLs."])
+        }
         struct Body: Encodable { let url: String }
         let (data, status) = try await send("/clip-url", method: "POST", body: Body(url: url))
         guard (200..<300).contains(status) else { throw parseServerError(data, fallback: "Could not clip that webpage.") }

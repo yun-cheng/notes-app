@@ -1013,19 +1013,21 @@ struct ShapedFill: View {
     }
 
     var body: some View {
-        ZStack {
-            Theme.sunken
-            if let image {
-                Image(platform: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: showsVideoIcon ? "film" : "photo").foregroundStyle(Theme.muted)
+        // Overlay `scaledToFill()` on `Theme.sunken` and clip so wide images never push the container wider than its tile.
+        Theme.sunken
+            .overlay {
+                if let image {
+                    Image(platform: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: showsVideoIcon ? "film" : "photo").foregroundStyle(Theme.muted)
+                }
             }
-        }
-        .overlay(alignment: .topTrailing) {
-            if case .video(let f) = media { VideoMark(duration: f.duration) }
-            else if facts?.livePhotoMotion != nil { LiveBadge() }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .clipped()
+            .overlay(alignment: .topTrailing) {
+                if case .video(let f) = media { VideoMark(duration: f.duration) }
+                else if facts?.livePhotoMotion != nil { LiveBadge() }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: "\(media.id):\(facts?.edited ?? "")") {
             let id: String =
                 switch media {

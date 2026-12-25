@@ -23,6 +23,11 @@ final class AppModel {
             if oldValue?.id != account?.id {
                 FeedAutoSummarizeStore.shared.clear(accountId: oldValue?.id)
                 FeedInteractionsStore.shared.clear(accountId: oldValue?.id)
+                if let leavingId = oldValue?.id {
+                    FeedDigestCacheStore.shared.clear(accountId: leavingId)
+                } else {
+                    FeedDigestCacheStore.shared.clearMemory()
+                }
                 Task {
                     await PttCommentThumbLoader.shared.clearCache()
                     await ShortMediaCache.shared.clear()
@@ -1165,6 +1170,7 @@ final class AppModel {
         PhotoShapes.shared.reset()
         FeedAutoSummarizeStore.shared.clear()
         FeedInteractionsStore.shared.clear()
+        FeedDigestCacheStore.shared.clearMemory()
         Reminders.clearAll()
         Task {
             await PttCommentThumbLoader.shared.clearCache()
@@ -1328,6 +1334,8 @@ final class AppModel {
             await self.syncPhotoPlaces()
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await self.syncPhotoVision()
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
+            FeedDigestCacheStore.shared.warmupIfNeeded(model: self)
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await Translations.shared.syncFromServer(model: self)
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
@@ -1582,6 +1590,7 @@ final class AppModel {
         PhotoShapes.shared.reset()
         FeedAutoSummarizeStore.shared.clear(accountId: leaving.id)
         FeedInteractionsStore.shared.clear(accountId: leaving.id)
+        FeedDigestCacheStore.shared.clear(accountId: leaving.id)
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()
@@ -1718,6 +1727,14 @@ final class AppModel {
         setIfChanged(\.today, DateKey.today())
         setIfChanged(\.vaults, sorted)
         Translations.shared.purgeDisallowedVaults(sorted) { [index] id in index.byId[id]?.vaultId ?? index.lockedCards[id] }
+        if !sorted.isEmpty {
+            let eligibleFeedCacheIds = Set(sorted.filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: lockedVaults) }.map(\.id))
+            let ineligibleFeedIds = Set(sorted.map(\.id)).subtracting(eligibleFeedCacheIds)
+            FeedDigestCacheStore.shared.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleFeedCacheIds)
+            if !ineligibleFeedIds.isEmpty {
+                FeedAutoSummarizeStore.shared.purgeLockedVaults(ineligibleFeedIds)
+            }
+        }
         setIfChanged(\.shared, shared)
         setIfChanged(\.sharedInto, into)
         setIfChanged(\.commentCounts, counts)
@@ -1905,6 +1922,7 @@ final class AppModel {
         FeedInteractionsStore.shared.purgeLockedVaults(lockedIds) { [index] id in
             index.byId[id]?.vaultId ?? index.lockedCards[id]
         }
+        FeedDigestCacheStore.shared.clearMemoryOnLock(accountId: accountId, lockedVaultIds: lockedIds)
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()

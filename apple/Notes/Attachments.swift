@@ -967,6 +967,7 @@ struct VideoMark: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 7).padding(.vertical, 3)
         .background(Capsule().fill(.black.opacity(0.55)))
+        .fixedSize()
         .padding(6)
     }
 }
@@ -1544,10 +1545,13 @@ struct MediaViewer: View {
                         }
                     }
                 }
-                .presentationDetents([.fraction(0.62), .large])
+                .presentationDetents([.fraction(0.74), .large])
                 .presentationDragIndicator(.visible)
             }
         }
+        #endif
+        #if os(macOS)
+        .background(MediaViewerWindowChrome())
         #endif
         .preferredColorScheme(.dark)
         .onAppear {
@@ -1616,6 +1620,94 @@ struct MediaViewer: View {
         scale = 1
     }
 }
+
+#if os(macOS)
+/// Switches the hosting `NSWindow` titlebar/toolbar chrome to dark `#0B0D0C` while `MediaViewer` is presented in
+/// Light mode so there is no stark white Aqua titlebar strip above the dark fullscreen viewer, then restores it on dismiss.
+private struct MediaViewerWindowChrome: NSViewRepresentable {
+    @MainActor
+    private final class WindowChromeRegistry {
+        struct Saved {
+            var count: Int
+            let appearance: NSAppearance?
+            let backgroundColor: NSColor?
+            let titlebarTransparent: Bool
+            let titleVisibility: NSWindow.TitleVisibility
+            let toolbarVisible: Bool?
+        }
+        static let shared = WindowChromeRegistry()
+        private var savedByWindow: [ObjectIdentifier: Saved] = [:]
+
+        func retain(window win: NSWindow) {
+            let key = ObjectIdentifier(win)
+            if var existing = savedByWindow[key] {
+                existing.count += 1
+                savedByWindow[key] = existing
+            } else {
+                savedByWindow[key] = Saved(
+                    count: 1,
+                    appearance: win.appearance,
+                    backgroundColor: win.backgroundColor,
+                    titlebarTransparent: win.titlebarAppearsTransparent,
+                    titleVisibility: win.titleVisibility,
+                    toolbarVisible: win.toolbar?.isVisible
+                )
+            }
+            win.appearance = NSAppearance(named: .darkAqua)
+            win.backgroundColor = NSColor(srgbRed: 0x0B / 255.0, green: 0x0D / 255.0, blue: 0x0C / 255.0, alpha: 1)
+            win.titlebarAppearsTransparent = true
+            win.titleVisibility = .hidden
+            win.toolbar?.isVisible = false
+        }
+
+        func release(window win: NSWindow) {
+            let key = ObjectIdentifier(win)
+            guard var existing = savedByWindow[key] else { return }
+            existing.count -= 1
+            if existing.count > 0 {
+                savedByWindow[key] = existing
+                return
+            }
+            savedByWindow.removeValue(forKey: key)
+            win.appearance = existing.appearance
+            win.backgroundColor = existing.backgroundColor
+            win.titlebarAppearsTransparent = existing.titlebarTransparent
+            win.titleVisibility = existing.titleVisibility
+            if let wasVisible = existing.toolbarVisible {
+                win.toolbar?.isVisible = wasVisible
+            }
+        }
+    }
+
+    final class ChromeView: NSView {
+        private weak var attachedWindow: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let next = window {
+                guard attachedWindow !== next else { return }
+                restore()
+                attachedWindow = next
+                WindowChromeRegistry.shared.retain(window: next)
+            } else {
+                restore()
+            }
+        }
+
+        func restore() {
+            guard let win = attachedWindow else { return }
+            attachedWindow = nil
+            WindowChromeRegistry.shared.release(window: win)
+        }
+    }
+
+    func makeNSView(context: Context) -> ChromeView { ChromeView(frame: .zero) }
+    func updateNSView(_ nsView: ChromeView, context: Context) {}
+    static func dismantleNSView(_ nsView: ChromeView, coordinator: ()) {
+        nsView.restore()
+    }
+}
+#endif
 
 /// Details side panel (Mac) / sheet (iOS) for the photo viewer: inline caption editor, editable date taken,
 /// camera/EXIF metadata, original resolution & download, and entry/space links.
@@ -1980,6 +2072,12 @@ struct PhotoInfoPanel: View {
             .padding(.bottom, 20)
         }
         .contentMargins(.bottom, 24, for: .scrollContent)
+        #if !os(macOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Keep scrolled content clear of the iPhone sheet's bottom rounded corners so chips never clip diagonally.
+            (dark ? Color(white: 0.11) : Theme.bg).frame(height: 18)
+        }
+        #endif
         .background(dark ? Color(white: 0.11) : Theme.bg)
         .transformEnvironment(\.colorScheme) { if dark { $0 = .dark } }
         .onAppear { syncDrafts() }
@@ -2624,7 +2722,6 @@ struct TrashedAttachments: View {
             Group {
                 if a.mime.hasPrefix("video/") {
                     ShapedFill(media: .photo(still ?? Doc.posterId(a.id)), vaultId: a.vault_id, isVideoPlaceholder: true)
-                        .overlay(alignment: .topTrailing) { VideoMark(duration: a.duration) }
                 } else if a.isFile {
                     VStack(alignment: .leading, spacing: 2) {
                         Image(systemName: Doc.fileSymbol(mime: a.mime)).frame(width: 28, height: 28)
@@ -2640,6 +2737,9 @@ struct TrashedAttachments: View {
                     ShapedFill(media: .photo(a.id), vaultId: a.vault_id)
                 }
             }
+            }
+            .overlay(alignment: .topTrailing) {
+                if a.mime.hasPrefix("video/") { VideoMark(duration: a.duration) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .padding(.bottom, 3)

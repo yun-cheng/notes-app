@@ -93,6 +93,7 @@ struct QuickCaptureView: View {
                             Text("Todo").tag(true)
                         }
                         .pickerStyle(.segmented)
+                        .segmentedAccentTint()
 
                         Picker("Space", selection: $destVaultId) {
                             ForEach(writableVaults) { v in

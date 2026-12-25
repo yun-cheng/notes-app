@@ -5861,6 +5861,12 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     await expect(palette.locator('#palette-search-all-results')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(palette).toHaveCount(0);
+    // Wait for CommandPalette's `useBackToClose` `history.back()` unwind to settle before calling `page.goto`.
+    await expect
+      .poll(() =>
+        page.evaluate(() => !!(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay),
+      )
+      .toBe(false);
 
     // 5. Opening the Feed Space (with a card present) also persists `seen[vaultId].at > 0` for unread badge tracking.
     //    For You and Latest hide the sensitive post and offer "Show sensitive"; `?sensitive=1` survives reload.
@@ -5993,6 +5999,12 @@ test('Wave B sensitive-board privacy: hides sensitive posts from Search, Command
     await expect(palette.locator('#palette-search-all-results')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(palette).toHaveCount(0);
+    // Wait for CommandPalette's `useBackToClose` `history.back()` unwind to settle before calling `page.goto`.
+    await expect
+      .poll(() =>
+        page.evaluate(() => !!(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay),
+      )
+      .toBe(false);
 
     // 7. All Feeds (`/journal?feeds=1`) hides sensitive post by default and shows it with `?sensitive=1`.
     await page.goto('/journal?feeds=1');

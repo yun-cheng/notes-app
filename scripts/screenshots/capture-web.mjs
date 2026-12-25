@@ -24,11 +24,17 @@ import {
   waitForSyncedFeed,
 } from './web-helpers.mjs';
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const catalog = JSON.parse(readFileSync(join(__dirname, 'screens.json'), 'utf8'));
+const catalogScreenIds = new Set(catalog.screens.map((s) => s.id));
+
 const outDir = resolve(arg('--out', 'screenshots-out/web'));
 const baseURL = arg('--base-url', process.env.E2E_BASE_URL ?? 'http://localhost:5191').replace(/\/$/, '');
 const screenList = resolveScreens(arg('--screens', process.env.CAPTURE_SCREENS ?? ''));
 const wanted = screenList.length > 0 ? new Set(screenList) : null;
-const want = (id) => !wanted || wanted.has(id);
+// Pre-wired handlers only run on full captures once their IDs are unlocked in `screens.json`,
+// and run immediately whenever requested via `--screens` after catalog registration.
+const want = (id) => (wanted ? wanted.has(id) : catalogScreenIds.has(id));
 
 const viewportArg = arg('--viewports', process.env.CAPTURE_VIEWPORTS ?? '');
 const requestedViewports = viewportArg
@@ -100,6 +106,7 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
     'feature-place-picker',
     'feature-sticker-picker',
     'feature-composer-add',
+    'feature-command-palette',
   ];
   if (!journalFeatureIds.some(want)) return;
 
@@ -222,6 +229,18 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
     await page.waitForTimeout(250);
     await page.screenshot({ path: join(variantDir, 'feature-composer-add.png'), animations: 'disabled' });
     await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+  }
+
+  if (want('feature-command-palette')) {
+    await page.keyboard.press('Control+k');
+    await page.waitForSelector('.palette[role="dialog"][aria-label="Commands"]', { state: 'visible', timeout: 8_000 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(variantDir, 'feature-command-palette.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await page
+      .waitForSelector('.palette[role="dialog"][aria-label="Commands"]', { state: 'detached', timeout: 5_000 })
+      .catch(() => {});
     await page.waitForTimeout(200);
   }
 }
@@ -353,13 +372,12 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
   }
 }
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEMO_LURL_IMAGE = readFileSync(resolve(__dirname, '../demoPhotos/coast-lighthouse.jpg'));
 
 let cachedPreseededFeed = undefined;
 
 async function captureFeedScreens(page, vp, variantDir) {
-  const feedIds = ['feed-space', 'feed-post-detail', 'feed-algorithm'];
+  const feedIds = ['feed-space', 'feed-all-hub', 'feed-post-detail', 'feed-algorithm'];
   if (!feedIds.some(want)) return;
 
   const { pttComments, items: demoFeedItems, taste: demoFeedTaste } = buildDemoFeedPayload(Date.now());
@@ -520,10 +538,18 @@ async function captureFeedScreens(page, vp, variantDir) {
       }, { vaultId: feedVaultId, items: demoFeedItems, taste: demoFeedTaste });
     }
 
-    // Capture `feed-space` before opening any post detail so both sample posts remain unread in For You,
+    // Capture `feed-space` and `feed-all-hub` before opening any post detail so both sample posts remain unread in For You,
     // waiting for hydrated Like/Save active state when seeded so the Saved chip & filled heart/bookmark always render.
     if (want('feed-space')) {
       await capturePage(page, vp, variantDir, 'feed-space', `/journal?vault=${encodeURIComponent(feedVaultId)}`, {
+        extraMs: 600,
+        waitForSelector: seeded.dcardCardId ? '.newsroom-card button[aria-pressed="true"]' : '.newsroom-card',
+        waitTimeout: 25_000,
+      });
+    }
+
+    if (want('feed-all-hub')) {
+      await capturePage(page, vp, variantDir, 'feed-all-hub', '/journal?feeds=1', {
         extraMs: 600,
         waitForSelector: seeded.dcardCardId ? '.newsroom-card button[aria-pressed="true"]' : '.newsroom-card',
         waitTimeout: 25_000,
@@ -637,6 +663,7 @@ async function main() {
           { id: 'board', path: `/journal?vault=${vaultParam}&board=state`, extraMs: 600 },
           { id: 'today', path: '/today', extraMs: 500 },
           { id: 'upcoming', path: '/upcoming', extraMs: 500 },
+          { id: 'reminders', path: '/reminders', extraMs: 550, waitForSelector: '.sched-list', fullPage: true },
           { id: 'calendar', path: '/calendar', extraMs: 500 },
           { id: 'timeline', path: '/timeline', extraMs: 500 },
           { id: 'photos', path: '/photos', extraMs: 900 },
@@ -644,7 +671,12 @@ async function main() {
           { id: 'files', path: '/files', extraMs: 500 },
           { id: 'map', path: '/map', extraMs: 1600 },
           { id: 'spaces', path: '/vaults', extraMs: 500, fullPage: true },
+          { id: 'new-space', path: '/vaults/new', extraMs: 500, waitForSelector: '.new-space', fullPage: true },
           { id: 'space-settings', path: `/vault/${vaultParam}`, extraMs: 600, fullPage: true },
+          { id: 'space-settings-general', path: `/vault/${vaultParam}/general`, extraMs: 600, waitForSelector: '.page__head h1', fullPage: true },
+          { id: 'space-settings-people', path: `/vault/${vaultParam}/people`, extraMs: 600, waitForSelector: '.page__head h1', fullPage: true },
+          { id: 'space-settings-privacy', path: `/vault/${vaultParam}/privacy`, extraMs: 700, waitForSelector: '.page__head h1', fullPage: true },
+          { id: 'space-settings-preferences', path: `/vault/${vaultParam}/preferences`, extraMs: 600, waitForSelector: '.page__head h1', fullPage: true },
           { id: 'tags', path: '/tags', extraMs: 500, fullPage: true },
           { id: 'search', path: '/search', extraMs: 500 },
           { id: 'archive', path: '/archive', extraMs: 500 },
@@ -653,6 +685,7 @@ async function main() {
           { id: 'history', path: '/history', extraMs: 500 },
           { id: 'settings', path: '/settings', extraMs: 500, fullPage: true },
           { id: 'settings-account', path: '/settings/account', extraMs: 600, fullPage: true },
+          { id: 'settings-features', path: '/settings/features', extraMs: 600, waitForSelector: '.page__head h1', fullPage: true },
           { id: 'settings-notifications', path: '/settings/notifications', extraMs: 600, fullPage: true },
           { id: 'settings-appearance', path: '/settings/appearance', extraMs: 600, fullPage: true },
           { id: 'settings-writing', path: '/settings/writing', extraMs: 600, fullPage: true },
@@ -662,9 +695,9 @@ async function main() {
           { id: 'settings-feedback', path: '/feedback', extraMs: 600, fullPage: true },
         ];
 
-        for (const { id, path, extraMs, fullPage } of routes) {
+        for (const { id, path, extraMs, waitForSelector, fullPage } of routes) {
           if (!want(id)) continue;
-          await capturePage(page, vp, variantDir, id, path, { extraMs, fullPage });
+          await capturePage(page, vp, variantDir, id, path, { extraMs, waitForSelector, fullPage });
         }
 
         if (want('entry-sheet')) {
@@ -676,6 +709,23 @@ async function main() {
 
         if (want('locked-space')) {
           await capturePage(page, vp, variantDir, 'locked-space', `/journal?vault=${encodeURIComponent(lockedVaultId)}`, {
+            extraMs: 600,
+            waitForSelector: '.locked-vault',
+          });
+        }
+
+        if (want('disguised-locked-space')) {
+          const disguisedVaultId = await page.evaluate(async () => {
+            const me = await fetch('/api/me').then((r) => r.json()).catch(() => ({ vaults: [] }));
+            const vaults = Array.isArray(me?.vaults) ? me.vaults : [];
+            return vaults.find((v) => v.locked_display?.style === 'disguise')?.id ?? null;
+          });
+          if (!disguisedVaultId) {
+            throw new Error(
+              'Could not find disguised PIN-locked demo vault from /api/me (run scripts/screenshots/seed-screenshot-extras.mjs first)',
+            );
+          }
+          await capturePage(page, vp, variantDir, 'disguised-locked-space', `/journal?vault=${encodeURIComponent(disguisedVaultId)}`, {
             extraMs: 600,
             waitForSelector: '.locked-vault',
           });

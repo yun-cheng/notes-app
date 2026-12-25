@@ -1779,15 +1779,30 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(postPage.getByRole('button', { name: 'Formatting' })).toHaveCount(0);
     await expect(postPage.getByRole('button', { name: 'Tags' })).toHaveCount(0);
     await expect(postPage.locator('.comment-form')).toHaveCount(0);
-    await expect(postPage.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
+    // Save to Space is tucked inside ⋯ More options (not cluttering the post bottom bar) and opens a searchable, folder-filterable SpacePickerDialog!
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: 'Save to Space…' })).toHaveCount(0);
 
-    // Save to Space lists Normal Space and does NOT list the read-only Feed Space.
-    await postPage.getByRole('button', { name: 'Save to Space…' }).click();
+    // Open Save to Space… from ⋯ More options -> lists Normal Space, excludes read-only Feed Space, supports search, empty state & keyboard Enter.
+    await postPage.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menu', { name: 'More options' }).getByRole('menuitem', { name: 'Save to Space…' }).click();
     const saveDialog = page.getByRole('dialog', { name: 'Save to Space' });
     await expect(saveDialog).toBeVisible();
-    await expect(saveDialog.getByRole('menuitem', { name: normalSpaceName })).toBeVisible();
-    await expect(saveDialog.getByRole('menuitem', { name: feedSpaceName })).toHaveCount(0);
-    await saveDialog.getByRole('menuitem', { name: normalSpaceName }).click();
+    await expect(saveDialog.getByRole('option', { name: new RegExp(normalSpaceName) })).toBeVisible();
+    await expect(saveDialog.getByRole('option', { name: new RegExp(feedSpaceName) })).toHaveCount(0);
+    const spaceSearch = saveDialog.getByRole('searchbox', { name: 'Search spaces' });
+    await expect(spaceSearch).toBeVisible();
+    // Non-matching query shows clean empty state with Clear filters; Escape clears query first without closing dialog.
+    await spaceSearch.fill('no-such-space-xyz-999');
+    await expect(saveDialog.getByText(/No spaces match/)).toBeVisible();
+    await expect(saveDialog.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+    await spaceSearch.press('Escape');
+    await expect(saveDialog).toBeVisible();
+    await expect(spaceSearch).toHaveValue('');
+    // Narrow to Normal Space and select via Enter from the search input.
+    await spaceSearch.fill(normalSpaceName);
+    await expect(saveDialog.getByRole('option', { name: new RegExp(normalSpaceName) })).toBeVisible();
+    await expect(saveDialog.getByRole('option')).toHaveCount(1);
+    await spaceSearch.press('Enter');
     await expect(saveDialog).toHaveCount(0);
 
     // Inline Pin and Remind buttons are hidden from the post bottom bar (still available in ⋯ More options).
@@ -5264,7 +5279,7 @@ test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on s
     await expect(postPage).toBeVisible({ timeout: 10_000 });
     await expect(postPage.getByRole('button', { name: 'Liked', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(postPage.getByRole('button', { name: 'Saved', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    await expect(postPage.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: 'Save to Space…' })).toHaveCount(0);
 
     await page.setViewportSize({ width: 768, height: 900 });
     await assertLayoutInvariants(page, 'Feed Post Liked & Saved 768px Light');
@@ -5417,6 +5432,7 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     const detailText = `• 第一點：系統設計聚焦高併發排程與分片策略\n• 第二點：整體薪資結構包含底薪與股票分紅 ${marker}`;
     let digestHitsA = 0;
     let delayDigestMs = 0;
+    let pttCommentsHitsA0 = 0;
     const expandSignalsSent: Array<{ cardId: string; signal: string }> = [];
 
     await page.route(/\/api\/feeds\/feedback\/batch(?:\?.*)?$/, async (route) => {
@@ -5428,10 +5444,24 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     });
 
     await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.searchParams.get('cardId') === setup.cardA0) pttCommentsHitsA0++;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ comments: [], summary: null, pushScore: 80, totalComments: 0, fetchedAt: Date.now() }),
+        body: JSON.stringify({
+          comments: [
+            { tag: '推', userId: 'dev1', content: '這篇架構分析非常清楚！', time: '12/24 18:55', floor: 1 },
+            { tag: '→', userId: 'dev2', content: '推一個，分片策略寫得很好懂。', time: '12/24 18:56', floor: 2 },
+          ],
+          pushCount: 1,
+          booCount: 0,
+          arrowCount: 1,
+          pushScore: 80,
+          totalComments: 2,
+          fetchedAt: Date.now(),
+          cached: true,
+        }),
       });
     });
 
@@ -5582,6 +5612,14 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: /Remind/ })).toHaveCount(0);
     await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: 'Refetch' })).toHaveCount(0);
     await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: 'Summarize post' })).toHaveCount(0);
+    await expect(postPage.locator('.feed-post-page__actions').getByRole('button', { name: 'Save to Space…' })).toHaveCount(0);
+    // Comments load once and comment header bar buttons include matching icons (sparkle + sync) alongside labels!
+    const commentsRegion = postPage.getByRole('region', { name: 'Comments' });
+    await expect(commentsRegion.getByText('這篇架構分析非常清楚！')).toBeVisible({ timeout: 10_000 });
+    await expect(commentsRegion.getByRole('button', { name: 'Summarize' }).locator('svg')).toHaveCount(1);
+    await expect(commentsRegion.getByRole('button', { name: 'Refresh' }).locator('svg')).toHaveCount(1);
+    const commentsHitsAfterFirstOpen = pttCommentsHitsA0;
+    expect(commentsHitsAfterFirstOpen).toBeGreaterThanOrEqual(1);
 
     // 3. Space-scoped Back/Forward history isolation:
     //    While Post A0 is open in Space A -> click Space B in desktop sidebar -> Space A & Post A0 are unwound to idx=0,
@@ -5608,6 +5646,12 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     await sidebar.getByRole('link', { name: new RegExp(`NavCache PTT ${marker}`) }).click();
     await expect(postPage).toBeVisible({ timeout: 10_000 });
     await expect(page).toHaveURL(new RegExp(`/journal/${setup.cardA0}$`));
+    // Returning to Space A with Post A0 already open hydrates cached PTT comments at 0ms with ZERO extra `/api/feeds/ptt/comments` requests!
+    await expect(commentsRegion.getByText('這篇架構分析非常清楚！')).toBeVisible({ timeout: 3_000 });
+    expect(pttCommentsHitsA0).toBe(commentsHitsAfterFirstOpen);
+    // Explicit Refresh in comments bar bypasses cache and triggers a fresh `/api/feeds/ptt/comments?refresh=1` request.
+    await commentsRegion.getByRole('button', { name: 'Refresh' }).click();
+    await expect.poll(() => pttCommentsHitsA0).toBe(commentsHitsAfterFirstOpen + 1);
     // First Back from restored Post A0 returns to Space A's feed list (rootIdx=1), NEVER Space B!
     await page.goBack();
     await expect(postPage).toHaveCount(0);

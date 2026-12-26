@@ -44,6 +44,17 @@
       ]
     },
     {
+      "id": "reminders",
+      "title": "Reminders & Scheduled",
+      "group": "Core",
+      "fullPage": true,
+      "description": "Unified upcoming entry reminders and scheduled messages across unlocked spaces.",
+      "expected": "Reminders header, upcoming entry reminder rows with due time, space badge, and snooze/cancel actions, plus pending scheduled message cards with scheduled send time and send-now/reschedule/cancel controls.",
+      "differences": [
+        "Desktop / Tablet: Shows left sidebar alongside Reminders; Mobile opens via More → Reminders."
+      ]
+    },
+    {
       "id": "calendar",
       "title": "Calendar",
       "group": "Planning",
@@ -121,6 +132,15 @@
       "differences": [
         "Android / Apple: Includes a 'Join via invite link' row directly inside the Spaces tab; Web joins via `/join/...` URL navigation."
       ]
+    },
+    {
+      "id": "new-space",
+      "title": "New Space Wizard",
+      "group": "Organize",
+      "fullPage": true,
+      "description": "Create a standard/private notes space or a dedicated Feed Space from RSS, PTT, Dcard, or social sources.",
+      "expected": "Space kind chooser (Notes & chat space vs. From a feed source), name/icon inputs, privacy level selector (Standard, Screen-Locked PIN, End-to-End Encrypted), and Create Space primary CTA.",
+      "differences": []
     },
     {
       "id": "space-settings",
@@ -208,6 +228,15 @@
       "differences": [
         "Web: Delete account links to `/settings/delete`; Android & Apple open a modal DeleteAccountSheet with Markdown export."
       ]
+    },
+    {
+      "id": "settings-features",
+      "title": "Settings · Features",
+      "group": "Settings",
+      "fullPage": true,
+      "description": "Modular feature toggles to tailor workspace capabilities (boards, planning, calls, templates, AI/MCP).",
+      "expected": "Grouped toggles for optional app modules (Boards, Calendar & Timeline planning, Templates, Calls & Meetings, AI & MCP) with clear one-line descriptions and immediate persistence.",
+      "differences": []
     },
     {
       "id": "settings-notifications",
@@ -502,36 +531,27 @@
       "id": "feed-space",
       "title": "Feed Space (For You)",
       "group": "Feeds",
-      "webOnly": true,
       "description": "Dedicated Feed Space in For You view combining PTT ANSI, Dcard discussions, rich link excerpts, and Like/Save bookmarks.",
-      "expected": "Pinned single-row Feed filter bar in the header (For You / source / read status / time / compact icon-only Gender chip / Sensitive & Saved toggle chips, with no AI Digest button), centered story cards with board/author avatars, source badges, topic pills, and interactive Like & Save bookmark buttons, and no bottom composer.",
-      "differences": [
-        "Android / Apple: Feed Space UI capture pending full native Feed Space parity."
-      ]
+      "expected": "Feed Space header with Refresh feed and Space ··· menu (no Call/Bell/AI icons, no generic FilterBar/Sort/Layout switcher, no bottom note composer or readonly bar), pinned Feed filter bar (For You / source / Unread default / time / gender / Sensitive & Saved), and centered story cards with board/author metadata, topic pills, and Like & Save actions.",
+      "differences": []
     },
     {
       "id": "feed-post-detail",
       "title": "Feed Post Detail & Comments",
       "group": "Feeds",
       "fullPage": true,
-      "webOnly": true,
       "description": "Full-page Feed post reader with PTT ANSI color styling, auto-unlocked lurl.cc rich media card, Like/Save actions, and BBS/Dcard comments.",
       "expected": "Sticky reader header with Back and space name, readable ANSI-colored body text in both Light and Dark themes, interactive Like / Save / Pin / Save to Space… actions, unlocked lurl.cc image card, and structured comments list below without horizontal overflow.",
-      "differences": [
-        "Android / Apple: Feed post reader screenshot capture pending full native Feed Space parity."
-      ]
+      "differences": []
     },
     {
       "id": "feed-algorithm",
       "title": "Feed Algorithm Settings",
       "group": "Feeds",
       "fullPage": true,
-      "webOnly": true,
       "description": "Feed taste profile, unified per-board AI summary toggles, and algorithm controls: interest prompt, digest language, serendipity slider, and source/topic weight pills.",
       "expected": "Clean Settings sub-page with unified Per-board AI summaries section ('All boards' batch row + per-board Auto-digest / Post on open / Comments on open pills), interest prompt textarea, digest language selector, serendipity range slider, Morning Briefing schedule, board/source weights, and Save algorithm preferences CTA.",
-      "differences": [
-        "Android / Apple: Feed Algorithm Settings capture pending native parity."
-      ]
+      "differences": []
     }
   ],
   "videos": [

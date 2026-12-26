@@ -128,9 +128,8 @@ describe('cross-platform capture parity', () => {
   // Robolectric JVM cannot load native MapLibre `.so` binaries; these two are captured on the real Emulator instead.
   const jvmExcluded = new Set(['map', 'feature-place-picker']);
 
-  // Temporary allowlist for screens whose native capture is tracked in Wave 1 Feed parity PRs.
-  // Do NOT add new IDs here; shrink this set to empty as Android and Apple wire Feed screenshots.
-  const webOnlyAllowlist = new Set(['feed-space', 'feed-post-detail', 'feed-algorithm']);
+  // No screens are allowed to bypass cross-platform screenshot parity via `webOnly`.
+  const webOnlyAllowlist = new Set();
 
   it('prevents adding new webOnly screens that bypass native screenshot parity', () => {
     const actualWebOnly = catalog.screens.filter((s) => s.webOnly).map((s) => s.id);
@@ -159,6 +158,7 @@ describe('cross-platform capture parity', () => {
     const catalogIds = new Set(catalog.screens.map((s) => s.id));
     const coveredWebRoutes = {
       calendar: 'calendar',
+      reminders: 'reminders',
       timeline: 'timeline',
       photos: 'photos',
       map: 'map',
@@ -172,6 +172,7 @@ describe('cross-platform capture parity', () => {
       history: 'history',
       tags: 'tags',
       vaults: 'spaces',
+      'vaults/new': 'new-space',
       'vault/:id': 'space-settings',
       search: 'search',
       settings: 'settings',
@@ -191,10 +192,8 @@ describe('cross-platform capture parity', () => {
       'capture',
       'admin',
       'notes/:id?',
-      // Backlog screens tracked for Wave 1 Web/Native screenshot expansion:
-      'reminders',
+      // Backlog screens tracked for Wave 2 Web/Native screenshot expansion:
       'vault/:id/:section',
-      'vaults/new',
       'vaults/hidden',
       'vaults/spaces',
       'folders',

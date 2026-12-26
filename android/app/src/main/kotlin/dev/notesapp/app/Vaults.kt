@@ -2520,7 +2520,7 @@ private fun VaultPeopleSection(vault: Vault) {
             }
         }
         if (vault.isAdmin && people != null) {
-            FormDivider()
+            if (people?.members.orEmpty().isNotEmpty() || people?.invites.orEmpty().isNotEmpty()) FormDivider()
             if (addingPerson) {
                 fun submitShare() {
                     if (!email.contains("@")) return

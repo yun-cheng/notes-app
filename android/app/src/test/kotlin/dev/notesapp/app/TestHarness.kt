@@ -348,7 +348,25 @@ class FakeNotesHttpServer : AutoCloseable {
                     Triple(200, "application/json", """{"events":[]}""")
                 }
                 purePath.startsWith("/api/vaults/") && purePath.endsWith("/members") -> {
-                    Triple(200, "application/json", """{"vault":{"id":"v","role":"owner"},"members":[],"invites":[]}""")
+                    val payload = json.encodeToString(
+                        dev.notesapp.core.VaultPeople.serializer(),
+                        dev.notesapp.core.VaultPeople(
+                            members = listOf(
+                                dev.notesapp.core.VaultMember(
+                                    user_id = account.id,
+                                    name = account.name,
+                                    email = account.email,
+                                    role = "owner",
+                                    isYou = true,
+                                ),
+                            ),
+                            invites = emptyList(),
+                        ),
+                    )
+                    Triple(200, "application/json", payload)
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/invite-links") && method == "GET" -> {
+                    Triple(200, "application/json", """{"links":[]}""")
                 }
                 purePath.startsWith("/api/vaults/") && purePath.endsWith("/comments") -> {
                     Triple(200, "application/json", """{"comments":[]}""")

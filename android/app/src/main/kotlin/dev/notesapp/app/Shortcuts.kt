@@ -1,6 +1,7 @@
 package dev.notesapp.app
 
 import android.view.KeyEvent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,8 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -68,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -75,6 +80,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -198,13 +204,14 @@ internal fun matchesPaletteCommand(command: PaletteCommand, words: List<String>)
 @Composable
 fun CommandPaletteDialog(onDismiss: () -> Unit) {
     val model = LocalModel.current
+    val wide = LocalConfiguration.current.screenWidthDp >= 840
     var query by remember { mutableStateOf("") }
     var active by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
-    val commands = remember(model.index, model.vaults, model.lockedVaults, model.viewOnly, model.features, Settings.sidebarHidden) {
+    val commands = remember(model.index, model.vaults, model.lockedVaults, model.viewOnly, model.features, Settings.sidebarHidden, wide) {
         buildList {
             add(PaletteCommand("new-note", "Write", "New note", icon = Icons.Outlined.Add, keywords = "create add quick") {
                 model.newNote()
@@ -279,9 +286,11 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             add(PaletteCommand("view-only", "Edit", if (model.viewOnly) "Turn off view only" else "Turn on view only", icon = Icons.Outlined.Visibility, keywords = "read only lock") {
                 model.viewOnly = !model.viewOnly
             })
-            add(PaletteCommand("sidebar", "View", if (Settings.sidebarHidden) "Show sidebar" else "Hide sidebar", hint = "Ctrl+\\", icon = Icons.AutoMirrored.Outlined.ViewSidebar, keywords = "panel wide") {
-                Settings.sidebarHiddenAs(!Settings.sidebarHidden)
-            })
+            if (wide) {
+                add(PaletteCommand("sidebar", "View", if (Settings.sidebarHidden) "Show sidebar" else "Hide sidebar", hint = "Ctrl+\\", icon = Icons.AutoMirrored.Outlined.ViewSidebar, keywords = "panel wide") {
+                    Settings.sidebarHiddenAs(!Settings.sidebarHidden)
+                })
+            }
             for (v in model.shownVaults) {
                 val locked = v.id in model.lockedVaults
                 val display = v.resolveLockedDisplay(locked)
@@ -370,16 +379,25 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        SyncDialogSystemBars()
         Box(
-            Modifier.fillMaxSize().background(Theme.text.copy(alpha = 0.25f)).clickable(onClick = onDismiss).padding(horizontal = 20.dp, vertical = 16.dp),
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.35f))
+                .clickable(interactionSource = null, indication = null, onClick = onDismiss)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
             Surface(
-                Modifier.widthIn(max = 560.dp).fillMaxWidth().clickable(enabled = false) {},
+                Modifier.widthIn(max = 560.dp).fillMaxWidth().clickable(interactionSource = null, indication = null) {},
                 shape = RoundedCornerShape(16.dp),
                 color = Theme.surface,
+                border = BorderStroke(1.dp, Theme.line),
                 shadowElevation = 12.dp,
             ) {
                 Column(Modifier.fillMaxWidth()) {
@@ -456,7 +474,7 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
                                         .fillMaxWidth()
                                         .padding(horizontal = 8.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (idx == active) Theme.accentSoft else Theme.surface)
+                                        .background(if (idx == active) Theme.accentSoft else Color.Transparent)
                                         .clickable { execute(idx) }
                                         .padding(horizontal = 10.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -515,16 +533,24 @@ private val SHORTCUT_GROUPS: List<Pair<String, List<Pair<String, String>>>> = li
 fun ShortcutsDialog(onDismiss: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        SyncDialogSystemBars()
         Box(
-            Modifier.fillMaxSize().background(Theme.text.copy(alpha = 0.25f)).clickable(onClick = onDismiss).padding(24.dp),
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.35f))
+                .clickable(interactionSource = null, indication = null, onClick = onDismiss)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
-                Modifier.widthIn(max = 520.dp).fillMaxWidth().clickable(enabled = false) {},
+                Modifier.widthIn(max = 520.dp).fillMaxWidth().clickable(interactionSource = null, indication = null) {},
                 shape = RoundedCornerShape(16.dp),
                 color = Theme.surface,
+                border = BorderStroke(1.dp, Theme.line),
                 shadowElevation = 12.dp,
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

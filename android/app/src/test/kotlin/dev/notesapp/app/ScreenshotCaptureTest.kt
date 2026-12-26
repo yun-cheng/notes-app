@@ -40,6 +40,7 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
+import dev.notesapp.core.LockedDisplay
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.SpaceFeedSettings
@@ -72,6 +73,7 @@ private data class ScreenshotTarget(
     val fakeServer: FakeNotesHttpServer?,
     val personalVaultId: String,
     val lockedVaultId: String,
+    val disguisedVaultId: String?,
     val sampleNoteId: String,
     val feedVaultId: String?,
     val sampleFeedPostId: String?,
@@ -80,6 +82,7 @@ private data class ScreenshotTarget(
 
 private object AndroidScreenshotFixtures {
     const val FALLBACK_LOCKED_VAULT_ID = "v-diary-locked"
+    const val FALLBACK_DISGUISED_VAULT_ID = "v-disguised-locked"
     const val FALLBACK_FEED_VAULT_ID = "v-taiwan-feeds"
     const val FALLBACK_FEED_POST_ID = "feed-demo-ptt-1"
 
@@ -97,6 +100,7 @@ private object AndroidScreenshotFixtures {
             fakeServer = fake,
             personalVaultId = "vault-u-demo",
             lockedVaultId = FALLBACK_LOCKED_VAULT_ID,
+            disguisedVaultId = FALLBACK_DISGUISED_VAULT_ID,
             sampleNoteId = sampleId,
             feedVaultId = FALLBACK_FEED_VAULT_ID,
             sampleFeedPostId = FALLBACK_FEED_POST_ID,
@@ -142,8 +146,9 @@ private object AndroidScreenshotFixtures {
 
         val personal = model.vaults.firstOrNull { it.name == "Personal" && it.lock != "pin" }
             ?: model.vaults.first { it.lock != "pin" }
-        val locked = model.vaults.firstOrNull { it.name == "Diary" && it.lock == "pin" }
-            ?: model.vaults.first { it.lock == "pin" }
+        val locked = model.vaults.firstOrNull { it.name == "Diary" && it.lock == "pin" && it.locked_display?.style != "disguise" }
+            ?: model.vaults.first { it.lock == "pin" && it.locked_display?.style != "disguise" }
+        val disguised = model.vaults.firstOrNull { it.lock == "pin" && it.locked_display?.style == "disguise" }
         val sample = model.cards.firstOrNull { it.id == "demo-note-launch" && !it.deleted }
             ?: model.cards.first { it.vaultId == personal.id && !it.deleted && it.title.isNotBlank() }
         val feedVault = model.vaults.firstOrNull { it.name == "Taiwan Feeds" && it.isFeedSpace }
@@ -158,6 +163,7 @@ private object AndroidScreenshotFixtures {
             fakeServer = null,
             personalVaultId = personal.id,
             lockedVaultId = locked.id,
+            disguisedVaultId = disguised?.id,
             sampleNoteId = sample.id,
             feedVaultId = feedVault?.id,
             sampleFeedPostId = sampleFeedPost?.id,
@@ -187,6 +193,22 @@ private object AndroidScreenshotFixtures {
                 lock = "pin",
                 pin = VaultPin.hash("2468"),
                 created_at = 2_000L,
+            ),
+        )
+        server.vaults.add(
+            Vault(
+                id = FALLBACK_DISGUISED_VAULT_ID,
+                name = "Private journal",
+                owner_id = server.account.id,
+                lock = "pin",
+                pin = VaultPin.hash("1234"),
+                locked_display = LockedDisplay(
+                    style = "disguise",
+                    name = "Reading list",
+                    icon = "📚",
+                    preview = "3 articles saved",
+                ),
+                created_at = 2_050L,
             ),
         )
         server.vaults.add(
@@ -372,6 +394,7 @@ private object AndroidScreenshotFixtures {
         val id: String,
         val settleTicks: Int,
         val fullPage: Boolean = false,
+        val ready: (() -> Boolean)? = null,
         val navigate: () -> Unit,
     )
 
@@ -384,6 +407,7 @@ private object AndroidScreenshotFixtures {
         val model = target.model
         val mainVault = target.personalVaultId
         val lockedVault = target.lockedVaultId
+        val disguisedVaultId = target.disguisedVaultId
         val sampleNoteId = target.sampleNoteId
         val feedVaultId = target.feedVaultId
         val sampleFeedPostId = target.sampleFeedPostId
@@ -401,6 +425,8 @@ private object AndroidScreenshotFixtures {
             model.addingAccount = false
             model.openNewSpace = false
             model.openEntry = null
+            model.commandPaletteOpen = false
+            model.shortcutsOpen = false
             model.settingsRoute = settingsRoute
             model.page = page
         }
@@ -419,6 +445,17 @@ private object AndroidScreenshotFixtures {
             add(CaptureStep("spaces", 2, fullPage = true) { go(Page.Vaults) })
             add(CaptureStep("new-space", 2, fullPage = false) { go(Page.Vaults); model.openNewSpace = true })
             add(CaptureStep("space-settings", 2, fullPage = true) { go(Page.SpaceSettings(mainVault)) })
+            add(CaptureStep("space-settings-general", 2, fullPage = true) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.General)) })
+            add(
+                CaptureStep(
+                    "space-settings-people",
+                    if (target.liveDemo) 4 else 2,
+                    fullPage = true,
+                    ready = { composeRule.onAllNodesWithText("Share with someone", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() },
+                ) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.People)) },
+            )
+            add(CaptureStep("space-settings-privacy", 2, fullPage = true) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.Privacy)) })
+            add(CaptureStep("space-settings-preferences", 2, fullPage = true) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.Preferences)) })
             add(CaptureStep("tags", 2, fullPage = true) { go(Page.Tags) })
             add(CaptureStep("search", 2) { go(Page.Search) })
             add(CaptureStep("archive", 2) { go(Page.Journal(StreamFilter(archived = true, across = true))) })
@@ -436,11 +473,17 @@ private object AndroidScreenshotFixtures {
             add(CaptureStep("settings-data", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Data) })
             add(CaptureStep("settings-feedback", 2, fullPage = true) { go(Page.Settings, SettingsRoute.Feedback) })
             if (feedVaultId != null) {
-                // Capture `feed-space` before `feed-post-detail` with clean unread state so both Light and Dark themes render identical unread cards.
+                // Capture `feed-space` and `feed-all-hub` before `feed-post-detail` with clean unread state so both Light and Dark themes render identical unread cards.
                 add(
                     CaptureStep("feed-space", if (target.liveDemo) 6 else 2) {
                         model.clearReadFeedIds()
                         go(Page.Journal(StreamFilter(vaultId = feedVaultId, sort = StreamFilter.Sort.Newest)))
+                    },
+                )
+                add(
+                    CaptureStep("feed-all-hub", if (target.liveDemo) 6 else 2) {
+                        model.clearReadFeedIds()
+                        go(Page.Journal(StreamFilter(feeds = true, sort = StreamFilter.Sort.Newest)))
                     },
                 )
                 if (sampleFeedPostId != null) {
@@ -457,7 +500,10 @@ private object AndroidScreenshotFixtures {
                 )
             }
             add(CaptureStep("locked-space", 2) { go(Page.Journal(StreamFilter(vaultId = lockedVault))) })
-            add(CaptureStep("sign-in", 2) { model.openNewSpace = false; model.openEntry = null; model.settingsRoute = null; model.addingAccount = true })
+            if (disguisedVaultId != null) {
+                add(CaptureStep("disguised-locked-space", 2) { go(Page.Journal(StreamFilter(vaultId = disguisedVaultId))) })
+            }
+            add(CaptureStep("sign-in", 2) { model.openNewSpace = false; model.openEntry = null; model.commandPaletteOpen = false; model.shortcutsOpen = false; model.settingsRoute = null; model.addingAccount = true })
         }
 
         val rawFilter = (System.getProperty("captureScreens") ?: "").trim()
@@ -468,11 +514,14 @@ private object AndroidScreenshotFixtures {
             .takeIf { it.isNotEmpty() }
             ?.toSet()
         fun want(id: String) = wantedScreens == null || id.lowercase() in wantedScreens
-        if (listOf("feed-space", "feed-post-detail", "feed-algorithm").any(::want)) {
+        if (listOf("feed-space", "feed-all-hub", "feed-post-detail", "feed-algorithm").any(::want)) {
             assertTrue("Expected seeded Feed Space fixture (Taiwan Feeds) for requested Feed screenshots", feedVaultId != null)
         }
         if (want("feed-post-detail")) {
             assertTrue("Expected seeded Feed post fixture for feed-post-detail screenshot", sampleFeedPostId != null)
+        }
+        if (want("disguised-locked-space")) {
+            assertTrue("Expected seeded disguised PIN-locked space fixture (locked_display.style == disguise) for disguised-locked-space screenshot", disguisedVaultId != null)
         }
 
         for (theme in listOf("light", "dark")) {
@@ -486,6 +535,10 @@ private object AndroidScreenshotFixtures {
                     step.navigate()
                 }
                 pumpAndSettle(composeRule, step.settleTicks)
+                step.ready?.let { isReady ->
+                    NotesUiTestEnv.waitUntilUi(composeRule, 10_000L) { isReady() }
+                    pumpAndSettle(composeRule, 1)
+                }
                 composeRule.runOnIdle { model.toast = null }
                 composeRule.waitForIdle()
                 val bmp = if (step.fullPage) {
@@ -538,6 +591,8 @@ private object AndroidScreenshotFixtures {
                     model.addingAccount = false
                     model.openNewSpace = false
                     model.openEntry = null
+                    model.commandPaletteOpen = false
+                    model.shortcutsOpen = false
                     model.panel = null
                     model.replyingTo = null
                     model.settingsRoute = route
@@ -765,6 +820,15 @@ private object AndroidScreenshotFixtures {
             composeRule.onNodeWithContentDescription("Add", useUnmergedTree = true).performClick()
             pumpAndSettle(composeRule, 2)
             savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-composer-add.png"))
+        }
+
+        if (want("feature-command-palette")) {
+            resetToJournal()
+            captureAlertDialog(
+                fileName = "feature-command-palette.png",
+                openDialog = { composeRule.runOnUiThread { model.commandPaletteOpen = true } },
+                dismissDialog = { model.commandPaletteOpen = false },
+            )
         }
 
         if (want("feature-search-results")) {

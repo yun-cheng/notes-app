@@ -154,6 +154,42 @@
       ]
     },
     {
+      "id": "space-settings-general",
+      "title": "Space Settings · General",
+      "group": "Organize",
+      "fullPage": true,
+      "description": "Per-space General settings: name, icon/emoji, description, default layout, auto-archive, and delete space.",
+      "expected": "Space name & icon inputs, optional description, default layout selector (Journal/Board), auto-archive done todos toggle, and space deletion controls.",
+      "differences": []
+    },
+    {
+      "id": "space-settings-people",
+      "title": "Space Settings · People & Sharing",
+      "group": "Organize",
+      "fullPage": true,
+      "description": "Per-space member roles, anonymous aliases, invite links, and chat posting controls.",
+      "expected": "Members list with roles, Share with someone / invite link generator, and shared-space chat rules when shared (without orphan dividers when empty).",
+      "differences": []
+    },
+    {
+      "id": "space-settings-privacy",
+      "title": "Space Settings · Privacy & AI",
+      "group": "Organize",
+      "fullPage": true,
+      "description": "Per-space 3-tier Privacy level (Standard, Screen-Locked PIN, End-to-End Encrypted), discreet lock options, cloud toggles, and AI access.",
+      "expected": "3-tier privacy picker, lock/disguise/hidden options, cloud translation & photo OCR toggles, and AI access policy plus timed AI session controls.",
+      "differences": []
+    },
+    {
+      "id": "space-settings-preferences",
+      "title": "Space Settings · Preferences",
+      "group": "Organize",
+      "fullPage": true,
+      "description": "Per-space personal overrides: notifications, auto-translate, pin/archive space, and location.",
+      "expected": "Personal per-space toggles (pin/archive space, notifications, translation, per-space location override) cleanly separated from shared owner settings.",
+      "differences": []
+    },
+    {
       "id": "tags",
       "title": "Tags",
       "group": "Organize",
@@ -508,6 +544,17 @@
       "differences": []
     },
     {
+      "id": "feature-command-palette",
+      "title": "Command Palette & Quick Switcher",
+      "group": "Features",
+      "description": "Keyboard-first quick switcher and command menu for jumping to spaces, views, and actions.",
+      "expected": "Modal search input over the journal with grouped commands and spaces (never leaking disguised/hidden space real names), crisp surface border/scrim in both Light and Dark themes, and compact phone-appropriate command filtering.",
+      "differences": [
+        "Desktop (Web Desktop, macOS): Opens centered over the journal via Cmd/Ctrl+K or `/`.",
+        "Mobile (iOS, Android Phone): Opens as a modal sheet/dialog and hides desktop-only sidebar commands."
+      ]
+    },
+    {
       "id": "locked-space",
       "title": "Locked Space",
       "group": "Security",
@@ -516,6 +563,14 @@
       "differences": [
         "Discreet lock mode: Header title/icon reflect the space's discreet display preference while locked."
       ]
+    },
+    {
+      "id": "disguised-locked-space",
+      "title": "Disguised Locked Space",
+      "group": "Security",
+      "description": "PIN-locked space in Disguise mode blending in as an ordinary cover space until the PIN is entered.",
+      "expected": "Header shows only the disguised cover name and icon ('Reading list' / 📚), never the real space name ('Private journal') or a padlock/locked banner; quiet blank stream with composer-styled bottom unlock dock and no call/view-only/space-menu actions.",
+      "differences": []
     },
     {
       "id": "sign-in",
@@ -533,6 +588,14 @@
       "group": "Feeds",
       "description": "Dedicated Feed Space in For You view combining PTT ANSI, Dcard discussions, rich link excerpts, and Like/Save bookmarks.",
       "expected": "Feed Space header with Refresh feed and Space ··· menu (no Call/Bell/AI icons, no generic FilterBar/Sort/Layout switcher, no bottom note composer or readonly bar), pinned Feed filter bar (For You / source / Unread default / time / gender / Sensitive & Saved), and centered story cards with board/author metadata, topic pills, and Like & Save actions.",
+      "differences": []
+    },
+    {
+      "id": "feed-all-hub",
+      "title": "All Feeds Hub",
+      "group": "Feeds",
+      "description": "Unified cross-space More → Feeds view aggregating all Feed Spaces with platform filter and Feed settings shortcut.",
+      "expected": "Feeds header with Refresh feed and Feed settings gear icon (no Space ··· menu, no composer, no generic FilterBar/Sort/Layout), pinned Feed Newsroom filter bar (For You / Platform / Unread default / Saved), and aggregated Feed story cards.",
       "differences": []
     },
     {

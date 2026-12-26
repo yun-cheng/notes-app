@@ -48,15 +48,16 @@ describe('screens.json catalog', () => {
 describe('resolve-screens.mjs', () => {
   it('resolves feature and page screen groups cleanly', () => {
     const features = resolveScreens('features');
-    assert.ok(features.length >= 23, `Expected >=23 feature screens, got ${features.length}`);
+    assert.ok(features.length >= 24, `Expected >=24 feature screens, got ${features.length}`);
     assert.ok(features.includes('feature-photo-editor'));
     assert.ok(features.includes('feature-sticker-maker'));
     assert.ok(features.includes('feature-settings-history'));
+    assert.ok(features.includes('feature-command-palette'));
 
     const pages = resolveScreens('pages');
     assert.equal(pages.some((id) => id.startsWith('feature-')), false);
     assert.equal(features.length + pages.length, catalog.screens.length);
-    assert.deepEqual(resolveScreens('feeds'), ['feed-space', 'feed-post-detail', 'feed-algorithm']);
+    assert.deepEqual(resolveScreens('feeds'), ['feed-space', 'feed-all-hub', 'feed-post-detail', 'feed-algorithm']);
     assert.deepEqual(resolveScreens('all'), []);
     assert.throws(() => resolveScreens('does-not-exist'), /Unknown screen/);
   });
@@ -174,6 +175,7 @@ describe('cross-platform capture parity', () => {
       vaults: 'spaces',
       'vaults/new': 'new-space',
       'vault/:id': 'space-settings',
+      'vault/:id/:section': 'space-settings-general',
       search: 'search',
       settings: 'settings',
       'settings/:group': 'settings-account',
@@ -192,8 +194,7 @@ describe('cross-platform capture parity', () => {
       'capture',
       'admin',
       'notes/:id?',
-      // Backlog screens tracked for Wave 2 Web/Native screenshot expansion:
-      'vault/:id/:section',
+      // Backlog screens tracked for Wave 3 Web/Native screenshot expansion:
       'vaults/hidden',
       'vaults/spaces',
       'folders',

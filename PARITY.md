@@ -1,5 +1,9 @@
 # Parity: the native apps against the desktop web app
 
+> **Being replaced by `spec/`** (see `spec/README.md`), Feeds and the sidebar first. Where a spec covers something, the spec
+> says what the web does, and the row's first cell is only history. Its Mac, iPhone and Android cells still count, and are
+> kept up to date, until the spec is `final`; then the row goes.
+
 The desktop web app is the standard. Each row is one thing the web app does, and how the Mac app, the iPhone app and
 the Android app do it. The phone apps are held to the web app on a phone where its two layouts differ (a tap opens, a
 long press picks, the list of spaces' tabs, Account among them, take the sidebar's place).

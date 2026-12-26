@@ -3,7 +3,8 @@
 Read by every coding agent working here (Claude Code through `CLAUDE.md`, Antigravity, Gemini, Codex and others), so
 they all work the same way. Overview and quick start live in `README.md`; deeper guides live in `docs/`
 (`architecture.md`, `setup-and-deploy.md`, `native-apps.md`, `telegram.md`, `photo-ai.md`); product decisions and
-history live in `PLAN.md`; cross-platform feature parity in `PARITY.md`; benchmarks in `PERFORMANCE.md`.
+history live in `PLAN.md`; how each page and feature works now in `spec/` (read `spec/README.md`), and in `PARITY.md` for
+what `spec/` doesn't cover yet; benchmarks in `PERFORMANCE.md`.
 
 This file is public, as the repository is. Anything about the owner, their accounts or this computer (local test
 PINs, paths, tools, account details) goes in `.agents/rules/private.md` instead, which git ignores: Antigravity reads
@@ -30,7 +31,15 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
 - **Web first.** A new feature, or a change to how something works or looks, that every platform shares is built on
   the web alone first. Bring it to the Mac, iPhone and Android only once the owner has tried it and said it's final:
   the design often changes a few times on the way, and building it four times over meanwhile is wasted. Until then
-  its PARITY.md row marks the native apps ❌ (waiting for the web's to be final).
+  its spec is a `draft` (or its PARITY.md row marks the native apps ❌). When the owner says it's final, bring the
+  spec up to date and mark it `final`.
+- **Specs are how other agents learn what was decided.** They can't see your conversation. A pull request that changes
+  web code a spec covers updates that spec, with the owner's choices and their reasons, or says in a commit why it still
+  holds (`spec/README.md`); CI checks it. Set it back to `draft` if the owner hasn't approved the change. To port, run
+  `node scripts/ci/specs.mjs pending <mac|iphone|android>`: what it prints is the work. Anything a spec doesn't list
+  as a platform difference must match the web. When all of a spec matches, record it with `specs.mjs ported` in the same
+  pull request, even if the task is limited to `android/**` or `apple/**`. If a prompt lists fewer changes than
+  `pending`, do the prompt's and say what's left.
 - **Refine the whole, not only what's named.** Asked to refine or polish something, or told of one flaw in it, go
   over all of it against common UI and UX practice (platform menus and sheets, filter chips as Gmail or GitHub have
   them, and the like): naming, states, sizes and alignment, order, what each control shows, keyboard and back, phone
@@ -43,9 +52,9 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
   - Once local checks and the 4-gate review pass, push your PR branch explicitly (`git push -u origin HEAD:refs/heads/<branch>`),
     open a PR against `main`, and watch all CI checks until green.
 - **Finish every task unasked:** small commits, one idea each, each one typechecking, passing its tests and building.
-  Update README.md and PLAN.md in the same commit as what they describe, and PARITY.md with every feature or behavior
-  change, web or native (a web change rewrites its row; a native change updates that app's cell). Fold a fix to an
-  unpushed commit into that commit. End with a list of the commits: hash, title, and a line on what each changes.
+  Update README.md and PLAN.md in the same commit as what they describe, and the spec with every feature or behavior
+  change. Where there's no spec yet, PARITY.md: a web change rewrites its row; a native change updates that app's cell.
+  Fold a fix to an unpushed commit into that commit. End with a list of the commits: hash, title, and a line on what each changes.
 - **Co-author trailer:** commits made by Antigravity / Gemini end with
   `Co-Authored-By: Gemini <200291788+gemini-code-assist@users.noreply.github.com>` so GitHub lists Google's Gemini user
   account in the Contributors sidebar.
@@ -54,7 +63,7 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
   Cloudflare) and publishes Mac/Android releases when `apple/` or `android/` changed. Opening and updating a PR branch
   for CI verification is encouraged; merging requires the owner's explicit go-ahead.
 - **Verify before claiming.** Before saying what's done or missing, read the web code, the native code and the
-  PARITY.md rows together, and try it. A ✅ marked C (checked in code) isn't proof; correct a row found wrong. Mark T
+  PARITY.md rows together, and try it. A ✅ marked C (checked in code) isn't proof; correct a row, or a spec, found wrong. Mark T
   only once tried.
 - **Test against the demo, not mock-ups.** `npm run demo` seeds an account with an example of every feature in every
   place it shows, plus about 10,000 entries over twelve years for scale (`scripts/demoData.ts`,

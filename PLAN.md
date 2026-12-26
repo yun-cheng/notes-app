@@ -250,6 +250,7 @@ Native apps: fully native, decided 2026-11-11 after a first try with a Tauri she
 3. Name: `notes-app` stays the working name. Pick a real name before sharing it with anyone. The folder stays `~/Projects/notes-app` even after that.
 4. Note format: TipTap JSON plus Markdown export, confirmed.
 5. "Global" sharing: an unlisted "Anyone with the link" URL, confirmed.
+- Specs as the source of truth (2026-12-26, agreed with the owner; `spec/ui/`, `spec/features/`, `spec/ported/`, `scripts/ci/specs.mjs`): ports to the native apps kept coming out different, because what was decided on the web stayed in one agent's conversation, and PARITY.md had grown too long to find small changes in. Each screen and each feature that crosses screens now has a short file on how it is now, with the choices made on purpose, and CI asks for it to change with the web code it covers. Files are `draft` until the owner says they're final, so experiments on the web aren't ported. Tried on Feeds and the sidebar first; if a port made from them comes out right, the rest follows and PARITY.md goes.
 
 ## Open questions
 

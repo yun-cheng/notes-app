@@ -50,6 +50,8 @@ export class SyncEngine {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private runGen = 0;
+  /** How many times everything new has been fetched: whether a `sync()` did, even one that couldn't send something. */
+  pulls = 0;
   /** Told the account's default for its shared spaces' notifications, with each sync that brings it. */
   onNotifyDefault?: (mode: NotifyMode) => void;
 
@@ -156,6 +158,7 @@ export class SyncEngine {
       if (shared.notify_default !== undefined) this.onNotifyDefault?.(shared.notify_default ?? 'all');
       await this.pull(gen);
       if (this.isStale(gen)) return;
+      this.pulls++;
       if (failed) state = 'error';
       else this.publish({ lastSyncedAt: this.now() });
     } catch (err) {

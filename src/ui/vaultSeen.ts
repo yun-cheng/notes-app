@@ -198,16 +198,22 @@ export function isNewSince(card: NoteCard | TodoCard, seen: SeenEntry | undefine
   return importedAt ? importedAt > (seen?.feedAt ?? 0) : card.createdAt > (seen?.at ?? 0);
 }
 
-/** What seeing everything `vaultId` holds now marks as seen. */
-export function newestIn(index: CardIndex, sharedInto: ReadonlyMap<string, readonly string[]>, vaultId: string): { at: number; feedAt: number } {
+type Newest = { at: number; feedAt: number };
+let lastNewest: { index: CardIndex; sharedInto: ReadonlyMap<string, readonly string[]>; vaultId: string; encrypted: boolean; newest: Newest } | null = null;
+
+/** What seeing everything `vaultId` holds now marks as seen. While locked, an encrypted space knows only when its entries changed. */
+export function newestIn(index: CardIndex, sharedInto: ReadonlyMap<string, readonly string[]>, vaultId: string, encrypted = false): Newest {
+  const last = lastNewest;
+  if (last && last.index === index && last.sharedInto === sharedInto && last.vaultId === vaultId && last.encrypted === encrypted) return last.newest;
   let at = 0;
   let feedAt = 0;
   for (const card of index.live) {
     if (card.type === 'tag' || (card.vaultId !== vaultId && !sharedInto.get(card.id)?.includes(vaultId))) continue;
-    at = Math.max(at, card.createdAt);
+    at = Math.max(at, card.createdAt, encrypted ? card.updatedAt : 0);
     feedAt = Math.max(feedAt, card.feed?.importedAt ?? 0);
   }
-  return { at, feedAt };
+  lastNewest = { index, sharedInto, vaultId, encrypted, newest: { at, feedAt } };
+  return lastNewest.newest;
 }
 
 type Unread = {

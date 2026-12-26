@@ -24,6 +24,7 @@ import { SidebarAccount } from './AccountBadge';
 import { journalPath, type SheetState } from './paths';
 import { BackStack, setSpaceCardVaultResolver } from './backStack';
 import { useFeedCachePruning } from './feedDigestCache';
+import { useSpaceLayoutSeen } from './useSpaceLayoutSeen';
 import { resetSpaceHistory } from './spaceHistory';
 import { isMac, MOD, ShortcutsDialog } from './Shortcuts';
 import { setSidebarHidden, toggleSidebar, useSidebarHidden } from './sidebarState';
@@ -126,6 +127,7 @@ function Layout() {
   useEntryRemindersWatcher();
   useChatWaveWatchers();
   useFeedCachePruning();
+  useSpaceLayoutSeen();
   useTabTitle();
   const toast = useToast();
   const { locks, latest } = useServices();

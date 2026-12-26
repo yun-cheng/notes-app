@@ -195,6 +195,7 @@ final class FakeNotesHttpServer: Sendable {
         pin: JSONValue? = nil,
         encryption: JSONValue? = nil,
         hidden: Bool = false,
+        lockedDisplay: Vault.LockedDisplay? = nil,
         role: Vault.Role? = .owner,
         members: Int? = 1,
         withheld: Bool? = nil,
@@ -212,6 +213,9 @@ final class FakeNotesHttpServer: Sendable {
         ]
         if let pin { obj["pin"] = pin }
         if let encryption { obj["encryption"] = encryption }
+        if let lockedDisplay, let encoded = try? JSONEncoder().encode(lockedDisplay), let decoded = try? JSONDecoder().decode(JSONValue.self, from: encoded) {
+            obj["locked_display"] = decoded
+        }
         if let role { obj["role"] = .string(role.rawValue) }
         if let members { obj["members"] = .int(Int64(members)) }
         if let withheld { obj["withheld"] = .bool(withheld) }

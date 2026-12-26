@@ -2846,7 +2846,7 @@ struct JournalView: View {
                     window.openFeedSettings = true
                     window.page = .settings
                 } label: {
-                    Label("Feed settings", systemImage: "slider.horizontal.3")
+                    Label("Feed settings", systemImage: "gearshape")
                 }
                 .help("Feed algorithm settings")
             }

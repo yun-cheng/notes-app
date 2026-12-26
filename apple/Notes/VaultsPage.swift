@@ -1206,11 +1206,18 @@ private struct VaultDetailHeader: ViewModifier {
 /// A vault's settings, as the web app's VaultSettings and VaultPeopleSection: its name, the lock (a PIN, encryption,
 /// members' own PINs, hidden), AI access, and who's in it.
 struct VaultDetail: View {
+    enum SectionRoute: Hashable, Identifiable, Sendable {
+        case general, people, privacy, preferences
+        var id: Self { self }
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let id: String
     var titleOverride: String? = nil
     var showSpaceBack: Bool = false
+    var forcedSection: SectionRoute? = nil
+    var onBackFromForcedSection: (() -> Void)? = nil
     @State private var name = ""
     @State private var editingName = false
     @State private var pin = ""
@@ -1251,147 +1258,40 @@ struct VaultDetail: View {
                 let admin = vault.isAdmin
                 let hasFeedCards = model.index.live.contains { $0.vaultId == vault.id && $0.feed != nil }
                 let showFeedsGroup = !vault.isWithheld && (vault.isFeedSpace || hasFeedCards)
-                Form {
-                    if showFeedsGroup {
-                        Section("Feeds") {
-                            if admin && !model.viewOnly {
-                                NavigationLink {
-                                    FeedSourcesHubView(vaultId: vault.id)
-                                } label: {
-                                    SpaceSettingsHubRow(
-                                        icon: "dot.radiowaves.up.forward",
-                                        title: "Sources & sync",
-                                        summary: feedsSourcesSummary(vault)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                if vault.isFeedSpace && !vault.isEncrypted {
-                                    NavigationLink {
-                                        FeedReaderSettingsView(vaultId: vault.id)
-                                    } label: {
-                                        SpaceSettingsHubRow(
-                                            icon: "line.3.horizontal.decrease.circle",
-                                            title: "Reader",
-                                            summary: feedsReaderSummary(vault)
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            if !model.viewOnly {
-                                NavigationLink {
-                                    FeedAlgorithmSettingsView(vaultId: vault.id)
-                                } label: {
-                                    SpaceSettingsHubRow(
-                                        icon: "sparkles",
-                                        title: "Feed algorithm",
-                                        summary: "Interest prompt, AI digest automation, morning briefing, source weights"
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
+                let showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(FeatureFlags.privateSpaces)
+                let showCloudToggles = owner && !vault.isEncrypted && !vault.isWithheld
+                let showAiAccess = owner && !vault.isEncrypted && !vault.isWithheld && !vault.isFeedSpace && model.isFeatureEnabled(FeatureFlags.aiMcp)
+                let canShowForced: Bool = {
+                    guard let forced = forcedSection else { return false }
+                    if vault.isWithheld { return forced == .people }
+                    if forced == .privacy { return showLockControls || showCloudToggles || showAiAccess }
+                    return true
+                }()
+                Group {
+                    if let forced = forcedSection, canShowForced {
+                        forcedSectionView(
+                            forced,
+                            vault: vault,
+                            owner: owner,
+                            admin: admin,
+                            showLockControls: showLockControls,
+                            showCloudToggles: showCloudToggles,
+                            showAiAccess: showAiAccess
+                        )
+                        .id(forced)
+                        .environment(\.settingsBack, onBackFromForcedSection)
+                    } else {
+                        spaceSettingsHub(
+                            vault: vault,
+                            owner: owner,
+                            admin: admin,
+                            showFeedsGroup: showFeedsGroup,
+                            showLockControls: showLockControls,
+                            showCloudToggles: showCloudToggles,
+                            showAiAccess: showAiAccess
+                        )
                     }
-
-                    Section("Space") {
-                        if !vault.isWithheld {
-                            NavigationLink {
-                                spaceGeneralPage(vault, admin: admin)
-                            } label: {
-                                SpaceSettingsHubRow(
-                                    icon: "gearshape",
-                                    title: "General",
-                                    summary: vault.isFeedSpace
-                                        ? "Name, icon, delete space"
-                                        : "Name, icon, layout, room rules, auto-archive"
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        NavigationLink {
-                            Form {
-                                VaultPeopleSection(vault: vault)
-                            }
-                            .themedForm()
-                            .navigationTitle("People & sharing")
-                            #if os(iOS)
-                            .navigationBarTitleDisplayMode(.inline)
-                            #endif
-                        } label: {
-                            let memberCount = max(1, vault.members ?? 1)
-                            SpaceSettingsHubRow(
-                                icon: "person.2",
-                                title: "People & sharing",
-                                summary: memberCount <= 1 ? "Just you" : "\(memberCount) members"
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    let showLockControls = vault.isPrivate || vault.isEncrypted || vault.isWithheld || model.isFeatureEnabled(FeatureFlags.privateSpaces)
-                    let showCloudToggles = owner && !vault.isEncrypted && !vault.isWithheld
-                    let showAiAccess = owner && !vault.isEncrypted && !vault.isWithheld && !vault.isFeedSpace && model.isFeatureEnabled(FeatureFlags.aiMcp)
-                    if showLockControls || showCloudToggles || showAiAccess || !vault.isWithheld {
-                        Section("Privacy & device") {
-                            if showLockControls || showCloudToggles || showAiAccess {
-                                NavigationLink {
-                                    spacePrivacyPage(vault, owner: owner, showLockControls: showLockControls, showCloudToggles: showCloudToggles, showAiAccess: showAiAccess)
-                                } label: {
-                                    SpaceSettingsHubRow(
-                                        icon: "lock.shield",
-                                        title: "Privacy & AI",
-                                        summary: privacySummary(vault)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            if !vault.isWithheld {
-                                NavigationLink {
-                                    Form {
-                                        Section("Just for you") {
-                                            if (vault.members ?? 1) > 1 {
-                                                VaultNotifyRows(vault: vault)
-                                            }
-                                            placeChoiceRow(vault)
-                                        }
-                                    }
-                                    .themedForm()
-                                    .navigationTitle("Just for you")
-                                    #if os(iOS)
-                                    .navigationBarTitleDisplayMode(.inline)
-                                    #endif
-                                } label: {
-                                    SpaceSettingsHubRow(
-                                        icon: "bell",
-                                        title: "Just for you",
-                                        summary: "Notifications for this space, location on this device"
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                if !showFeedsGroup && admin {
-                                    NavigationLink {
-                                        FeedSourcesHubView(vaultId: vault.id)
-                                    } label: {
-                                        SpaceSettingsHubRow(
-                                            icon: "dot.radiowaves.up.forward",
-                                            title: "Feed sources",
-                                            summary: "Connect RSS, PTT, Dcard, or push bridges"
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-
-                    if let busy { Section { HStack { ProgressView(); Text(busy) } } }
                 }
-                .themedForm()
-                .modifier(VaultDetailHeader(
-                    vaultId: id,
-                    title: titleOverride ?? vault.name,
-                    showSpaceBack: showSpaceBack
-                ))
                 .onChange(of: id, initial: true) {
                     if let v = model.vault(id) { resetDrafts(for: v) }
                 }
@@ -1426,6 +1326,206 @@ struct VaultDetail: View {
         }
     }
 
+    @ViewBuilder
+    private func spaceSettingsHub(
+        vault: Vault,
+        owner: Bool,
+        admin: Bool,
+        showFeedsGroup: Bool,
+        showLockControls: Bool,
+        showCloudToggles: Bool,
+        showAiAccess: Bool
+    ) -> some View {
+        Form {
+            if showFeedsGroup {
+                Section("Feeds") {
+                    if admin && !model.viewOnly {
+                        NavigationLink {
+                            FeedSourcesHubView(vaultId: vault.id)
+                        } label: {
+                            SpaceSettingsHubRow(
+                                icon: "dot.radiowaves.up.forward",
+                                title: "Sources & sync",
+                                summary: feedsSourcesSummary(vault)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        if vault.isFeedSpace && !vault.isEncrypted {
+                            NavigationLink {
+                                FeedReaderSettingsView(vaultId: vault.id)
+                            } label: {
+                                SpaceSettingsHubRow(
+                                    icon: "line.3.horizontal.decrease.circle",
+                                    title: "Reader",
+                                    summary: feedsReaderSummary(vault)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if !model.viewOnly {
+                        NavigationLink {
+                            FeedAlgorithmSettingsView(vaultId: vault.id)
+                        } label: {
+                            SpaceSettingsHubRow(
+                                icon: "sparkles",
+                                title: "Feed algorithm",
+                                summary: "Interest prompt, AI digest automation, morning briefing, source weights"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Section("Space") {
+                if !vault.isWithheld {
+                    NavigationLink {
+                        spaceGeneralPage(vault, admin: admin)
+                    } label: {
+                        SpaceSettingsHubRow(
+                            icon: "gearshape",
+                            title: "General",
+                            summary: vault.isFeedSpace
+                                ? "Name, icon, delete space"
+                                : "Name, icon, layout, room rules, auto-archive"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                NavigationLink {
+                    spacePeoplePage(vault)
+                } label: {
+                    let memberCount = max(1, vault.members ?? 1)
+                    SpaceSettingsHubRow(
+                        icon: "person.2",
+                        title: "People & sharing",
+                        summary: memberCount <= 1 ? "Just you" : "\(memberCount) members"
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if showLockControls || showCloudToggles || showAiAccess || !vault.isWithheld {
+                Section("Privacy & device") {
+                    if showLockControls || showCloudToggles || showAiAccess {
+                        NavigationLink {
+                            spacePrivacyPage(vault, owner: owner, showLockControls: showLockControls, showCloudToggles: showCloudToggles, showAiAccess: showAiAccess)
+                        } label: {
+                            SpaceSettingsHubRow(
+                                icon: "lock.shield",
+                                title: "Privacy & AI",
+                                summary: privacySummary(vault)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if !vault.isWithheld {
+                        NavigationLink {
+                            spacePreferencesPage(vault)
+                        } label: {
+                            SpaceSettingsHubRow(
+                                icon: "bell",
+                                title: "Just for you",
+                                summary: "Notifications for this space, location on this device"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        if !showFeedsGroup && admin {
+                            NavigationLink {
+                                FeedSourcesHubView(vaultId: vault.id)
+                            } label: {
+                                SpaceSettingsHubRow(
+                                    icon: "dot.radiowaves.up.forward",
+                                    title: "Feed sources",
+                                    summary: "Connect RSS, PTT, Dcard, or push bridges"
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            if let busy { Section { HStack { ProgressView(); Text(busy) } } }
+        }
+        .themedForm()
+        .modifier(VaultDetailHeader(
+            vaultId: id,
+            title: titleOverride ?? vault.name,
+            showSpaceBack: showSpaceBack
+        ))
+    }
+
+    @ViewBuilder
+    private func forcedSectionView(
+        _ section: SectionRoute,
+        vault: Vault,
+        owner: Bool,
+        admin: Bool,
+        showLockControls: Bool,
+        showCloudToggles: Bool,
+        showAiAccess: Bool
+    ) -> some View {
+        switch section {
+        case .general:
+            spaceGeneralPage(vault, admin: admin, title: "\(vault.name) · General", useSerifBackTitle: true)
+        case .people:
+            spacePeoplePage(vault, title: "\(vault.name) · People & sharing", useSerifBackTitle: true)
+        case .privacy:
+            spacePrivacyPage(
+                vault,
+                owner: owner,
+                showLockControls: showLockControls,
+                showCloudToggles: showCloudToggles,
+                showAiAccess: showAiAccess,
+                title: "\(vault.name) · Privacy & AI",
+                useSerifBackTitle: true
+            )
+        case .preferences:
+            spacePreferencesPage(vault, title: "\(vault.name) · Just for you", useSerifBackTitle: true)
+        }
+    }
+
+    @ViewBuilder
+    private func sectionTitled<Content: View>(_ title: String, useSerifBackTitle: Bool, @ViewBuilder content: () -> Content) -> some View {
+        if useSerifBackTitle {
+            content()
+                .macSerifTitle(title, inlineOnIOS: true, showSettingsBack: onBackFromForcedSection != nil)
+        } else {
+            content()
+                .navigationTitle(title)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+        }
+    }
+
+    @ViewBuilder
+    private func spacePeoplePage(_ vault: Vault, title: String = "People & sharing", useSerifBackTitle: Bool = false) -> some View {
+        sectionTitled(title, useSerifBackTitle: useSerifBackTitle) {
+            Form {
+                VaultPeopleSection(vault: vault)
+            }
+            .themedForm()
+        }
+    }
+
+    @ViewBuilder
+    private func spacePreferencesPage(_ vault: Vault, title: String = "Just for you", useSerifBackTitle: Bool = false) -> some View {
+        sectionTitled(title, useSerifBackTitle: useSerifBackTitle) {
+            Form {
+                Section("Just for you") {
+                    if (vault.members ?? 1) > 1 {
+                        VaultNotifyRows(vault: vault)
+                    }
+                    placeChoiceRow(vault)
+                }
+            }
+            .themedForm()
+        }
+    }
+
     private func feedsSourcesSummary(_ vault: Vault) -> String {
         if let boards = vault.chat?.feed?.dcardBoards, !boards.isEmpty {
             let names = boards.prefix(3).map { DcardFeeds.forumDisplayName(alias: $0) }.joined(separator: ", ")
@@ -1452,145 +1552,149 @@ struct VaultDetail: View {
     }
 
     @ViewBuilder
-    private func spaceGeneralPage(_ vault: Vault, admin: Bool) -> some View {
-        Form {
-            Section("This space") {
-                if admin {
-                    if editingName {
-                        let trimmed = name.trimmingCharacters(in: .whitespaces)
-                        HStack {
-                            TextField("Space name", text: $name)
-                            Button("Save") {
-                                change(vault, VaultChanges(name: trimmed), done: "Renamed") {
+    private func spaceGeneralPage(_ vault: Vault, admin: Bool, title: String = "General", useSerifBackTitle: Bool = false) -> some View {
+        sectionTitled(title, useSerifBackTitle: useSerifBackTitle) {
+            Form {
+                Section("This space") {
+                    if admin {
+                        if editingName {
+                            let trimmed = name.trimmingCharacters(in: .whitespaces)
+                            HStack {
+                                TextField("Space name", text: $name)
+                                Button("Save") {
+                                    change(vault, VaultChanges(name: trimmed), done: "Renamed") {
+                                        editingName = false
+                                    }
+                                }
+                                .disabled(trimmed.isEmpty || trimmed == vault.name || busy != nil)
+                                Button("Cancel") {
+                                    name = vault.name
                                     editingName = false
                                 }
-                            }
-                            .disabled(trimmed.isEmpty || trimmed == vault.name || busy != nil)
-                            Button("Cancel") {
-                                name = vault.name
-                                editingName = false
-                            }
-                            .foregroundStyle(Theme.muted)
-                        }
-                        .buttonStyle(.borderless)
-                    } else {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Name").font(.caption).foregroundStyle(Theme.muted)
-                                Text(vault.name)
-                            }
-                            Spacer()
-                            Button("Rename") {
-                                name = vault.name
-                                editingName = true
+                                .foregroundStyle(Theme.muted)
                             }
                             .buttonStyle(.borderless)
+                        } else {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Name").font(.caption).foregroundStyle(Theme.muted)
+                                    Text(vault.name)
+                                }
+                                Spacer()
+                                Button("Rename") {
+                                    name = vault.name
+                                    editingName = true
+                                }
+                                .buttonStyle(.borderless)
+                            }
                         }
+                        if !vault.isFeedSpace {
+                            let currentLayout = vault.chat?.defaultLayout ?? "list"
+                            let allowedLayouts = Vault.ChatSettings.defaultLayoutOptions.filter { opt in
+                                if opt.id == currentLayout { return true }
+                                switch opt.id {
+                                case "board": return model.isFeatureEnabled(FeatureFlags.boards)
+                                case "calendar", "timeline": return model.isFeatureEnabled(FeatureFlags.planning)
+                                default: return true
+                                }
+                            }
+                            if allowedLayouts.count > 1 {
+                                Picker("Default layout", selection: Binding(
+                                    get: { currentLayout },
+                                    set: { next in
+                                        var updated = vault.chat ?? Vault.ChatSettings()
+                                        updated.defaultLayout = next == "list" ? nil : next
+                                        change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
+                                    }
+                                )) {
+                                    ForEach(allowedLayouts, id: \.id) { opt in
+                                        Text(opt.label).tag(opt.id)
+                                    }
+                                }
+                            }
+                        }
+                        spaceIconPicker(vault)
+                    } else if !vault.isFeedSpace, let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
+                        LabeledContent("Default layout", value: opt.label)
+                    }
+                    if !vault.isFeedSpace && ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) {
+                        roomControls(vault)
                     }
                     if !vault.isFeedSpace {
-                        let currentLayout = vault.chat?.defaultLayout ?? "list"
-                        let allowedLayouts = Vault.ChatSettings.defaultLayoutOptions.filter { opt in
-                            if opt.id == currentLayout { return true }
-                            switch opt.id {
-                            case "board": return model.isFeatureEnabled(FeatureFlags.boards)
-                            case "calendar", "timeline": return model.isFeatureEnabled(FeatureFlags.planning)
-                            default: return true
-                            }
-                        }
-                        if allowedLayouts.count > 1 {
-                            Picker("Default layout", selection: Binding(
-                                get: { currentLayout },
-                                set: { next in
-                                    var updated = vault.chat ?? Vault.ChatSettings()
-                                    updated.defaultLayout = next == "list" ? nil : next
-                                    change(vault, VaultChanges(chat: .some(updated.normalized)), done: "Default layout updated")
-                                }
-                            )) {
-                                ForEach(allowedLayouts, id: \.id) { opt in
-                                    Text(opt.label).tag(opt.id)
-                                }
-                            }
-                        }
+                        archiveDoneRows(vault)
                     }
-                    spaceIconPicker(vault)
-                } else if !vault.isFeedSpace, let layout = vault.chat?.defaultLayout, let opt = Vault.ChatSettings.defaultLayoutOptions.first(where: { $0.id == layout }) {
-                    LabeledContent("Default layout", value: opt.label)
                 }
-                if !vault.isFeedSpace && ((vault.members ?? 1) > 1 || vault.chat?.hasRoomSettings == true) {
-                    roomControls(vault)
+                if !vault.isFeedSpace, vault.chat?.telegram != nil {
+                    TelegramSpaceSection(vault: vault)
                 }
-                if !vault.isFeedSpace {
-                    archiveDoneRows(vault)
+                if vault.owner_id == model.accountId && !vault.isBuiltIn {
+                    DeleteSpaceSection(vault: vault)
                 }
             }
-            if !vault.isFeedSpace, vault.chat?.telegram != nil {
-                TelegramSpaceSection(vault: vault)
-            }
-            if vault.owner_id == model.accountId && !vault.isBuiltIn {
-                DeleteSpaceSection(vault: vault)
-            }
+            .themedForm()
         }
-        .themedForm()
-        .navigationTitle("General")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
     }
 
     @ViewBuilder
-    private func spacePrivacyPage(_ vault: Vault, owner: Bool, showLockControls: Bool, showCloudToggles: Bool, showAiAccess: Bool) -> some View {
-        Form {
-            Section("Privacy") {
-                if showLockControls {
-                    lock(vault)
-                }
-                if showCloudToggles {
-                    if vault.isPrivate { PrivacyTiersNote() }
-                    Toggle(isOn: Binding(
-                        get: { vault.allowsCloudTranslate },
-                        set: { on in change(vault, VaultChanges(cloud_translate: on), done: on ? "Cloud translation turned on" : "Cloud translation turned off") }
-                    )) {
-                        Text("Cloud translation")
-                        Text("Uses the server's translator for higher quality; when off, only on-device translation is used and cached server translations for this space are deleted.")
+    private func spacePrivacyPage(
+        _ vault: Vault,
+        owner: Bool,
+        showLockControls: Bool,
+        showCloudToggles: Bool,
+        showAiAccess: Bool,
+        title: String = "Privacy & AI",
+        useSerifBackTitle: Bool = false
+    ) -> some View {
+        sectionTitled(title, useSerifBackTitle: useSerifBackTitle) {
+            Form {
+                Section("Privacy") {
+                    if showLockControls {
+                        lock(vault)
                     }
-                    Toggle(isOn: Binding(
-                        get: { vault.allowsPhotoOcr },
-                        set: { on in change(vault, VaultChanges(photo_ocr: on), done: on ? "Photo search & OCR turned on" : "Photo search & OCR turned off") }
-                    )) {
-                        Text("Photo search & OCR")
-                        Text("Recognizes text and scenes in photos for search; turning off deletes existing scan results for this space.")
-                    }
-                }
-                if showAiAccess {
-                    if vault.isPrivate {
-                        Picker("AI access", selection: Binding(
-                            get: { vault.ai_access },
-                            set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
+                    if showCloudToggles {
+                        if vault.isPrivate { PrivacyTiersNote() }
+                        Toggle(isOn: Binding(
+                            get: { vault.allowsCloudTranslate },
+                            set: { on in change(vault, VaultChanges(cloud_translate: on), done: on ? "Cloud translation turned on" : "Cloud translation turned off") }
                         )) {
-                            Text("Off (default)").tag(Vault.AIAccess.off)
-                            Text("Read").tag(Vault.AIAccess.read)
-                            Text("Read and write").tag(Vault.AIAccess.write)
+                            Text("Cloud translation")
+                            Text("Uses the server's translator for higher quality; when off, only on-device translation is used and cached server translations for this space are deleted.")
                         }
-                        Text("Screen-Locked spaces default to off and don't follow your account default.")
-                            .font(.caption).foregroundStyle(Theme.muted)
-                    } else {
-                        let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
-                        Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
-                            Text(defaultLabel).tag(Vault.AIAccessSetting.default)
-                            Text("Off").tag(Vault.AIAccessSetting.off)
-                            Text("Read").tag(Vault.AIAccessSetting.read)
-                            Text("Read and write").tag(Vault.AIAccessSetting.write)
+                        Toggle(isOn: Binding(
+                            get: { vault.allowsPhotoOcr },
+                            set: { on in change(vault, VaultChanges(photo_ocr: on), done: on ? "Photo search & OCR turned on" : "Photo search & OCR turned off") }
+                        )) {
+                            Text("Photo search & OCR")
+                            Text("Recognizes text and scenes in photos for search; turning off deletes existing scan results for this space.")
                         }
                     }
-                    AiTemporarySessionControls(vault: vault)
+                    if showAiAccess {
+                        if vault.isPrivate {
+                            Picker("AI access", selection: Binding(
+                                get: { vault.ai_access },
+                                set: { a in change(vault, VaultChanges(ai_access: a == .off ? .default : Vault.AIAccessSetting(rawValue: a.rawValue) ?? .default), done: "AI access changed") }
+                            )) {
+                                Text("Off (default)").tag(Vault.AIAccess.off)
+                                Text("Read").tag(Vault.AIAccess.read)
+                                Text("Read and write").tag(Vault.AIAccess.write)
+                            }
+                            Text("Screen-Locked spaces default to off and don't follow your account default.")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                        } else {
+                            let defaultLabel = vault.ai_access_override == nil ? "Default (\(vault.ai_access.label))" : "Default"
+                            Picker("AI access", selection: Binding(get: { vault.aiAccessSetting }, set: { a in change(vault, VaultChanges(ai_access: a), done: "AI access changed") })) {
+                                Text(defaultLabel).tag(Vault.AIAccessSetting.default)
+                                Text("Off").tag(Vault.AIAccessSetting.off)
+                                Text("Read").tag(Vault.AIAccessSetting.read)
+                                Text("Read and write").tag(Vault.AIAccessSetting.write)
+                            }
+                        }
+                        AiTemporarySessionControls(vault: vault)
+                    }
                 }
             }
+            .themedForm()
         }
-        .themedForm()
-        .navigationTitle("Privacy & AI")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
     }
 
     private func resetDrafts(for vault: Vault) {

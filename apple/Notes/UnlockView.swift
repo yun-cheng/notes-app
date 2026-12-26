@@ -40,6 +40,11 @@ struct UnlockView: View {
         vault.resolveLockedDisplay(locked: true).name
     }
 
+    /// Disguised and hidden spaces stay quiet (no padlock or "is locked" banner) to match Web's `LockedVault`.
+    private var isDiscreet: Bool {
+        vault.usesDiscreetUnlockScreen
+    }
+
     private var promptSubtitle: String {
         switch step {
         case .pin:
@@ -64,6 +69,161 @@ struct UnlockView: View {
     }
 
     var body: some View {
+        Group {
+            if isDiscreet {
+                discreetBody
+            } else {
+                standardBody
+            }
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: vault.id) {
+            step = .pin
+            value = ""
+            recoveryKey = ""
+            said = []
+            deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
+            if deviceOn {
+                useDevice()
+            } else {
+                focused = true
+            }
+        }
+    }
+
+    /// Quiet blank stream + composer-like PIN dock for disguised or hidden spaces so the cover identity stays intact.
+    private var discreetBody: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                if !said.isEmpty || weakWarning != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(said) { item in
+                            bubble(item.text, alert: item.alert)
+                        }
+                        if let weak = weakWarning {
+                            bubble("Anyone with a copy of the server’s data could find a PIN like this in \(weak), by trying them all. A longer one, or a few words, keeps the space safe for years.")
+                        }
+                    }
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 16)
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            discreetDock
+        }
+    }
+
+    private var discreetDock: some View {
+        HStack(alignment: .center, spacing: 6) {
+            if hasMenuOptions {
+                Menu {
+                    if step == .pin {
+                        if deviceOn {
+                            Button {
+                                useDevice()
+                            } label: {
+                                Label("Use \(DeviceUnlock.name)", systemImage: DeviceUnlock.name == "Face ID" ? "faceid" : "touchid")
+                            }
+                        }
+                        if vault.isEncrypted {
+                            Button {
+                                startForgot()
+                            } label: {
+                                Label("Forgot PIN?", systemImage: "arrow.uturn.backward")
+                            }
+                        }
+                    } else {
+                        Button {
+                            recoveryKey = ""
+                            ask(.pin, "Type its PIN below to open it.")
+                        } label: {
+                            Label("Use my PIN", systemImage: "lock")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More options")
+            } else {
+                Button {
+                    focused = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Focus")
+            }
+
+            if step == .key {
+                TextField("Recovery key", text: $value)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.characters)
+                    .submitLabel(.next)
+                    #endif
+                    .focused($focused)
+                    .onSubmit(submit)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+            } else {
+                PinField(step == .pin ? "PIN" : "New PIN", text: $value, onSubmit: submit)
+                    .textFieldStyle(.plain)
+                    .focused($focused)
+                    .id(step)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+            }
+
+            if !value.isEmpty {
+                Button(action: submit) {
+                    Group {
+                        if working {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.body.weight(.semibold))
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Theme.accent))
+                    .foregroundStyle(Theme.onAccent)
+                }
+                .buttonStyle(.plain)
+                .disabled(working || (step == .key ? value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : value.isEmpty))
+                .accessibilityLabel(submitTitle)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 22).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(focused ? Theme.accent : Theme.line))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 720)
+        .frame(maxWidth: .infinity)
+        .background(Theme.bg)
+    }
+
+    private var standardBody: some View {
         ScrollView {
             VStack(spacing: 18) {
                 Spacer(minLength: 48)
@@ -182,20 +342,6 @@ struct UnlockView: View {
             .containerRelativeFrame(.vertical, alignment: .center)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Theme.bg.ignoresSafeArea())
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: vault.id) {
-            step = .pin
-            value = ""
-            recoveryKey = ""
-            said = []
-            deviceOn = model.account.map { DeviceUnlock.isOn($0.id, vault.id) } ?? false
-            if deviceOn {
-                useDevice()
-            } else {
-                focused = true
-            }
-        }
     }
 
     private func bubble(_ text: String, alert: Bool = false) -> some View {
@@ -221,14 +367,15 @@ struct UnlockView: View {
 
     private func startForgot() {
         recoveryKey = ""
+        let dir = isDiscreet ? "below" : "above"
         if isMember {
             ask(
                 .newPin,
                 "Your PIN held your copy of its key. With a new one, you ask its owner again, and see nothing in it until they let you in once more.",
-                "Type a new PIN above."
+                "Type a new PIN \(dir)."
             )
         } else {
-            ask(.key, "Type your recovery key above: the one shown when this space was encrypted.")
+            ask(.key, "Type your recovery key \(dir): the one shown when this space was encrypted.")
         }
     }
 
@@ -254,9 +401,10 @@ struct UnlockView: View {
     private func submit() {
         let typed = step == .key ? value.trimmingCharacters(in: .whitespacesAndNewlines) : value
         guard !typed.isEmpty, !working else { return }
+        let dir = isDiscreet ? "below" : "above"
         if step == .key {
             recoveryKey = typed
-            ask(.newPin, "Now type a new PIN for it above.")
+            ask(.newPin, "Now type a new PIN for it \(dir).")
             return
         }
         if step == .newPin && typed.count < VaultPin.minLength {
@@ -283,7 +431,7 @@ struct UnlockView: View {
                 } else {
                     let ok = try await VaultEncryption(model: model).recover(vault, recoveryKey: keySnapshot, newPin: typed)
                     if !ok {
-                        ask(.key, "That recovery key isn't right. Type it again above.", alert: true)
+                        ask(.key, "That recovery key isn't right. Type it again \(dir).", alert: true)
                     }
                 }
             } catch {

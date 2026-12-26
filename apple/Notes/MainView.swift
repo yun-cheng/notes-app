@@ -68,7 +68,15 @@ struct MainView: View {
             }
         }
         #endif
-        .sheet(isPresented: $window.showPalette, onDismiss: { window.flushPendingOpenEntry() }) { CommandPalette() }
+        .sheet(isPresented: $window.showPalette, onDismiss: {
+            if !window.showPalette {
+                window.paletteInitialQuery = ""
+            }
+            window.flushPendingOpenEntry()
+        }) {
+            CommandPalette(initialQuery: window.paletteInitialQuery)
+                .id(window.paletteInitialQuery)
+        }
         .sheet(isPresented: $window.showShortcuts) { ShortcutsSheet() }
         .sheet(isPresented: $model.addingAccount) { SignInView() }
         // While an entry is open on a phone its panels (tags, dates, sharing) open from it: iOS shows one sheet at a time
@@ -530,16 +538,23 @@ private struct FeedDetailOverlay: View {
 /// A space's settings opened from its `⋯` menu: titled "<Space> · Settings", with back arrow and space `⋯` menu.
 struct SpaceSettingsPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let vaultId: String
 
     var body: some View {
         let name = model.vault(vaultId)?.name ?? "Space"
-        VaultDetail(id: vaultId, titleOverride: "\(name) · Settings", showSpaceBack: true)
-            .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    SpaceMenuButton(vaultId: vaultId, here: .settings)
-                }
+        VaultDetail(
+            id: vaultId,
+            titleOverride: "\(name) · Settings",
+            showSpaceBack: true,
+            forcedSection: window.spaceSettingsRoute,
+            onBackFromForcedSection: { window.spaceSettingsRoute = nil }
+        )
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                SpaceMenuButton(vaultId: vaultId, here: .settings)
             }
+        }
     }
 }
 

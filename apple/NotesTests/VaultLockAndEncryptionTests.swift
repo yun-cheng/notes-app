@@ -332,4 +332,60 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         XCTAssertTrue(activeItems.contains { $0.id == "lock-now" })
         XCTAssertTrue(activeItems.contains { $0.id == "ai-temp-session" && $0.label == "Revoke temporary AI" && $0.checked })
     }
+
+    func testDisguisedLockedVaultMasksIdentityAndUsesDiscreetUnlockScreen() async throws {
+        let account = server.snapshot().account
+        let disguisedVault = FakeNotesHttpServer.makeVault(
+            id: "v-disguised-\(account.id)",
+            name: "Private journal",
+            ownerId: account.id,
+            lock: .pin,
+            pin: VaultPin.hash("1234"),
+            lockedDisplay: Vault.LockedDisplay(
+                mode: .disguise,
+                name: "Reading list",
+                icon: "📚",
+                preview: "3 articles saved"
+            )
+        )
+        let plainDiary = FakeNotesHttpServer.makeVault(
+            id: "v-diary-\(account.id)",
+            name: "Diary",
+            ownerId: account.id,
+            lock: .pin,
+            pin: VaultPin.hash("1234")
+        )
+        server.withState { s in
+            s.vaults.append(contentsOf: [disguisedVault, plainDiary])
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            self.model.vault(disguisedVault.id) != nil && self.model.vault(plainDiary.id) != nil
+        }
+
+        let loadedDisguised = try XCTUnwrap(model.vault(disguisedVault.id))
+        let loadedDiary = try XCTUnwrap(model.vault(plainDiary.id))
+        XCTAssertTrue(model.lockedVaults.contains(loadedDisguised.id))
+        XCTAssertTrue(loadedDisguised.usesDiscreetUnlockScreen)
+        XCTAssertFalse(loadedDiary.usesDiscreetUnlockScreen)
+
+        let display = loadedDisguised.resolveLockedDisplay(locked: true)
+        XCTAssertEqual(display.name, "Reading list")
+        XCTAssertNotEqual(display.name, "Private journal")
+        XCTAssertEqual(display.icon, "📚")
+        XCTAssertEqual(display.preview, "3 articles saved")
+        XCTAssertEqual(display.style, .disguise)
+        XCTAssertFalse(display.showLockIcon)
+
+        XCTAssertEqual(SpaceAvatar.resolve(vault: loadedDisguised, locked: true), .emoji("📚"))
+
+        // WindowState clears spaceSettingsRoute when leaving Space Settings.
+        let defaultVaultId = "vault-\(account.id)"
+        let window = WindowState(initialPage: .spaceSettings(defaultVaultId), persistsTabs: false)
+        window.spaceSettingsRoute = .privacy
+        window.paletteInitialQuery = "/"
+        window.page = .journal(StreamFilter(vaultId: defaultVaultId))
+        XCTAssertNil(window.spaceSettingsRoute)
+        XCTAssertEqual(window.paletteInitialQuery, "/")
+    }
 }

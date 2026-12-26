@@ -14,6 +14,7 @@ private enum CaptureMode: Equatable {
     case main
     case signIn
     case macSearchOverlay
+    case commandPaletteOverlay
     case searchResultsOverlay(String)
     case contextMenuOverlay(cardId: String)
     case contextMenuMoreOverlay
@@ -186,6 +187,12 @@ final class ScreenshotCaptureTests: XCTestCase {
                     modalCardOverlay(scrim: 0.24, cornerRadius: 14) {
                         CommandPalette()
                             .frame(width: 560, height: 420)
+                    }
+                case .commandPaletteOverlay:
+                    modalCardOverlay(scrim: 0.24, cornerRadius: 14) {
+                        CommandPalette(initialQuery: "/")
+                            .id("command-palette")
+                            .frame(width: 560, height: 460)
                     }
                 case .searchResultsOverlay(let query):
                     #if os(macOS)
@@ -501,12 +508,14 @@ final class ScreenshotCaptureTests: XCTestCase {
     private static func resetOverlays(window: WindowState, host: CaptureHostState) {
         host.mode = .main
         window.showPalette = false
+        window.paletteInitialQuery = ""
         window.openEntry = nil
         window.panel = nil
         window.previewSeedPicked = nil
         window.viewer = nil
         window.replyingTo = nil
         window.settingsRoute = nil
+        window.spaceSettingsRoute = nil
     }
 
     func testCaptureAllAppleScreensLightAndDark() async throws {
@@ -570,8 +579,14 @@ final class ScreenshotCaptureTests: XCTestCase {
         let go: @MainActor (Page, SettingsPage.Route?) -> Void = { page, sRoute in
             Self.resetOverlays(window: windowState, host: hostState)
             m.addingAccount = false
-            windowState.settingsRoute = sRoute
             windowState.page = page
+            windowState.settingsRoute = sRoute
+        }
+        let goSpaceSection: @MainActor (String, VaultDetail.SectionRoute?) -> Void = { vaultId, spaceRoute in
+            Self.resetOverlays(window: windowState, host: hostState)
+            m.addingAccount = false
+            windowState.page = .spaceSettings(vaultId)
+            windowState.spaceSettingsRoute = spaceRoute
         }
 
         let steps: [CaptureStep] = [
@@ -609,7 +624,19 @@ final class ScreenshotCaptureTests: XCTestCase {
                 go(.vaults, nil)
             },
             CaptureStep("space-settings", settleMs: 700, fullPage: true) {
-                go(.spaceSettings(prepared.personalVaultId), nil)
+                goSpaceSection(prepared.personalVaultId, nil)
+            },
+            CaptureStep("space-settings-general", settleMs: 700, fullPage: true) {
+                goSpaceSection(prepared.personalVaultId, .general)
+            },
+            CaptureStep("space-settings-people", settleMs: 800, fullPage: true) {
+                goSpaceSection(prepared.personalVaultId, .people)
+            },
+            CaptureStep("space-settings-privacy", settleMs: 800, fullPage: true) {
+                goSpaceSection(prepared.personalVaultId, .privacy)
+            },
+            CaptureStep("space-settings-preferences", settleMs: 700, fullPage: true) {
+                goSpaceSection(prepared.personalVaultId, .preferences)
             },
             CaptureStep("tags", settleMs: 600, fullPage: true) {
                 go(.tags, nil)
@@ -780,8 +807,27 @@ final class ScreenshotCaptureTests: XCTestCase {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
                 hostState.mode = .searchResultsOverlay("plan")
             },
+            CaptureStep("feature-command-palette", settleMs: 700) {
+                go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
+                #if os(macOS)
+                hostState.mode = .commandPaletteOverlay
+                #else
+                windowState.paletteInitialQuery = "/"
+                windowState.showPalette = true
+                #endif
+            },
             CaptureStep("locked-space", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.lockedVaultId)), nil)
+            },
+            CaptureStep("disguised-locked-space", settleMs: 600) {
+                if let disguisedId = prepared.disguisedLockedVaultId {
+                    go(.journal(StreamFilter(vaultId: disguisedId)), nil)
+                } else {
+                    if liveDemo {
+                        XCTFail("Expected disguised PIN-locked demo space (run scripts/screenshots/seed-screenshot-extras.mjs first)")
+                    }
+                    go(.journal(StreamFilter(vaultId: prepared.lockedVaultId)), nil)
+                }
             },
             CaptureStep("entry-sheet", settleMs: liveDemo ? 1_400 : 700) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
@@ -799,14 +845,20 @@ final class ScreenshotCaptureTests: XCTestCase {
                 hostState.mode = .newSpaceOverlay
             },
             CaptureStep("feed-space", settleMs: liveDemo ? 1_200 : 700) {
-                if let feedPostId = prepared.feedPostId {
-                    m.markFeedCardUnread(feedPostId)
+                for postId in prepared.feedPostIds {
+                    m.markFeedCardUnread(postId)
                 }
                 if let feedVaultId = prepared.feedVaultId {
                     go(.journal(StreamFilter(sort: .newest, vaultId: feedVaultId)), nil)
                 } else {
                     go(.journal(StreamFilter(sort: .newest, feeds: true, across: true)), nil)
                 }
+            },
+            CaptureStep("feed-all-hub", settleMs: liveDemo ? 1_200 : 700) {
+                for postId in prepared.feedPostIds {
+                    m.markFeedCardUnread(postId)
+                }
+                go(.journal(StreamFilter(sort: .newest, feeds: true, across: true)), nil)
             },
             CaptureStep("feed-post-detail", settleMs: liveDemo ? 1_400 : 700, fullPage: true) {
                 if let feedVaultId = prepared.feedVaultId, let feedPostId = prepared.feedPostId {
@@ -848,6 +900,16 @@ final class ScreenshotCaptureTests: XCTestCase {
             for step in activeSteps {
                 print("[AppleShots] Capturing \(variantPrefix)-\(theme)/\(step.id)")
                 fflush(stdout)
+                // Ensure `MainView` is mounted and any prior modal/cover is dismissed before presenting the next step on iOS.
+                if hostState.mode != .main
+                    || windowState.showPalette
+                    || windowState.openEntry != nil
+                    || windowState.viewer != nil
+                    || windowState.panel != nil
+                {
+                    Self.resetOverlays(window: windowState, host: hostState)
+                    await pumpRunLoop(milliseconds: 300)
+                }
                 m.toast = nil
                 step.navigate()
                 await pumpRunLoop(milliseconds: step.settleMs)
@@ -880,6 +942,14 @@ final class ScreenshotCaptureTests: XCTestCase {
             try assertDistinct("settings", "settings-appearance")
             try assertDistinct("settings-account", "settings-appearance")
             try assertDistinct("settings-appearance", "settings-privacy")
+            try assertDistinct("space-settings", "space-settings-general")
+            try assertDistinct("space-settings-general", "space-settings-people")
+            try assertDistinct("space-settings-people", "space-settings-privacy")
+            try assertDistinct("space-settings-privacy", "space-settings-preferences")
+            try assertDistinct("locked-space", "disguised-locked-space")
+            try assertDistinct("journal", "feature-command-palette")
+            try assertDistinct("search", "feature-command-palette")
+            try assertDistinct("feed-space", "feed-all-hub")
             try assertDistinct("entry-sheet", "feature-editor-formatting")
             try assertDistinct("feature-media-viewer", "feature-photo-info")
         }
@@ -1077,8 +1147,10 @@ final class ScreenshotCaptureTests: XCTestCase {
         let personalVaultId: String
         let sharedVaultId: String?
         let lockedVaultId: String
+        let disguisedLockedVaultId: String?
         let feedVaultId: String?
         let feedPostId: String?
+        let feedPostIds: [String]
         let sampleNoteId: String
         let firstTodoId: String
         let firstPhoto: DemoPhoto?
@@ -1135,13 +1207,15 @@ final class ScreenshotCaptureTests: XCTestCase {
 
             let shared = m.vaults.first(where: { $0.name == "Family" && $0.lock != .pin })
                 ?? m.vaults.first(where: { ($0.members ?? 1) > 1 && $0.lock != .pin })
+            let disguisedLocked = m.vaults.first(where: { $0.lock == .pin && $0.locked_display?.mode == .disguise })
             let feedVault = m.vaults.first(where: { $0.isFeedSpace && $0.name == "Taiwan Feeds" && $0.lock != .pin })
                 ?? m.vaults.first(where: { $0.isFeedSpace && $0.lock != .pin })
-            let feedPostId: String? = feedVault.flatMap { fv in
-                let feedCards = m.index.live.filter { $0.vaultId == fv.id && $0.isEntry && !$0.archived && $0.feed != nil }
-                return feedCards.first(where: { $0.feed?.platform.lowercased() == "ptt" })?.id
-                    ?? feedCards.first?.id
-            }
+            let feedCards: [Card] = feedVault.map { fv in
+                m.index.live.filter { $0.vaultId == fv.id && $0.isEntry && !$0.archived && $0.feed != nil }
+            } ?? []
+            let feedPostId = feedCards.first(where: { $0.feed?.platform.lowercased() == "ptt" })?.id
+                ?? feedCards.first?.id
+            let feedPostIds = feedCards.map(\.id)
             let firstTodoId = m.index.live.first(where: { $0.vaultId == personal.id && $0.type == .todo && !$0.archived && !$0.isDone })?.id
                 ?? m.index.live.first(where: { $0.type == .todo && !$0.archived })?.id
                 ?? sample.id
@@ -1153,8 +1227,10 @@ final class ScreenshotCaptureTests: XCTestCase {
                 personalVaultId: personal.id,
                 sharedVaultId: shared?.id,
                 lockedVaultId: locked.id,
+                disguisedLockedVaultId: disguisedLocked?.id,
                 feedVaultId: feedVault?.id,
                 feedPostId: feedPostId,
+                feedPostIds: feedPostIds,
                 sampleNoteId: sample.id,
                 firstTodoId: firstTodoId,
                 firstPhoto: findFirstPhoto(in: m)
@@ -1172,6 +1248,20 @@ final class ScreenshotCaptureTests: XCTestCase {
             lock: .pin,
             pin: VaultPin.hash("2468")
         )
+        let disguisedLockedId = "v-disguised-locked"
+        let disguisedLockedVault = FakeNotesHttpServer.makeVault(
+            id: disguisedLockedId,
+            name: "Private journal",
+            ownerId: acctId,
+            lock: .pin,
+            pin: VaultPin.hash("1234"),
+            lockedDisplay: Vault.LockedDisplay(
+                mode: .disguise,
+                name: "Reading list",
+                icon: "📚",
+                preview: "3 articles saved"
+            )
+        )
         let feedId = "v-taiwan-feeds"
         let feedVault = FakeNotesHttpServer.makeVault(
             id: feedId,
@@ -1182,6 +1272,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         let feedPostId = "demo-feed-ptt-1"
         srv.withState { st in
             st.vaults.append(lockedVault)
+            st.vaults.append(disguisedLockedVault)
             st.vaults.append(feedVault)
             st.seq = 2
             st.records["locked-entry-1"] = CardRecord(
@@ -1217,8 +1308,10 @@ final class ScreenshotCaptureTests: XCTestCase {
             personalVaultId: personalId,
             sharedVaultId: nil,
             lockedVaultId: lockedId,
+            disguisedLockedVaultId: disguisedLockedId,
             feedVaultId: feedId,
             feedPostId: feedPostId,
+            feedPostIds: [feedPostId],
             sampleNoteId: sampleId,
             firstTodoId: sampleId,
             firstPhoto: nil

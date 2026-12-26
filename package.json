@@ -13,7 +13,7 @@
     "e2e:layout": "playwright test e2e/mobile-and-dark-invariants.spec.ts",
     "e2e:prod": "playwright test --config playwright.prod.config.ts",
     "icons": "pwa-assets-generator",
-    "check:spec": "node scripts/ci/check-spec-tokens.mjs",
+    "check:spec": "node scripts/ci/check-spec-tokens.mjs && node scripts/ci/specs.mjs check",
     "check:screenshots": "node --test scripts/screenshots/screenshots.test.mjs",
     "check": "npm run check:spec && npm run check:screenshots && npm test && npm run build",
     "release": "wrangler d1 migrations apply notes-app --remote && wrangler deploy",

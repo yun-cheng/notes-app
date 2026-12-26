@@ -118,13 +118,10 @@ measure on D1 too).
 | Whole database, a day | 4.3 million rows read (86%); D1 refused the deploy meant to fix it | about 17,000 read in a quiet half hour's rate | Feed AI digest and other crons (#154), deployed by hand 2026-12-26 |
 | Checking which posts on a feed page may use shared AI summaries (`loadTrustedSharedAiCardOrigins`), 30 posts | 5,048 rows read (every saved feed post in the person's spaces) | 270 | Starts from the posts asked about (`json_each … CROSS JOIN space_feed_items`) so `idx_space_feed_items_card` is used. The same check for public posts (`filterEligiblePublicRssCardOrigins`) already read 210 and is unchanged |
 | Polling a feed whose posts were all seen before | one write per post seen, every poll: about 2% of the daily write limit per feed | one write per post a day | `last_seen_at` refreshed only when over a day old (`touchSeenFeedItems`); cleanup drops posts unseen for 180 days |
+| Scheduled AI digest, each run with new posts | every feed post of the past week (2,269 rows for one board's 7 days; about 6,500 a run, 3–4 runs an hour, about 10% of daily reads) | only posts written since the watermark: since the last run when caught up, at most a day's posts when a busy board spends the day's budget (19 rows for the newest 60) | Feed Spaces read from `last_auto_digest_seq` through `cards_vault_seq`, which now also moves once the day's budget is spent (PLAN.md) |
 
 ## Still slow
 
-- **Server: the scheduled feed AI digest** reads every feed post of the past week that it might summarize (about 6,500
-  rows a run, 3–4 runs an hour, roughly 10% of D1's daily reads) when it only summarizes a few. Its "caught up"
-  marker (`last_auto_digest_seq`) never moves when the chosen sources bring more posts a day than its daily cap
-  summarizes (PTT Gossiping), so every run searches the whole week again.
 - **Android: full background load of 10,000 cards** still takes a couple of seconds after the newest 300 entries appear
   (though `Displayed` is now 0.73–1.45 s and first search is instant once loaded).
 - **Checked by hand after the bubbles' change (2026-11-26):** a tag renamed on another device shows under every bubble

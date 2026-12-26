@@ -117,6 +117,7 @@ measure on D1 too).
 |---|---|---|---|
 | Whole database, a day | 4.3 million rows read (86%); D1 refused the deploy meant to fix it | about 17,000 read in a quiet half hour's rate | Feed AI digest and other crons (#154), deployed by hand 2026-12-26 |
 | Checking which posts on a feed page may use shared AI summaries (`loadTrustedSharedAiCardOrigins`), 30 posts | 5,048 rows read (every saved feed post in the person's spaces) | 270 | Starts from the posts asked about (`json_each … CROSS JOIN space_feed_items`) so `idx_space_feed_items_card` is used. The same check for public posts (`filterEligiblePublicRssCardOrigins`) already read 210 and is unchanged |
+| Polling a feed whose posts were all seen before | one write per post seen, every poll: about 2% of the daily write limit per feed | one write per post a day | `last_seen_at` refreshed only when over a day old (`touchSeenFeedItems`); cleanup drops posts unseen for 180 days |
 
 ## Still slow
 

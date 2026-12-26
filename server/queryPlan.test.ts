@@ -255,9 +255,10 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
 
   // ── server/spaceFeeds.ts ────────────────────────────────────────────────────
   {
-    source: 'server/spaceFeeds.ts:552',
-    name: 'ingestFeedItems touch space_feed_items.last_seen_at',
-    sql: `UPDATE space_feed_items SET last_seen_at = ? WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?))`,
+    source: 'server/spaceFeeds.ts:124',
+    name: 'touchSeenFeedItems on every feed poll',
+    sql: `UPDATE space_feed_items SET last_seen_at = ?
+          WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?)) AND last_seen_at < ?`,
     expectIndex: 'sqlite_autoindex_space_feed_items_1',
   },
   {

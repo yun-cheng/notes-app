@@ -54,6 +54,7 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
+import dev.notesapp.core.LockedDisplay
 import dev.notesapp.core.PullResponse
 import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.ServerApi
@@ -63,6 +64,8 @@ import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultChatSettings
+import dev.notesapp.core.VaultMember
+import dev.notesapp.core.VaultPeople
 import dev.notesapp.core.VaultPin
 import dev.notesapp.core.arr
 import dev.notesapp.core.get
@@ -150,6 +153,7 @@ class EmulatorScreenshotTest {
         val m: AppModel
         val mainVault: String
         val lockedVaultId: String
+        val disguisedVaultId: String?
         val sampleNoteId: String
         val feedVaultId: String?
         val sampleFeedPostId: String?
@@ -180,8 +184,9 @@ class EmulatorScreenshotTest {
 
             val personal = m.vaults.firstOrNull { it.name == "Personal" && it.lock != "pin" }
                 ?: m.vaults.first { it.lock != "pin" }
-            val locked = m.vaults.firstOrNull { it.name == "Diary" && it.lock == "pin" }
-                ?: m.vaults.first { it.lock == "pin" }
+            val locked = m.vaults.firstOrNull { it.name == "Diary" && it.lock == "pin" && it.locked_display?.style != "disguise" }
+                ?: m.vaults.first { it.lock == "pin" && it.locked_display?.style != "disguise" }
+            val disguised = m.vaults.firstOrNull { it.lock == "pin" && it.locked_display?.style == "disguise" }
             val sample = m.cards.firstOrNull { it.id == "demo-note-launch" && !it.deleted }
                 ?: m.cards.first { it.vaultId == personal.id && !it.deleted && it.title.isNotBlank() }
             val feedVault = m.vaults.firstOrNull { it.name == "Taiwan Feeds" && it.isFeedSpace }
@@ -193,6 +198,7 @@ class EmulatorScreenshotTest {
 
             mainVault = personal.id
             lockedVaultId = locked.id
+            disguisedVaultId = disguised?.id
             sampleNoteId = sample.id
             feedVaultId = feedVault?.id
             sampleFeedPostId = sampleFeedPost?.id
@@ -216,6 +222,7 @@ class EmulatorScreenshotTest {
 
             mainVault = "vault-u-shot"
             lockedVaultId = srv.lockedVaultId
+            disguisedVaultId = srv.disguisedVaultId
             sampleNoteId = seedOfflineFallback(m, mainVault)
             feedVaultId = srv.feedVaultId
             sampleFeedPostId = srv.feedPostId
@@ -246,6 +253,8 @@ class EmulatorScreenshotTest {
             m.addingAccount = false
             m.openNewSpace = false
             m.openEntry = null
+            m.commandPaletteOpen = false
+            m.shortcutsOpen = false
             m.settingsRoute = settingsRoute
             m.page = page
         }
@@ -271,6 +280,17 @@ class EmulatorScreenshotTest {
             add(CaptureStep("spaces", 600L, fullPage = true) { go(Page.Vaults) })
             add(CaptureStep("new-space", 600L, fullPage = false) { go(Page.Vaults); m.openNewSpace = true })
             add(CaptureStep("space-settings", 600L, fullPage = true) { go(Page.SpaceSettings(mainVault)) })
+            add(CaptureStep("space-settings-general", 600L, fullPage = true) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.General)) })
+            add(
+                CaptureStep(
+                    "space-settings-people",
+                    if (liveDemo) 1_000L else 600L,
+                    fullPage = true,
+                    ready = { composeRule.onAllNodesWithText("Share with someone", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() },
+                ) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.People)) },
+            )
+            add(CaptureStep("space-settings-privacy", 600L, fullPage = true) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.Privacy)) })
+            add(CaptureStep("space-settings-preferences", 600L, fullPage = true) { go(Page.SpaceSettings(mainVault, SpaceSettingsSection.Preferences)) })
             add(CaptureStep("tags", 600L, fullPage = true) { go(Page.Tags) })
             add(CaptureStep("search", 600L) { go(Page.Search) })
             add(CaptureStep("archive", 600L) { go(Page.Journal(StreamFilter(archived = true, across = true))) })
@@ -294,6 +314,12 @@ class EmulatorScreenshotTest {
                         go(Page.Journal(StreamFilter(vaultId = feedVaultId, sort = StreamFilter.Sort.Newest)))
                     },
                 )
+                add(
+                    CaptureStep("feed-all-hub", if (liveDemo) 1_200L else 600L) {
+                        m.clearReadFeedIds()
+                        go(Page.Journal(StreamFilter(feeds = true, sort = StreamFilter.Sort.Newest)))
+                    },
+                )
                 if (sampleFeedPostId != null) {
                     add(
                         CaptureStep("feed-post-detail", if (liveDemo) 1_400L else 700L, fullPage = true) {
@@ -308,6 +334,9 @@ class EmulatorScreenshotTest {
                 )
             }
             add(CaptureStep("locked-space", 600L) { go(Page.Journal(StreamFilter(vaultId = lockedVaultId))) })
+            if (disguisedVaultId != null) {
+                add(CaptureStep("disguised-locked-space", 600L) { go(Page.Journal(StreamFilter(vaultId = disguisedVaultId))) })
+            }
             add(
                 CaptureStep("entry-sheet", if (liveDemo) 1_400L else 700L) {
                     go(Page.Journal(StreamFilter(vaultId = mainVault)))
@@ -330,11 +359,14 @@ class EmulatorScreenshotTest {
             .takeIf { it.isNotEmpty() }
             ?.toSet()
         fun want(id: String) = wantedScreens == null || id.lowercase() in wantedScreens
-        if (listOf("feed-space", "feed-post-detail", "feed-algorithm").any(::want)) {
+        if (listOf("feed-space", "feed-all-hub", "feed-post-detail", "feed-algorithm").any(::want)) {
             assertTrue("Expected seeded Feed Space fixture (Taiwan Feeds) for requested Feed screenshots", feedVaultId != null)
         }
         if (want("feed-post-detail")) {
             assertTrue("Expected seeded Feed post fixture for feed-post-detail screenshot", sampleFeedPostId != null)
+        }
+        if (want("disguised-locked-space")) {
+            assertTrue("Expected seeded disguised PIN-locked space fixture (locked_display.style == disguise) for disguised-locked-space screenshot", disguisedVaultId != null)
         }
 
         val featureIds = listOf(
@@ -359,6 +391,7 @@ class EmulatorScreenshotTest {
             "feature-sticker-picker",
             "feature-sticker-maker",
             "feature-composer-add",
+            "feature-command-palette",
             "feature-search-results",
             "feature-settings-history",
         )
@@ -617,6 +650,8 @@ class EmulatorScreenshotTest {
                 m.addingAccount = false
                 m.openNewSpace = false
                 m.openEntry = null
+                m.commandPaletteOpen = false
+                m.shortcutsOpen = false
                 m.panel = null
                 m.replyingTo = null
                 m.settingsRoute = route
@@ -1131,6 +1166,18 @@ class EmulatorScreenshotTest {
             count++
         }
 
+        if (want("feature-command-palette")) {
+            resetToJournal()
+            composeRule.runOnUiThread { m.commandPaletteOpen = true }
+            pumpFrames(450L)
+            dismissKeyboard()
+            pumpFrames(200L)
+            saveShot("feature-command-palette")
+            composeRule.runOnUiThread { m.commandPaletteOpen = false }
+            pumpFrames(200L)
+            count++
+        }
+
         if (want("feature-search-results")) {
             navigateClean(m, Page.Search, bounce = true)
             pumpFrames(500L)
@@ -1398,6 +1445,7 @@ class EmulatorScreenshotTest {
         val baseUrl: String = "http://127.0.0.1:${serverSocket.localPort}"
         val account = Account(id = "u-shot", email = "shot@example.com", name = "Demo User")
         val lockedVaultId = "v-diary-locked"
+        val disguisedVaultId = "v-disguised-locked"
         val feedVaultId = "v-taiwan-feeds"
         val feedPostId = "feed-demo-ptt-1"
         private val nowMs = System.currentTimeMillis()
@@ -1405,6 +1453,20 @@ class EmulatorScreenshotTest {
             Vault(id = "notes-u-shot", name = "Quick notes", owner_id = "u-shot", created_at = 1_000L),
             Vault(id = "vault-u-shot", name = "Personal", owner_id = "u-shot", created_at = 1_000L),
             Vault(id = lockedVaultId, name = "Diary", owner_id = "u-shot", lock = "pin", pin = VaultPin.hash("2468"), created_at = 2_000L),
+            Vault(
+                id = disguisedVaultId,
+                name = "Private journal",
+                owner_id = "u-shot",
+                lock = "pin",
+                pin = VaultPin.hash("1234"),
+                locked_display = LockedDisplay(
+                    style = "disguise",
+                    name = "Reading list",
+                    icon = "📚",
+                    preview = "3 articles saved",
+                ),
+                created_at = 2_050L,
+            ),
             Vault(
                 id = feedVaultId,
                 name = "Taiwan Feeds",
@@ -1530,6 +1592,23 @@ class EmulatorScreenshotTest {
         private fun route(method: String, path: String, body: String): String = when {
             path == "/api/me" || path == "/api/auth/me" -> json.encodeToString(SessionInfo.serializer(), SessionInfo(user = account, vaults = vaults.toList()))
             path == "/api/vaults" && method == "GET" -> json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Vault.serializer()), vaults.toList())
+            path.startsWith("/api/vaults/") && path.endsWith("/members") && method == "GET" ->
+                json.encodeToString(
+                    VaultPeople.serializer(),
+                    VaultPeople(
+                        members = listOf(
+                            VaultMember(
+                                user_id = account.id,
+                                name = account.name,
+                                email = account.email,
+                                role = "owner",
+                                isYou = true,
+                            ),
+                        ),
+                        invites = emptyList(),
+                    ),
+                )
+            path.startsWith("/api/vaults/") && path.endsWith("/invite-links") && method == "GET" -> """{"links":[]}"""
             path == "/api/sync/pull" -> json.encodeToString(PullResponse.serializer(), PullResponse(records = records.values.toList(), next = seq, more = false))
             path == "/api/sync/push" -> {
                 val results = mutableListOf<kotlinx.serialization.json.JsonElement>()

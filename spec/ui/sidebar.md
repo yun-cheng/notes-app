@@ -67,8 +67,9 @@ then the Settings list.
 
 ## Behavior
 
-- **Tapping a space** opens its default layout, or its unlock screen. A Feed Space comes back to the post left open; tapping
-  it while it's the open space closes the post and returns to the same place in the list.
+- **Tapping a space** opens its default layout, or its unlock screen. A Feed Space, or one whose default is List, opens as it was
+  left, with its filters and any open post, until the app restarts or a private space locks. Tapping the one that's open
+  goes back to its default; in a Feed Space it closes the post, at the same place in the list.
 - **Right-click, or a 450ms hold on touch,** opens the space's menu. Letting go doesn't open the space. Lock now shows
   only for an unlocked PIN space; Space settings not while locked; Mark as unread not while waiting to be let in, or to set a PIN.
 - **Order:** pinned (latest pin first), then newest entry. Rows can't be dragged.
@@ -90,7 +91,7 @@ then the Settings list.
   - Marked unread by hand shows at least 1, even in Calm mode.
   - The Spaces tab shows the total, "99+" at most. While on More with nothing unread, a dot there means a space is open.
 - **Preview:** the newest entry, translated if the space is. Groups start it with "Ann: " or "You: "; chats between two
-  don't. An empty space shows its description. A Feed Space shows its top unread post that isn't sensitive, or the newest
+  don't. An empty space shows its description. A Feed Space shows its top unread post that isn't sensitive or muted, or the newest
   unread one if its default view is Latest; a read one only once all are read. The time is that post's, but the row's place
   goes by the newest post.
 - **Online dot:** someone else in a shared, unlocked space is online, or a Telegram contact is.
@@ -100,7 +101,8 @@ then the Settings list.
 - **Loading:** blank until the device's own data is read. **Offline:** everything works, and syncs later.
 - **Session ended:** a banner over the page, "Your session ended. Your notes are safe here, but they won't sync until you
   sign in again.", with "Sign in again".
-- **Locked:** the time and badge stay. Discreet (the default) keeps the name and avatar, with a blank preview. Disguise
+- **Locked:** the time and badge stay. Discreet (the default) keeps the name and avatar, but never a Telegram
+  photo, with a blank preview. Disguise
   shows the cover's name, emoji and preview, and no sign of a lock. Locked shows the name, a padlock and "Locked".
 - **Hidden and locked:** not in the list, counts or badges. If it locks while open, the app leaves it at once.
 

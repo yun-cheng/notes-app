@@ -49,7 +49,7 @@ Like teaches For You what to show. Save keeps your own list of posts to come bac
 - **Like and Save:** For You, High Signal, Explore and Visual Wall posts, Latest's cards, and under an open post.
 - **More / Less like this:** a post's menu in those views, but not in Latest or in an open post.
 - **The Saved chip:** the feed list's filter bar.
-- **Why it ranks there** (★ score): "Liked +18", "Downvoted -38".
+- **Why it ranks there** (★ score): "Liked (+18)", "Downvoted (-38)", among the four strongest reasons.
 - **Feed settings:** nothing of its own. Reset learned signals clears what was learned, and keeps votes and saves.
 - **MCP:** `rate_feed_item` votes, where the AI may write; `get_feed_digest` says how a post was voted. None can save or list saved.
 

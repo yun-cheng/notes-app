@@ -26,7 +26,7 @@ set to Latest); all feeds open in For You.
 
 ## Layout
 
-**Bar at the top, always in view.** First row: the space's icon, title and number of posts; Refresh feed, Search, Lock (PIN
+**Bar at the top, always in view.** First row: the space's icon if it has a picture or emoji, title and number of posts; Refresh feed, Search, Lock (PIN
 spaces) and ⋯, or a settings gear for all feeds (not in view-only). Second row: the filter chips, with the sort button at the right.
 
 **For You:** one column, 640px at most. Posts share one rounded surface with thin lines between. A post, in order:
@@ -62,7 +62,7 @@ Chips, in order. A chip shows its name until something other than its default is
 | Gender (an icon) | All genders, Male (藍頭), Female (粉頭), Other / Unspecified | Dcard posts |
 | Unread | Unread, Read, All posts | always |
 | Time | All time, Last 1h, 3h, 6h, 12h, 24h, Last 3 days, Last 7 days | one space |
-| Topic | All topics, then up to 30 | AI topics exist |
+| Topic | All topics, then up to 30 | AI topics exist (in Latest it does nothing) |
 | "Stock › 新聞 ×", "#tag ×" | press to clear | picked on a post |
 | Pinned | on or off, off | one space, if there are any |
 | Saved | on or off, off | there are any |
@@ -85,24 +85,24 @@ Chips, in order. A chip shows its name until something other than its default is
   board. In all feeds, a source filters by its platform.
 - **Read:** opening a post, or its original, marks it read, on this device for this account.
 - **Unread:** a post read now stays, dimmed, until a refresh, Clear all, a new pick of this chip, or coming back to the space.
-- **Order in For You:** highest score first, then frozen: opening, liking and syncing in the background never move a
+- **Order in For You:** highest score first, with a few picks from outside your taste, then frozen: opening, liking and syncing in the background never move a
   post. New ones go to the end. Refresh, Sync feeds, a new filter, Boost or Less under ★, and the taste check-in rank again.
 - **Refresh feed** syncs with our server, drops read posts, ranks again and goes to the top. It doesn't ask the sources for
   posts: Sync feeds does.
 - **The round buttons** show once scrolled 400px. Refresh also shows, with a dot, whenever read posts are waiting to go.
 - **More posts** load before the end is reached: 36 at a time in For You, 150 in Latest.
-- **Coming back** to a space restores its place, filters and sort, but not Sensitive or the search. This is only in memory, and
+- **Coming back** to a space restores its place, filters and sort, but not Sensitive, Topic or the search. This is only in memory, and
   is forgotten when any private space locks.
 - **Sensitive** posts are hidden until its chip is on. Picking a sensitive source shows its posts.
 - **Post menu:** ⋯ in For You; right-click in both. Open, Open original, Mark as read / unread, Save to Space…, Save photos to
-  Drive, Pin, Remind…, More / Less like this (For You), Select and Translate (Latest), Copy, Copy original link, Share…, Hide posts from (admins), Move to
+  Drive, Pin, Remind…, More / Less like this (For You), Translate and Select (Latest), Copy, Copy original link, Share…, Hide posts from (admins), Move to
   Trash. On selected text or a link, the menu for that instead.
 - **★ score** opens why it ranks there, with Boost and Less.
-- **The other views:** High Signal is posts of quality 4 or 5. Explore is outside what you've boosted, without votes counting or
-  posts marked Less. Visual Wall is a grid of posts with photos or videos.
+- **The other views:** High Signal is posts of quality 4 or 5. Explore puts posts outside what you've boosted first, without
+  votes counting, and leaves out promos, quality 1 or 2, posts marked Less, and anything turned down. Visual Wall is a grid of posts with photos or videos.
 - **Muted posts** come last in For You and stay in place in Latest. The other views leave them out.
 - **Above the posts,** when there's a reason: Dcard's check, the space's description and pinned posts; in For You, a taste
-  check-in and a board you might like.
+  check-in; there and in Explore, a board you might like.
 
 ## States
 

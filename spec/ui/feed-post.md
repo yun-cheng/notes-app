@@ -32,7 +32,8 @@ opening it marks the post read.
 
 **One column**, 640px at most, on a card. **Desktop:** the sidebar stays, and works. In order:
 
-1. Avatar; author › source › category; Sensitive; age and last sync.
+1. Avatar: Dcard's persona photo, else an initial on blue (male) or pink (female), a silhouette if anonymous, else an initial on
+   a colour from the name. Author › source › category; Sensitive; age and last sync.
 2. Title.
 3. AI summary of the post.
 4. Dcard's verification bar, when needed.
@@ -70,24 +71,25 @@ the top are icons only.
 
 - **PTT's title:** a leading [category] moves up beside the board; Re: and Fw: stay. The author is the id only. Dcard's title
   stays exactly as written.
-- **PTT's text** keeps its colours. Lines the BBS cut at its margin are joined again, never across short lines, lists,
-  headings, quotes or drawings; the rules are `pttReflow.ts` and its tests. Original line breaks turns it off for this post.
+- **PTT's text** keeps its colours. Lines the BBS cut at its margin are joined again, never across lists, headings,
+  tables, links, photos or drawings, nor from a quote into the text around it; inside a quote they're joined too. The rules are
+  `pttReflow.ts` and its tests. Original line breaks turns it off for this post.
 - **Photos, YouTube, quoted posts and short-media links** show where they are in the text, instead of the address, once each.
 - **Photos:** http:// is tried as https://, then through our server (not in private spaces), then shown as a link. A press opens
   the viewer over all the post's photos; one in a comment, only that comment's.
 - **YouTube:** its picture first. The player loads only when pressed.
 - **Short-media links** (lurl.cc, myppt.cc and others) load by themselves, one at a time, trying passwords that opened another
-  link in the post, then the post's day, today and yesterday as MMDD (Taipei time), 4 tries at most. myppt.cc videos open outside. Links that delete a file are never opened.
+  link in the post, then the day of the post (or comment), today and yesterday as MMDD (Taipei time), 4 tries at most. myppt.cc videos open outside. Links that delete a file are never opened.
 - **Refetch:** PTT, anyone who can write; other feeds, admins; Dcard, admins with the Chrome extension.
 - **PTT comments** are asked for on opening, and reused for 3 minutes. One person's → lines in a row, each within
-  a minute of the last, join the comment before them. IP addresses are removed. 80 show first.
+  a minute of the last, 2 minutes and 12 lines in all, join the comment before them. IP addresses are removed. 80 show first.
 - **Dcard comments** come with the post: pinned, then popular, then B1 on, none twice. 40 show first, with 2 replies each.
 - **Filter and search** show from 6 comments. Search takes numbers: "#12", "12F" or "12樓" on PTT, "B5" or "B5-2" on Dcard.
 - **Pressing a comment's author** highlights all of theirs, without hiding others or moving the page.
 - **Blocking** is for the space's admins. A blocked comment is one line, which can be shown. It's the same list as Muted authors
   in the settings, so that person's posts are muted too, for everyone in the space.
 - **Back** closes what's on top first (menu, viewer), then the post, back to the same place in the list. From a related or
-  quoted post it goes to the one before; from a link opened directly, to the space's feed.
+  quoted post it goes to the one before; from a link opened directly, to the space's feed (a phone's own Back goes to the list of spaces).
 - **Selected text** has its own menu: Copy, New note from selection, "Search Google for “…”", "Translate with Google". The last two
   open outside the app.
 
@@ -101,7 +103,7 @@ the top are icons only.
   come back to the app.
 - **Encrypted spaces and view-only:** no AI, and nothing about a link leaves the app: its card shows only the site and path.
 - **PIN and hidden spaces:** no AI and no previews of ordinary links. Short-media links still open, through our server.
-- **Dark:** PTT's colours have their own dark set.
+- **Dark:** PTT's text colours have their own dark set, in `styles.css` (`ptt`); on a coloured background they stay the same.
 
 ## Deliberate choices
 
@@ -111,7 +113,7 @@ the top are icons only.
   itself, the post first.
 - Pressing an author highlights instead of filtering, so the page doesn't jump.
 - Blocked comments stay as a line instead of silently going.
-- A Dcard school name can't be pressed or blocked: many people share it.
+- A Dcard school name can't be pressed or blocked: many people share it. So OP can be highlighted there, but never blocked.
 - PTT lines are joined in the post, but not in the list's preview.
 - A 推 or 噓 line always starts a new comment: each is a vote. Only → lines join the one before.
 - Leftover photos stay in one column, so nothing jumps while the rest of a post loads.

@@ -24,8 +24,8 @@ Get through many posts quickly: one line for each, more on demand, a summary of 
   and with Cloud translation on. Elsewhere the app shows no AI and sends nothing. View-only makes nothing new:
   the list still shows summaries that are there, and an open post shows none.
 - **Which posts:** never an archived, view-once, expired or deleted one, or a template.
-- **A post's summary** is one line, a longer version, up to 4 topics, a kind and a quality from 1 to 5. Everyone in the space sees
-  the same one.
+- **A post's summary** is one line, a longer version, up to 4 topics, a kind and a quality from 1 to 5. Everyone in the space
+  with the same summary language sees the same one.
 - **100 AI calls a day** for each person, over everything here. Work in the background stops at 80. A kept result costs nothing,
   and a failed call is given back.
 - **By itself, all off by default,** each for chosen boards or all of them:
@@ -33,8 +33,10 @@ Get through many posts quickly: one line for each, more on demand, a summary of 
   - Post on open: when the text has 120 characters or more.
   - Comments on open: PTT and Dcard, from 5 comments.
 - **Language of a post's summary,** the first that applies: the space's own; the post's, if the space says to match it; the
-  account's default; the post's. PTT and Dcard count as Traditional Chinese. One in the wrong language is never shown.
-- **Sensitive boards** are never summarized in the background, or used in briefings. Asking for one post's summary works.
+  account's default; the post's; the device's (English in the background). A post's own is known only when it's Chinese,
+  Japanese or Korean; PTT and Dcard count as Traditional Chinese. One in the wrong language is never shown.
+- **Sensitive boards** are never summarized in the background, or used in briefings. One post's
+  works, asked for or by itself with Post on open.
 
 ## Flow
 

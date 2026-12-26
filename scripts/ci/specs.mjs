@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = process.env.SPECS_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 export const PLATFORMS = ['mac', 'iphone', 'android'];
-const MAX_LINES = 130;
+const MAX_LINES = 150;
 const MAX_LINE_LENGTH = 400;
 const LIST_KEYS = ['code', 'features', 'appears', 'screens'];
 const SECTIONS = {

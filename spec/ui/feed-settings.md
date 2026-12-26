@@ -58,15 +58,19 @@ order. Rows, tabs, pills and chips wrap; nothing scrolls sideways.
 **For everyone in the space, changed by its owner and admins.** Space choices save on the device first; anything about
 a source needs the server.
 
-- **Sources:** 25 at most. Checked every 15 minutes, 30 (the default), hour or 6 hours, picked when adding. A new one syncs
-  at once.
+**They're one settings object, saved whole.** Send every field back, also ones you don't know, with `feed.enabled` true: a
+partial one erases the space's description, icon, muted lists and boards.
+
+- **Sources:** 25 at most. Checked every 15 minutes, 30 (the default), hour or 6 hours, picked when adding; the server checks
+  busy ones more often and quiet or failing ones less. A new one syncs at once.
 - **PTT:** fewest pushes All (the default), 10, 30, 50 or 100; skip [公告], on by default; tags, keywords and authors. Filters
   changes them later.
 - **Bridge:** its token shows once. A new one replaces it.
 - **Mark sensitive:** at once. Hides that board's posts for everyone in the space until they choose to see them.
 - **Dcard:** 8 boards at most; 10, 20 (the default) or 30 posts each; auto-sync and loading popular posts ahead are off by
-  default. Getting posts needs the Chrome extension on a computer.
-- **Clear** removes feed posts only, never your own notes. Keep pinned posts is on by default.
+  default. These have their own button, "Save Dcard settings". Getting posts needs the Chrome extension on a computer.
+- **Clear** removes feed posts only, never your own notes. Keep pinned posts is on by default; posts that were saved, commented
+  on or tagged go too. At most 400 at a time.
 - **Default view, auto-prune and Calm mode** save as they're changed. Muted words and authors have a button: 50 of each.
   A muted post becomes a one-line stub that can still be opened.
 - **Auto-prune** starts at 14 days for a new Feed Space. It keeps posts that anyone saved, and those pinned, commented on, reacted
@@ -95,7 +99,7 @@ a source needs the server.
 ## Deliberate choices
 
 - Pills and chips save at once while the rest has a button, and saving the form never undoes a pill.
-- The AI pills are on two pages on purpose, and always agree.
+- The AI pills are on two pages, and always agree.
 - A space's page never shows another space's boards. Turning one off from "all" keeps the other spaces' boards on.
 - Weights stay when cloud AI is off: ranking works without it.
 - Loading popular Dcard posts ahead is off by default, because Dcard blocks people who load too much.

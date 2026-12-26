@@ -1545,10 +1545,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         await handleRefetchAll({ skipStaleBatch: true });
         return;
       }
+      const kept = res.keptPinned + (res.keptSaved ?? 0);
       if (res.cleared === 0) {
-        toast(res.keptPinned > 0 ? `No feed posts cleared (${res.keptPinned} pinned kept)` : 'No feed posts to clear');
-      } else if (res.keptPinned > 0) {
-        toast(`Cleared ${res.cleared} feed ${res.cleared === 1 ? 'post' : 'posts'} (${res.keptPinned} pinned kept)`);
+        toast(kept > 0 ? `No feed posts cleared (${kept} pinned or saved kept)` : 'No feed posts to clear');
+      } else if (kept > 0) {
+        toast(`Cleared ${res.cleared} feed ${res.cleared === 1 ? 'post' : 'posts'} (${kept} pinned or saved kept)`);
       } else {
         toast(`Cleared ${res.cleared} feed ${res.cleared === 1 ? 'post' : 'posts'}`);
       }
@@ -2792,7 +2793,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                   disabled={clearBusy !== null}
                   onChange={(e) => setClearKeepPinned(e.target.checked)}
                 />
-                <span>Keep pinned posts</span>
+                <span>Keep pinned and saved posts</span>
               </label>
               <div className="feed-cfg__row">
                 <button

@@ -8,6 +8,7 @@ import { displayPhotoId, fileAttachments, liveMotion, isAudio, isVideo, linkUrls
 import { safeHttpHref } from '../domain/feedParser';
 import { isPureMedia } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
+import { canUnfurlFeedLinksForVault } from '../domain/privacyTiers';
 import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
 import { useCanComment } from './Comments';
 import { PhotoEditor } from './PhotoEditor';
@@ -214,9 +215,11 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card, includePureMe
 export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card }) {
   const { repo } = useServices();
   const prefs = usePreview(card);
-  // Links in an encrypted, locked, withheld, or invisible vault aren't sent anywhere to preview.
+  // Links in an encrypted, locked, withheld, or invisible vault aren't sent anywhere to preview, nor a feed's in a PIN or
+  // hidden one, as when the post is open.
   const previews = useCardsSelect((v) => {
     const vault = v.vaults.find((x) => x.id === card.vaultId);
+    if (card.type !== 'tag' && card.feed && !canUnfurlFeedLinksForVault(vault)) return false;
     return !!vault && !vault.encryption && !vault.withheld && !v.locked.has(card.vaultId) && !v.keyring.isEncrypted(card.vaultId);
   });
   const { voices, files, found } = useAttached(card);

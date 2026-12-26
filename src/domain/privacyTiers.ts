@@ -205,3 +205,18 @@ export function formatRemainingCountdown(remainingMs: number): string {
   const secs = totalSec % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
+
+/**
+ * Whether the links in a feed's post may be sent to the server for a preview, short-media ones too. Stricter than for
+ * one's own notes, which keep previews in a PIN space.
+ */
+export function canUnfurlFeedLinksForVault(
+  vault: Vault | null | undefined,
+  opts: { viewOnly?: boolean; isVaultLocked?: boolean; isKeyringEncrypted?: boolean } = {},
+): boolean {
+  if (opts.viewOnly || opts.isVaultLocked || opts.isKeyringEncrypted || !vault) return false;
+  if (vault.encryption || vault.withheld || vault.hidden || vault.lock === 'pin' || vault.pin || vault.members_need_pin) {
+    return false;
+  }
+  return true;
+}

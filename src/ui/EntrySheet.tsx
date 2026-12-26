@@ -68,7 +68,7 @@ import {
   parseFeedTitle,
 } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { canUnfurlFeedLinksForVault, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
   clearDcardPostAutoSynced,
   isDcardExtensionLinkedToVault,
@@ -1004,9 +1004,11 @@ function EntryDetail({
     </>
   );
 
-  // Fail-closed: never read cached previews or send encrypted/unknown vault URLs to the server.
-  const canAutoLoadShortMedia =
-    !viewOnly && !!homeVault && !homeVault.encryption && !keyring.isEncrypted(card.vaultId);
+  // Fail-closed: never read cached previews or send encrypted/unknown vault URLs to the server. A feed's links aren't sent
+  // from a PIN or hidden space either, as for any link's preview in a post.
+  const canAutoLoadShortMedia = card.feed
+    ? canUnfurlFeedLinksForVault(homeVault, { viewOnly, isKeyringEncrypted: keyring.isEncrypted(card.vaultId) })
+    : !viewOnly && !!homeVault && !homeVault.encryption && !keyring.isEncrypted(card.vaultId);
   const entryShortMedia = isFeedReader
     ? []
     : extractShortMediaLinksFromDocs([card.content, ...stored], 12, [card.title]);

@@ -23,6 +23,7 @@ import { NotHere } from './NotHere';
 import { SidebarAccount } from './AccountBadge';
 import { journalPath, type SheetState } from './paths';
 import { BackStack, setSpaceCardVaultResolver } from './backStack';
+import { useFeedCachePruning } from './feedDigestCache';
 import { resetSpaceHistory } from './spaceHistory';
 import { isMac, MOD, ShortcutsDialog } from './Shortcuts';
 import { setSidebarHidden, toggleSidebar, useSidebarHidden } from './sidebarState';
@@ -124,6 +125,7 @@ function Layout() {
   useDriveAutoBackup();
   useEntryRemindersWatcher();
   useChatWaveWatchers();
+  useFeedCachePruning();
   useTabTitle();
   const toast = useToast();
   const { locks, latest } = useServices();

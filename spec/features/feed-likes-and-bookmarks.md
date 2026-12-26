@@ -28,7 +28,8 @@ Like teaches For You what to show. Save keeps your own list of posts to come bac
   - Save: yours, no copy, the post stays where it is.
   - Save to Space: a note of its own in another space, which can be edited.
   - Pin: for everyone in the space.
-- **Auto-prune** never removes a post that someone in the space has saved. A Like doesn't keep it.
+- **Auto-prune,** and Clear feed posts unless told to, never remove a post that someone in the space has saved. A Like doesn't
+  keep it. So whoever clears a shared space can tell from what's left that somebody saved it.
 - **On the ranking:** the post itself gets +18 for Like, −38 for Less. Its topics, author, kind and board are learned from, and
   clearing takes that back.
 - **Less** lowers a post without hiding it, except in Explore.

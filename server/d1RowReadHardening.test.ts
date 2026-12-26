@@ -3,7 +3,7 @@ import { openCommentCounts } from './comments';
 import { AUTO_DIGEST_DAILY_CAP, runScheduledFeedAi } from './feedDigest';
 import { wakeUsers } from './live';
 import { pullRecords } from './sync';
-import { people, rec, setup } from './testHarness';
+import { notePayload, people, rec, setup } from './testHarness';
 
 async function readStreamText(res: Response): Promise<string> {
   const reader = res.body!.getReader();
@@ -278,6 +278,74 @@ describe('D1 row-read hardening invariants', () => {
     // The next day's budget reaches those two; the three-day-old post stays out of the window.
     expect((await runScheduledFeedAi({ DB: db, AI: ai as never }, now + 24 * HOUR)).autoDigestedCards).toBe(2);
     expect(await summarized()).toEqual(recent.map((r) => r.id).sort());
+  });
+
+  it('looks up reported and summarized posts by ID, and only where they may be read', async () => {
+    const now = Date.UTC(2026, 11, 20, 12);
+    const summary = { labels: ['tech'], summary: 'Summary.', clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [] };
+    const ai = {
+      run: async (_model: string, input: { messages: { content: string }[] }) => {
+        const { posts } = JSON.parse(input.messages[1].content) as { posts: { id: number }[] };
+        return { choices: [{ message: { content: JSON.stringify({ items: posts.map((p) => ({ id: p.id, ...summary })) }) } }] };
+      },
+    };
+    const { signIn, call, push, db } = setup({ startAt: now, ai: ai as never });
+    const ann = await signIn('ann');
+    const ben = await signIn('ben');
+    const space = async (cookie: string, name: string) =>
+      ((await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name }) }, cookie)).json()) as { id: string }).id;
+    const post = async (cookie: string, vault: string, id: string) => {
+      const payload = notePayload(id, { createdAt: now, feed: { platform: 'rss', source: 'Blog', url: `https://example.com/${id}`, externalId: id } });
+      expect((await push(cookie, [rec(vault, id, { payload })]))[0].status).toBe('ok');
+    };
+
+    // One post in each kind of space, closed after the post is in it as its owner or an admin would.
+    const closed: Record<string, string> = {
+      encrypted: `UPDATE vaults SET encryption = '{}' WHERE id = ?`,
+      'no-cloud-ai': `UPDATE vaults SET cloud_translate = 0 WHERE id = ?`,
+      locked: `UPDATE vaults SET lock = 'pin' WHERE id = ?`,
+      hidden: `UPDATE vaults SET hidden = 1 WHERE id = ?`,
+      'own-pin': `UPDATE vault_members SET pin_hash = 'x' WHERE vault_id = ?`,
+      'hidden-by-me': `UPDATE vault_members SET hidden = 1 WHERE vault_id = ?`,
+      trashed: `UPDATE cards SET deleted = 1 WHERE vault_id = ?`,
+    };
+    await post(ann.cookie, ann.vault, 'open');
+    for (const [id, close] of Object.entries(closed)) {
+      const vault = await space(ann.cookie, id);
+      await post(ann.cookie, vault, id);
+      await db.prepare(close).bind(vault).run();
+    }
+    // Ann is a member of this one but withheld until she sets the PIN its owner asks for.
+    const withheld = await space(ben.cookie, 'withheld');
+    await post(ben.cookie, withheld, 'withheld');
+    await db.prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'editor')`).bind(withheld, ann.user.id).run();
+    await db.prepare(`UPDATE vaults SET members_need_pin = 1 WHERE id = ?`).bind(withheld).run();
+
+    const ids = ['open', ...Object.keys(closed), 'withheld'];
+    const lookups: string[] = [];
+    const realPrepare = db.prepare;
+    db.prepare = (sql: string) => {
+      if (/^SELECT c\.id, c\.vault_id, c\.payload/.test(sql)) lookups.push(sql);
+      return realPrepare(sql);
+    };
+    const events = ids.map((cardId) => ({ cardId, signal: 'open' }));
+    const reported = await call('/api/feeds/feedback/batch', { method: 'POST', body: JSON.stringify({ events }) }, ann.cookie);
+    expect(((await reported.json()) as { processed: number }).processed).toBe(1);
+    const learned = await db.prepare(`SELECT card_id FROM feed_feedback`).all<{ card_id: string }>();
+    expect(learned.results.map((r) => r.card_id)).toEqual(['open']);
+    for (const vaultId of [undefined, ann.vault]) {
+      await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ cardIds: ids, vaultId }) }, ann.cookie);
+    }
+    db.prepare = realPrepare;
+    const summarized = await db.prepare(`SELECT card_id FROM feed_card_ai`).all<{ card_id: string }>();
+    expect(summarized.results.map((r) => r.card_id)).toEqual(['open']);
+
+    // With no `sqlite_stat1`, as on D1, each must find the cards by the IDs given, not by walking a space.
+    expect(lookups).toHaveLength(3);
+    for (const sql of lookups) {
+      const plan = db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[];
+      expect(plan.map((p) => p.detail).join('\n'), sql).toMatch(/SEARCH c USING INDEX sqlite_autoindex_cards_1/);
+    }
   });
 
   it('merges multi-vault cards and shared cards accurately in seq order via covering-index pullRecords', async () => {

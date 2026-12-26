@@ -47,6 +47,7 @@ import { versionRoutes } from './versions';
 import { transcribeRoutes } from './transcribe';
 import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
+import { feedReadRoutes } from './feedReads';
 import { featureRoutes, loadUserFeatureState } from './features';
 import { reportRoutes } from './reports';
 import { callPublicRoutes, callRoutes } from './calls';
@@ -310,6 +311,7 @@ export function createApp({
   spaceFeedSessionRoutes(app, webFetch, now);
   feedDigestRoutes(app, now);
   draftRoutes(app, now);
+  feedReadRoutes(app, now);
   reportRoutes(app, now, sendPush);
   callRoutes(app, now, sendPush, webFetch);
   monitoringRoutes(app, now);

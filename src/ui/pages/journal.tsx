@@ -65,7 +65,7 @@ import {
   type FeedGenderFilter,
   type FeedQuickFilterActions,
 } from '../feedQuickFilter';
-import { getReadFeedIdsSnapshot, useReadFeedIds, useReadFeedTimes } from '../feedReadState';
+import { getReadFeedIdsSnapshot, subscribeRemoteFeedReads, useReadFeedIds, useReadFeedTimes } from '../feedReadState';
 import { DcardTopicFeedSection } from '../DcardTopicFeedSection';
 
 function resolveJournalTitle({
@@ -159,7 +159,7 @@ import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
 import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, TemplateCard, ViewOnlyBar } from '../bubbles';
-import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
+import { getSeenEntry, isNewSince, isVaultManuallyUnread, markVaultSeen, revisitedAt } from '../vaultSeen';
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
 import { resolveSpaceAvatar, SpaceAvatar } from '../Avatar';
 import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
@@ -285,6 +285,8 @@ function SpacesHome() {
 
 /** Whether the screen is wide enough for the sidebar. */
 const WIDE = '(min-width: 860px)';
+/** How long after a feed is opened, clicked again or refreshed what arrives still belongs to that visit: opening the app shows this device's copy first, and the sync brings the rest a moment later. */
+const FEED_VISIT_SETTLES_MS = 15_000;
 function useWide() {
   return useMediaQuery(WIDE, true);
 }
@@ -485,6 +487,30 @@ function JournalStream() {
     setSyncingFeeds(false);
     setRefreshingFeed(false);
   }, [openReadableVaultId, filter.feeds, accountId]);
+
+  // Posts read on another device leave Unread as the app is opened or come back to, while nothing is being read yet;
+  // after that they're only marked, and move at the next refresh, as those read here do.
+  useEffect(() => {
+    let backAt = Date.now();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') backAt = Date.now();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const stop = subscribeRemoteFeedReads(({ read, unread }) => {
+      if (Date.now() - backAt >= FEED_VISIT_SETTLES_MS || window.scrollY >= 40) return;
+      // Only those: one just opened here stays where it is.
+      setSessionReadSnapshot((was) => {
+        const next = new Set(was);
+        for (const id of read) next.add(id);
+        for (const id of unread) next.delete(id);
+        return next;
+      });
+    });
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const handleFeedReadFilterChange = useCallback(
     (next: 'unread' | 'read' | 'all') => {
@@ -1033,17 +1059,17 @@ function JournalStream() {
     if (!unreadScopeKey) {
       unreadSnap.current = { key: null, visit: unreadSnap.current.visit + 1, divider: null, ids: new Set() };
     } else if (items.length > 0 && vault) {
-      const prevSeen = getVaultSeen(accountId, vault.id);
+      const prevSeen = getSeenEntry(accountId, vault.id);
       const isShared = (vault.members ?? 1) > 1;
       let divider: { beforeId: string; count: number } | null = null;
       const ids = new Set<string>();
-      if (isShared || prevSeen > 0) {
+      if (isShared || (prevSeen?.at ?? 0) > 0) {
         let beforeId: string | null = null;
         let count = 0;
         for (const item of items) {
           if (isEventLine(item.card.id) || item.card.service) continue;
           if (!item.card.feed && (!item.card.author || isOwnAuthor(item.card.author.id, accountId, vault))) continue;
-          if (item.card.createdAt > prevSeen) {
+          if (isNewSince(item.card, prevSeen)) {
             if (!beforeId) beforeId = item.card.id;
             count++;
             if (ids.size < 30) ids.add(item.card.id);
@@ -1061,32 +1087,43 @@ function JournalStream() {
   const unreadTranslateIds = unreadScopeKey && unreadSnap.current.key === unreadScopeKey ? unreadSnap.current.ids : undefined;
   // Mark a shared/Telegram chat space (or any space manually marked unread) read on open, and advance as new messages arrive
   // without wiping a manual "Mark as unread" flag set while the space is already open.
-  const seenSpaceRef = useRef<{ vaultId: string; latestAt: number }>({ vaultId: '', latestAt: 0 });
+  const seenSpaceRef = useRef({ vaultId: '', latestAt: 0, refreshSeq: feedRefreshSeq, visitedAt: 0 });
   const reportedReadRef = useRef<{ vaultId: string; at: number }>({ vaultId: '', at: 0 });
   useEffect(() => {
     if (!openReadableVaultId) {
-      seenSpaceRef.current = { vaultId: '', latestAt: 0 };
+      seenSpaceRef.current = { vaultId: '', latestAt: 0, refreshSeq: feedRefreshSeq, visitedAt: 0 };
       return;
     }
     // For E2EE vaults, locked cards only expose `updatedAt` (createdAt is encrypted), so advance `seen` to `max(createdAt, updatedAt)`
     // while open so locking an E2EE space with edited entries never triggers a phantom unread badge.
     const isEncryptedOpen = !!vault?.encryption;
     let latestAt = 0;
+    let latestFeedAt = 0;
+    // The newest entry that isn't a feed post.
+    let latestWrittenAt = 0;
     for (const item of listed) {
       const at = isEncryptedOpen ? Math.max(item.card.createdAt, item.card.updatedAt) : item.card.createdAt;
       if (at > latestAt) latestAt = at;
+      if (item.card.feed) latestFeedAt = Math.max(latestFeedAt, item.card.feed.importedAt ?? 0);
+      else if (at > latestWrittenAt) latestWrittenAt = at;
     }
-    const justOpened = seenSpaceRef.current.vaultId !== openReadableVaultId;
-    const grew = latestAt > seenSpaceRef.current.latestAt;
-    seenSpaceRef.current = { vaultId: openReadableVaultId, latestAt };
+    const was = seenSpaceRef.current;
+    const justOpened = was.vaultId !== openReadableVaultId;
+    const refreshed = !justOpened && was.refreshSeq !== feedRefreshSeq;
+    const visitedAt = justOpened || refreshed ? Date.now() : Math.max(was.visitedAt, revisitedAt(openReadableVaultId));
+    seenSpaceRef.current = { vaultId: openReadableVaultId, latestAt: latestWrittenAt, refreshSeq: feedRefreshSeq, visitedAt };
 
     const manual = isVaultManuallyUnread(accountId, openReadableVaultId);
-    if (justOpened) {
+    if (justOpened || refreshed) {
       if ((trackRead && latestAt > 0) || manual) {
-        markVaultSeen(accountId, openReadableVaultId, latestAt || Date.now());
+        markVaultSeen(accountId, openReadableVaultId, latestAt || Date.now(), latestFeedAt);
       }
-    } else if (grew && trackRead && !manual) {
-      markVaultSeen(accountId, openReadableVaultId, latestAt);
+    } else if (trackRead && !manual) {
+      // Messages are read as they come in while the space is open, as in a chat. Feed posts aren't: a feed left open on
+      // one screen would keep marking hundreds as seen on every device. They count from the last visit, which is opening
+      // the space, clicking it again or refreshing it, and what the sync that comes with it brings in.
+      if (Date.now() - visitedAt < FEED_VISIT_SETTLES_MS) markVaultSeen(accountId, openReadableVaultId, latestAt, latestFeedAt);
+      else if (latestWrittenAt > was.latestAt) markVaultSeen(accountId, openReadableVaultId, latestWrittenAt);
     }
     if (isSharedOpen && latestAt > 0) {
       if (reportedReadRef.current.vaultId !== openReadableVaultId || latestAt > reportedReadRef.current.at) {
@@ -1102,7 +1139,7 @@ function JournalStream() {
       }
       if (maxTgId > 0) markTelegramChatRead(accountId, openReadableVaultId, maxTgId);
     }
-  }, [openReadableVaultId, isSharedOpen, isTelegramOpen, trackRead, listed, accountId]);
+  }, [openReadableVaultId, isSharedOpen, isTelegramOpen, trackRead, listed, accountId, feedRefreshSeq]);
   // The space open here, for the journal to open at next time (`SpaceOrSpaces`). Never persist hidden spaces.
   const openSpace = location.pathname === '/journal' && vault && !vault.hidden ? vault.id : undefined;
   useEffect(() => {

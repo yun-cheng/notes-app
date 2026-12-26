@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { FEED_READS_SINCE, KEEP_FEED_READS, REMOVE_OLD_FEED_READS } from './feedReads';
 import { createTestDb } from './testDb';
 
 /**
@@ -24,6 +25,7 @@ const LARGE_TABLES = new Set([
   'card_shares',
   'card_moves',
   'feed_feedback',
+  'feed_reads',
   'reminders',
   'drafts',
   'ptt_comments_snapshots',
@@ -96,6 +98,8 @@ const LARGE_TABLE_STATS: readonly [string, string, string][] = [
   ['feed_feedback', 'idx_feed_feedback_user_updated', '40000 400 1'],
   ['feed_feedback', 'idx_feed_feedback_user_saved', '2000 20 20 1'],
   ['feed_feedback', 'idx_feed_feedback_user_voted', '4000 40 1'],
+  ['feed_reads', 'sqlite_autoindex_feed_reads_1', '200000 2 1'],
+  ['feed_reads', 'idx_feed_reads_user_updated', '200000 1000 1'],
   ['reminders', 'reminders_due', '15000 25'],
   ['reminders', 'idx_reminders_due_card', '15000 25 1'],
   ['calls', 'calls_vault_state', '10000 20 10'],
@@ -635,6 +639,28 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
     sql: `DELETE FROM card_versions WHERE card_id = ? AND id <= (SELECT id FROM card_versions WHERE card_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`,
     forbidTempSort: true,
     expectIndex: 'card_versions_card',
+  },
+  // ── read status across devices (0079_feed_read_sync) ───────────────────────
+  {
+    source: 'server/feedReads.ts:GET /feeds/reads',
+    name: 'posts read since a device last asked',
+    sql: FEED_READS_SINCE,
+    forbidTempSort: true,
+    expectIndex: 'idx_feed_reads_user_updated',
+    expectWithoutStats: { firstStep: /SEARCH feed_reads/, index: 'idx_feed_reads_user_updated' },
+  },
+  {
+    source: 'server/feedReads.ts:PUT /feeds/reads',
+    name: 'find the cards of the posts a device read',
+    sql: KEEP_FEED_READS,
+    expectIndex: 'sqlite_autoindex_cards_1',
+    expectWithoutStats: { firstStep: /SCAN j\b/, index: 'sqlite_autoindex_cards_1' },
+  },
+  {
+    source: 'server/feedReads.ts:REMOVE_OLD_FEED_READS',
+    name: 'daily cleanup of old read marks, user by user',
+    sql: REMOVE_OLD_FEED_READS,
+    expectIndex: 'idx_feed_reads_user_updated',
   },
   // ── feed_feedback bookmarks & lifecycle cleanup (0076_feed_bookmarks) ──────
   {

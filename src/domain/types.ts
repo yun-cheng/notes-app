@@ -286,6 +286,11 @@ export interface CardFeedSource {
   dcardDetailSyncedAt?: number;
   /** Epoch ms when this feed post was last imported or refreshed from its source. */
   syncedAt?: number;
+  /**
+   * Epoch ms when this post reached the space, by the server's clock, never changed after: what a space's unread count
+   * goes by, as a post can arrive long after it was published. Missing from posts imported before 2026-12-26.
+   */
+  importedAt?: number;
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

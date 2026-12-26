@@ -19,10 +19,13 @@ const CHECK_INTERVAL_MS = 3_000;
 /** Safety margin when advancing idle `comments` cursors so same-ms writes and slightly skewed isolates are never skipped. */
 const COMMENT_CURSOR_SKEW_MS = 2_000;
 
-const listeners = new Map<string, Set<() => void>>();
+/** Why a stream is woken: something to sync, or only read status. */
+type WakeReason = 'sync' | 'reads';
+
+const listeners = new Map<string, Set<(why: WakeReason) => void>>();
 
 /** Subscribes to in-isolate wakeups for `userId`. Returns an unsubscribe callback. */
-export function subscribeUser(userId: string, onEvent: () => void): () => void {
+export function subscribeUser(userId: string, onEvent: (why: WakeReason) => void): () => void {
   let set = listeners.get(userId);
   if (!set) {
     set = new Set();
@@ -36,11 +39,11 @@ export function subscribeUser(userId: string, onEvent: () => void): () => void {
 }
 
 /** Immediately wakes any open SSE streams for the given user IDs in this isolate. */
-export function notifyUsers(userIds: Iterable<string>): void {
+export function notifyUsers(userIds: Iterable<string>, why: WakeReason = 'sync'): void {
   for (const id of userIds) {
     const set = listeners.get(id);
     if (!set) continue;
-    for (const fn of [...set]) fn();
+    for (const fn of [...set]) fn(why);
   }
 }
 
@@ -93,9 +96,23 @@ export async function wakeUsers(db: Database, userIds: Iterable<string>): Promis
   notifyUsers(ids);
 }
 
-/** The account's change counter, which `notifyVaultMembers` bumps. */
-async function liveMark(db: Database, userId: string): Promise<number> {
-  return (await db.prepare(`SELECT live_mark FROM users WHERE id = ?`).bind(userId).first<{ live_mark: number }>())?.live_mark ?? 0;
+/**
+ * Tells the account's open streams, here and in other isolates, that its read status changed on one of its devices.
+ * Apart from `wakeUsers`, as there's nothing to sync but the read status itself.
+ */
+export async function bumpReadMark(db: Database, userId: string): Promise<void> {
+  await db
+    .prepare(`UPDATE users SET read_mark = read_mark + 1 WHERE id = ?`)
+    .bind(userId)
+    .run()
+    .catch((err) => console.error('Could not mark read status', err));
+  notifyUsers([userId], 'reads');
+}
+
+/** The account's change counters, in one row: `mark`, which `wakeUsers` bumps, and `reads`, which `bumpReadMark` does. */
+async function liveMarks(db: Database, userId: string): Promise<{ mark: number; reads: number }> {
+  const row = await db.prepare(`SELECT live_mark, read_mark FROM users WHERE id = ?`).bind(userId).first<{ live_mark: number; read_mark: number }>();
+  return { mark: row?.live_mark ?? 0, reads: row?.read_mark ?? 0 };
 }
 
 interface Watermark {
@@ -180,7 +197,11 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
             // Stream already closed by client disconnect.
           }
         };
-        const unsub = subscribeUser(userId, () => {
+        // Told apart from read status, which moves on its own: two of its wakes can come of one change seen, or one after
+        // the change was, and neither is news to sync.
+        let syncWake = false;
+        const unsub = subscribeUser(userId, (why) => {
+          if (why === 'sync') syncWake = true;
           const fn = wake;
           wake = null;
           if (fn) fn();
@@ -200,26 +221,28 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
         };
 
         const waitStep = (ms: number) =>
-          new Promise<boolean>((resolve) => {
-            if (closed || signal.aborted) return resolve(false);
+          new Promise<void>((resolve) => {
+            if (closed || signal.aborted) return resolve();
             if (pendingWake) {
               pendingWake = false;
-              return resolve(true);
+              return resolve();
             }
             const t = setTimeout(() => {
               wake = null;
-              resolve(false);
+              resolve();
             }, ms);
             wake = () => {
               clearTimeout(t);
-              resolve(true);
+              resolve();
             };
           });
 
         try {
-          // Read liveMark BEFORE latestWatermark so a write landing between the two is either reflected in `first`
+          // Read liveMarks BEFORE latestWatermark so a write landing between the two is either reflected in `first`
           // or bumps live_mark past `mark` for the loop below (never missed for the full 25s timeout).
-          const mark = await liveMark(db, userId);
+          const marks = await liveMarks(db, userId);
+          const { mark } = marks;
+          let { reads } = marks;
           // Fast-path idle reconnects: when the client already supplied `markSince` matching `users.live_mark`,
           // nothing changed for this user since its last `hello` — skip the multi-table `latestWatermark` query.
           const openAt = now();
@@ -229,7 +252,7 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
               ? { seq: since, comments: Math.max(commentsSince, idleCommentsFloor), commentsAhead: false }
               : await latestWatermark(db, userId, commentsSince, openAt);
           if (closed) return;
-          controller.enqueue(sse('hello', { seq: first.seq, comments: first.comments, mark }));
+          controller.enqueue(sse('hello', { seq: first.seq, comments: first.comments, mark, reads }));
           const seqAhead = first.seq > since;
           const commentsAhead = first.commentsAhead;
           const markAhead = markSince >= 0 && mark > markSince;
@@ -246,10 +269,17 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
           while (!closed && !signal.aborted) {
             const left = deadline - Date.now();
             if (left <= 0) break;
-            const woke = await waitStep(Math.min(CHECK_INTERVAL_MS, left));
+            await waitStep(Math.min(CHECK_INTERVAL_MS, left));
             if (closed || signal.aborted) break;
-            const nextMark = await liveMark(db, userId);
-            if (woke || nextMark !== mark) {
+            const woke = syncWake;
+            syncWake = false;
+            const { mark: nextMark, reads: nextReads } = await liveMarks(db, userId);
+            if (nextReads !== reads) {
+              if (closed || signal.aborted) break;
+              reads = nextReads;
+              controller.enqueue(sse('reads', { reads }));
+            }
+            if (nextMark !== mark || woke) {
               if (closed || signal.aborted) break;
               const checkCommentsSince = commentsSince > 0 ? commentsSince : first.comments;
               const next = await latestWatermark(db, userId, checkCommentsSince, now());

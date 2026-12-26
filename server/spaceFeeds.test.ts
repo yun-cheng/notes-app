@@ -2341,4 +2341,47 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     const cardAfterPrune = await db.prepare(`SELECT deleted FROM cards WHERE id = ?`).bind(dcardCardId).first<{ deleted: number }>();
     expect(cardAfterPrune?.deleted).toBe(1);
   });
+
+  it('stamps when a post reached the space, and keeps it as its comment count is updated', async () => {
+    const { signIn, call, pull } = setup();
+    const ann = await signIn('ann');
+    const space = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PTT' }) }, ann.cookie)).json()) as { id: string };
+    const bridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'Bridge' }) }, ann.cookie)
+    ).json()) as CreateSpaceFeedResponse;
+    const send = async (pushCount: number) =>
+      (
+        await call('/api/feeds/push', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${bridge.token}` },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: 'ptt:Stock:M.1766000009.A.009',
+                platform: 'ptt',
+                pttBoard: 'Stock',
+                title: 'Older than the visit',
+                text: 'Body',
+                url: 'https://www.ptt.cc/bbs/Stock/M.1766000009.A.009.html',
+                publishedAt: 1_766_000_009_000,
+                pttPushScore: pushCount,
+              },
+            ],
+          }),
+        })
+      ).json();
+    const feed = async () => (JSON.parse((await pull(ann.cookie)).records.find((r) => r.vault_id === space.id)!.payload) as { feed: { importedAt?: number; pttPushScore?: number } }).feed;
+
+    const before = Date.now();
+    expect(await send(3)).toMatchObject({ imported: 1 });
+    const first = await feed();
+    expect(first.importedAt).toBeGreaterThanOrEqual(before);
+    expect(first.importedAt).toBeLessThanOrEqual(Date.now());
+
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await send(40)).toMatchObject({ imported: 0 });
+    const updated = await feed();
+    expect(updated.pttPushScore).toBe(40);
+    expect(updated.importedAt).toBe(first.importedAt);
+  });
 });

@@ -10,7 +10,13 @@ class FakeEventSource {
     this.url = url;
     FakeEventSource.instances.push(this);
   }
-  addEventListener() {}
+  private on = new Map<string, ((ev: { data: string }) => void)[]>();
+  addEventListener(type: string, fn: (ev: { data: string }) => void) {
+    this.on.set(type, [...(this.on.get(type) ?? []), fn]);
+  }
+  hear(type: string, data: object) {
+    for (const fn of this.on.get(type) ?? []) fn({ data: JSON.stringify(data) });
+  }
   close() {
     this.closed = true;
   }
@@ -90,5 +96,41 @@ describe('LiveSync offline guards', () => {
 
     stop();
     expect(FakeEventSource.instances[0].closed).toBe(true);
+  });
+
+  it('has read status fetched as it changes on another device, and again if that failed', async () => {
+    const target = { addEventListener: () => undefined, removeEventListener: () => undefined };
+    (globalThis as Record<string, unknown>).window = target;
+    (globalThis as Record<string, unknown>).document = { ...target, visibilityState: 'visible' };
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, get: () => ({ onLine: true }) });
+    (globalThis as Record<string, unknown>).EventSource = FakeEventSource;
+    let reads = 0;
+    let syncs = 0;
+    let works = true;
+    const live = new LiveSync('u-1', async () => 1, async () => (syncs++, true), undefined, async () => (reads++, works));
+    const stop = live.start();
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    await settle();
+    const es = FakeEventSource.instances[0];
+    const hear = async (type: string, data: object) => {
+      es.hear(type, data);
+      await settle();
+      return reads;
+    };
+    const hello = { seq: 1, comments: 0, mark: 0 };
+    // Whatever changed between opening the app and this stream.
+    expect(await hear('hello', { ...hello, reads: 7 })).toBe(1);
+    expect(await hear('hello', { ...hello, reads: 7 })).toBe(1);
+    expect(await hear('reads', { reads: 8 })).toBe(2);
+    works = false;
+    expect(await hear('reads', { reads: 9 })).toBe(3);
+    works = true;
+    expect(await hear('hello', { ...hello, reads: 9 })).toBe(4);
+    expect(await hear('hello', { ...hello, reads: 9 })).toBe(4);
+    // An older server says nothing of it.
+    expect(await hear('hello', hello)).toBe(4);
+    expect(syncs).toBe(0);
+    expect(es.closed).toBe(false);
+    stop();
   });
 });

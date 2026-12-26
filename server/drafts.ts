@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { DRAFT_KINDS, type DraftChange, type DraftsResponse, type ServerDraft } from '../src/sync/protocol';
-import type { AppEnv } from './db';
+import type { AppEnv, Database } from './db';
+import { bumpReadMark } from './live';
 
 /**
  * Drafts, kept for each account so they follow it from device to device, as a chat app's do: what's written in the
@@ -25,6 +26,52 @@ const isChange = (d: unknown): d is DraftChange => {
   const { kind, key } = (d ?? {}) as Partial<DraftChange>;
   return typeof kind === 'string' && (DRAFT_KINDS as readonly string[]).includes(kind) && typeof key === 'string' && key.length > 0 && key.length <= MAX_KEY && 'value' in (d as object);
 };
+
+/** A space's read mark, as a device sends it: a `seen` draft, keyed by the space (`SeenEntry` in `vaultSeen.ts`). */
+interface SeenMark {
+  at: number;
+  feedAt?: number;
+  unread?: true;
+}
+
+function parseSeen(value: unknown): SeenMark {
+  const time = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+  if (typeof value === 'number') return { at: time(value) };
+  const { at, feedAt, unread } = (value ?? {}) as { at?: unknown; feedAt?: unknown; unread?: unknown };
+  return { at: time(at), ...(time(feedAt) ? { feedAt: time(feedAt) } : {}), ...(unread === true ? { unread: true as const } : {}) };
+}
+
+/**
+ * Keeps a space's read mark. Unlike other drafts, the last to arrive doesn't simply win: a mark only moves forward, or
+ * a device back from days away would send its old one over a newer, and every other device would count those entries as
+ * unread again. An explicit "Mark as unread", or taking it off, still goes through.
+ *
+ * `guessFeedAt` is for an app that doesn't send `feedAt` (the native apps, for now), from a space with feeds: as its
+ * mark moves forward, the posts that had arrived by now are taken as seen. That's more than was, as those apps also move
+ * it for posts that arrive while the space is left open; without it, opening a feed there would never clear it here.
+ */
+function keepSeen(db: Database, user: string, vaultId: string, mark: SeenMark, guessFeedAt: boolean, now: number) {
+  const body = JSON.stringify(guessFeedAt ? { ...mark, feedAt: now } : mark);
+  const old = (field: string) => `COALESCE(json_extract(drafts.body, '$.${field}'), 0)`;
+  const sent = (field: string) => `COALESCE(json_extract(excluded.body, '$.${field}'), 0)`;
+  const feedAt = `(CASE WHEN ?5 AND ${sent('at')} <= ${old('at')} THEN ${old('feedAt')} ELSE MAX(${sent('feedAt')}, ${old('feedAt')}) END)`;
+  return db
+    .prepare(
+      `INSERT INTO drafts (user_id, kind, key, body, updated_at) VALUES (?1, 'seen', ?2, ?3, ?4)
+       ON CONFLICT (user_id, kind, key) DO UPDATE SET
+         body = CASE
+           WHEN drafts.body IS NULL OR json_type(drafts.body) != 'object' THEN excluded.body
+           WHEN ${sent('at')} < ${old('at')} AND ${feedAt} = ${old('feedAt')} AND ${sent('unread')} = 0 THEN drafts.body
+           ELSE json_patch(excluded.body, json_object('at', MAX(${sent('at')}, ${old('at')}), 'feedAt', NULLIF(${feedAt}, 0)))
+         END,
+         updated_at = MAX(excluded.updated_at, drafts.updated_at + 1)`,
+    )
+    .bind(user, vaultId, body, now, guessFeedAt ? 1 : 0);
+}
+
+/** Which of these spaces have feeds, of those the account can open: what it keeps mustn't tell it of others. */
+export const FEED_SPACES_AMONG = `SELECT DISTINCT f.vault_id FROM json_each(?) j CROSS JOIN space_feeds f ON f.vault_id = j.value
+  WHERE EXISTS (SELECT 1 FROM vault_access a WHERE a.vault_id = f.vault_id AND a.user_id = ?)`;
 
 export function draftRoutes(app: Hono<AppEnv>, now: () => number) {
   /** Those changed after `since` (all of them without it), and the time to ask from next. */
@@ -92,18 +139,34 @@ export function draftRoutes(app: Hono<AppEnv>, now: () => number) {
       ]);
       if ((total?.n ?? 0) + unique.size - (existing?.n ?? 0) > MAX_DRAFTS) return c.json({ error: 'Too many drafts kept' }, 413);
     }
+    const seenMarks = new Map<number, SeenMark>();
+    changes.forEach((d, i) => {
+      if (d.kind === 'seen' && d.value !== null) seenMarks.set(i, parseSeen(d.value));
+    });
+    const withoutFeedAt = [...seenMarks].filter(([, mark]) => mark.feedAt === undefined).map(([i]) => changes[i].key);
+    const feedSpaces = new Set<string>();
+    if (withoutFeedAt.length) {
+      const { results } = await db
+        .prepare(FEED_SPACES_AMONG)
+        .bind(JSON.stringify(withoutFeedAt), user)
+        .all<{ vault_id: string }>();
+      for (const r of results) feedSpaces.add(r.vault_id);
+    }
     // Each its own moment, so a device asking `since` one of them gets the rest.
     const start = now();
     await db.batch(
-      changes.map((d, i) =>
-        db
+      changes.map((d, i) => {
+        const mark = seenMarks.get(i);
+        if (mark) return keepSeen(db, user, d.key, mark, mark.feedAt === undefined && feedSpaces.has(d.key), start + i);
+        return db
           .prepare(
             `INSERT INTO drafts (user_id, kind, key, body, updated_at) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (user_id, kind, key) DO UPDATE SET body = excluded.body, updated_at = MAX(excluded.updated_at, drafts.updated_at + 1)`,
           )
-          .bind(user, d.kind, d.key, bodies[i], start + i),
-      ),
+          .bind(user, d.kind, d.key, bodies[i], start + i);
+      }),
     );
+    if (seenMarks.size) await bumpReadMark(db, user);
     return c.json({ ok: true });
   });
 }

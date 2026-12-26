@@ -211,8 +211,13 @@ async function verifyFeedScreens(
   prefix: string,
   { expectDark }: { expectDark: boolean },
 ) {
-  // Clear client-side feed read history before full reload so prior viewport passes' post-detail visits
-  // never hide the seeded posts from the default Unread For You feed.
+  // Clear feed read history, the account's and this browser's, before full reload so prior viewport passes' post-detail
+  // visits never hide the seeded posts from the default Unread For You feed.
+  const now = Date.now();
+  const cleared = await page.request.put('/api/feeds/reads', {
+    data: { now, reads: [feed.pttCardId, feed.dcardCardId].map((cardId) => ({ cardId, at: now, read: false })) },
+  });
+  expect(cleared.ok(), `clear read posts failed: ${cleared.status()}`).toBe(true);
   await page.evaluate(() => {
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith('notes.feed.read')) localStorage.removeItem(key);

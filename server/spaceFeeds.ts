@@ -113,6 +113,22 @@ const PTT_COMMENTS_CACHE_TTL_MS = 15_000;
 const PTT_COMMENTS_CACHE_MAX = 15;
 const BBS_SNAPSHOT_FRESH_MS = 60_000;
 const BBS_SNAPSHOT_RETENTION_MS = 30 * 86_400_000;
+/**
+ * How stale an imported post's `last_seen_at` may get before a poll that sees it again writes a fresh one. Daily
+ * cleanup only drops posts unseen for 180 days, so a daily stamp is enough, and stamping every post on every poll
+ * made feed polling the largest share of D1's daily write limit.
+ */
+const LAST_SEEN_REFRESH_MS = 86_400_000;
+
+/** Stamps already-imported posts a poll saw again, so the 180-day cleanup never drops a post that's still live. */
+function touchSeenFeedItems(db: Database, vaultId: string, externalIds: readonly string[], now: number) {
+  return db
+    .prepare(
+      `UPDATE space_feed_items SET last_seen_at = ?
+       WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?)) AND last_seen_at < ?`,
+    )
+    .bind(now, vaultId, JSON.stringify(externalIds), now - LAST_SEEN_REFRESH_MS);
+}
 const MAX_BBS_SNAPSHOT_COMMENTS = 400;
 const MAX_BBS_COMMENT_JSON_BYTES = 128 * 1024;
 const MAX_PUSH_BODY_BYTES = 512 * 1024;
@@ -623,17 +639,8 @@ async function ingestFeedItems(
     });
   }
 
-  // Touch `last_seen_at` on already-imported items so active posts are never re-imported after 180-day cleanup.
   const housekeep: ReturnType<Database['prepare']>[] = [];
-  if (existingExternalIds.length) {
-    housekeep.push(
-      db
-        .prepare(
-          `UPDATE space_feed_items SET last_seen_at = ? WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?))`,
-        )
-        .bind(now, feed.vault_id, JSON.stringify(existingExternalIds)),
-    );
-  }
+  if (existingExternalIds.length) housekeep.push(touchSeenFeedItems(db, feed.vault_id, existingExternalIds, now));
   for (const ov of oversizedToRelease) {
     housekeep.push(
       db
@@ -1685,12 +1692,7 @@ async function syncPttBoardFeed(
       .all<{ external_id: string }>();
     for (const r of existingRows) existingIds.add(r.external_id);
     if (existingIds.size > 0) {
-      await db
-        .prepare(
-          `UPDATE space_feed_items SET last_seen_at = ? WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?))`,
-        )
-        .bind(now, feed.vault_id, JSON.stringify([...existingIds]))
-        .run();
+      await touchSeenFeedItems(db, feed.vault_id, [...existingIds], now).run();
 
       // Refresh push badges on already-imported articles from page 1 using zero extra HTTP requests.
       const pushRefreshes = matching

@@ -4,7 +4,7 @@ How fast each app is with a real person's amount of notes, measured, so it needn
 was tried, how, the numbers before and after each fix, and what's still slow. Measure again after a change that could
 move these numbers, and update this file with the new ones and the date.
 
-_Last measured 2026-12-11 (web bundle & warm reload; Photos 2026-12-08; the rest 2026-12-03)._
+_Last measured 2026-12-26 (server D1; web bundle & warm reload 2026-12-11; Photos 2026-12-08; the rest 2026-12-03)._
 
 ## The data
 
@@ -103,6 +103,22 @@ a jump on the rail settles in under 0.2 s; typing in the journal box takes 17 ms
 | First-time search on 10,000 cards | > 3 s waiting on "Searching…" (20+ s on debug; ANR before backgrounding) | instant (< 0.5 s, results appear as typing finishes) | Replaced per-call `Regex` in `CardSearch.tokenize` (30,000+ compilations/build) with a zero-regex Unicode scanner, built a sorted inverted index in parallel across cores, and pre-warmed search in the background once `loaded = true` |
 | First sync | | about 21 s of CPU (debug: 41 s, over a minute) | Pages put away 2,000 at a time; each card parsed once |
 | An empty journal while loading | "Nothing yet" for several seconds | blank until read | `loaded` |
+
+### Server (Cloudflare D1, free plan: 5 million rows read and 100,000 written a day)
+
+Measured 2026-12-26 on the live database (7,376 cards, 4,884 feed posts in two feed spaces, 10 feeds, 3 people signed
+in): daily totals from `wrangler d1 insights notes-app --remote --time-period <1h|6h|1d> --sort-by reads --json`, and
+single queries run read-only with `wrangler d1 execute notes-app --remote --json`, whose `meta.rows_read` is D1's own
+count. D1 never runs `ANALYZE`, so it plans with no `sqlite_stat1`: the no-stats plan in `server/queryPlan.test.ts`
+is the one production runs (`expectWithoutStats` checks it, with `node:sqlite` standing in for D1's SQLite, so
+measure on D1 too).
+
+| What | Before | After | Fix |
+|---|---|---|---|
+| Whole database | 4.36 million rows read in the 16 hours to 17:00 UTC (87% of a day's limit), most of it before #154 was live | with #154 live, about 130,000 an hour while the digest worked through older posts, nearly all of it the two rows below | Feed AI digest and other crons (#154), deployed by hand 2026-12-26 |
+| Checking which posts on a feed page may use shared AI summaries (`loadTrustedSharedAiCardOrigins`), 30 posts | 5,048 rows read (every saved feed post in the person's spaces) | 270 | Starts from the posts asked about (`json_each … CROSS JOIN space_feed_items`) so `idx_space_feed_items_card` is used. The same check for public posts (`filterEligiblePublicRssCardOrigins`) already read 210 and is unchanged |
+| Polling a feed whose posts were all seen before | one write per post seen, every poll: about 2% of the daily write limit per feed | one write per post a day | `last_seen_at` refreshed only when over a day old (`touchSeenFeedItems`); cleanup drops posts unseen for 180 days |
+| Scheduled AI digest, finding posts to summarize, each run with new posts | about 5,700 rows (the past week's feed posts in both spaces) | about 1,500 (two days') | `AUTO_DIGEST_WINDOW_MS`: looks back two days, not seven |
 
 ## Still slow
 

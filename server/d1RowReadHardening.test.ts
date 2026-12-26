@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { openCommentCounts } from './comments';
-import { runScheduledFeedAi } from './feedDigest';
+import { AUTO_DIGEST_DAILY_CAP, runScheduledFeedAi } from './feedDigest';
 import { wakeUsers } from './live';
 import { pullRecords } from './sync';
-import { people, rec } from './testHarness';
+import { people, rec, setup } from './testHarness';
 
 async function readStreamText(res: Response): Promise<string> {
   const reader = res.body!.getReader();
@@ -235,6 +235,49 @@ describe('D1 row-read hardening invariants', () => {
       .bind(ann.user.id)
       .first<{ last_auto_digest_seq: number }>();
     expect(wm?.last_auto_digest_seq).toBe(0);
+  });
+
+  it('auto-digests only the last two days of posts, and finishes the next day what the budget left over', async () => {
+    const HOUR = 3_600_000;
+    const now = Date.UTC(2026, 11, 20, 12);
+    const { signIn, call, push, db } = setup({ startAt: now });
+    const ann = await signIn('ann');
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ autoDigest: true, lang: 'en' }) }, ann.cookie);
+    const post = (id: string, createdAt: number) =>
+      rec(ann.vault, id, {
+        updated_at: createdAt,
+        payload: JSON.stringify({
+          type: 'note',
+          title: `Story ${id}`,
+          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Body of ${id}.` }] }] },
+          createdAt,
+          feed: { platform: 'rss', source: 'TechBlog', url: `https://example.com/${id}`, externalId: `rss:${id}` },
+        }),
+      });
+    const ai = {
+      run: async (_model: string, input: { messages?: { content: string }[] }) => {
+        const { posts = [] } = JSON.parse(input.messages?.[1]?.content ?? '{}') as { posts?: { id: number }[] };
+        const items = posts.map((p) => ({ id: p.id, labels: ['tech'], summary: 'Summary.', clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [] }));
+        return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
+      },
+    };
+    const summarized = async () =>
+      (await db.prepare(`SELECT card_id FROM feed_card_ai ORDER BY card_id`).all<{ card_id: string }>()).results.map((r) => r.card_id);
+
+    // One call left today and 12 posts in the window: the newest 10 are summarized, two are left over.
+    const recent = Array.from({ length: 12 }, (_, i) => post(`recent-${String(i).padStart(2, '0')}`, now - (i + 1) * HOUR));
+    const pushed = await push(ann.cookie, [...recent, post('three-days-old', now - 72 * HOUR)]);
+    expect(pushed.every((r) => r.status === 'ok')).toBe(true);
+    await db
+      .prepare(`INSERT INTO feed_ai_counts (user_id, day, used) VALUES (?, '2026-12-20', ?)`)
+      .bind(ann.user.id, AUTO_DIGEST_DAILY_CAP - 1)
+      .run();
+    expect((await runScheduledFeedAi({ DB: db, AI: ai as never }, now)).autoDigestedCards).toBe(10);
+    expect(await summarized()).not.toContain('recent-11');
+
+    // The next day's budget reaches those two; the three-day-old post stays out of the window.
+    expect((await runScheduledFeedAi({ DB: db, AI: ai as never }, now + 24 * HOUR)).autoDigestedCards).toBe(2);
+    expect(await summarized()).toEqual(recent.map((r) => r.id).sort());
   });
 
   it('merges multi-vault cards and shared cards accurately in seq order via covering-index pullRecords', async () => {

@@ -144,6 +144,43 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(listed.feeds[0].lastItemCount).toBe(2);
   });
 
+  it('stamps an already-imported post as seen at most once a day, so repeat polls write nothing', async () => {
+    const start = 1_765_875_000_000;
+    const webFetch: WebFetch = async () =>
+      new Response(SAMPLE_JSON_FEED(), { status: 200, headers: { 'content-type': 'application/feed+json' } });
+    const { db, signIn, call, advance } = setup({ startAt: start, webFetch });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Instagram' }) }, ann.cookie)
+    ).json()) as { id: string };
+    const added = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://rsshub.example.com/ig?format=json', intervalMinutes: 15 }) },
+        ann.cookie,
+      )
+    ).json()) as CreateSpaceFeedResponse;
+    expect(added.imported).toBe(1);
+    const lastSeen = async () =>
+      (await db.prepare(`SELECT last_seen_at FROM space_feed_items WHERE vault_id = ?`).bind(space.id).first<{ last_seen_at: number }>())
+        ?.last_seen_at;
+    expect(await lastSeen()).toBe(start);
+
+    // Seen again 16 minutes and then 23 hours later: still fresh, so the stamp stays as it was.
+    advance(16 * 60_000);
+    expect(await pollDueSpaceFeeds({ DB: db }, start + 16 * 60_000, webFetch)).toEqual({ polled: 1, imported: 0 });
+    expect(await lastSeen()).toBe(start);
+    advance(23 * 3_600_000);
+    await call(`/api/vaults/${space.id}/feeds/${added.feed.id}/sync`, { method: 'POST' }, ann.cookie);
+    expect(await lastSeen()).toBe(start);
+
+    // Over a day since the last stamp: the next poll that sees it refreshes it.
+    advance(60 * 60_000);
+    const later = start + 16 * 60_000 + 24 * 3_600_000;
+    expect(await pollDueSpaceFeeds({ DB: db }, later, webFetch)).toEqual({ polled: 1, imported: 0 });
+    expect(await lastSeen()).toBe(later);
+  });
+
   it('handles mid-stream errors, binary responses, and parse errors with backoff without poisoning cron', async () => {
     const webFetch: WebFetch = async (url) => {
       if (url.includes('stream-abort')) {

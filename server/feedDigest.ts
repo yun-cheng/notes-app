@@ -927,6 +927,10 @@ async function loadUserFeedCards(
       `JOIN vaults v ON v.id = c.vault_id`,
     ];
     const joinBinds: unknown[] = [userId];
+    // Given posts come first, as in `loadTrustedSharedAiCardOrigins`, or one post costs a read of every post in its space.
+    const cardIds = [...new Set(opts.cardIds?.slice(0, 50))];
+    const from = cardIds.length ? `json_each(?) ids CROSS JOIN cards c ON c.id = ids.value` : `cards c`;
+    const fromBinds = cardIds.length ? [JSON.stringify(cardIds)] : [];
     const conds = [
       `c.deleted = 0`,
       `(c.expires_at IS NULL OR c.expires_at > ?)`,
@@ -968,10 +972,6 @@ async function loadUserFeedCards(
       conds.push(`coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) >= ?`);
       condBinds.push(opts.sinceMs);
     }
-    if (opts.cardIds && opts.cardIds.length > 0) {
-      conds.push(`c.id IN (SELECT value FROM json_each(?))`);
-      condBinds.push(JSON.stringify(opts.cardIds.slice(0, 50)));
-    }
     if (cleanSourceFilter.length > 0) {
       conds.push(sqlMatchesAutoSourceFilter('c', '?', { knownNonEmptyArray: true }));
       condBinds.push(JSON.stringify(cleanSourceFilter));
@@ -980,13 +980,13 @@ async function loadUserFeedCards(
     const res = await db
       .prepare(
         `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
-         FROM cards c
+         FROM ${from}
          ${joins.join('\n         ')}
          WHERE ${conds.join(' AND ')}
          ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
          LIMIT ?`,
       )
-      .bind(...joinBinds, ...condBinds, limit)
+      .bind(...fromBinds, ...joinBinds, ...condBinds, limit)
       .all<ReadableFeedCardRow>();
     results = res.results;
   }
@@ -1767,6 +1767,37 @@ async function loadTrustedSharedAiCardOrigins(
     .all<{ card_id: string; feed_url: string }>();
   for (const r of results) allowed.set(r.card_id, r.feed_url);
   return allowed;
+}
+
+/**
+ * The given posts that may still be learned from or cited: not deleted, expired or view-once, in a space this person
+ * can open that is unencrypted, allows cloud AI, and is neither locked nor hidden.
+ * CROSS JOIN for the same reason as in `loadTrustedSharedAiCardOrigins`; scrolling the feed runs this often.
+ */
+export const READABLE_FEED_CARDS_BY_ID = `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
+  FROM json_each(?) ids
+  CROSS JOIN cards c ON c.id = ids.value
+  JOIN vaults v ON v.id = c.vault_id
+  JOIN vault_access va ON va.vault_id = v.id AND va.user_id = ?
+  LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
+  WHERE c.deleted = 0
+    AND (c.expires_at IS NULL OR c.expires_at > ?)
+    AND ${NOT_VIEW_ONCE_SQL('c')}
+    AND v.encryption IS NULL AND v.cloud_translate = 1
+    AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`;
+
+/** Runs `READABLE_FEED_CARDS_BY_ID` for `cardIds`, which mustn't repeat: a repeated id returns its row twice. */
+async function loadReadableFeedCardRows(
+  db: Database,
+  userId: string,
+  cardIds: readonly string[],
+  at: number,
+): Promise<ReadableFeedCardRow[]> {
+  const { results } = await db
+    .prepare(READABLE_FEED_CARDS_BY_ID)
+    .bind(JSON.stringify(cardIds), userId, userId, at)
+    .all<ReadableFeedCardRow>();
+  return results;
 }
 
 /** Loads server-ingested metadata rows from `feed_url_embeddings` so user-edited cards can never write to `feed_url_ai`. */
@@ -3129,21 +3160,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       const missingFromPage = citedIds.filter((id) => !readableSet.has(id));
       let allCitedReadable = true;
       if (missingFromPage.length > 0) {
-        const { results: citedRows } = await c.env.DB.prepare(
-          `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
-           FROM cards c
-           JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
-           JOIN vaults v ON v.id = c.vault_id
-           LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
-           WHERE c.id IN (SELECT value FROM json_each(?))
-             AND c.deleted = 0
-             AND (c.expires_at IS NULL OR c.expires_at > ?)
-             AND ${NOT_VIEW_ONCE_SQL('c')}
-             AND v.encryption IS NULL AND v.cloud_translate = 1
-             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
-        )
-          .bind(userId, userId, JSON.stringify(missingFromPage), at)
-          .all<ReadableFeedCardRow>();
+        const citedRows = await loadReadableFeedCardRows(c.env.DB, userId, missingFromPage, at);
         allCitedReadable =
           citedRows.filter((r) => {
             const card = decodeFeedCard(r, at);
@@ -3683,26 +3700,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       return c.json<FeedFeedbackBatchResponse>({ profile, processed: 0 });
     }
 
-    const uniqueCardIdsJson = JSON.stringify([...new Set(events.map((e) => e.cardId))]);
-    const [{ results: cardRows }, { results: fbRows }] = await Promise.all([
-      c.env.DB.prepare(
-        `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
-         FROM cards c
-         JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
-         JOIN vaults v ON v.id = c.vault_id
-         LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
-         WHERE c.id IN (SELECT value FROM json_each(?)) AND c.deleted = 0
-           AND (c.expires_at IS NULL OR c.expires_at > ?)
-           AND ${NOT_VIEW_ONCE_SQL('c')}
-           AND v.encryption IS NULL AND v.cloud_translate = 1
-           AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
-      )
-        .bind(userId, userId, uniqueCardIdsJson, at)
-        .all<ReadableFeedCardRow>(),
+    const uniqueCardIds = [...new Set(events.map((e) => e.cardId))];
+    const [cardRows, { results: fbRows }] = await Promise.all([
+      loadReadableFeedCardRows(c.env.DB, userId, uniqueCardIds, at),
       c.env.DB.prepare(
         `SELECT card_id, vote, signals FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT value FROM json_each(?))`,
       )
-        .bind(userId, uniqueCardIdsJson)
+        .bind(userId, JSON.stringify(uniqueCardIds))
         .all<{ card_id: string; vote: number; signals: string }>(),
     ]);
 

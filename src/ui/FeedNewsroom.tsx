@@ -878,6 +878,21 @@ export default function FeedNewsroom({
     void loadState({ force: true });
   }, [refreshSeq, loadState, accountId, vaultId]);
 
+  // A space that turned private takes its summaries off the screen too, and a briefing that may be about it. Loading again
+  // also drops an answer still on its way, which was asked for before.
+  const aiVaultIds = useMemo(() => new Set(vaults.filter((v) => isVaultCloudAiAllowed(v)).map((v) => v.id)), [vaults, isVaultCloudAiAllowed]);
+  const prevAiVaultIdsRef = useRef(aiVaultIds);
+  useEffect(() => {
+    const prev = prevAiVaultIdsRef.current;
+    prevAiVaultIdsRef.current = aiVaultIds;
+    if ([...prev].every((id) => aiVaultIds.has(id))) return;
+    setEnrichments((cur) => new Map([...cur].filter(([, ai]) => aiVaultIds.has(ai.vaultId))));
+    setLatestMorningBriefing(null);
+    setBriefing(null);
+    setAskResult(null);
+    void loadState({ force: true });
+  }, [aiVaultIds, loadState]);
+
   // Background implicit signal batches update learned state silently without changing displayed scores or list order!
   useFeedSignalProfileUpdates((updatedProfile) => {
     if (!mountedRef.current) return;

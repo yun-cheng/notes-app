@@ -40,11 +40,6 @@ const listeners = new Set<() => void>();
 const cardAiListeners = new Set<(accountId: string, items: readonly FeedCardAi[]) => void>();
 let mutationVersion = 0;
 
-/** Monotonic counter incremented whenever prefs are explicitly updated or cleared, for stale-warmup guards. */
-export function getFeedAutoSummarizePrefsVersion(): number {
-  return mutationVersion;
-}
-
 // Purge cached summaries from RAM whenever private spaces lock so locked content never lingers in memory.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener(BEFORE_LOCK_EVENT, () => {
@@ -175,6 +170,15 @@ export function clearCachedFeedCardAiForVault(
   if (!map) return;
   for (const [cardId, record] of map) {
     if (record.ai.vaultId === vaultId) map.delete(cardId);
+  }
+}
+
+/** Drops the summaries of spaces that aren't among `eligibleVaultIds`. */
+export function pruneCachedFeedCardAi(accountId: string, eligibleVaultIds: ReadonlySet<string>): void {
+  const map = cardAiByAccount.get(accountId);
+  if (!map) return;
+  for (const [cardId, record] of map) {
+    if (!eligibleVaultIds.has(record.ai.vaultId)) map.delete(cardId);
   }
 }
 

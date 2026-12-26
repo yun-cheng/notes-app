@@ -85,9 +85,11 @@ then the Settings list.
 - **Back on a phone:** from a space to this page, never to another space; then the first tab; then out of the app.
 - **Back on desktop** never returns to the space before.
 - **New note** goes to the open space if it can be written to, else Quick notes.
-- **Unread badge:** what others added since the space was last read, synced across devices. Counted for shared spaces,
-  muted ones too; and, once opened a first time, for Telegram and WhatsApp chats and Feed Spaces.
-  - Not counted: archived spaces, Saved Messages, sensitive posts, Feed Spaces in Calm mode.
+- **Unread badge:** what others added since the space was last read, synced across devices within seconds. Counted for shared
+  spaces, muted ones too; and, once opened a first time, for Telegram and WhatsApp chats and Feed Spaces.
+  - A feed's posts count by when they reached the space, not when they were published, since it was last opened, clicked again
+    or refreshed (and 15 seconds after). Left open, a feed doesn't keep marking new ones seen.
+  - Not counted: archived spaces, Saved Messages, Feed Spaces in Calm mode, and posts already read, muted or sensitive.
   - Marked unread by hand shows at least 1, even in Calm mode.
   - The Spaces tab shows the total, "99+" at most. While on More with nothing unread, a dot there means a space is open.
 - **Preview:** the newest entry, translated if the space is. Groups start it with "Ann: " or "You: "; chats between two

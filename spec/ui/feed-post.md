@@ -101,8 +101,8 @@ the top are icons only.
   yet.", or, when it says there are some, "This post has 24 comments." and how to get them.
 - **Dcard wants a check:** a bar above the text says why, with "Open Dcard to verify ↗" and "Retry". It tries again when you
   come back to the app.
-- **Encrypted spaces and view-only:** no AI, and nothing about a link leaves the app: its card shows only the site and path.
-- **PIN and hidden spaces:** no AI and no previews of ordinary links. Short-media links still open, through our server.
+- **Private spaces (encrypted, PIN or hidden) and view-only:** no AI, and nothing about a link leaves the app, short-media links
+  too: its card shows only the site and path, and opens outside.
 - **Dark:** PTT's text colours have their own dark set, in `styles.css` (`ptt`); on a coloured background they stay the same.
 
 ## Deliberate choices

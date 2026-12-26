@@ -7,6 +7,7 @@ import { relativeDay } from '../../domain/dates';
 import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
 import { entryMatcher, filterParams, isNarrowed, whenRange } from '../../domain/stream';
 import { isPureMedia } from '../../domain/mediaEntry';
+import { canUnfurlFeedLinksForVault } from '../../domain/privacyTiers';
 import { COMMON_REACTIONS } from '../../domain/reactions';
 import type { Card, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useCardsSelect, useServices, useToday } from '../../state/CardsContext';
@@ -471,11 +472,12 @@ const fileText = (file: DayItem<FileInfo>) => file.name;
 function LinkRow({ url, card }: { url: string; card: Card }) {
   const { vaults, keyring } = useCards();
   const vault = vaults.find((v) => v.id === card.vaultId);
+  const feed = card.type !== 'tag' && card.feed;
   const ref = useRef<HTMLSpanElement>(null);
   const near = useInView(ref, '600px 0px');
   return (
     <span ref={ref} className="held__thing">
-      <LinkCard url={url} preview={near && !!vault && !vault.encryption && !keyring.isEncrypted(card.vaultId)} address />
+      <LinkCard url={url} preview={near && !!vault && !vault.encryption && !keyring.isEncrypted(card.vaultId) && (!feed || canUnfurlFeedLinksForVault(vault))} address />
     </span>
   );
 }

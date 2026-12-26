@@ -11,7 +11,6 @@ import {
   updateRememberedFeedPostScroll,
 } from './feedSpaceSession';
 import {
-  canUnfurlFeedLinksForVault,
   extractFeedPreviewLinks,
   isPreviewableFeedLinkUrl,
   normalizeFeedLinkKey,
@@ -19,6 +18,7 @@ import {
   splitInlineLines,
   stripImageUrlsFromExcerpt,
 } from './FeedReaderBody';
+import { canUnfurlFeedLinksForVault } from '../domain/privacyTiers';
 import type { Vault } from '../domain/types';
 
 describe('resolveInlineImageUrl', () => {

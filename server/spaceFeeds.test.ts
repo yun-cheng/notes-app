@@ -1423,7 +1423,7 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     );
     expect(clear1Res.status).toBe(200);
     const clear1 = (await clear1Res.json()) as { cleared: number; keptPinned: number };
-    expect(clear1).toEqual({ cleared: 1, keptPinned: 1 });
+    expect(clear1).toEqual({ cleared: 1, keptPinned: 1, keptSaved: 0 });
 
     const pulled1 = (await pull(ann.cookie, 0)) as PullResponse;
     expect(pulled1.records.find((r) => r.id === unpinnedCardId)?.deleted).toBe(true);
@@ -1467,7 +1467,7 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       ann.cookie,
     );
     expect(clear2Res.status).toBe(200);
-    expect(await clear2Res.json()).toEqual({ cleared: 2, keptPinned: 0 });
+    expect(await clear2Res.json()).toEqual({ cleared: 2, keptPinned: 0, keptSaved: 0 });
     const manualAfter = await db.prepare(`SELECT deleted FROM cards WHERE id = 'manual-note-1'`).first<{ deleted: number }>();
     expect(manualAfter?.deleted).toBe(0);
 
@@ -1838,6 +1838,48 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       ann.cookie,
     );
     expect(recoveredRes.status).toBe(200);
+  });
+
+  it('keeps posts anyone in the space saved when clearing, unless told not to', async () => {
+    const { db, call, signIn, pull } = setup({ startAt: Date.parse('2026-12-20T10:00:00Z') });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+    const cat = await signIn('cat');
+    const space = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Saved', chat: { feed: { enabled: true } } }) }, ann.cookie)
+    ).json()) as { id: string };
+    for (const who of ['bob', 'cat']) {
+      await call(`/api/vaults/${space.id}/members`, { method: 'POST', body: JSON.stringify({ email: `${who}@example.com`, role: 'viewer' }) }, ann.cookie);
+    }
+    const bridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'x', title: 'X' }) }, ann.cookie)
+    ).json()) as CreateSpaceFeedResponse;
+    const items = ['plain', 'liked', 'bob', 'pinned', 'left'].map((n) => ({ externalId: `x:${n}`, platform: 'x', title: n, text: n, url: `https://x.com/a/status/${n}` }));
+    const push = async () =>
+      (await (
+        await call('/api/feeds/push', { method: 'POST', headers: { authorization: `Bearer ${bridge.token}` }, body: JSON.stringify({ items }) })
+      ).json()) as { imported: number; cardIds: string[] };
+    const [plain, liked, savedByBob, savedAndPinned, savedByOneWhoLeft] = (await push()).cardIds;
+    const feedback = async (cardId: string, signal: string, cookie: string) =>
+      expect((await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId, signal }) }, cookie)).status).toBe(200);
+    await feedback(liked, 'vote_up', ann.cookie);
+    await feedback(savedByBob, 'save', bob.cookie);
+    await feedback(savedAndPinned, 'save', ann.cookie);
+    await feedback(savedByOneWhoLeft, 'save', cat.cookie);
+    await db.prepare(`UPDATE cards SET payload = json_set(payload, '$.pinnedAt', 5) WHERE id = ?`).bind(savedAndPinned).run();
+    await db.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = (SELECT id FROM users WHERE email = 'cat@example.com')`).bind(space.id).run();
+
+    const clear = async (keepPinned?: boolean) =>
+      (await call(`/api/vaults/${space.id}/feeds/clear`, { method: 'POST', body: JSON.stringify({ keepPinned }) }, ann.cookie)).json();
+    expect(await clear()).toEqual({ cleared: 3, keptPinned: 1, keptSaved: 1 });
+    const { records } = (await pull(ann.cookie, 0)) as PullResponse;
+    const gone = (id: string) => records.find((r) => r.id === id)?.deleted;
+    expect([plain, liked, savedByOneWhoLeft].map(gone)).toEqual([true, true, true]);
+    expect([savedByBob, savedAndPinned].map(gone)).toEqual([false, false]);
+
+    // Fetched again, the kept ones aren't doubled.
+    expect((await push()).imported).toBe(3);
+    expect(await clear(false)).toEqual({ cleared: 5, keptPinned: 0, keptSaved: 0 });
   });
 
   it('hardens E2EE ptt_comments_snapshots TOCTOU, token-gated RSS isolation, and feeds/clear cleanup', async () => {

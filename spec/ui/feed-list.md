@@ -83,8 +83,9 @@ Chips, in order. A chip shows its name until something other than its default is
   its comments. A photo opens the photo viewer.
 - **Source, category and tag on a post** filter the list; the same one again clears it. A category belongs to its own
   board. In all feeds, a source filters by its platform.
-- **Read:** opening a post, or its original, marks it read, on this device for this account.
+- **Read:** opening a post, its original or its AI summary marks it read, on all your devices within seconds.
 - **Unread:** a post read now stays, dimmed, until a refresh, Clear all, a new pick of this chip, or coming back to the space.
+  One read on another device goes as the app is opened, if you're at the top; after that it's only marked.
 - **Order in For You:** highest score first, with a few picks from outside your taste, then frozen: opening, liking and syncing in the background never move a
   post. New ones go to the end. Refresh, Sync feeds, a new filter, Boost or Less under ★, and the taste check-in rank again.
 - **Refresh feed** syncs with our server, drops read posts, ranks again and goes to the top. It doesn't ask the sources for

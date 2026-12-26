@@ -3,6 +3,7 @@ import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import type { FeedCardAi } from '../domain/feedDigest';
 import {
   clearCachedFeedCardAiForVault,
+  pruneCachedFeedCardAi,
   clearFeedAutoSummarizePrefsCache,
   getCachedFeedCardAi,
   putCachedFeedCardAiBatch,
@@ -52,6 +53,13 @@ describe('feedAutoSummarizePrefs cache invalidation & privacy', () => {
 
     clearCachedFeedCardAiForVault('acct-1', 'v-open');
     expect(getCachedFeedCardAi('acct-1', 'c1', 'zh-Hant')).toBeNull();
+  });
+
+  it('drops the summaries of spaces that are no longer eligible, and only those', () => {
+    putCachedFeedCardAiBatch('acct-1', [makeAi({ cardId: 'c1', vaultId: 'v-open' }), makeAi({ cardId: 'c2', vaultId: 'v-now-private' })]);
+    pruneCachedFeedCardAi('acct-1', new Set(['v-open']));
+    expect(getCachedFeedCardAi('acct-1', 'c1', 'zh-Hant')).not.toBeNull();
+    expect(getCachedFeedCardAi('acct-1', 'c2', 'zh-Hant')).toBeNull();
   });
 
   it('invalidates cached summaries on language change and BEFORE_LOCK_EVENT', () => {

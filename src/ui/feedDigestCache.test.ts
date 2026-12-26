@@ -134,10 +134,14 @@ describe('feedDigestCache', () => {
     });
     expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('h2')).toBe(false);
     expect([...storage.values()].join('')).not.toContain('Secret PIN summary');
+    const all = getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')!;
+    (all as { latestMorningBriefing: unknown }).latestMorningBriefing = { headline: 'About v-dcard' };
     // Pruning when `v-dcard` becomes PIN-locked/no-AI immediately purges `v-dcard` from RAM and localStorage!
     pruneIneligibleFeedDigestCache('acct-1', new Set(['v-ptt']));
     expect(getFeedDigestCacheEntry('acct-1', 'v-dcard', 'zh-Hant')).toBeNull();
     expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('d1')).toBe(false);
+    // The briefing doesn't say which spaces it's about, so it goes, and is asked for again.
+    expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')).toMatchObject({ latestMorningBriefing: null, fetchedAt: 0 });
     expect([...storage.values()].join('')).not.toContain('Dcard 摘要');
     // Seeded entries paint immediately but still allow a direct space-scoped revalidation (discoveries/full 300 cap).
     expect(isFeedDigestCacheFresh(pttHit, 1_766_500_000_000)).toBe(false);

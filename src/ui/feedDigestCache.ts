@@ -12,27 +12,15 @@ import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import type { Vault } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
-import { fetchFeedDigestState, getRequestAccount } from '../sync/http';
 import type { FeedDigestStateResponse } from '../sync/protocol';
-import {
-  clearCachedFeedCardAiForVault,
-  getFeedAutoSummarizePrefsVersion,
-  putCachedFeedCardAiBatch,
-  updateFeedAutoSummarizePrefs,
-} from './feedAutoSummarizePrefs';
+import { clearCachedFeedCardAiForVault, pruneCachedFeedCardAi } from './feedAutoSummarizePrefs';
 import {
   clearFeedCommentsCacheForVault,
   isVaultFeedCommentsCacheEligible,
   isVaultFeedCommentSummaryCacheEligible,
   pruneIneligibleFeedCommentsCache,
 } from './feedCommentsCache';
-import {
-  captureFeedInteractionsHydrationToken,
-  hydrateFeedInteractions,
-  registerFeedInteractionsHydration,
-} from './feedInteractions';
-import { defaultTargetLanguage, sameLanguageCode } from './translate';
-import { useViewOnly } from './viewOnly';
+import { sameLanguageCode } from './translate';
 
 /**
  * Per-account, per-space Stale-While-Revalidate cache for Feed Newsroom digest state
@@ -95,17 +83,11 @@ interface PersistedAccountBlob {
 }
 
 const ramByAccount = new Map<string, Map<string, FeedDigestCacheEntry>>();
-const warmedAccounts = new Set<string>();
-const inflightWarmup = new Set<string>();
 const hydratedAccounts = new Set<string>();
-let cacheGeneration = 0;
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener(BEFORE_LOCK_EVENT, () => {
-    cacheGeneration++;
     ramByAccount.clear();
-    warmedAccounts.clear();
-    inflightWarmup.clear();
     hydratedAccounts.clear();
   });
 }
@@ -424,7 +406,6 @@ export function seedFeedDigestCacheFromGlobal(
   const now = opts.now ?? Date.now();
   const preserveRankingSnapshot = opts.preserveRankingSnapshot ?? true;
   ensureHydratedFromStorage(accountId);
-  warmedAccounts.add(accountId);
 
   const filteredEnrichments = res.enrichments.filter((item) => !!item?.vaultId && eligibleFeedVaultIds.has(item.vaultId));
   const eligibleCardIds = new Set(filteredEnrichments.map((e) => e.cardId));
@@ -588,13 +569,14 @@ export function pruneIneligibleFeedDigestCache(
   if (map) {
     for (const [scopeKey, entry] of [...map.entries()]) {
       if (scopeKey === '__all__') {
-        let removed = false;
         const next = new Map<string, FeedCardAi>();
+        const embeddings = new Map(entry.embeddingsByCard);
         for (const [cid, ai] of entry.enrichments) {
           if (eligibleVaultIds.has(ai.vaultId)) next.set(cid, ai);
-          else removed = true;
+          else embeddings.delete(cid);
         }
-        if (removed) map.set('__all__', { ...entry, enrichments: next });
+        // The briefing is about posts of any space, and doesn't say which, so it's asked for again.
+        map.set('__all__', { ...entry, enrichments: next, embeddingsByCard: embeddings, latestMorningBriefing: null, fetchedAt: 0 });
       } else if (!eligibleVaultIds.has(scopeKey)) {
         map.delete(scopeKey);
       }
@@ -626,7 +608,6 @@ export function patchFeedDigestCacheProfile(
   opts?: { rerankScopeKey?: string; rerankAll?: boolean },
 ): void {
   if (!accountId || accountId === 'local') return;
-  cacheGeneration++;
   const clean: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...profile };
   const map = ramByAccount.get(accountId);
   const now = Date.now();
@@ -670,7 +651,6 @@ export function patchFeedDigestCacheProfile(
 
 export function clearFeedDigestCacheForVault(accountId: string | undefined | null, vaultId: string): void {
   if (!accountId || accountId === 'local' || !vaultId) return;
-  cacheGeneration++;
   const map = ramByAccount.get(accountId);
   if (map) {
     map.delete(vaultId);
@@ -701,11 +681,8 @@ export function clearFeedDigestCacheForVault(accountId: string | undefined | nul
 }
 
 export function clearFeedDigestCache(accountId?: string): void {
-  cacheGeneration++;
   if (accountId) {
     ramByAccount.delete(accountId);
-    warmedAccounts.delete(accountId);
-    inflightWarmup.delete(accountId);
     hydratedAccounts.delete(accountId);
     removePersisted(accountId);
   } else {
@@ -713,19 +690,17 @@ export function clearFeedDigestCache(accountId?: string): void {
       removePersisted(acct);
     }
     ramByAccount.clear();
-    warmedAccounts.clear();
-    inflightWarmup.clear();
     hydratedAccounts.clear();
   }
 }
 
 /**
- * Quietly warms all open Cloud-AI Feed Spaces' summaries once per browser session after initial paint,
- * and prunes any cached entries for spaces that became locked/hidden/encrypted/Cloud-AI-disabled.
+ * Removes what's kept here, in memory and in the browser's storage, of spaces that became encrypted, PIN-locked, hidden or
+ * turned cloud AI off, on this device or another, or that changed their summary language. The whole app runs it, as the
+ * change can come while no feed is open. It fetches nothing.
  */
-export function useFeedDigestWarmup(): void {
+export function useFeedCachePruning(): void {
   const { accountId } = useServices();
-  const viewOnly = useViewOnly();
   const vaults = useCardsSelect((v) => v.vaults);
   const vaultsRef = useRef(vaults);
   vaultsRef.current = vaults;
@@ -739,12 +714,6 @@ export function useFeedDigestWarmup(): void {
   const eligibleCommentsVaultKey = vaults
     .filter((v) => isVaultFeedCommentsCacheEligible(v))
     .map((v) => `${v.id}:${isVaultFeedCommentSummaryCacheEligible(v) ? 1 : 0}`)
-    .sort()
-    .join(',');
-
-  const eligibleFeedVaultKey = vaults
-    .filter((v) => isFeedSpace(v) && isVaultFeedCacheEligible(v))
-    .map((v) => v.id)
     .sort()
     .join(',');
 
@@ -787,6 +756,7 @@ export function useFeedDigestWarmup(): void {
     if (!accountId || accountId === 'local' || vaultsRef.current.length === 0) return;
     const eligibleAll = new Set(vaultsRef.current.filter((v) => isVaultFeedCacheEligible(v)).map((v) => v.id));
     pruneIneligibleFeedDigestCache(accountId, eligibleAll);
+    pruneCachedFeedCardAi(accountId, eligibleAll);
     const eligibleComments = new Set(
       vaultsRef.current.filter((v) => isVaultFeedCommentsCacheEligible(v)).map((v) => v.id),
     );
@@ -795,72 +765,4 @@ export function useFeedDigestWarmup(): void {
     );
     pruneIneligibleFeedCommentsCache(accountId, eligibleComments, eligibleSummaries);
   }, [accountId, eligibleAllVaultKey, eligibleCommentsVaultKey]);
-
-  useEffect(() => {
-    if (viewOnly || !accountId || accountId === 'local' || !eligibleFeedVaultKey) return;
-    if (warmedAccounts.has(accountId) || inflightWarmup.has(accountId)) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      if (cancelled || warmedAccounts.has(accountId) || inflightWarmup.has(accountId)) return;
-      if (getRequestAccount() && getRequestAccount() !== accountId) return;
-      inflightWarmup.add(accountId);
-      const startedGen = cacheGeneration;
-      const startedPrefsVersion = getFeedAutoSummarizePrefsVersion();
-      const startedSpaceLangs = new Map<string, string>();
-      for (const v of vaultsRef.current) {
-        if (isFeedSpace(v)) startedSpaceLangs.set(v.id, v.chat?.feed?.summaryLang ?? '');
-      }
-      const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
-      const startedToken = captureFeedInteractionsHydrationToken(accountId);
-      const reqPromise = fetchFeedDigestState({ limit: 300, lang: browserLang }, accountId);
-      registerFeedInteractionsHydration(accountId, 'all', reqPromise);
-      void reqPromise
-        .then((res) => {
-          const voteCount = Object.keys(res.votes ?? {}).length;
-          const savedCount = Object.keys(res.saved ?? {}).length;
-          hydrateFeedInteractions(accountId, res.votes, res.saved, {
-            scopeKey: 'all',
-            fullSavedScope: savedCount < 500,
-            fullVoteScope: voteCount < 500,
-            startedToken,
-          });
-          if (getRequestAccount() && getRequestAccount() !== accountId) return;
-          if (cacheGeneration !== startedGen) return;
-          const eligibleIds = new Set<string>();
-          const skipVaultIds = new Set<string>();
-          const spaceSummaryLangByVault = new Map<string, string>();
-          for (const v of vaultsRef.current) {
-            const currentSpaceLang = v.chat?.feed?.summaryLang ?? '';
-            const langChangedInFlight =
-              isFeedSpace(v) && startedSpaceLangs.has(v.id) && startedSpaceLangs.get(v.id) !== currentSpaceLang;
-            if (!isVaultFeedCacheEligible(v) || langChangedInFlight) {
-              skipVaultIds.add(v.id);
-              continue;
-            }
-            if (isFeedSpace(v)) {
-              eligibleIds.add(v.id);
-              if (currentSpaceLang) spaceSummaryLangByVault.set(v.id, currentSpaceLang);
-            }
-          }
-          if (eligibleIds.size === 0) return;
-          const resolvedLang = res.profile.lang || browserLang;
-          seedFeedDigestCacheFromGlobal(accountId, res, eligibleIds, resolvedLang, { spaceSummaryLangByVault });
-          putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
-          if (getFeedAutoSummarizePrefsVersion() === startedPrefsVersion) {
-            updateFeedAutoSummarizePrefs(accountId, res.profile);
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          inflightWarmup.delete(accountId);
-        });
-    }, 1200);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [accountId, viewOnly, eligibleFeedVaultKey]);
 }

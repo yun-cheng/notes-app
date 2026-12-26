@@ -96,6 +96,12 @@ import { webPushSender, type PushTarget, type SendPush } from './webpush';
 export const DAILY_FEED_AI_CALLS = 100;
 /** Background auto-digest & scheduled briefings stop at 80/100 so 20 daily calls stay reserved for interactive actions. */
 export const AUTO_DIGEST_DAILY_CAP = DAILY_FEED_AI_CALLS - 20;
+/**
+ * How far back the scheduled auto-digest looks for posts to summarize. Every run with new posts reads each feed post in
+ * this window, so it sets the sweep's D1 cost; two days still lets posts left when a day's budget ran out be
+ * summarized the next day.
+ */
+const AUTO_DIGEST_WINDOW_MS = 2 * 86_400_000;
 const MAX_ENRICH_BATCH = 10;
 const MAX_CRON_AUTO_DIGEST_USERS = 3;
 const MAX_CRON_BRIEFINGS_PER_TICK = 3;
@@ -715,8 +721,6 @@ async function loadUserFeedCards(
   opts: {
     vaultId?: string;
     sinceMs?: number;
-    /** Only cards written after this `seq` (the auto digest's `last_auto_digest_seq`); 0 or absent means no bound. */
-    sinceSeq?: number;
     limit?: number;
     cardIds?: string[];
     onlyUnenrichedForLang?: string;
@@ -788,14 +792,6 @@ async function loadUserFeedCards(
           NOT_VIEW_ONCE_SQL('c'),
         ];
         const condBinds: unknown[] = [v.id, at];
-        // Only Feed Spaces start from the watermark: in other spaces `cards_vault_seq` would read every note written
-        // since, where the feed index reads only their few feed cards.
-        const bySeq =
-          !!opts.sinceSeq && opts.sinceSeq > 0 && jsonColumn(v.chat_settings, parseVaultChatSettings)?.feed?.enabled === true;
-        if (bySeq) {
-          conds.push(`c.seq > ?`);
-          condBinds.push(opts.sinceSeq);
-        }
         if (opts.onlyUnenrichedForLang) {
           joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
           joinBinds.push(opts.onlyUnenrichedForLang);
@@ -852,7 +848,7 @@ async function loadUserFeedCards(
           .prepare(
             `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at,
                     coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) AS sort_at
-             FROM cards c${bySeq ? ' INDEXED BY cards_vault_seq' : ''}
+             FROM cards c
              ${joins.join('\n             ')}
              WHERE ${conds.join(' AND ')}
              ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
@@ -1841,7 +1837,6 @@ async function enrichFeedCardsForUser(
     lang?: string;
     maxItems?: number;
     sinceMs?: number;
-    sinceSeq?: number;
     maxDailyLimit?: number;
     includeAlreadyFresh?: boolean;
     /** Force regeneration via Gemma 4 (bypassing `alreadyFresh` and `feed_url_ai` cache; only honored for explicit small cardIds). */
@@ -1871,7 +1866,6 @@ async function enrichFeedCardsForUser(
     vaultId: opts.vaultId,
     cardIds: opts.cardIds,
     sinceMs: opts.sinceMs,
-    sinceSeq: opts.sinceSeq,
     onlyUnenrichedForLang: !opts.cardIds && explicitLang ? explicitLang : undefined,
     onlyUnenrichedAuto: !opts.cardIds && !explicitLang && opts.onlyUnenriched ? { profileLang: profile.lang } : undefined,
     sourceFilter: opts.sourceFilter,
@@ -2798,7 +2792,7 @@ export async function runScheduledFeedAi(
   }
 
   const day = utcDay(at);
-  const autoSinceMs = at - 7 * 86_400_000;
+  const autoSinceMs = at - AUTO_DIGEST_WINDOW_MS;
   let autoDigestedUsers = 0;
   let autoDigestedCards = 0;
 
@@ -2835,7 +2829,6 @@ export async function runScheduledFeedAi(
     const sourceFilter = parseJsonObject(row.auto_digest_sources, sanitizeSourceKeyList, []);
     const outcome = await enrichFeedCardsForUser(env.DB, env.AI, row.user_id, {
       sinceMs: autoSinceMs,
-      sinceSeq: row.last_auto_digest_seq,
       maxItems: MAX_ENRICH_BATCH,
       maxDailyLimit: AUTO_DIGEST_DAILY_CAP,
       onlyUnenriched: true,
@@ -2847,10 +2840,7 @@ export async function runScheduledFeedAi(
         autoDigestedUsers++;
         autoDigestedCards += outcome.enriched.length;
       }
-      // Move the watermark once everything waiting is summarized, or once today's auto-digest budget is spent: the
-      // posts still waiting then are the older overflow (summaries go newest first), and without moving, a board
-      // busier than the budget kept every tick searching the whole week of posts again.
-      if (outcome.remainingUnenriched === 0 || outcome.usage.used >= AUTO_DIGEST_DAILY_CAP) {
+      if (outcome.remainingUnenriched === 0) {
         await env.DB.prepare(
           `UPDATE feed_taste_profiles SET last_auto_digest_seq = MAX(last_auto_digest_seq, ?) WHERE user_id = ?`,
         )

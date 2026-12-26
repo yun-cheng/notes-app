@@ -432,22 +432,7 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
     expectIndex: 'idx_space_feed_items_card',
   },
   {
-    source: 'server/feedDigest.ts:855',
-    name: 'loadUserFeedCards per space since the auto-digest watermark',
-    sql: `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at,
-                 coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) AS sort_at
-          FROM cards c INDEXED BY cards_vault_seq
-          WHERE c.vault_id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?) AND c.seq > ?
-            AND substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND json_type(c.payload, '$.feed') = 'object'
-            AND NOT EXISTS (SELECT 1 FROM feed_card_ai fa WHERE fa.card_id = c.id AND fa.lang = ?)
-            AND coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) >= ?
-          ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
-          LIMIT ?`,
-    expectIndex: 'cards_vault_seq',
-    expectWithoutStats: { firstStep: /^SEARCH c USING INDEX cards_vault_seq \(vault_id=\? AND seq>\?\)/, index: 'cards_vault_seq' },
-  },
-  {
-    source: 'server/feedDigest.ts:1752',
+    source: 'server/feedDigest.ts:1748',
     name: 'loadTrustedSharedAiCardOrigins on every feed page with AI summaries',
     sql: `SELECT DISTINCT sfi.card_id, sf.url AS feed_url
           FROM json_each(?) ids

@@ -3,7 +3,7 @@ import { openCommentCounts } from './comments';
 import { AUTO_DIGEST_DAILY_CAP, runScheduledFeedAi } from './feedDigest';
 import { wakeUsers } from './live';
 import { pullRecords } from './sync';
-import { people, rec } from './testHarness';
+import { people, rec, setup } from './testHarness';
 
 async function readStreamText(res: Response): Promise<string> {
   const reader = res.body!.getReader();
@@ -237,71 +237,47 @@ describe('D1 row-read hardening invariants', () => {
     expect(wm?.last_auto_digest_seq).toBe(0);
   });
 
-  it('moves the auto-digest watermark once all is summarized or the day\'s budget is spent, then reads only posts written since', async () => {
-    const nowMs = 2_000_000;
-    const { ann, send, push, db } = await people();
-    await send(ann.cookie, 'PATCH', `/api/vaults/${ann.vault}`, { chat: { feed: { enabled: true } } });
-    await send(ann.cookie, 'PUT', '/api/feeds/taste', { autoDigest: true, lang: 'en' });
-    const feedCard = (id: string, i: number) =>
+  it('auto-digests only the last two days of posts, and finishes the next day what the budget left over', async () => {
+    const HOUR = 3_600_000;
+    const now = Date.UTC(2026, 11, 20, 12);
+    const { signIn, call, push, db } = setup({ startAt: now });
+    const ann = await signIn('ann');
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ autoDigest: true, lang: 'en' }) }, ann.cookie);
+    const post = (id: string, createdAt: number) =>
       rec(ann.vault, id, {
-        updated_at: nowMs + i,
+        updated_at: createdAt,
         payload: JSON.stringify({
           type: 'note',
           title: `Story ${id}`,
           content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Body of ${id}.` }] }] },
-          createdAt: nowMs + i,
+          createdAt,
           feed: { platform: 'rss', source: 'TechBlog', url: `https://example.com/${id}`, externalId: `rss:${id}` },
         }),
       });
-    const fakeAi = {
+    const ai = {
       run: async (_model: string, input: { messages?: { content: string }[] }) => {
-        const posts = (JSON.parse(input.messages?.[1]?.content ?? '{"posts":[]}') as { posts?: { id: number }[] }).posts ?? [];
+        const { posts = [] } = JSON.parse(input.messages?.[1]?.content ?? '{}') as { posts?: { id: number }[] };
         const items = posts.map((p) => ({ id: p.id, labels: ['tech'], summary: 'Summary.', clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [] }));
         return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
       },
     };
-    const watermark = async () =>
-      (await db.prepare(`SELECT last_auto_digest_seq AS s FROM feed_taste_profiles WHERE user_id = ?`).bind(ann.user.id).first<{ s: number }>())?.s;
-    const maxSeq = async () => (await db.prepare(`SELECT max(seq) AS s FROM cards`).first<{ s: number }>())?.s;
-    const day = new Date(nowMs + 60_000).toISOString().slice(0, 10);
+    const summarized = async () =>
+      (await db.prepare(`SELECT card_id FROM feed_card_ai ORDER BY card_id`).all<{ card_id: string }>()).results.map((r) => r.card_id);
 
-    const setUsedToday = (used: number) =>
-      db
-        .prepare(`INSERT INTO feed_ai_counts (user_id, day, used) VALUES (?, ?, ?) ON CONFLICT (user_id, day) DO UPDATE SET used = excluded.used`)
-        .bind(ann.user.id, day, used)
-        .run();
+    // One call left today and 12 posts in the window: the newest 10 are summarized, two are left over.
+    const recent = Array.from({ length: 12 }, (_, i) => post(`recent-${String(i).padStart(2, '0')}`, now - (i + 1) * HOUR));
+    const pushed = await push(ann.cookie, [...recent, post('three-days-old', now - 72 * HOUR)]);
+    expect(pushed.every((r) => r.status === 'ok')).toBe(true);
+    await db
+      .prepare(`INSERT INTO feed_ai_counts (user_id, day, used) VALUES (?, '2026-12-20', ?)`)
+      .bind(ann.user.id, AUTO_DIGEST_DAILY_CAP - 1)
+      .run();
+    expect((await runScheduledFeedAi({ DB: db, AI: ai as never }, now)).autoDigestedCards).toBe(10);
+    expect(await summarized()).not.toContain('recent-11');
 
-    // 15 waiting with budget left: 10 summarized and the watermark stays, so the next tick reaches the other 5.
-    await push(ann.cookie, Array.from({ length: 15 }, (_, i) => feedCard(`wm-a${i}`, i)));
-    expect((await runScheduledFeedAi({ DB: db, AI: fakeAi as never }, nowMs + 60_000)).autoDigestedCards).toBe(10);
-    expect(await watermark()).toBe(0);
-    await setUsedToday(AUTO_DIGEST_DAILY_CAP - 5);
-    expect((await runScheduledFeedAi({ DB: db, AI: fakeAi as never }, nowMs + 90_000)).autoDigestedCards).toBe(5);
-    expect(await watermark()).toBe(await maxSeq());
-
-    // 15 more with one call left today: 10 summarized, and the budget is spent, so the watermark moves past the 5
-    // older ones left over rather than searching for them on every tick.
-    await push(ann.cookie, Array.from({ length: 15 }, (_, i) => feedCard(`wm-b${i}`, 100 + i)));
-    await setUsedToday(AUTO_DIGEST_DAILY_CAP - 1);
-    expect((await runScheduledFeedAi({ DB: db, AI: fakeAi as never }, nowMs + 120_000)).autoDigestedCards).toBe(10);
-    expect(await watermark()).toBe(await maxSeq());
-
-    // Next day, one new post: the tick reads only posts written after the watermark, through cards_vault_seq.
-    await push(ann.cookie, [feedCard('wm-c0', 200)]);
-    const realPrepare = db.prepare;
-    const feedReads: string[] = [];
-    db.prepare = (sql: string) => {
-      if (sql.includes("json_type(c.payload, '$.feed')")) feedReads.push(sql);
-      return realPrepare(sql);
-    };
-    try {
-      const tick = await runScheduledFeedAi({ DB: db, AI: fakeAi as never }, nowMs + 86_400_000);
-      expect(tick.autoDigestedCards).toBe(1);
-    } finally {
-      db.prepare = realPrepare;
-    }
-    expect(feedReads.some((sql) => sql.includes('INDEXED BY cards_vault_seq') && sql.includes('c.seq > ?'))).toBe(true);
-    expect(await watermark()).toBe(await maxSeq());
+    // The next day's budget reaches those two; the three-day-old post stays out of the window.
+    expect((await runScheduledFeedAi({ DB: db, AI: ai as never }, now + 24 * HOUR)).autoDigestedCards).toBe(2);
+    expect(await summarized()).toEqual(recent.map((r) => r.id).sort());
   });
 
   it('merges multi-vault cards and shared cards accurately in seq order via covering-index pullRecords', async () => {

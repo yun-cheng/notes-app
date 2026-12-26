@@ -115,10 +115,10 @@ measure on D1 too).
 
 | What | Before | After | Fix |
 |---|---|---|---|
-| Whole database, a day | 4.3 million rows read (86%); D1 refused the deploy meant to fix it | about 17,000 read in a quiet half hour's rate | Feed AI digest and other crons (#154), deployed by hand 2026-12-26 |
+| Whole database | 4.36 million rows read in the 16 hours to 17:00 UTC (87% of a day's limit), most of it before #154 was live | with #154 live, about 130,000 an hour while the digest worked through older posts, nearly all of it the two rows below | Feed AI digest and other crons (#154), deployed by hand 2026-12-26 |
 | Checking which posts on a feed page may use shared AI summaries (`loadTrustedSharedAiCardOrigins`), 30 posts | 5,048 rows read (every saved feed post in the person's spaces) | 270 | Starts from the posts asked about (`json_each … CROSS JOIN space_feed_items`) so `idx_space_feed_items_card` is used. The same check for public posts (`filterEligiblePublicRssCardOrigins`) already read 210 and is unchanged |
 | Polling a feed whose posts were all seen before | one write per post seen, every poll: about 2% of the daily write limit per feed | one write per post a day | `last_seen_at` refreshed only when over a day old (`touchSeenFeedItems`); cleanup drops posts unseen for 180 days |
-| Scheduled AI digest, each run with new posts | every feed post of the past week (2,269 rows for one board's 7 days; about 6,500 a run, 3–4 runs an hour, about 10% of daily reads) | only posts written since the watermark: since the last run when caught up, at most a day's posts when a busy board spends the day's budget (19 rows for the newest 60) | Feed Spaces read from `last_auto_digest_seq` through `cards_vault_seq`, which now also moves once the day's budget is spent (PLAN.md) |
+| Scheduled AI digest, finding posts to summarize, each run with new posts | about 5,700 rows (the past week's feed posts in both spaces) | about 1,500 (two days') | `AUTO_DIGEST_WINDOW_MS`: looks back two days, not seven |
 
 ## Still slow
 

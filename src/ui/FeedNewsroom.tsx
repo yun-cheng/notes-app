@@ -157,16 +157,6 @@ const SORT_LABELS: Record<FeedStreamSort, string> = {
   oldest: 'Oldest',
 };
 
-const READ_SORT_OPTIONS: readonly { key: FeedReadSort; label: string }[] = [
-  { key: 'read-time', label: 'Read time' },
-  { key: 'rank', label: 'Rank' },
-];
-
-const READ_SORT_LABELS: Record<FeedReadSort, string> = {
-  'read-time': 'Read time',
-  rank: 'Rank',
-};
-
 const GENDER_OPTIONS: readonly { key: FeedGenderFilter; label: string; short?: string }[] = [
   { key: '', label: 'All genders' },
   { key: 'M', label: 'Male (藍頭)', short: 'Male' },
@@ -235,6 +225,8 @@ export interface FeedNewsroomProps {
   filtered?: boolean;
   searchWords?: string;
   chronologicalView: ReactNode;
+  /** Told which posts are on the topic picked in Latest, null for all, so what's listed there and what can be selected agree. */
+  onLatestTopicChange?: (cardIds: ReadonlySet<string> | null) => void;
   /** Optional portal host inside `.page__head > .page__below` so the 1-row filter bar stays pinned on top. */
   filterBarHost?: HTMLElement | null;
   sourceOptions?: readonly FeedFilterOption[];
@@ -287,6 +279,7 @@ export default function FeedNewsroom({
   filtered = false,
   searchWords = '',
   chronologicalView,
+  onLatestTopicChange,
   filterBarHost = null,
   sourceOptions = [],
   sourceFilter = '',
@@ -1300,10 +1293,23 @@ export default function FeedNewsroom({
     [unmutedCards, enrichments, nowTick, briefingWindow],
   );
 
+  // The same posts the ranked views keep for it (`groupAndRankFeedCards`).
+  const topicCardIds = useMemo(() => {
+    const key = feedLabelKey(selectedLabel);
+    if (!key) return null;
+    return new Set([...enrichments].filter(([, ai]) => ai.labels.some((l) => feedLabelKey(l) === key)).map(([id]) => id));
+  }, [selectedLabel, enrichments]);
+  const latestTopicCardIds = mode === 'stream' ? topicCardIds : null;
+  useEffect(() => {
+    onLatestTopicChange?.(latestTopicCardIds);
+    return () => onLatestTopicChange?.(null);
+  }, [latestTopicCardIds, onLatestTopicChange]);
+
   const needsClusters = mode !== 'stream' && mode !== 'briefing';
   const highSignalOnly = mode === 'high-signal';
   const exploreMode = mode === 'explore';
-  const isReadTimeSort = readFilter === 'read' && readSort === 'read-time';
+  // Saved posts go by when they were saved, as those read do by when they were read.
+  const timeSortTimes = readSort !== 'read-time' ? null : savedOnly ? sharedSaved : readFilter === 'read' ? readFeedTimes : null;
   const orderScopeKey = feedDigestScopeKey(vaultId);
   const orderViewKey = `${orderScopeKey}|${mode}|${sourceFilter ?? ''}|${categoryFilter ? `${categoryFilter.sourceKey ?? ''}:${categoryFilter.category}` : ''}|${dcardTopicFilter ?? ''}|${genderFilter ?? ''}|${selectedLabel}|${readFilter}|${readSort}|${timeRange ?? ''}|${pinnedOnly ? '1' : '0'}|${savedOnly ? '1' : '0'}|${showSensitive ? '1' : '0'}|${searchWords ?? ''}`;
   const clusters = useMemo(() => {
@@ -1314,18 +1320,18 @@ export default function FeedNewsroom({
       exploreMode,
       embeddingsByCard,
     });
-    if (isReadTimeSort) {
-      const clusterReadAt = (c: FeedStoryCluster) => {
-        let best = readFeedTimes.get(c.primary.card.id) ?? 0;
+    if (timeSortTimes) {
+      const clusterTime = (c: FeedStoryCluster) => {
+        let best = timeSortTimes.get(c.primary.card.id) ?? 0;
         for (const rel of c.related) {
-          const ts = readFeedTimes.get(rel.card.id) ?? 0;
+          const ts = timeSortTimes.get(rel.card.id) ?? 0;
           if (ts > best) best = ts;
         }
         return best;
       };
       return [...ranked].sort(
         (a, b) =>
-          clusterReadAt(b) - clusterReadAt(a) ||
+          clusterTime(b) - clusterTime(a) ||
           b.score - a.score ||
           b.primary.card.createdAt - a.primary.card.createdAt,
       );
@@ -1346,8 +1352,7 @@ export default function FeedNewsroom({
     highSignalOnly,
     exploreMode,
     embeddingsByCard,
-    isReadTimeSort,
-    readFeedTimes,
+    timeSortTimes,
     accountId,
     orderScopeKey,
     orderViewKey,
@@ -1357,7 +1362,7 @@ export default function FeedNewsroom({
   // Freeze the displayed algorithmic post order once loaded for this Space + filter combination so opening a post,
   // syncing its details/AI summary, liking it, or clicking Back never reshuffles the feed list until refresh or filter change.
   useEffect(() => {
-    if (!needsClusters || isReadTimeSort || clusters.length === 0) return;
+    if (!needsClusters || timeSortTimes || clusters.length === 0) return;
     if (cloudAiAllowed && (loading || forceReloading || loadedVaultKeyRef.current !== orderScopeKey)) return;
     const saved = getRememberedFeedOrder(accountId, orderScopeKey);
     if (saved && saved.viewKey === orderViewKey) return;
@@ -1369,7 +1374,7 @@ export default function FeedNewsroom({
     );
   }, [
     needsClusters,
-    isReadTimeSort,
+    timeSortTimes,
     clusters,
     loading,
     forceReloading,
@@ -1436,16 +1441,16 @@ export default function FeedNewsroom({
         if (hasVisualFeedMedia(rel.card, rel.ai)) out.push(rel);
       }
     }
-    if (readFilter === 'read' && readSort === 'read-time') {
+    if (timeSortTimes) {
       return [...out].sort(
         (a, b) =>
-          (readFeedTimes.get(b.card.id) ?? 0) - (readFeedTimes.get(a.card.id) ?? 0) ||
+          (timeSortTimes.get(b.card.id) ?? 0) - (timeSortTimes.get(a.card.id) ?? 0) ||
           b.score - a.score ||
           b.card.createdAt - a.card.createdAt,
       );
     }
     return out;
-  }, [mode, clusters, readFilter, readSort, readFeedTimes]);
+  }, [mode, clusters, timeSortTimes]);
 
   const effectiveVisualCount = useMemo(() => {
     let minCount = drawnCount;
@@ -2201,12 +2206,13 @@ export default function FeedNewsroom({
       onPick: () => onStreamSortChange?.(opt.key),
     }));
 
+  const timeSortLabel = savedOnly ? 'Saved time' : 'Read time';
   const readSortPickItems = (): PickItem[] =>
-    READ_SORT_OPTIONS.map((opt) => ({
-      key: opt.key,
-      label: opt.label,
-      checked: readSort === opt.key,
-      onPick: () => onReadSortChange?.(opt.key),
+    (['read-time', 'rank'] as const).map((key) => ({
+      key,
+      label: key === 'rank' ? 'Rank' : timeSortLabel,
+      checked: readSort === key,
+      onPick: () => onReadSortChange?.(key),
     }));
 
   const genderPickItems = (): PickItem[] =>
@@ -2368,13 +2374,13 @@ export default function FeedNewsroom({
       </div>
 
       <div className="filter-bar__end">
-        {readFilter === 'read' && mode !== 'briefing' && onReadSortChange ? (
+        {(readFilter === 'read' || savedOnly) && mode !== 'briefing' && onReadSortChange ? (
           <PickMenu
-            name="Read time"
-            label="Sort read posts"
-            title="Sort read posts"
+            name={timeSortLabel}
+            label={savedOnly ? 'Sort saved posts' : 'Sort read posts'}
+            title={savedOnly ? 'Sort saved posts' : 'Sort read posts'}
             icon="sort"
-            value={READ_SORT_LABELS[readSort]}
+            value={readSort === 'rank' ? 'Rank' : timeSortLabel}
             items={readSortPickItems}
           />
         ) : (

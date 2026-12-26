@@ -2,6 +2,7 @@
 status: draft
 code:
   - src/ui/feedInteractions.ts
+  - src/ui/useFeedVote.ts
   - src/ui/useFeedSignals.ts
   - src/domain/feedAdaptive.ts
   - src/domain/feedDigest.ts
@@ -38,20 +39,23 @@ Like teaches For You what to show. Save keeps your own list of posts to come bac
 
 1. The button changes at once, and the request goes out.
 2. Once the server has it: "Liked · boosts similar topics & author", "Dialed down similar topics & author", "Saved post",
-   "Removed from saved". Taking a Like back says "Removed like" in Latest and in an open post, and nothing in For You.
+   "Removed from saved". In Latest and in an open post, taking one back says "Removed like" or
+   "No longer shown less"; For You says nothing.
 3. The same state shows everywhere the post does.
 4. The list doesn't move. The new taste counts from the next refresh.
 5. **If it fails,** the button goes back to what the server last confirmed, with the reason. It isn't kept to send later.
 6. **Pressed quickly:** one request at a time for each post, in order, votes apart from saves. Only the last press decides what shows.
-7. **Finding them:** the Saved chip, which shows once a post is saved. It has read posts too.
+7. **Finding them:** the Saved chip, which shows once a post is saved. It has read posts too,
+   the latest saved first.
 
 ## Where it appears
 
 - **Like and Save:** For You, High Signal, Explore and Visual Wall posts, Latest's cards, and under an open post.
-- **More / Less like this:** a post's menu in those views, but not in Latest or in an open post.
+- **More / Less like this:** a post's menu in all of those. An open post's ⋯ has Less only, since Like is under the post.
 - **The Saved chip:** the feed list's filter bar.
 - **Why it ranks there** (★ score): "Liked (+18)", "Downvoted (-38)", among the four strongest reasons.
-- **Feed settings:** nothing of its own. Reset learned signals clears what was learned, and keeps votes and saves.
+- **Feed settings:** nothing of its own. Reset learned signals clears what was learned, and keeps votes and saves; taking back
+  a vote from before it changes nothing that's learned.
 - **MCP:** `rate_feed_item` votes, where the AI may write; `get_feed_digest` says how a post was voted. None can save or list saved.
 
 Server: `POST /api/feeds/feedback` (`vote_up`, `vote_down`, `vote_clear`, `save`, `unsave`); `GET /api/feeds/digest` returns them.

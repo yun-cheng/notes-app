@@ -45,6 +45,7 @@ import { formatFeedAuthor, isGenericAnonymousAuthor } from '../domain/feedDispla
 import { safeHttpHref } from '../domain/feedParser';
 import { useSaveFeedImagesToDrive } from './feedMediaSave';
 import { markFeedCardRead, markFeedCardUnread, useIsFeedCardRead } from './feedReadState';
+import { useFeedVote } from './useFeedVote';
 import { useVaultSaver } from './AiAccessField';
 import { useUndo } from './useUndo';
 import { canDeleteInTelegram } from '../telegram/deleting';
@@ -657,6 +658,9 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const saveVault = useVaultSaver();
   const isFeedEntry = !!card.feed;
   const isFeedRead = useIsFeedCardRead(card.id, isFeedEntry);
+  const ownVote = useFeedVote(card);
+  // The feed's own list brings its own, which keep its ranking in step.
+  const feedVote = extras.onFeedMore || extras.onFeedLess ? { vote: extras.feedVote, more: extras.onFeedMore, less: extras.onFeedLess } : ownVote;
   const feedMediaSave = useSaveFeedImagesToDrive(isFeedEntry ? card : undefined);
   const forwardSpaces = forwardDestinations(vaults, locked);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
@@ -1326,22 +1330,22 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             </Item>
           )}
         </div>
-        {(extras.onFeedMore || extras.onFeedLess) && (
+        {(feedVote.more || feedVote.less) && (
           <div className="style-menu__group">
-            {extras.onFeedMore && (
+            {feedVote.more && (
               <Item
-                icon={extras.feedVote === 1 ? 'check' : 'up'}
-                shortcut={extras.feedVote === 1 ? 'On' : undefined}
-                onClick={run(extras.onFeedMore)}
+                icon={feedVote.vote === 1 ? 'check' : 'up'}
+                shortcut={feedVote.vote === 1 ? 'On' : undefined}
+                onClick={run(feedVote.more)}
               >
                 More like this
               </Item>
             )}
-            {extras.onFeedLess && (
+            {feedVote.less && (
               <Item
-                icon={extras.feedVote === -1 ? 'check' : 'down'}
-                shortcut={extras.feedVote === -1 ? 'On' : undefined}
-                onClick={run(extras.onFeedLess)}
+                icon={feedVote.vote === -1 ? 'check' : 'down'}
+                shortcut={feedVote.vote === -1 ? 'On' : undefined}
+                onClick={run(feedVote.less)}
               >
                 Less like this
               </Item>

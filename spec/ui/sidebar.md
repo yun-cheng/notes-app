@@ -7,6 +7,7 @@ code:
   - src/ui/sidebarState.ts
   - src/ui/folderScope.ts
   - src/ui/vaultSeen.ts
+  - src/ui/useSpaceLayoutSeen.ts
   - src/domain/chatFolders.ts
   - src/domain/lockedDisplay.ts
 screens:
@@ -89,6 +90,7 @@ then the Settings list.
   spaces, muted ones too; and, once opened a first time, for Telegram and WhatsApp chats and Feed Spaces.
   - A feed's posts count by when they reached the space, not when they were published, since it was last opened, clicked again
     or refreshed (and 15 seconds after). Left open, a feed doesn't keep marking new ones seen.
+  - A space that opens as Photos, Files, Links, Map, Calendar or Timeline is seen once opened there.
   - Not counted: archived spaces, Saved Messages, Feed Spaces in Calm mode, and posts already read, muted or sensitive.
   - Marked unread by hand shows at least 1, even in Calm mode.
   - The Spaces tab shows the total, "99+" at most. While on More with nothing unread, a dot there means a space is open.

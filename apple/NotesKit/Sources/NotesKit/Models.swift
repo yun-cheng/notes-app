@@ -661,6 +661,9 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
 
     public var isPrivate: Bool { lock == .pin }
+    /// True when the space's unlock screen should stay quiet (no padlock or "is locked" banner)
+    /// so a disguised or hidden space's cover identity is not given away.
+    public var usesDiscreetUnlockScreen: Bool { hidden || locked_display?.mode == .disguise }
     public var isArchived: Bool { (archived_at ?? 0) > 0 }
     public var isEncrypted: Bool { encryption.map { !$0.isNull } ?? false }
     public var privacyTier: PrivacyTier {

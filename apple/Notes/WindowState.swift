@@ -54,6 +54,9 @@ final class WindowState: Identifiable {
             if old == .settings && newValue != .settings {
                 settingsRoute = nil
             }
+            if case .spaceSettings = old, newValue != old {
+                spaceSettingsRoute = nil
+            }
             tabStrip.navigate(to: newValue, place: \.place, isRoot: \.isList)
             recordLastSpace(for: newValue)
             persistTabsIfNeeded()
@@ -74,6 +77,9 @@ final class WindowState: Identifiable {
         }
         if old == .settings && next != .settings {
             settingsRoute = nil
+        }
+        if case .spaceSettings = old, next != old {
+            spaceSettingsRoute = nil
         }
         recordLastSpace(for: next)
         persistTabsIfNeeded()
@@ -155,6 +161,7 @@ final class WindowState: Identifiable {
     var viewer: ViewerRequest?
     var preview: URL?
     var showPalette = false
+    var paletteInitialQuery = ""
     var showShortcuts = false
     var openYourData = false
     var openFeedSettings = false
@@ -165,6 +172,7 @@ final class WindowState: Identifiable {
     var callInviteToken: String?
     var pendingCapture: QuickCapturePayload?
     var settingsRoute: SettingsPage.Route?
+    var spaceSettingsRoute: VaultDetail.SectionRoute?
     /// A pending request to focus the journal box; `JournalBox` takes it and sets it back to 0.
     var focusBox = 0
     var replyingTo: ReplyTarget?
@@ -266,10 +274,12 @@ final class WindowState: Identifiable {
         viewer = nil
         preview = nil
         showPalette = false
+        paletteInitialQuery = ""
         showShortcuts = false
         openYourData = false
         openFeedSettings = false
         settingsRoute = nil
+        spaceSettingsRoute = nil
         joinInviteToken = nil
         joinFolderToken = nil
         showJoinSheet = false

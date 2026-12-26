@@ -185,6 +185,22 @@ import Testing
         #expect(dRes.preview == "Milk")
         #expect(!dRes.showLockIcon)
         #expect(dRes.isDisguised)
+        #expect(dRes.style == .disguise)
+        #expect(disguised.usesDiscreetUnlockScreen)
+
+        var readingList = makeVault(id: "v-reading", name: "Private journal", lock: .pin)
+        readingList.locked_display = Vault.LockedDisplay(mode: .disguise, name: "Reading list", icon: "📚", preview: "3 articles saved")
+        let rRes = readingList.resolveLockedDisplay(locked: true)
+        #expect(rRes.name == "Reading list")
+        #expect(rRes.icon == "📚")
+        #expect(rRes.preview == "3 articles saved")
+        #expect(!rRes.showLockIcon)
+        #expect(rRes.isDisguised)
+        #expect(rRes.style == .disguise)
+        #expect(readingList.usesDiscreetUnlockScreen)
+
+        let plainPin = makeVault(id: "v-plain", name: "Diary", lock: .pin)
+        #expect(!plainPin.usesDiscreetUnlockScreen)
 
         var padlock = disguised
         padlock.locked_display = Vault.LockedDisplay(mode: .locked)
@@ -193,6 +209,7 @@ import Testing
         #expect(pRes.icon == nil)
         #expect(pRes.preview == "Locked")
         #expect(pRes.showLockIcon)
+        #expect(!padlock.usesDiscreetUnlockScreen)
 
         var hidden = padlock
         hidden.hidden = true
@@ -202,6 +219,7 @@ import Testing
         #expect(hRes.preview == nil)
         #expect(!hRes.showLockIcon)
         #expect(!hRes.isDisguised)
+        #expect(hidden.usesDiscreetUnlockScreen)
     }
 
     @Test func vaultOpsApplyClearsPinAndHandlesNonOwnerE2EEMember() {

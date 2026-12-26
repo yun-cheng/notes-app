@@ -195,6 +195,12 @@ interface AuditedQuery {
   forbidTempSort?: boolean;
   /** Index name substring or pattern required when realistic `sqlite_stat1` stats are present. */
   expectIndex?: string | RegExp;
+  /**
+   * With no `sqlite_stat1` at all, which is how production D1 plans (it never runs `ANALYZE`): the plan's first step
+   * and an index it must use. Catches plans that avoid a `SCAN` yet start from a person's spaces and walk every row
+   * in them through a primary-key prefix. `node:sqlite` stands in for D1's SQLite, so measure on D1 too.
+   */
+  expectWithoutStats?: { firstStep: RegExp; index: string };
 }
 
 const HOT_QUERIES: readonly AuditedQuery[] = [
@@ -423,6 +429,23 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
             AND sf.kind = 'rss' AND sf.url IS NOT NULL AND c.deleted = 0
             AND v.encryption IS NULL AND v.cloud_translate = 1 AND v.lock = 'none' AND v.hidden = 0`,
     expectIndex: 'idx_space_feed_items_card',
+  },
+  {
+    source: 'server/feedDigest.ts:1742',
+    name: 'loadTrustedSharedAiCardOrigins on every feed page with AI summaries',
+    sql: `SELECT DISTINCT sfi.card_id, sf.url AS feed_url
+          FROM json_each(?) ids
+          CROSS JOIN space_feed_items sfi ON sfi.card_id = ids.value
+          JOIN space_feeds sf ON sf.id = sfi.feed_id
+          JOIN cards c ON c.id = sfi.card_id AND c.vault_id = sfi.vault_id
+          JOIN vaults v ON v.id = c.vault_id
+          JOIN vault_access va ON va.vault_id = v.id AND va.user_id = ?
+          LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
+          WHERE sf.kind = 'rss' AND sf.url IS NOT NULL AND c.deleted = 0
+            AND v.encryption IS NULL AND v.cloud_translate = 1 AND v.lock = 'none' AND v.hidden = 0
+            AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+    expectIndex: 'idx_space_feed_items_card',
+    expectWithoutStats: { firstStep: /^SCAN ids\b/, index: 'idx_space_feed_items_card' },
   },
   {
     source: 'server/feedEmbeddings.ts:499',
@@ -837,6 +860,11 @@ describe('D1 EXPLAIN QUERY PLAN guardrails', () => {
         findLargeTableScans(q.sql, emptyPlan),
         `${q.source} (${q.name}) [no stats] triggered large-table SCAN:\n  ${emptyPlan.join(' | ')}`,
       ).toEqual([]);
+      if (q.expectWithoutStats) {
+        const why = `${q.source} (${q.name}) [no stats]:\n  ${emptyPlan.join(' | ')}`;
+        expect(emptyPlan[0], why).toMatch(q.expectWithoutStats.firstStep);
+        expect(emptyPlan.join(' | '), why).toContain(q.expectWithoutStats.index);
+      }
 
       // 2. Production-scale multi-tenant sqlite_stat1: zero large-table SCAN + expected index & sort invariants.
       const plan = explain(prodStatsDb, q.sql);

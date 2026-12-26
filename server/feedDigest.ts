@@ -1735,17 +1735,19 @@ async function loadTrustedSharedAiCardOrigins(
   const allowed = new Map<string, string>();
   const unique = [...new Set(cardIds)].filter(Boolean);
   if (!unique.length) return allowed;
+  // CROSS JOIN keeps the given posts as the outer loop: D1 plans with no `sqlite_stat1`, and otherwise starts from
+  // the person's spaces and reads every feed post in them (5,000 rows where 30 were asked about).
   const { results } = await db
     .prepare(
       `SELECT DISTINCT sfi.card_id, sf.url AS feed_url
-       FROM space_feed_items sfi
+       FROM json_each(?) ids
+       CROSS JOIN space_feed_items sfi ON sfi.card_id = ids.value
        JOIN space_feeds sf ON sf.id = sfi.feed_id
        JOIN cards c ON c.id = sfi.card_id AND c.vault_id = sfi.vault_id
        JOIN vaults v ON v.id = c.vault_id
        JOIN vault_access va ON va.vault_id = v.id AND va.user_id = ?
        LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
-       WHERE sfi.card_id IN (SELECT value FROM json_each(?))
-         AND sf.kind = 'rss'
+       WHERE sf.kind = 'rss'
          AND sf.url IS NOT NULL
          AND c.deleted = 0
          AND v.encryption IS NULL
@@ -1755,7 +1757,7 @@ async function loadTrustedSharedAiCardOrigins(
          AND vm.pin_hash IS NULL
          AND coalesce(vm.hidden, 0) = 0`,
     )
-    .bind(userId, userId, JSON.stringify(unique))
+    .bind(JSON.stringify(unique), userId, userId)
     .all<{ card_id: string; feed_url: string }>();
   for (const r of results) allowed.set(r.card_id, r.feed_url);
   return allowed;

@@ -4,7 +4,7 @@ How fast each app is with a real person's amount of notes, measured, so it needn
 was tried, how, the numbers before and after each fix, and what's still slow. Measure again after a change that could
 move these numbers, and update this file with the new ones and the date.
 
-_Last measured 2026-12-11 (web bundle & warm reload; Photos 2026-12-08; the rest 2026-12-03)._
+_Last measured 2026-12-26 (server D1; web bundle & warm reload 2026-12-11; Photos 2026-12-08; the rest 2026-12-03)._
 
 ## The data
 
@@ -104,8 +104,26 @@ a jump on the rail settles in under 0.2 s; typing in the journal box takes 17 ms
 | First sync | | about 21 s of CPU (debug: 41 s, over a minute) | Pages put away 2,000 at a time; each card parsed once |
 | An empty journal while loading | "Nothing yet" for several seconds | blank until read | `loaded` |
 
+### Server (Cloudflare D1, free plan: 5 million rows read and 100,000 written a day)
+
+Measured 2026-12-26 on the live database (7,376 cards, 4,884 feed posts in two feed spaces, 10 feeds, 3 people signed
+in): daily totals from `wrangler d1 insights notes-app --remote --time-period <1h|6h|1d> --sort-by reads --json`, and
+single queries run read-only with `wrangler d1 execute notes-app --remote --json`, whose `meta.rows_read` is D1's own
+count. D1 never runs `ANALYZE`, so it plans with no `sqlite_stat1`: the no-stats plan in `server/queryPlan.test.ts`
+is the one production runs (`expectWithoutStats` checks it, with `node:sqlite` standing in for D1's SQLite, so
+measure on D1 too).
+
+| What | Before | After | Fix |
+|---|---|---|---|
+| Whole database, a day | 4.3 million rows read (86%); D1 refused the deploy meant to fix it | about 17,000 read in a quiet half hour's rate | Feed AI digest and other crons (#154), deployed by hand 2026-12-26 |
+| Checking which posts on a feed page may use shared AI summaries (`loadTrustedSharedAiCardOrigins`), 30 posts | 5,048 rows read (every saved feed post in the person's spaces) | 270 | Starts from the posts asked about (`json_each … CROSS JOIN space_feed_items`) so `idx_space_feed_items_card` is used. The same check for public posts (`filterEligiblePublicRssCardOrigins`) already read 210 and is unchanged |
+
 ## Still slow
 
+- **Server: the scheduled feed AI digest** reads every feed post of the past week that it might summarize (about 6,500
+  rows a run, 3–4 runs an hour, roughly 10% of D1's daily reads) when it only summarizes a few. Its "caught up"
+  marker (`last_auto_digest_seq`) never moves when the chosen sources bring more posts a day than its daily cap
+  summarizes (PTT Gossiping), so every run searches the whole week again.
 - **Android: full background load of 10,000 cards** still takes a couple of seconds after the newest 300 entries appear
   (though `Displayed` is now 0.73–1.45 s and first search is instant once loaded).
 - **Checked by hand after the bubbles' change (2026-11-26):** a tag renamed on another device shows under every bubble

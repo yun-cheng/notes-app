@@ -12,6 +12,7 @@ import {
 } from '../domain/feedDisplay';
 import { cleanHttpUrl, safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
+import { canUnfurlFeedLinksForVault } from '../domain/privacyTiers';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
 import {
@@ -20,7 +21,7 @@ import {
   parseShortMediaLink,
   type ParsedShortMediaLink,
 } from '../domain/shortMediaLink';
-import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard, Vault } from '../domain/types';
+import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { AttachedPhotos, LinkCard } from './Attachments';
 import { FeedMedia } from './bubbles';
@@ -49,21 +50,6 @@ export function normalizeFeedLinkKey(raw: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Fail-closed gate for sending feed post URLs to `/api/unfurl`: matches normal-space `Attachments.tsx`
- * plus `viewOnly` and hidden/PIN guards so private, encrypted, locked, withheld, or anonymous views never leak URLs.
- */
-export function canUnfurlFeedLinksForVault(
-  vault: Vault | null | undefined,
-  opts: { viewOnly?: boolean; isVaultLocked?: boolean; isKeyringEncrypted?: boolean } = {},
-): boolean {
-  if (opts.viewOnly || opts.isVaultLocked || opts.isKeyringEncrypted || !vault) return false;
-  if (vault.encryption || vault.withheld || vault.hidden || vault.lock === 'pin' || vault.pin || vault.members_need_pin) {
-    return false;
-  }
-  return true;
 }
 
 /**

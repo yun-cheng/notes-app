@@ -94,6 +94,13 @@ import { webPushSender, type PushTarget, type SendPush } from './webpush';
  */
 
 export const DAILY_FEED_AI_CALLS = 100;
+/** Among a post's `signals`: its vote is from before what was learned was reset. */
+export const VOTE_FORGOTTEN = 'vote_forgotten';
+/** To add signals to a row: the mark is only the row's own to keep, or one read before a new vote took it off would put it back. */
+const without = (signals: ReadonlySet<string>, one: string) => [...signals].filter((s) => s !== one);
+/** A `feed_feedback` row's signals as a new vote leaves them, for the update of an upsert. */
+export const WITHOUT_FORGOTTEN_SQL = `CASE WHEN json_valid(feed_feedback.signals)
+  THEN (SELECT json_group_array(value) FROM json_each(feed_feedback.signals) WHERE value != '${VOTE_FORGOTTEN}') ELSE '[]' END`;
 /** Background auto-digest & scheduled briefings stop at 80/100 so 20 daily calls stay reserved for interactive actions. */
 export const AUTO_DIGEST_DAILY_CAP = DAILY_FEED_AI_CALLS - 20;
 /**
@@ -3415,7 +3422,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       mode: body.resetLearned === true ? 'all' : 'explicit',
     });
     if (body.resetLearned === true) {
-      await c.env.DB.prepare(`UPDATE feed_feedback SET signals = '[]', updated_at = ? WHERE user_id = ?`).bind(at, userId).run();
+      // A vote stays, but what it taught is gone, so taking it back later has nothing to undo.
+      await c.env.DB.prepare(`UPDATE feed_feedback SET signals = CASE WHEN vote != 0 THEN ? ELSE '[]' END, updated_at = ? WHERE user_id = ?`)
+        .bind(JSON.stringify([VOTE_FORGOTTEN]), at, userId)
+        .run();
     }
     if (tasteChanged) {
       await c.env.DB.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId).run();
@@ -3495,6 +3505,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const prevSaved = existingFb?.saved === 1 ? 1 : 0;
     const prevSavedAt = typeof existingFb?.saved_at === 'number' && existingFb.saved_at > 0 ? existingFb.saved_at : 0;
     const appliedSignals = new Set(parseJsonStringArray(existingFb?.signals, 24));
+    const learnedVote = appliedSignals.has(VOTE_FORGOTTEN) ? 0 : prevVote;
     let nextVote: -1 | 0 | 1 = prevVote;
     let nextSaved: 0 | 1 = prevSaved;
     let nextSavedAt = prevSavedAt;
@@ -3521,7 +3532,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       nextSavedAt = signal === 'save' ? (prevSaved === 1 && prevSavedAt > 0 ? prevSavedAt : at) : 0;
     } else if (isVoteSignal) {
       nextVote = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
-      if (nextVote !== prevVote) {
+      appliedSignals.delete(VOTE_FORGOTTEN);
+      if (nextVote !== learnedVote) {
         if (nextVote === 1) {
           centroidPolarity = 1;
           centroidLr = 0.28;
@@ -3552,10 +3564,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const applySingleTo = (base: FeedTasteProfile): FeedTasteProfile => {
       let updated = base;
       if (isVoteSignal) {
-        if (nextVote !== prevVote) {
-          if (prevVote !== 0 && nextVote !== 0) {
+        if (nextVote !== learnedVote) {
+          if (learnedVote !== 0 && nextVote !== 0) {
             // Direct vote flip (👍 ↔ 👎): reverse previous vote cleanly first, then apply new vote without global decay.
-            const reversed = applyTasteDelta(base, cardAi, author, -VOTE_WEIGHT[prevVote], at, {
+            const reversed = applyTasteDelta(base, cardAi, author, -VOTE_WEIGHT[learnedVote], at, {
               skipDecay: true,
               reverseBandit: true,
               sourceKey,
@@ -3568,7 +3580,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
               title: card.title,
             });
           } else {
-            const netDelta = VOTE_WEIGHT[nextVote] - VOTE_WEIGHT[prevVote];
+            const netDelta = VOTE_WEIGHT[nextVote] - VOTE_WEIGHT[learnedVote];
             if (Math.abs(netDelta) >= 0.001) {
               updated = applyTasteDelta(base, cardAi, author, netDelta, at, {
                 skipDecay: nextVote === 0,
@@ -3623,6 +3635,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, card_id) DO UPDATE SET
            vote = excluded.vote,
+           signals = ${WITHOUT_FORGOTTEN_SQL},
            updated_at = excluded.updated_at
          RETURNING vote, saved`,
       )
@@ -3644,7 +3657,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
            updated_at = excluded.updated_at
          RETURNING vote, saved`,
       )
-        .bind(userId, cardId, nextVote, prevSaved, prevSavedAt, JSON.stringify([...appliedSignals]), at)
+        .bind(userId, cardId, nextVote, prevSaved, prevSavedAt, JSON.stringify(without(appliedSignals, VOTE_FORGOTTEN)), at)
         .first<{ vote: number; saved: number }>();
     }
 
@@ -3662,6 +3675,12 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         });
       } else {
         nextProfile = firstWrite.profile;
+        // Reset while this vote was on its way: it stays, and taught nothing.
+        if (firstWrite.casMissed && isVoteSignal && nextVote !== 0) {
+          await c.env.DB.prepare(`UPDATE feed_feedback SET signals = json_insert(signals, '$[#]', ?) WHERE user_id = ? AND card_id = ? AND vote = ?`)
+            .bind(VOTE_FORGOTTEN, userId, cardId, nextVote)
+            .run();
+        }
       }
     }
 
@@ -3852,7 +3871,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
                excluded.signals
              ),
              updated_at = excluded.updated_at`,
-        ).bind(userId, cardId, state.vote, JSON.stringify([...state.signals]), at),
+        ).bind(userId, cardId, state.vote, JSON.stringify(without(state.signals, VOTE_FORGOTTEN)), at),
       );
     }
     if (fbStmts.length) await c.env.DB.batch(fbStmts);

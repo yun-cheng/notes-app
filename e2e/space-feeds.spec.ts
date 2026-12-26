@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { hashPin } from '../src/domain/pin';
 import { cleanupDemoCardsContaining, latestSeq, signInDemo, watchPageErrors } from './helpers';
 import { assertLayoutInvariants } from './layoutInvariants';
 
@@ -3157,11 +3158,11 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.getByRole('button', { name: 'Refetch & update posts' }).click();
     await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { batchSyncCount: number } }).__dcardExtMock.batchSyncCount)).toBeGreaterThanOrEqual(1);
 
-    // Clear feed posts with inline confirmation (Keep pinned posts checked by default).
+    // Clear feed posts with inline confirmation (Keep pinned and saved posts checked by default).
     await page.getByRole('button', { name: 'Clear feed posts…' }).click();
     const clearConfirm = page.getByRole('region', { name: 'Confirm clear feed posts' });
     await expect(clearConfirm).toBeVisible();
-    await expect(clearConfirm.getByLabel('Keep pinned posts')).toBeChecked();
+    await expect(clearConfirm.getByLabel('Keep pinned and saved posts')).toBeChecked();
     await clearConfirm.getByRole('button', { name: 'Clear posts' }).click();
     await expect(clearConfirm).toHaveCount(0, { timeout: 10_000 });
     await expect(page.locator('.toast')).toContainText(/Cleared \d+ feed post/, { timeout: 10_000 });
@@ -6958,5 +6959,78 @@ test('Expanded AI summary offers Summarize comments: error and retry, one reques
     guard.assertClean();
   } finally {
     for (const id of created) await page.evaluate((v) => fetch(`/api/vaults/${encodeURIComponent(v)}`, { method: 'DELETE' }).then(() => undefined), id).catch(() => undefined);
+  }
+});
+
+test('a feed space turned private leaves no AI summaries in the browser, and its short-media links stay here', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36);
+  const words = `Kept summary ${stamp}`;
+  let vaultId = '';
+  let resolved = 0;
+  await page.route('**/api/feeds/resolve-short-media', (route) => {
+    resolved++;
+    return route.fulfill({ json: { ok: false, url: 'https://lurl.cc/Demo1', host: 'lurl.cc', status: 'locked' } });
+  });
+  const stored = () => page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('notes.feedDigestCache.')).map(([, v]) => v).join(''));
+
+  try {
+    await signInDemo(page);
+    const made = await page.evaluate(async (name) => {
+      const post = async (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        (await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })).json();
+      const vault = (await post('/api/vaults', { name, chat: { feed: { enabled: true } } })) as { id: string };
+      const bridge = (await post(`/api/vaults/${vault.id}/feeds`, { kind: 'push', platform: 'x', title: 'X' })) as { token: string };
+      const pushed = (await post(
+        '/api/feeds/push',
+        { items: [{ externalId: `x:${name}`, platform: 'x', title: name, text: 'See https://lurl.cc/Demo1', url: `https://x.com/a/status/${name}` }] },
+        { authorization: `Bearer ${bridge.token}` },
+      )) as { cardIds: string[] };
+      const me = (await (await fetch('/api/me')).json()) as { user?: { id: string }; id?: string };
+      return { vaultId: vault.id, cardId: pushed.cardIds[0], accountId: me.user?.id ?? me.id ?? '' };
+    }, `Private feed ${stamp}`);
+    vaultId = made.vaultId;
+    expect(made.accountId).not.toBe('');
+
+    await page.evaluate(
+      ({ accountId, vaultId: v, cardId, words: summary }) => {
+        const card = { cardId, vaultId: v, lang: 'en', summary, labels: [], clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [], updatedAt: Date.now() };
+        const scope = { lang: 'en', spaceSummaryLang: '', fetchedAt: Date.now(), aiAvailable: true, enrichments: [card], votes: {} };
+        localStorage.setItem(`notes.feedDigestCache.v1:${accountId}`, JSON.stringify({ scopes: { [v]: scope, __all__: scope } }));
+      },
+      { ...made, words },
+    );
+    // Kept while the space is open to AI, and the link is opened.
+    await page.goto(`/journal/${made.cardId}`);
+    await expect(page.locator('.feed-post-page')).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => resolved).toBeGreaterThan(0);
+    expect(await stored()).toContain(words);
+
+    // Given a PIN, as another device would: what was kept goes, though no feed is open.
+    const status = await page.evaluate(
+      async ({ id, pin }) =>
+        (await fetch(`/api/vaults/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lock: 'pin', pin }) })).status,
+      { id: vaultId, pin: await hashPin('1234') },
+    );
+    expect(status).toBe(200);
+    await page.goto('/settings');
+    await expect.poll(stored, { timeout: 15_000 }).not.toContain(words);
+
+    // Unlocked, its link shows as a link only.
+    resolved = 0;
+    await page.goto(`/journal/${made.cardId}`);
+    const pinInput = page.locator('.pin-input').first();
+    await pinInput.fill('1234');
+    await pinInput.press('Enter');
+    await expect(pinInput).toHaveCount(0);
+    const post = page.locator('.feed-post-page');
+    await expect(post.locator('.short-media-card')).toContainText('lurl.cc/Demo1', { timeout: 15_000 });
+    await expect(post.getByRole('button', { name: 'Load preview' })).toHaveCount(0);
+    // Longer than a card waits before it opens a link by itself.
+    await page.waitForTimeout(1500);
+    expect(resolved).toBe(0);
+    guard.assertClean();
+  } finally {
+    if (vaultId) await page.evaluate((id) => fetch(`/api/vaults/${id}`, { method: 'DELETE' }), vaultId).catch(() => undefined);
   }
 });

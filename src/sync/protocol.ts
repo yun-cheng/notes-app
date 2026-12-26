@@ -696,6 +696,8 @@ export interface SyncSpaceFeedResponse {
 export interface ClearSpaceFeedsResponse {
   cleared: number;
   keptPinned: number;
+  /** Posts kept because someone in the space saved them, and that aren't pinned too. Missing from an older server. */
+  keptSaved?: number;
   hasMore?: boolean;
 }
 

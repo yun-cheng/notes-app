@@ -2,6 +2,7 @@
 status: draft
 code:
   - src/ui/FeedPostAiSummary.tsx
+  - src/ui/FeedCommentSummary.tsx
   - src/ui/FeedNewsroom.tsx
   - src/ui/feedDigestCache.ts
   - src/ui/feedAutoSummarizePrefs.ts
@@ -35,13 +36,15 @@ Get through many posts quickly: one line for each, more on demand, a summary of 
 - **Language of a post's summary,** the first that applies: the space's own; the post's, if the space says to match it; the
   account's default; the post's; the device's (English in the background). A post's own is known only when it's Chinese,
   Japanese or Korean; PTT and Dcard count as Traditional Chinese. One in the wrong language is never shown.
+- **When a space becomes private,** each device drops the summaries it kept of it, on screen too, once it hears of it.
 - **Sensitive boards** are never summarized in the background, or used in briefings. One post's
   works, asked for or by itself with Post on open.
 
 ## Flow
 
 1. **In the list** a post with a summary shows its line in full. A press opens the longer version in place, and another closes it.
-   Without a longer one: "Generate fuller summary".
+   Without a longer one: "Generate fuller summary". There, "Summarize comments" gives the same summary as the post's page;
+   for a Dcard post not opened yet it's "Open post to load comments".
 2. **Opening the post** shows the summary above the text. If there's none and Post on open covers the board, it's made then. For
    Dcard, once the whole text has come. Summarize at the top shows only while there's no summary.
 3. **The summary's box** has the line, the longer version, topics, "Cached" if it cost nothing, and Refresh to make a new one.
@@ -54,7 +57,7 @@ Get through many posts quickly: one line for each, more on demand, a summary of 
 
 ## Where it appears
 
-- **Feed list:** the summary on For You, High Signal and Explore posts, and as Visual Wall's caption; topics, kind and score; the Topic chip; Briefing & Trends;
+- **Feed list:** the summary, and its comments', on For You, High Signal and Explore posts, and as Visual Wall's caption; topics, kind and score; the Topic chip; Briefing & Trends;
   the morning banner. Latest has no summaries.
 - **Feed post:** Summarize at the top, the summary's box, Summarize in the comments.
 - **Feed settings:** the language, the three choices for each board, the briefing, and today's use. The choices are on Sources & sync
@@ -72,7 +75,8 @@ Server: `GET /api/feeds/digest`, `POST /api/feeds/digest/enrich`, `/feeds/briefi
 - There's no AI button over the whole list: summaries come from each board's settings or from a post.
 - 20 calls a day are held back for what you ask for yourself.
 - What you say you like isn't sent for a post's summary, since everyone in the space sees the same one.
-- The line in the list is never cut short, and doesn't turn bold when opened. Opening it doesn't mark the post read.
+- The line in the list is never cut short, and doesn't turn bold when opened. Opening it
+  marks the post read, since for many posts it's all one reads; the post stays where it is.
 - Short posts aren't summarized by themselves, to save calls.
 - Nothing is fetched ahead when the app starts: that used up the database's daily limit.
 

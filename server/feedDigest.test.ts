@@ -247,6 +247,23 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     ).json()) as FeedFeedbackResponse;
     expect(fbReUp.profile.learnedLabels.ai).toBeCloseTo(weightAfterFirstVote, 2);
 
+    // A vote stays when what was learned is reset, but taking it back then, or turning it, has nothing to undo.
+    const vote = async (signal: string) =>
+      (await (await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: card1, signal }) }, ann.cookie)).json()) as FeedFeedbackResponse;
+    const reset = () => call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ resetLearned: true }) }, ann.cookie);
+    await reset();
+    const cleared = await vote('vote_clear');
+    expect(cleared.vote).toBe(0);
+    expect(cleared.profile).toMatchObject({ learnedLabels: {}, learnedAuthors: {}, learnedKinds: {} });
+    const down = (await vote('vote_down')).profile.learnedLabels.ai;
+    await vote('vote_clear');
+    await vote('vote_up');
+    await reset();
+    expect((await vote('vote_down')).profile.learnedLabels.ai).toBeCloseTo(down, 2);
+    // From then on it's as any vote.
+    expect((await vote('vote_clear')).profile.learnedLabels.ai).toBeUndefined();
+    expect((await vote('vote_up')).profile.learnedLabels.ai).toBeCloseTo(weightAfterFirstVote, 2);
+
     // Implicit signals are idempotent even when interleaved (`open -> pin -> open`).
     const fbOpen1 = (await (
       await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: card1, signal: 'open' }) }, ann.cookie)
@@ -734,7 +751,8 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       .bind(alice.user.id, tsmcCardId)
       .first<{ vote: number; signals: string }>();
     expect(fbAfterReset?.vote).toBe(1);
-    expect(fbAfterReset?.signals).toBe('[]');
+    // What was learned from it is gone, though the vote stays.
+    expect(JSON.parse(fbAfterReset!.signals)).toEqual(['vote_forgotten']);
   });
 
   it('ingests Dcard Push posts, refreshes likes/comments in place on re-push, and summarizes B1/B2 comments with auth checks', async () => {

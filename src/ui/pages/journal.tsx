@@ -890,7 +890,10 @@ function JournalStream() {
     } else if (feedReadFilter === 'read') {
       out = preRead.filter((item) => readFeedIds.has(item.card.id));
     }
-    if (feedReadFilter === 'read' && newsroomMode === 'stream') {
+    if (feedSavedOnly && newsroomMode === 'stream' && feedReadSort === 'read-time') {
+      const savedAt = (item: (typeof out)[number]) => savedFeedMap.get(item.card.id) ?? 0;
+      out = [...out].sort((a, b) => savedAt(b) - savedAt(a) || b.card.createdAt - a.card.createdAt);
+    } else if ((feedReadFilter === 'read' || feedSavedOnly) && newsroomMode === 'stream') {
       const nowMs = Date.now();
       out = [...out].sort((a, b) => {
         if (feedReadSort === 'read-time') {
@@ -957,7 +960,11 @@ function JournalStream() {
     newsroomMode,
     feedStreamSort,
   ]);
-  const visibleStreamItems = showFeedNewsroom ? feedFilteredItems : items;
+  const [latestTopicCardIds, setLatestTopicCardIds] = useState<ReadonlySet<string> | null>(null);
+  const visibleStreamItems = useMemo(() => {
+    if (!showFeedNewsroom) return items;
+    return latestTopicCardIds ? feedFilteredItems.filter((item) => latestTopicCardIds.has(item.card.id)) : feedFilteredItems;
+  }, [showFeedNewsroom, items, feedFilteredItems, latestTopicCardIds]);
   const order = useMemo(
     () => (board && !inFeedSpace ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : visibleStreamItems.flatMap((i) => (isEventLine(i.card.id) ? [] : [i.card.id]))),
     [board, inFeedSpace, visibleStreamItems],
@@ -1491,6 +1498,7 @@ function JournalStream() {
     const gen = ++feedRefreshGenRef.current;
     const isStale = () => !feedSyncMountedRef.current || gen !== feedRefreshGenRef.current;
     setRefreshingFeed(true);
+    const pullsBefore = engine.pulls;
     try {
       await engine.sync().catch(() => undefined);
       if (isStale()) return;
@@ -1498,9 +1506,11 @@ function JournalStream() {
       setFeedRefreshSeq((n) => n + 1);
       if (window.scrollY > 0) toEnd('top');
       toast(
-        feedPendingReadSweepCount > 0
-          ? `Refreshed feed · cleared ${feedPendingReadSweepCount} read`
-          : 'Feed refreshed',
+        engine.pulls === pullsBefore
+          ? "Couldn't check for new posts. Showing what's on this device."
+          : feedPendingReadSweepCount > 0
+            ? `Refreshed feed · cleared ${feedPendingReadSweepCount} read`
+            : 'Feed refreshed',
       );
     } finally {
       if (!isStale()) setRefreshingFeed(false);
@@ -1991,8 +2001,9 @@ function JournalStream() {
                   onStreamSortChange={inFeedSpace ? setFeedStreamSort : undefined}
                   onClearAllFilters={handleClearAllFeedFilters}
                   refreshSeq={feedRefreshSeq}
+                  onLatestTopicChange={setLatestTopicCardIds}
                   chronologicalView={
-                    visibleStreamItems.length === 0 && !effectiveFeedShowSensitive && feedSensitiveHiddenCount > 0 ? (
+                    feedFilteredItems.length === 0 && !effectiveFeedShowSensitive && feedSensitiveHiddenCount > 0 ? (
                       <>
                         <div className="newsroom-empty">
                           <p>
@@ -2005,7 +2016,7 @@ function JournalStream() {
                         </div>
                         {dcardTopicFooterNode && <div className="dcard-topic-feed-wrap">{dcardTopicFooterNode}</div>}
                       </>
-                    ) : feedReadFilter === 'unread' && visibleStreamItems.length === 0 && feedReadHiddenCount > 0 ? (
+                    ) : feedReadFilter === 'unread' && feedFilteredItems.length === 0 && feedReadHiddenCount > 0 ? (
                       <>
                         <div className="newsroom-empty">
                           <p>
@@ -2022,7 +2033,7 @@ function JournalStream() {
                       <Stream
                         key={`stream:${journalPath(filter)}:${feedSpaceEffectiveSort}:${feedStreamSort}:${feedReadFilter}:${feedReadSort}:${feedTopicFilter}`}
                         place={`stream:${journalPath(filter)}`}
-                        items={feedFilteredItems}
+                        items={visibleStreamItems}
                         sort={feedSpaceEffectiveSort}
                         chatRoom={false}
                         feedColumn
@@ -2036,7 +2047,7 @@ function JournalStream() {
                               ? openReadableVaultId
                                 ? `No synced posts in this Space are tagged #${feedTopicFilter}.`
                                 : `No synced posts are tagged #${feedTopicFilter}.`
-                            : feedSpaceNarrowed
+                            : feedSpaceNarrowed || latestTopicCardIds
                               ? 'No feed posts match the current filters.'
                               : inFeedSpace
                                 ? 'No feed posts yet. Open Space settings to add or sync feed sources.'

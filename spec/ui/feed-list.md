@@ -62,7 +62,7 @@ Chips, in order. A chip shows its name until something other than its default is
 | Gender (an icon) | All genders, Male (藍頭), Female (粉頭), Other / Unspecified | Dcard posts |
 | Unread | Unread, Read, All posts | always |
 | Time | All time, Last 1h, 3h, 6h, 12h, 24h, Last 3 days, Last 7 days | one space |
-| Topic | All topics, then up to 30 | AI topics exist (in Latest it does nothing) |
+| Topic | All topics, then up to 30 | AI topics exist |
 | "Stock › 新聞 ×", "#tag ×" | press to clear | picked on a post |
 | Pinned | on or off, off | one space, if there are any |
 | Saved | on or off, off | there are any |
@@ -70,7 +70,7 @@ Chips, in order. A chip shows its name until something other than its default is
 | Clear all | | a filter is on; it leaves the view and sort alone |
 
 - Sort, in Latest of one space: "Newest", "Hot", "Oldest". With Unread set to Read, in every view but the briefing, it's "Read
-  time" or "Rank" instead.
+  time" or "Rank" instead; with Saved on, "Saved time" or "Rank". The time is the default, the latest first.
 - ⋯: "Sync feeds" (admins), "About this space" (shared, phone), "Translate space", "Archive" (if any), "Trash", "Lock now",
   "Space settings".
 - "Story cluster · 3 posts (PTT, Dcard)", "Show 2 more takes on “…”", "Explore · serendipity pick".
@@ -83,8 +83,9 @@ Chips, in order. A chip shows its name until something other than its default is
   its comments. A photo opens the photo viewer.
 - **Source, category and tag on a post** filter the list; the same one again clears it. A category belongs to its own
   board. In all feeds, a source filters by its platform.
-- **Read:** opening a post, or its original, marks it read, on this device for this account.
+- **Read:** opening a post, its original or its AI summary marks it read, on all your devices within seconds.
 - **Unread:** a post read now stays, dimmed, until a refresh, Clear all, a new pick of this chip, or coming back to the space.
+  One read on another device goes as the app is opened, if you're at the top; after that it's only marked.
 - **Order in For You:** highest score first, with a few picks from outside your taste, then frozen: opening, liking and syncing in the background never move a
   post. New ones go to the end. Refresh, Sync feeds, a new filter, Boost or Less under ★, and the taste check-in rank again.
 - **Refresh feed** syncs with our server, drops read posts, ranks again and goes to the top. It doesn't ask the sources for
@@ -95,7 +96,7 @@ Chips, in order. A chip shows its name until something other than its default is
   is forgotten when any private space locks.
 - **Sensitive** posts are hidden until its chip is on. Picking a sensitive source shows its posts.
 - **Post menu:** ⋯ in For You; right-click in both. Open, Open original, Mark as read / unread, Save to Space…, Save photos to
-  Drive, Pin, Remind…, More / Less like this (For You), Translate and Select (Latest), Copy, Copy original link, Share…, Hide posts from (admins), Move to
+  Drive, Pin, Remind…, More / Less like this, Translate and Select (Latest), Copy, Copy original link, Share…, Hide posts from (admins), Move to
   Trash. On selected text or a link, the menu for that instead.
 - **★ score** opens why it ranks there, with Boost and Less.
 - **The other views:** High Signal is posts of quality 4 or 5. Explore puts posts outside what you've boosted first, without
@@ -111,7 +112,7 @@ Chips, in order. A chip shows its name until something other than its default is
   "Manage feed sources" for admins. **Filtered to nothing:** "No feed posts match the current filters."
 - **All read:** "You’re all caught up (12 read posts)." with "Show read posts".
 - **Only sensitive ones left:** "3 posts from sensitive boards are hidden." with "Show sensitive".
-- **Offline:** the list works. **No cloud AI** (encrypted, PIN, hidden or turned off): no summaries, Like or Save.
+- **Offline:** the list works, and Refresh says "Couldn't check for new posts. Showing what's on this device." **No cloud AI** (encrypted, PIN, hidden or turned off): no summaries, Like or Save.
 - **View-only:** no Like, Save, Sync feeds or round buttons.
 
 ## Deliberate choices

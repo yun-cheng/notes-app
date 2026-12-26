@@ -457,14 +457,7 @@ export function PttComments({
       const targetCardId = card.id;
       const targetVaultId = card.vaultId;
       if (refresh) {
-        clearCachedPttCommentsForCard(targetAccountId, targetCardId);
-        clearCachedCommentSummaryForCard(targetAccountId, targetCardId);
         setRefreshing(true);
-        summarySeqRef.current++;
-        summarizingRef.current = false;
-        setSummarizing(false);
-        setSummary(null);
-        setSummaryError(null);
       } else if (!opts.silent) {
         setLoading(true);
         setRefreshing(false);
@@ -474,6 +467,16 @@ export function PttComments({
         const res = await fetchPttComments(targetCardId, refresh);
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
         if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() && getRequestAccount() !== targetAccountId) return;
+        if (refresh) {
+          // Only now: if it fails, what was there stays.
+          clearCachedPttCommentsForCard(targetAccountId, targetCardId);
+          clearCachedCommentSummaryForCard(targetAccountId, targetCardId);
+          summarySeqRef.current++;
+          summarizingRef.current = false;
+          setSummarizing(false);
+          setSummary(null);
+          setSummaryError(null);
+        }
         setData(res);
         setNowTick(Date.now());
         setLiveFeedCommentCount(targetCardId, pttResponseTotalComments(res));
@@ -948,6 +951,16 @@ export function PttComments({
         </div>
       )}
 
+      {error && !loading && (
+        <div className="feed-comments__error-row">
+          <span className="field-error" role="alert">
+            {error}
+          </span>
+          <button type="button" className="btn btn--quiet" onClick={() => void load(true)}>
+            Retry
+          </button>
+        </div>
+      )}
       {loading || (!data && refreshing) ? (
         <div className="feed-comments__skeleton" role="status" aria-label="Loading comments">
           <p className="prose-note">Loading comments…</p>
@@ -961,16 +974,7 @@ export function PttComments({
             </div>
           ))}
         </div>
-      ) : error ? (
-        <div className="feed-comments__error-row">
-          <span className="field-error" role="alert">
-            {error}
-          </span>
-          <button type="button" className="btn btn--quiet" onClick={() => void load(true)}>
-            Retry
-          </button>
-        </div>
-      ) : !data || data.comments.length === 0 ? (
+      ) : error && !data ? null : !data || data.comments.length === 0 ? (
         <p className="prose-note">No comments yet.</p>
       ) : filtered.length === 0 ? (
         <p className="prose-note">No matching comments.</p>

@@ -53,7 +53,7 @@ the top are icons only.
 ## Wording
 
 - Top: "Back", "Summarize" / "Summarizing…", "Refetch" / "Refetching…", "Original", "More options".
-- ⋯: "Save to Space…", "Original line breaks" (PTT), "Pin" / "Unpin", "Remind…"; "Copy", "Copy original link", "Share"; "Move to
+- ⋯: "Save to Space…", "Original line breaks" (PTT), "Pin" / "Unpin", "Remind…", "Less like this"; "Copy", "Copy original link", "Share"; "Move to
   Trash".
 - Comments: "Comments (24)", "Sort" (Dcard), "Filter", "Search comments", "Summarize", "Refresh".
   - PTT: "All comments", "Upvoted (↑)", "Downvoted (↓)", "Author (OP)".
@@ -96,13 +96,14 @@ the top are icons only.
 ## States
 
 - **Loading:** the post shows at once. "Loading comments…" with placeholder rows; Dcard, "Loading post first, then comments…".
-- **Offline:** the post and Dcard's comments show, and PTT's if loaded since the app started; asking for more says "The server could not be reached", with "Retry".
+- **Offline:** the post and Dcard's comments show, and PTT's if loaded since the app started; asking for more says
+  "The server could not be reached", with "Retry", above the comments that were there.
 - **No comments:** "No comments yet." (PTT), "No matching comments." (filtered). Dcard: "No synced comments
   yet.", or, when it says there are some, "This post has 24 comments." and how to get them.
 - **Dcard wants a check:** a bar above the text says why, with "Open Dcard to verify ↗" and "Retry". It tries again when you
   come back to the app.
-- **Encrypted spaces and view-only:** no AI, and nothing about a link leaves the app: its card shows only the site and path.
-- **PIN and hidden spaces:** no AI and no previews of ordinary links. Short-media links still open, through our server.
+- **Private spaces (encrypted, PIN or hidden) and view-only:** no AI, and nothing about a link leaves the app, short-media links
+  too: its card shows only the site and path, and opens outside.
 - **Dark:** PTT's text colours have their own dark set, in `styles.css` (`ptt`); on a coloured background they stay the same.
 
 ## Deliberate choices

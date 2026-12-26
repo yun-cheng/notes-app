@@ -42,6 +42,7 @@ import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { normalizeFeedTopic } from './feedQuickFilter';
 import { FeedAvatar } from './FeedAvatar';
 import { canProxyFeedImageForVault } from './useFeedImageSrc';
+import { useFeedVote } from './useFeedVote';
 import { getRequestAccount } from '../sync/http';
 import { collectInlineDcardQuotedPostIds, FeedReaderBody } from './FeedReaderBody';
 import { FeedPostAiSummary } from './FeedPostAiSummary';
@@ -68,7 +69,7 @@ import {
   parseFeedTitle,
 } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { canUnfurlFeedLinksForVault, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
   clearDcardPostAutoSynced,
   isDcardExtensionLinkedToVault,
@@ -1004,9 +1005,11 @@ function EntryDetail({
     </>
   );
 
-  // Fail-closed: never read cached previews or send encrypted/unknown vault URLs to the server.
-  const canAutoLoadShortMedia =
-    !viewOnly && !!homeVault && !homeVault.encryption && !keyring.isEncrypted(card.vaultId);
+  // Fail-closed: never read cached previews or send encrypted/unknown vault URLs to the server. A feed's links aren't sent
+  // from a PIN or hidden space either, as for any link's preview in a post.
+  const canAutoLoadShortMedia = card.feed
+    ? canUnfurlFeedLinksForVault(homeVault, { viewOnly, isKeyringEncrypted: keyring.isEncrypted(card.vaultId) })
+    : !viewOnly && !!homeVault && !homeVault.encryption && !keyring.isEncrypted(card.vaultId);
   const entryShortMedia = isFeedReader
     ? []
     : extractShortMediaLinksFromDocs([card.content, ...stored], 12, [card.title]);
@@ -1846,6 +1849,7 @@ function EntryOverflowMenu({
     items[(go + items.length) % items.length].focus();
   };
 
+  const feedVote = useFeedVote(card);
   const onLaterPage = page > 0;
   const isTodo = card.type === 'todo';
   const inStack = !!stackOf(card);
@@ -1868,7 +1872,7 @@ function EntryOverflowMenu({
     const showLineBreakToggle = card.feed?.platform === 'ptt' && !!onTogglePreserveLineBreaks;
     const showSaveToSpace = !!canSaveToSpace && !!onSaveToSpace;
     const showRemind = !viewOnly && !card.archived;
-    const hasPrimaryGroup = showSaveToSpace || showLineBreakToggle || canPin || showRemind;
+    const hasPrimaryGroup = showSaveToSpace || showLineBreakToggle || canPin || showRemind || !!feedVote.less;
     return (
       <div ref={ref} className="style-menu context-menu note-sheet__menu" role="menu" aria-label="More options" style={style} onKeyDown={onKeyDown}>
         {hasPrimaryGroup && (
@@ -1893,6 +1897,8 @@ function EntryOverflowMenu({
                 label: activeReminderLabel ? `Remind (${activeReminderLabel})` : 'Remind…',
                 onSelect: () => afterClosing(onRemind),
               })}
+            {/* Like, its opposite, is under the post. */}
+            {feedVote.less && item({ icon: 'down', label: 'Less like this', checked: feedVote.vote === -1, onSelect: feedVote.less })}
           </div>
         )}
         <div className="style-menu__group">

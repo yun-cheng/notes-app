@@ -44,8 +44,8 @@ order. Rows, tabs, pills and chips wrap; nothing scrolls sideways.
   "Replace old token".
 - Its pills: "Mark sensitive" / "Sensitive", "Auto-digest", "Post on open", "Comments on open" (PTT and Dcard only).
 - A new token: "Tech — save this token now (shown once)", "Copy token", "Copy URL", "Done".
-- "Refetch & update posts"; "Clear feed posts…", then "Clear imported feed posts in this space?", "Keep pinned posts",
-  "Clear posts", "Clear & refetch now", "Cancel".
+- "Refetch & update posts"; "Clear feed posts…", then "Clear imported feed posts in this space?", "Keep pinned and saved
+  posts", "Clear posts", "Clear & refetch now", "Cancel".
 - Fetch log: "All", "Boards", "Posts", "Comments"; "Refresh", "Clear"; "OK", "Rate limited", "Verify", "Error", "Skipped".
 - Reader: "Default view" ("For You (Adaptive)", "Latest"); "Auto-prune old feed posts" ("Keep forever", "After 7 days", 14,
   30, 90); "Calm mode", "Hide unread counts and unread dividers on this space"; "Soft-mute keywords (comma-separated)",
@@ -69,8 +69,8 @@ partial one erases the space's description, icon, muted lists and boards.
 - **Mark sensitive:** at once. Hides that board's posts for everyone in the space until they choose to see them.
 - **Dcard:** 8 boards at most; 10, 20 (the default) or 30 posts each; auto-sync and loading popular posts ahead are off by
   default. These have their own button, "Save Dcard settings". Getting posts needs the Chrome extension on a computer.
-- **Clear** removes feed posts only, never your own notes. Keep pinned posts is on by default; posts that were saved, commented
-  on or tagged go too. At most 400 at a time.
+- **Clear** removes feed posts only, never your own notes. Posts that are pinned, or that anyone in the space saved, are
+  kept unless that's turned off; ones commented on or tagged go. At most 400 at a time.
 - **Default view, auto-prune and Calm mode** save as they're changed. Muted words and authors have a button: 50 of each.
   A muted post becomes a one-line stub that can still be opened.
 - **Auto-prune** starts at 14 days for a new Feed Space. It keeps posts that anyone saved, and those pinned, commented on, reacted

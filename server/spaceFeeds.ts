@@ -3897,8 +3897,15 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     // Bound each clear call so large spaces (1,500+ feed cards) stay well inside Cloudflare Workers subrequest/CPU limits.
     // Push the `keepPinned` filter into SQL so pinned cards never starve clearable rows or cause an infinite `hasMore` loop.
     const CLEAR_LIMIT = 400;
-    const pinnedGuardSql = keepPinned ? `AND coalesce(json_extract(payload, '$.pinnedAt'), 0) <= 0` : '';
-    const [{ results: feedRows }, pinnedRow] = await Promise.all([
+    // Someone's saved post is kept as a pinned one is: refetching makes a new card, which nobody has saved.
+    const savedSql = `EXISTS (
+      SELECT 1 FROM feed_feedback ff
+      JOIN vault_access va ON va.vault_id = cards.vault_id AND va.user_id = ff.user_id
+      WHERE ff.card_id = cards.id AND ff.saved = 1
+    )`;
+    const pinnedSql = `coalesce(json_extract(payload, '$.pinnedAt'), 0) > 0`;
+    const keepGuardSql = keepPinned ? `AND NOT (${pinnedSql}) AND NOT ${savedSql}` : '';
+    const [{ results: feedRows }, keptRow] = await Promise.all([
       c.env.DB.prepare(
         `SELECT id, seq
          FROM cards
@@ -3906,29 +3913,33 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
            AND substr(payload, 1, 1) = '{'
            AND json_valid(payload)
            AND json_type(payload, '$.feed') = 'object'
-           ${pinnedGuardSql}
+           ${keepGuardSql}
          LIMIT ?`,
       )
         .bind(vaultId, CLEAR_LIMIT + 1)
         .all<{ id: string; seq: number }>(),
       keepPinned
         ? c.env.DB.prepare(
-            `SELECT COUNT(*) AS n
-             FROM cards
-             WHERE vault_id = ? AND deleted = 0
-               AND substr(payload, 1, 1) = '{'
-               AND json_valid(payload)
-               AND json_type(payload, '$.feed') = 'object'
-               AND coalesce(json_extract(payload, '$.pinnedAt'), 0) > 0`,
+            `SELECT coalesce(SUM(pinned), 0) AS pinned, coalesce(SUM(NOT pinned), 0) AS saved
+             FROM (
+               SELECT ${pinnedSql} AS pinned
+               FROM cards
+               WHERE vault_id = ? AND deleted = 0
+                 AND substr(payload, 1, 1) = '{'
+                 AND json_valid(payload)
+                 AND json_type(payload, '$.feed') = 'object'
+                 AND (${pinnedSql} OR ${savedSql})
+             )`,
           )
             .bind(vaultId)
-            .first<{ n: number }>()
-        : Promise.resolve({ n: 0 }),
+            .first<{ pinned: number; saved: number }>()
+        : Promise.resolve(null),
     ]);
 
     const hasMore = feedRows.length > CLEAR_LIMIT;
     const toClear = hasMore ? feedRows.slice(0, CLEAR_LIMIT) : feedRows;
-    const keptPinned = keepPinned ? Number(pinnedRow?.n ?? 0) : 0;
+    const keptPinned = Number(keptRow?.pinned ?? 0);
+    const keptSaved = Number(keptRow?.saved ?? 0);
 
     // Soft-delete feed cards in batches guarded by `AND seq = ? RETURNING id` so a card pinned or edited
     // concurrently between SELECT and UPDATE is never silently deleted, and track only actually cleared IDs.
@@ -3943,7 +3954,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
           return c.env.DB.prepare(
             `UPDATE cards
              SET deleted = 1, updated_at = MAX(updated_at + 1, ?), seq = (SELECT value FROM seq_counter WHERE id = 1) - ?
-             WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+             WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ? ${keepPinned ? `AND NOT ${savedSql}` : ''}
              RETURNING id`,
           ).bind(at, offset, item.id, vaultId, item.seq);
         }),
@@ -3983,11 +3994,12 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
          WHERE vault_id = ?`,
       ).bind(at, vaultId),
     ];
-    if (!hasMore && (!keepPinned || keptPinned === 0)) {
+    // One pinned or saved meanwhile was kept too, though not counted.
+    if (!hasMore && keptPinned + keptSaved === 0 && clearedIds.length === toClear.length) {
       cleanupStmts.push(
         c.env.DB.prepare(`DELETE FROM ptt_comments_snapshots WHERE vault_id = ?`).bind(vaultId),
       );
-    } else if (clearedIds.length > 0) {
+    } else {
       cleanupStmts.push(
         c.env.DB.prepare(
           `DELETE FROM ptt_comments_snapshots
@@ -4020,6 +4032,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     return c.json<ClearSpaceFeedsResponse>({
       cleared: clearedIds.length,
       keptPinned,
+      keptSaved,
       ...(hasMore ? { hasMore: true } : {}),
     });
   });

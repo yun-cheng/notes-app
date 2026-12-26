@@ -1,0 +1,174 @@
+import { expect, test, type Page } from '@playwright/test';
+import { signInDemo, watchPageErrors } from './helpers';
+
+type Post = { id: string; title: string };
+
+/** A Feed Space of its own holding `titles`, the first the oldest. */
+async function feedSpace(page: Page, name: string, titles: string[], platform = 'x'): Promise<{ vaultId: string; posts: Post[] }> {
+  return page.evaluate(
+    async ({ name, titles, platform }) => {
+      const post = async (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        (await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })).json();
+      const vault = (await post('/api/vaults', { name, chat: { feed: { enabled: true, defaultMode: 'latest' } } })) as { id: string };
+      const bridge = (await post(`/api/vaults/${vault.id}/feeds`, { kind: 'push', platform, title: 'Bridge' })) as { token: string };
+      const now = Date.now();
+      const { cardIds } = (await post(
+        '/api/feeds/push',
+        {
+          items: titles.map((title, i) => ({
+            externalId: `${platform}:${name}:${i}`,
+            platform,
+            title,
+            text: `About ${title}`,
+            url: platform === 'ptt' ? `https://www.ptt.cc/bbs/Stock/M.17663000${10 + i}.A.${100 + i}.html` : `https://x.com/a/status/${i}`,
+            ...(platform === 'ptt' ? { source: 'Stock' } : {}),
+            publishedAt: now - (titles.length - i) * 60_000,
+          })),
+        },
+        { authorization: `Bearer ${bridge.token}` },
+      )) as { cardIds: string[] };
+      return { vaultId: vault.id, posts: cardIds.map((id, i) => ({ id, title: titles[i] })) };
+    },
+    { name, titles, platform },
+  );
+}
+
+const removeSpace = (page: Page, id: string) =>
+  id ? page.evaluate((v) => fetch(`/api/vaults/${v}`, { method: 'DELETE' }).then(() => undefined), id).catch(() => undefined) : undefined;
+
+/** The posts' titles as listed, top to bottom. */
+const listed = async (page: Page, titles: string[]) => {
+  const text = await page.locator('#newsroom-panel').innerText();
+  return titles.filter((t) => text.includes(`About ${t}`)).sort((a, b) => text.indexOf(`About ${a}`) - text.indexOf(`About ${b}`));
+};
+
+test('Latest: Less like this, Topic filters, Saved goes by when it was saved, and refreshing offline says so', async ({ page, context }) => {
+  const guard = watchPageErrors(page, { allowConsole: (t) => t.includes('ERR_INTERNET_DISCONNECTED') });
+  const stamp = Date.now().toString(36);
+  const titles = [`Alpha ${stamp}`, `Bravo ${stamp}`, `Charlie ${stamp}`];
+  let vaultId = '';
+  try {
+    await signInDemo(page);
+    const made = await feedSpace(page, `Fixes ${stamp}`, titles);
+    vaultId = made.vaultId;
+    const [alpha, bravo] = made.posts;
+    await page.route('**/api/feeds/digest?**', async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      const ai = (id: string, label: string) => ({ cardId: id, vaultId, lang: 'en', summary: `Sum ${id}`, labels: [label], clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [], updatedAt: Date.now() });
+      await route.fulfill({ response: res, json: { ...body, enrichments: [ai(alpha.id, 'Rockets'), ai(bravo.id, 'Gardens')] } });
+    });
+    await page.goto(`/journal?vault=${vaultId}`);
+    await expect.poll(() => listed(page, titles), { timeout: 15_000 }).toEqual([...titles].reverse());
+
+    // Topic
+    await page.getByRole('button', { name: /Filter by topic/i }).click();
+    await page.getByRole('menuitemradio', { name: /#Rockets/ }).click();
+    await expect.poll(() => listed(page, titles)).toEqual([titles[0]]);
+    // Everything selected is only what's listed.
+    await page.keyboard.press('ControlOrMeta+a');
+    await expect(page.locator('.batch__count')).toHaveText('1 selected');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Clear all' }).click();
+    await expect.poll(async () => (await listed(page, titles)).length).toBe(3);
+
+    // Less like this, from the menu in the list, then in the open post
+    const sent: string[] = [];
+    page.on('request', (r) => r.url().endsWith('/api/feeds/feedback') && sent.push((r.postDataJSON() as { signal: string }).signal));
+    await page.locator('#newsroom-panel').getByText(`About ${titles[1]}`).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Less like this' }).click();
+    await expect(page.locator('.toast')).toContainText('Dialed down similar topics');
+    expect(sent).toEqual(['vote_down']);
+    await page.goto(`/journal/${bravo.id}`);
+    await page.locator('.feed-post-page').getByRole('button', { name: 'More options' }).click();
+    const less = page.getByRole('menuitemcheckbox', { name: 'Less like this' });
+    await expect(less).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 });
+    await less.click();
+    await expect(page.locator('.toast')).toContainText('No longer shown less');
+    expect(sent).toEqual(['vote_down', 'vote_clear']);
+
+    // Saved: Charlie, then Alpha, so Alpha is first though it's the oldest
+    for (const p of [made.posts[2], alpha]) {
+      await page.evaluate((cardId) => fetch('/api/feeds/feedback', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cardId, signal: 'save' }) }), p.id);
+    }
+    await page.goto(`/journal?vault=${vaultId}&saved=1&read=all`);
+    await expect.poll(() => listed(page, titles), { timeout: 15_000 }).toEqual([titles[0], titles[2]]);
+    await page.getByRole('button', { name: /Sort saved posts/i }).click();
+    await expect(page.getByRole('menuitemradio', { name: 'Saved time' })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
+    guard.assertClean();
+    await context.setOffline(true);
+    await page.getByRole('button', { name: 'Refresh feed' }).first().click();
+    await expect(page.locator('.toast').filter({ hasText: "Couldn't check for new posts" })).toBeVisible({ timeout: 10_000 });
+    await context.setOffline(false);
+  } finally {
+    await context.setOffline(false);
+    await removeSpace(page, vaultId);
+  }
+});
+
+test('PTT comments stay when refreshing them fails', async ({ page }) => {
+  const stamp = Date.now().toString(36);
+  let vaultId = '';
+  let fail = false;
+  await page.route('**/api/feeds/ptt/comments?**', (route) =>
+    fail
+      ? route.fulfill({ status: 502, json: { error: 'PTT did not answer.' } })
+      : route.fulfill({
+          json: { url: 'https://www.ptt.cc/x', fetchedAt: Date.now(), comments: [{ tag: '推', userId: 'reader1', content: `Kept words ${stamp}`, time: '12/26 10:00' }], board: 'Stock', articleId: 'M.1', author: 'op', authorId: 'op', title: 'T', publishedAt: Date.now(), pushCount: 1, booCount: 0, arrowCount: 0, netScore: 1, pushLabel: '1', cached: false },
+        }),
+  );
+  try {
+    await signInDemo(page);
+    const made = await feedSpace(page, `Ptt ${stamp}`, [`Ptt post ${stamp}`], 'ptt');
+    vaultId = made.vaultId;
+    await page.goto(`/journal/${made.posts[0].id}`);
+    const post = page.locator('.feed-post-page');
+    await expect(post.getByText(`Kept words ${stamp}`)).toBeVisible({ timeout: 15_000 });
+    fail = true;
+    await post.getByRole('button', { name: /^Refresh/ }).last().click();
+    await expect(post.getByRole('alert')).toContainText('PTT did not answer.');
+    await expect(post.getByText(`Kept words ${stamp}`)).toBeVisible();
+    fail = false;
+    await post.getByRole('button', { name: 'Retry' }).click();
+    await expect(post.getByRole('alert')).toHaveCount(0);
+  } finally {
+    await removeSpace(page, vaultId);
+  }
+});
+
+test('a shared space that opens as Files is seen once opened there', async ({ page, browser }) => {
+  const stamp = Date.now().toString(36);
+  const name = `Files room ${stamp}`;
+  const samContext = await browser.newContext();
+  const sam = await samContext.newPage();
+  let vaultId = '';
+  try {
+    await signInDemo(page);
+    vaultId = await page.evaluate(async (n) => {
+      const send = (path: string, method: string, body: unknown) => fetch(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const v = (await (await send('/api/vaults', 'POST', { name: n, chat: { defaultLayout: 'files' } })).json()) as { id: string };
+      await send(`/api/vaults/${v.id}/members`, 'POST', { email: 'sam@demo.test', role: 'editor' });
+      return v.id;
+    }, name);
+    await signInDemo(sam, 'sam');
+    await sam.goto(`/journal?vault=${vaultId}`);
+    await sam.locator('.composer__prose').fill(`Hello ${stamp}`);
+    await sam.locator('.composer__prose').press('Enter');
+    await expect(sam.locator('.bubble', { hasText: `Hello ${stamp}` })).toBeVisible();
+
+    await page.goto('/files');
+    const row = page.locator('.sidebar').getByRole('link', { name: new RegExp(name) });
+    await expect(row).toContainText('1', { timeout: 20_000 });
+    const badge = row.locator('.nav-item__badge');
+    await expect(badge).toBeVisible();
+
+    await row.click();
+    await expect(page).toHaveURL(/\/files\?vault=/);
+    await expect(badge).toHaveCount(0);
+  } finally {
+    await removeSpace(page, vaultId);
+    await samContext.close();
+  }
+});

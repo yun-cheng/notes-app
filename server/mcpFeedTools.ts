@@ -22,7 +22,7 @@ import { isDirectDcardHost } from '../src/domain/dcardParser';
 import { detectFeedPlatform, isFeedPlatform } from '../src/domain/feedParser';
 import { parsePttBoardUrl } from '../src/domain/pttParser';
 import type { NoteCard, TodoCard } from '../src/domain/types';
-import { loadTasteProfile, persistTasteProfile } from './feedDigest';
+import { loadTasteProfile, persistTasteProfile, VOTE_FORGOTTEN, WITHOUT_FORGOTTEN_SQL } from './feedDigest';
 import { notifyVaultMembers, wakeUsers } from './live';
 import {
   aiMayChangeSettings,
@@ -635,7 +635,7 @@ export const FEED_TOOLS: Tool[] = [
 
       const userId = w.caller.user.id;
       const [prevRow, aiRow, profile] = await Promise.all([
-        w.db.prepare(`SELECT vote FROM feed_feedback WHERE user_id = ? AND card_id = ?`).bind(userId, cardId).first<{ vote: number }>(),
+        w.db.prepare(`SELECT vote, signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`).bind(userId, cardId).first<{ vote: number; signals: string }>(),
         w.db
           .prepare(`SELECT labels, kind FROM feed_card_ai WHERE card_id = ? ORDER BY updated_at DESC LIMIT 1`)
           .bind(cardId)
@@ -643,20 +643,20 @@ export const FEED_TOOLS: Tool[] = [
         loadTasteProfile(w.db, userId),
       ]);
 
-      const prevVote: -1 | 0 | 1 = prevRow?.vote === 1 ? 1 : prevRow?.vote === -1 ? -1 : 0;
+      const forgotten = parseStringArray(prevRow?.signals ?? '[]').includes(VOTE_FORGOTTEN);
+      const learnedVote: -1 | 0 | 1 = forgotten ? 0 : prevRow?.vote === 1 ? 1 : prevRow?.vote === -1 ? -1 : 0;
 
-      // Column-scoped upsert: voting never touches implicit engagement `signals`.
       await w.db
         .prepare(
           `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
            VALUES (?, ?, ?, '[]', ?)
-           ON CONFLICT(user_id, card_id) DO UPDATE SET vote = excluded.vote, updated_at = excluded.updated_at`,
+           ON CONFLICT(user_id, card_id) DO UPDATE SET vote = excluded.vote, signals = ${WITHOUT_FORGOTTEN_SQL}, updated_at = excluded.updated_at`,
         )
         .bind(userId, cardId, nextVote, at)
         .run();
 
       const weightOf = (v: -1 | 0 | 1) => (v === 1 ? VOTE_WEIGHT[1] : v === -1 ? VOTE_WEIGHT['-1'] : VOTE_WEIGHT[0]);
-      const delta = weightOf(nextVote) - weightOf(prevVote);
+      const delta = weightOf(nextVote) - weightOf(learnedVote);
       if (Math.abs(delta) >= 0.001) {
         const ai = aiRow ? { labels: parseStringArray(aiRow.labels), kind: isFeedContentKind(aiRow.kind) ? aiRow.kind : ('news' as const) } : null;
         const nextProfile = applyTasteDelta(profile, ai, card.feed.author || card.feed.source, delta, at, { skipDecay: nextVote === 0 });

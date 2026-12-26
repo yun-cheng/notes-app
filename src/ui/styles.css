@@ -8285,8 +8285,55 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   color: var(--muted);
 }
 .newsroom-card__tldr-more {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
   padding: 2px 8px;
   font-size: 12px;
+}
+.newsroom-card__comment-summary-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-left: -8px;
+}
+.newsroom-card__tldr-detail > .newsroom-card__tldr-more {
+  margin-left: -8px;
+}
+.newsroom-card__comment-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  cursor: text;
+}
+.newsroom-card__tldr-more[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+.newsroom-card__comment-summary:focus {
+  outline: none;
+}
+.newsroom-card__comment-summary-none {
+  font-size: 13px;
+  color: var(--muted);
+}
+.newsroom-card__comment-summary-title {
+  font-size: 12px;
+  color: var(--muted);
+}
+.newsroom-card__comment-summary :is(.feed-comments__summary-text, .feed-comments__summary-list, .feed-comments__summary-contra) {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .newsroom-card__tldr-more {
+    min-height: 36px;
+  }
 }
 .newsroom-taste__space-lang {
   display: flex;

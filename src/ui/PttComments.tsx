@@ -48,6 +48,7 @@ import {
 } from './feedCommentsCache';
 import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { jumpToFeedCommentsInstant } from './feedSpaceSession';
+import { CommentSummaryText } from './CommentSummaryText';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
@@ -943,19 +944,7 @@ export function PttComments({
               )}
             </span>
           </div>
-          <p className="feed-comments__summary-text">{summary.summary}</p>
-          {summary.highlights.length > 0 && (
-            <ul className="feed-comments__summary-list">
-              {summary.highlights.map((item, idx) => (
-                <li key={idx}>{item}</li>
-              ))}
-            </ul>
-          )}
-          {summary.contrarian && (
-            <p className="feed-comments__summary-contra">
-              <strong>Different angle:</strong> {summary.contrarian}
-            </p>
-          )}
+          <CommentSummaryText summary={summary} />
         </div>
       )}
 

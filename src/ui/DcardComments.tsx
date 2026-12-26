@@ -22,6 +22,7 @@ import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
 import { fetchDcardSubcommentsViaExtension } from './dcardExtensionBridge';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
+import { CommentSummaryText } from './CommentSummaryText';
 import { FeedAvatar } from './FeedAvatar';
 import {
   clearCachedCommentSummaryForCard,
@@ -1078,19 +1079,7 @@ export function DcardComments({
               )}
             </span>
           </div>
-          <p className="feed-comments__summary-text">{summary.summary}</p>
-          {summary.highlights.length > 0 && (
-            <ul className="feed-comments__summary-list">
-              {summary.highlights.map((h, i) => (
-                <li key={i}>{h}</li>
-              ))}
-            </ul>
-          )}
-          {summary.contrarian && (
-            <p className="feed-comments__summary-contra">
-              <strong>Different angle:</strong> {summary.contrarian}
-            </p>
-          )}
+          <CommentSummaryText summary={summary} />
         </div>
       )}
 

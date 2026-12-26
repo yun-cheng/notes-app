@@ -5634,10 +5634,10 @@ test('Space-scoped Back/Forward history isolation, SWR per-space Feed cache, pro
     expect(expandedStyles.tldrWeight).toBe(tldrTextBefore.fontWeight);
     expect(expandedStyles.detailCursor).toBe('default');
     expect(expandedStyles.bodyCursor).toBe('text');
-    // Clicking expanded summary text does NOT open the post or mark it read, and collapsing + re-expanding does NOT double-emit `expand_summary`.
+    // Opening the summary marks the post read, where it stands; clicking its text does NOT open the post, and collapsing + re-expanding does NOT double-emit `expand_summary`.
     await detailBody.click();
     await expect(postPage).toHaveCount(0);
-    await expect(expandedCard.locator('.feed-read-mark')).toHaveCount(0);
+    await expect(expandedCard.locator('.feed-read-mark')).toHaveCount(1);
     await tldrBtn.click();
     await expect(tldrBtn).toHaveAttribute('aria-expanded', 'false');
     await tldrBtn.click();
@@ -6658,5 +6658,305 @@ test('Wave B unified per-board AI summary settings: Dcard + RSS comment gating, 
         }, vid)
         .catch(() => undefined);
     }
+  }
+});
+
+/** A Feed Space made over the API, with a push bridge that `pushPosts` sends its posts through. */
+async function makeFeedSpace(page: Page, name: string, platform: 'ptt' | 'dcard' = 'ptt') {
+  return page.evaluate(
+    async ({ n, p }) => {
+      const json = { 'content-type': 'application/json' };
+      const made = await fetch('/api/vaults', { method: 'POST', headers: json, body: JSON.stringify({ name: n, chat: { feed: { enabled: true, defaultMode: 'for-you' } } }) });
+      if (!made.ok) throw new Error(`POST /api/vaults failed: ${made.status}`);
+      const { id } = (await made.json()) as { id: string };
+      const bridge = await fetch(`/api/vaults/${encodeURIComponent(id)}/feeds`, { method: 'POST', headers: json, body: JSON.stringify({ kind: 'push', platform: p, title: 'Bridge' }) });
+      if (!bridge.ok) throw new Error(`create push bridge failed: ${bridge.status}`);
+      return { id, token: ((await bridge.json()) as { token: string }).token };
+    },
+    { n: name, p: platform },
+  );
+}
+
+async function pushPosts(page: Page, token: string, items: Record<string, unknown>[]) {
+  await page.evaluate(
+    async ({ t, i }) => {
+      const res = await fetch('/api/feeds/push', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` }, body: JSON.stringify({ items: i }) });
+      if (!res.ok) throw new Error(`push failed: ${res.status}`);
+    },
+    { t: token, i: items },
+  );
+}
+
+const pttPost = (marker: string, n: number, minutesAgo: number, over: Record<string, unknown> = {}) => ({
+  externalId: `ptt:Stock:M.${1766700000 + n}.A.${marker}`,
+  platform: 'ptt',
+  pttBoard: 'Stock',
+  author: `writer${n}`,
+  title: `[新聞] Post ${n} ${marker}`,
+  text: `Body of post ${n} ${marker}.`,
+  url: `https://www.ptt.cc/bbs/Stock/M.${1766700000 + n}.A.${String(n).padStart(3, '0')}.html`,
+  publishedAt: Date.now() - minutesAgo * 60_000,
+  pttPushScore: 10,
+  pttPushLabel: '10',
+  ...over,
+});
+
+test('A Feed Space counts the posts that came since its last visit, and read status follows the account to its other devices', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const marker = `rs${Date.now().toString(36)}`;
+  const feedName = `Unread feed ${marker}`;
+  const homeName = `Personal ${marker}`;
+  const device = () => browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+  const [phoneCtx, laptopCtx] = [await device(), await device()];
+  const [phone, laptop] = [await phoneCtx.newPage(), await laptopCtx.newPage()];
+  const guards = [watchPageErrors(phone), watchPageErrors(laptop)];
+  const noComments = (p: Page) =>
+    p.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ comments: [], pushCount: 0, booCount: 0, arrowCount: 0, pushScore: 0, totalComments: 0, fetchedAt: Date.now(), cached: true }),
+      }),
+    );
+  await Promise.all([noComments(phone), noComments(laptop)]);
+  const row = (p: Page, name: string) => p.locator('.nav-chat', { hasText: name }).first();
+  const badge = (p: Page, name = feedName) => row(p, name).locator('.nav-item__badge');
+  const post = (p: Page, n: number) => p.locator('.newsroom-card__inner', { hasText: `Post ${n} ${marker}` }).first();
+  const synced = (p: Page) => expect(p.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
+  const created: string[] = [];
+
+  try {
+    await Promise.all([signInDemo(phone), signInDemo(laptop)]);
+    const feed = await makeFeedSpace(phone, feedName);
+    created.push(feed.id);
+    const homeId = await phone.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) });
+      return ((await res.json()) as { id: string }).id;
+    }, homeName);
+    created.push(homeId);
+    await pushPosts(phone, feed.token, [pttPost(marker, 1, 30)]);
+
+    // The laptop visits the feed once, then both devices sit in another space.
+    await laptop.goto(`/journal?vault=${encodeURIComponent(feed.id)}`);
+    await expect(post(laptop, 1)).toBeVisible({ timeout: 15_000 });
+    await synced(laptop);
+    await row(laptop, homeName).click();
+    await phone.goto(`/journal?vault=${encodeURIComponent(homeId)}`);
+    await synced(phone);
+    await expect(row(phone, feedName)).toBeVisible();
+    await expect(badge(phone)).toHaveCount(0);
+
+    // Posts that come later count, though published before the newest one seen (30 minutes ago).
+    await pushPosts(phone, feed.token, [pttPost(marker, 2, 300), pttPost(marker, 3, 200), pttPost(marker, 4, 1)]);
+    await expect(badge(phone)).toHaveText('3', { timeout: 15_000 });
+    await expect(badge(laptop)).toHaveText('3', { timeout: 15_000 });
+
+    // Opening the space on one clears both, within seconds.
+    await row(laptop, feedName).click();
+    await expect(badge(laptop)).toHaveCount(0);
+    await expect(badge(phone)).toHaveCount(0, { timeout: 15_000 });
+
+    // Left open past its visit, it doesn't take what comes next as seen; clicking it again does.
+    await laptop.evaluate(() => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() + 20_000;
+    });
+    await pushPosts(phone, feed.token, [pttPost(marker, 5, 400), pttPost(marker, 6, 2)]);
+    await expect(badge(phone)).toHaveText('2', { timeout: 15_000 });
+    await expect(badge(laptop)).toHaveText('2', { timeout: 15_000 });
+
+    // A post read on one is read on both, and no longer counted.
+    await expect(post(laptop, 6)).toBeVisible({ timeout: 15_000 });
+    await post(laptop, 6).locator('.newsroom-card__title').click();
+    await expect(laptop.locator('.feed-post-page')).toBeVisible();
+    await expect(badge(laptop)).toHaveText('1');
+    await expect(badge(phone)).toHaveText('1', { timeout: 15_000 });
+    await laptop.keyboard.press('Escape');
+    await expect(laptop.locator('.feed-post-page')).toHaveCount(0);
+
+    await row(laptop, feedName).click();
+    await expect(badge(laptop)).toHaveCount(0);
+    await expect(badge(phone)).toHaveCount(0, { timeout: 15_000 });
+
+    // What comes with a visit, seconds after it, is part of it.
+    const pulled = laptop.waitForResponse((res) => res.url().includes('/api/sync/pull') && res.ok());
+    await pushPosts(phone, feed.token, [pttPost(marker, 7, 500)]);
+    await (await pulled).finished();
+    await expect(laptop.locator('main.main h1 .page__count')).toHaveText('7');
+    await expect(badge(laptop)).toHaveCount(0);
+    // Refreshing the feed is a visit as well.
+    await laptop.evaluate(() => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() + 20_000;
+    });
+    await pushPosts(phone, feed.token, [pttPost(marker, 8, 600)]);
+    await expect(badge(laptop)).toHaveText('1', { timeout: 15_000 });
+    await laptop.locator('main.main').getByRole('button', { name: 'Refresh feed' }).first().click();
+    await expect(badge(laptop)).toHaveCount(0);
+    await expect(badge(phone)).toHaveCount(0, { timeout: 15_000 });
+    await phone.reload();
+    await synced(phone);
+    await expect(row(phone, feedName)).toBeVisible();
+    await expect(badge(phone)).toHaveCount(0);
+
+    // The phone opens the feed with that post out of its unread ones, as if it had been read there.
+    await row(phone, feedName).click();
+    await expect(post(phone, 5)).toBeVisible({ timeout: 15_000 });
+    await expect(post(phone, 6)).toHaveCount(0);
+    await pickMenu(phone.locator('main.main'), /^Read status/, /^All posts/);
+    await pickMenu(laptop.locator('main.main'), /^Read status/, /^All posts/);
+    await expect(post(phone, 6)).toHaveClass(/is-read/);
+    await expect(post(phone, 4)).not.toHaveClass(/is-read/);
+    // And back: marked unread on the phone, it's unread on the laptop, where the feed is open.
+    await expect(post(laptop, 6)).toHaveClass(/is-read/);
+    await post(phone, 6).click({ button: 'right' });
+    await phone.getByRole('menuitem', { name: 'Mark as unread' }).click();
+    await expect(post(phone, 6)).not.toHaveClass(/is-read/);
+    await expect(post(laptop, 6)).not.toHaveClass(/is-read/, { timeout: 15_000 });
+
+    // A personal space marked unread by hand follows too, and so does opening it.
+    await row(laptop, homeName).click({ button: 'right' });
+    await laptop.getByRole('menuitem', { name: 'Mark as unread' }).click();
+    await expect(badge(laptop, homeName)).toHaveText('1');
+    await expect(badge(phone, homeName)).toHaveText('1', { timeout: 15_000 });
+    await row(phone, homeName).click();
+    await expect(badge(phone, homeName)).toHaveCount(0);
+    await expect(badge(laptop, homeName)).toHaveCount(0, { timeout: 15_000 });
+    await assertLayoutInvariants(laptop, 'Read status 1280px Light');
+
+    for (const guard of guards) guard.assertClean();
+  } finally {
+    for (const id of created) await phone.evaluate((v) => fetch(`/api/vaults/${encodeURIComponent(v)}`, { method: 'DELETE' }).then(() => undefined), id).catch(() => undefined);
+    await phoneCtx.close();
+    await laptopCtx.close();
+  }
+});
+
+test('Expanded AI summary offers Summarize comments: error and retry, one request, kept on the post page, and Dcard without comments yet', async ({ page }) => {
+  test.setTimeout(90_000);
+  const isSummarize = (url: string) => url.includes('/api/feeds/ptt/comments/summarize');
+  const guard = watchPageErrors(page, { allowHttp: (url, status) => status === 503 && isSummarize(url), allowConsole: (text) => text.includes('503') });
+  const marker = `sc${Date.now().toString(36)}`;
+  const created: string[] = [];
+
+  try {
+    await signInDemo(page);
+    const ptt = await makeFeedSpace(page, `Summaries ${marker}`);
+    created.push(ptt.id);
+    await pushPosts(page, ptt.token, [
+      pttPost(marker, 1, 5, { pttCommentCount: 12 }),
+      {
+        externalId: `dcard:29${Date.now()}`,
+        platform: 'dcard',
+        dcardForum: 'tech_job',
+        dcardForumName: '科技業',
+        title: `Dcard story ${marker}`,
+        text: 'Dcard body.',
+        url: 'https://www.dcard.tw/f/tech_job/p/2910099',
+        author: '國立臺灣大學',
+        dcardLikeCount: 5,
+        dcardCommentCount: 8,
+        publishedAt: Date.now() - 10 * 60_000,
+      },
+    ]);
+    const cards = await page.evaluate(async (vid) => {
+      const found: Record<string, string> = {};
+      let cursor = 0;
+      for (;;) {
+        const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as { records: { id: string; vault_id: string; payload: string }[]; next: number; more: boolean };
+        for (const r of pull.records) if (r.vault_id === vid) found[(JSON.parse(r.payload) as { feed?: { platform?: string } }).feed?.platform ?? ''] = r.id;
+        cursor = pull.next;
+        if (!pull.more) return found;
+      }
+    }, ptt.id);
+
+    const enrichment = (cardId: string, summary: string) => ({
+      cardId, vaultId: ptt.id, lang: 'en', summary, detailSummary: `${summary} In full: what happened, why, and what comes next.`,
+      labels: [], clusterKey: '', clusterTitle: '', kind: 'news', quality: 5, entities: [], updatedAt: Date.now(),
+    });
+    await page.route(/\/api\/feeds\/digest(?:\?.*)?$/, async (route) => {
+      const upstream = await route.fetch();
+      const json = (await upstream.json()) as Record<string, unknown>;
+      await route.fulfill({ response: upstream, json: { ...json, enrichments: [enrichment(cards.ptt, `PTT one-liner ${marker}`), enrichment(cards.dcard, `Dcard one-liner ${marker}`)] } });
+    });
+    await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          comments: [{ tag: '推', userId: 'dev1', content: 'Clear write-up', time: '12/24 18:55', floor: 1 }],
+          pushCount: 1, booCount: 0, arrowCount: 0, pushScore: 1, totalComments: 12, fetchedAt: Date.now(), cached: true,
+        }),
+      }),
+    );
+    const asked: string[] = [];
+    await page.route('**/api/feeds/ptt/comments/summarize', async (route) => {
+      asked.push((route.request().postDataJSON() as { cardId: string }).cardId);
+      if (asked.length === 1) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'The summary service is busy' }) });
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          summary: `Most agree with the author ${marker}.`, highlights: ['alice adds the figures', 'bob links the source'], contrarian: 'carol doubts the timing', commentCount: 12,
+          usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        }),
+      });
+    });
+
+    await page.goto(`/journal?vault=${encodeURIComponent(ptt.id)}`);
+    const card = page.locator('.newsroom-card', { hasText: `Post 1 ${marker}` }).first();
+    const oneLiner = card.locator('.newsroom-card__tldr');
+    await expect(oneLiner).toContainText('PTT one-liner', { timeout: 15_000 });
+    const button = card.getByRole('button', { name: 'Summarize comments' });
+    await expect(button).toHaveCount(0);
+
+    // Opening the summary is reading the post; it stays where it is until the next refresh.
+    await expect(card.locator('.feed-read-mark')).toHaveCount(0);
+    await oneLiner.click();
+    await expect(card.locator('.feed-read-mark')).toBeVisible();
+    await button.click();
+    await expect(card.getByRole('alert')).toHaveText('The summary service is busy');
+    await assertLayoutInvariants(page, 'Summarize comments error 1280px');
+    await button.click();
+    const result = card.getByRole('region', { name: 'AI comment summary' });
+    await expect(result).toContainText(`Most agree with the author ${marker}.`);
+    await expect(result).toContainText('carol doubts the timing');
+    // The keyboard's place is where the button was, not back at the top of the page.
+    await expect(result).toBeFocused();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+    await expect(button).toHaveCount(0);
+    expect(asked).toEqual([cards.ptt, cards.ptt]);
+    // It's still the feed: nothing opened the post.
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
+
+    await assertLayoutInvariants(page, 'Comment summary in feed 1280px Light');
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Comment summary in feed 768px');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await assertLayoutInvariants(page, 'Comment summary in feed 390px Dark', { expectDark: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ colorScheme: 'light' });
+
+    // Closed and opened again, and on the post's own page, it's there without asking again.
+    await oneLiner.click();
+    await expect(result).toHaveCount(0);
+    await oneLiner.click();
+    await expect(result).toContainText(`Most agree with the author ${marker}.`);
+    await card.locator('.newsroom-card__title').click();
+    await expect(page.locator('.feed-post-page')).toContainText(`Most agree with the author ${marker}.`);
+    expect(asked).toHaveLength(2);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
+
+    // Dcard's comments are only read as the post is opened, so that's what its summary offers.
+    const dcard = page.locator('.newsroom-card', { hasText: `Dcard story ${marker}` }).first();
+    await dcard.locator('.newsroom-card__tldr').click();
+    await expect(dcard.getByRole('button', { name: 'Summarize comments' })).toHaveCount(0);
+    await dcard.getByRole('button', { name: 'Open post to load comments' }).click();
+    await expect(page.locator('.feed-post-page')).toContainText(`Dcard story ${marker}`);
+    guard.assertClean();
+  } finally {
+    for (const id of created) await page.evaluate((v) => fetch(`/api/vaults/${encodeURIComponent(v)}`, { method: 'DELETE' }).then(() => undefined), id).catch(() => undefined);
   }
 });

@@ -10,7 +10,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ClearSpaceFeedsResponse, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedFetchLogItem, FeedFetchLogKind, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, RefetchFeedCardResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, ShortMediaResolveResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpaceFeedLogsResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ClearSpaceFeedsResponse, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedFetchLogItem, FeedFetchLogKind, FeedReadChange, FeedReadsResponse, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, RefetchFeedCardResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, ShortMediaResolveResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpaceFeedLogsResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -659,6 +659,12 @@ export const fetchDrafts = (since: number, accountId?: string | null) =>
 /** Sends drafts as they're typed, or null for one sent or emptied. */
 export const sendDrafts = async (drafts: DraftChange[], accountId?: string | null) =>
   void (await request<unknown>('/drafts', { method: 'PUT', body: JSON.stringify({ drafts }) }, accountId));
+
+/** Feed posts read or marked unread on the account's devices after `since` (all of them from 0). */
+export const fetchFeedReads = (since: number, accountId?: string | null) =>
+  request<FeedReadsResponse>(`/feeds/reads?since=${since}`, undefined, accountId);
+export const sendFeedReads = async (reads: FeedReadChange[], accountId?: string | null) =>
+  void (await request<unknown>('/feeds/reads', { method: 'PUT', body: JSON.stringify({ reads, now: Date.now() }) }, accountId));
 
 export const fetchComments = async (cardId: string) => (await request<{ comments: CardComment[] }>(`${cardPath(cardId)}/comments`)).comments;
 export const addComment = async (cardId: string, body: string) =>

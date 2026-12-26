@@ -20,6 +20,8 @@ export class LiveSync {
   private failedSyncMs = 1000;
   private lastComments = 0;
   private lastMark: number | null = null;
+  /** The account's read mark (`users.read_mark`) as last heard. */
+  private lastReads: number | null = null;
 
   constructor(
     private accountId: string,
@@ -30,7 +32,17 @@ export class LiveSync {
      */
     private onSync: (news: LiveNews) => Promise<boolean>,
     private shouldConnect: () => boolean = () => true,
+    /** Something was read, or marked unread, on one of the account's devices, now or since last heard. Says if it was fetched. */
+    private onReads: () => Promise<boolean> = async () => true,
   ) {}
+
+  /** Has what changed fetched. If that fails, the next stream's `hello`, seconds later, has it tried again. */
+  private async heardReads(reads: unknown) {
+    if (typeof reads !== 'number' || reads === this.lastReads) return;
+    const before = this.lastReads;
+    this.lastReads = reads;
+    if (!(await this.onReads().catch(() => false)) && this.lastReads === reads) this.lastReads = before;
+  }
 
   start(): () => void {
     if (typeof EventSource === 'undefined' || typeof window === 'undefined') return () => undefined;
@@ -137,6 +149,16 @@ export class LiveSync {
       if (commentsAt !== null && commentsAt > observedComments) observedComments = commentsAt;
       if (mark !== null && (observedMark === null || mark > observedMark)) observedMark = mark;
     });
+
+    for (const type of ['hello', 'reads']) {
+      es.addEventListener(type, (ev) => {
+        try {
+          void this.heardReads((JSON.parse((ev as MessageEvent<string>).data) as { reads?: unknown }).reads);
+        } catch {
+          // Fetched with the next sync instead.
+        }
+      });
+    }
 
     es.addEventListener('done', () => {
       gotDone = true;

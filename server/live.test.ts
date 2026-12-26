@@ -179,5 +179,54 @@ describe('live sync events (SSE)', () => {
     const row = await db.prepare(`SELECT live_mark FROM users WHERE id = ?`).bind(ann.user.id).first<{ live_mark: number }>();
     expect(row?.live_mark).toBe(1);
   });
-});
 
+  it('tells of read status on its own, without a sync and with the stream left open', async () => {
+    const { ann, call, send, push } = await people();
+    await push(ann.cookie, [rec(ann.vault, 'post')]);
+    const res = await call('/api/sync/events?since=1&timeout=400', {}, ann.cookie);
+    const reading = readStreamText(res);
+    await new Promise((r) => setTimeout(r, 30));
+    await send(ann.cookie, 'PUT', '/api/feeds/reads', { reads: [{ cardId: 'post', at: 1, read: true }] });
+    await new Promise((r) => setTimeout(r, 30));
+    await send(ann.cookie, 'PUT', '/api/drafts', { drafts: [{ kind: 'seen', key: ann.vault, value: { at: 5 } }] });
+
+    const body = await reading;
+    expect(body).toMatch(/event: hello\ndata: \{[^}]*"reads":0/);
+    expect(body).toMatch(/event: reads\ndata: \{"reads":1\}[\s\S]*event: reads\ndata: \{"reads":2\}/);
+    expect(body).not.toContain('event: sync');
+    expect(body).toContain('event: done');
+  });
+
+  it('takes several changes to read status at once, or a late wake for one, for nothing more than that', async () => {
+    const { ann, call, send, push, db } = await people();
+    await push(ann.cookie, [rec(ann.vault, 'a'), rec(ann.vault, 'b')]);
+    const res = await call('/api/sync/events?since=2&timeout=400', {}, ann.cookie);
+    const reading = readStreamText(res);
+    await new Promise((r) => setTimeout(r, 30));
+    await Promise.all([
+      send(ann.cookie, 'PUT', '/api/feeds/reads', { reads: [{ cardId: 'a', at: 1, read: true }] }),
+      send(ann.cookie, 'PUT', '/api/feeds/reads', { reads: [{ cardId: 'b', at: 1, read: true }] }),
+      send(ann.cookie, 'PUT', '/api/drafts', { drafts: [{ kind: 'seen', key: ann.vault, value: { at: 5 } }] }),
+    ]);
+    // Its change was already told, by the stream's own look, when this wake comes.
+    for (let i = 0; i < 3; i++) notifyUsers([ann.user.id], 'reads');
+    const body = await reading;
+    expect(body).toContain('event: reads');
+    expect(body).not.toContain('event: sync');
+    expect(body).toContain('event: done');
+    expect(await db.prepare('SELECT read_mark FROM users WHERE id = ?').bind(ann.user.id).first()).toEqual({ read_mark: 3 });
+  });
+
+  it('still syncs for an entry that comes after read status changed', async () => {
+    const { ann, call, send, push } = await people();
+    await push(ann.cookie, [rec(ann.vault, 'post')]);
+    const res = await call('/api/sync/events?since=1&timeout=4000', {}, ann.cookie);
+    const reading = readStreamText(res);
+    await new Promise((r) => setTimeout(r, 30));
+    await send(ann.cookie, 'PUT', '/api/feeds/reads', { reads: [{ cardId: 'post', at: 1, read: true }] });
+    await push(ann.cookie, [rec(ann.vault, 'next')]);
+    const body = await reading;
+    expect(body).toContain('event: reads');
+    expect(body).toMatch(/event: sync\ndata: \{"seq":2/);
+  });
+});

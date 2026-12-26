@@ -15,7 +15,7 @@ import { CardRepository, isSealed } from '../storage/repository';
 import { SyncEngine, SyncOffline, type SyncStatus } from '../sync/engine';
 import { LiveSync } from '../sync/live';
 import type { CommentCount, SharedCard, VaultShare } from '../sync/protocol';
-import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransportFor, placesApiFor, sendDrafts, visionApiFor } from '../sync/http';
+import { deleteAttachment, fetchDrafts, fetchFeedReads, httpTransport, listAttachments, markAttachments, photoTransportFor, placesApiFor, sendDrafts, sendFeedReads, visionApiFor } from '../sync/http';
 import { AttachmentKeeper } from '../photos/keeper';
 import { reminderOf } from '../domain/reminders';
 import { sealReminders } from '../reminders/sealed';
@@ -38,6 +38,7 @@ import { forgetPhotoShapes } from '../ui/photoGrid';
 import { forgetVoiceHidden, forgetVoiceMemory } from '../ui/voice';
 import { forgetFeaturesCache } from './features';
 import { diaryVault } from '../domain/access';
+import { bindFeedReadSync, syncFeedReads } from '../ui/feedReadState';
 import { bindVaultSeenDrafts, forgetVaultSeen } from '../ui/vaultSeen';
 import { pendingScheduledVaultIds } from './entryReminders';
 import { bindStickerMetaDrafts } from './stickerSync';
@@ -391,6 +392,11 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
 
   // Per-space read state syncs privately across the user's devices via `drafts` (`kind: 'seen'`).
   useEffect(() => bindVaultSeenDrafts(accountId, drafts), [accountId, drafts]);
+  // Which feed posts are read syncs the same way, by its own route: a row a post, where a draft is one value for a space.
+  useEffect(
+    () => bindFeedReadSync(accountId, { fetch: (since) => fetchFeedReads(since, accountId), send: (reads) => sendFeedReads(reads, accountId) }),
+    [accountId],
+  );
   // Sticker favorites, custom collections, and custom labels sync across the user's devices via `drafts` (`kind: 'stickers'`).
   useEffect(() => bindStickerMetaDrafts(repo, drafts), [repo, drafts]);
 
@@ -403,8 +409,13 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       if (state !== 'idle' || !lastSyncedAt || lastSyncedAt === last) return;
       last = lastSyncedAt;
       void drafts.sync().catch(() => undefined);
+      void syncFeedReads().catch(() => undefined);
     });
-    const leaving = () => document.visibilityState === 'hidden' && void drafts.send().catch(() => undefined);
+    const leaving = () => {
+      if (document.visibilityState !== 'hidden') return;
+      void drafts.send().catch(() => undefined);
+      void syncFeedReads().catch(() => undefined);
+    };
     document.addEventListener('visibilitychange', leaving);
     return () => {
       stop();
@@ -736,6 +747,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         return engine.getStatus().state === 'idle';
       },
       () => engine.getStatus().state !== 'expired',
+      () => Promise.all([drafts.sync(), syncFeedReads()]).then(() => true),
     );
     void (async () => {
       // Hydrate vault encryption & privacy metadata BEFORE `repo.init()` (which replays crash journal) and

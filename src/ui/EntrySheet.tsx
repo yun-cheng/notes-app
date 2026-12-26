@@ -519,9 +519,11 @@ function EntryDetail({
       !card.template &&
       card.seq > 0,
   );
+  // Once as it opens, not at each change to the post: a new comment count would undo "Mark as unread" on another device.
+  const isFeedPost = !!card.feed;
   useEffect(() => {
-    if (card.feed) markFeedCardRead(card.id);
-  }, [card.id, card.feed]);
+    if (isFeedPost) markFeedCardRead(card.id);
+  }, [card.id, isFeedPost]);
 
   // Ephemeral toggle for PTT posts so users can inspect raw 80-col BBS line breaks (e.g. ASCII art/poems) if needed.
   const [preserveLineBreaks, setPreserveLineBreaks] = useState(false);

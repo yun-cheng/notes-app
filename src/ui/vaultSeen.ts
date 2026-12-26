@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import type { CardIndex } from '../domain/cardIndex';
-import { isChatSpace, isFeedCardSensitive, isSavedMessages } from '../domain/chatSettings';
-import type { Vault } from '../domain/types';
+import { feedMuteReason, isChatSpace, isFeedCardSensitive, isSavedMessages } from '../domain/chatSettings';
+import { plainText } from '../domain/content';
+import type { NoteCard, TodoCard, Vault } from '../domain/types';
 import type { Drafts } from '../state/drafts';
 
 /**
@@ -10,7 +11,14 @@ import type { Drafts } from '../state/drafts';
  */
 
 export interface SeenEntry {
+  /** When the newest entry seen was written. */
   at: number;
+  /**
+   * When the newest feed post seen reached the space (`importedAt`). Apart from `at`, as posts don't arrive in the
+   * order they were published: one from this morning fetched after a visit at noon is new, though older than what was
+   * seen then. An app that doesn't send it (the native apps, for now) has the server fill it in.
+   */
+  feedAt?: number;
   unread?: true;
 }
 
@@ -21,12 +29,19 @@ const cache = new Map<string, SeenMap>();
 const listeners = new Set<() => void>();
 const boundDrafts = new Map<string, Drafts>();
 
+const seenEntry = (at: number, feedAt: number, unread: boolean): SeenEntry => ({
+  at,
+  ...(feedAt > 0 ? { feedAt } : {}),
+  ...(unread ? { unread: true as const } : {}),
+});
+
 function parseEntry(raw: unknown): SeenEntry | null {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return { at: raw };
   if (raw && typeof raw === 'object') {
-    const r = raw as { at?: unknown; unread?: unknown };
+    const r = raw as { at?: unknown; feedAt?: unknown; unread?: unknown };
     const at = typeof r.at === 'number' && Number.isFinite(r.at) && r.at >= 0 ? r.at : 0;
-    return r.unread === true ? { at, unread: true } : { at };
+    const feedAt = typeof r.feedAt === 'number' && Number.isFinite(r.feedAt) && r.feedAt > 0 ? r.feedAt : 0;
+    return seenEntry(at, feedAt, r.unread === true);
   }
   return null;
 }
@@ -63,9 +78,9 @@ function persist(accountId: string, next: SeenMap) {
   for (const fn of listeners) fn();
 }
 
-/** Timestamp (ms) up to which `accountId` has seen `vaultId`, or 0 if never seen. */
-export function getVaultSeen(accountId: string, vaultId: string): number {
-  return load(accountId)[vaultId]?.at ?? 0;
+/** How far `accountId` has read `vaultId`: its entries (`at`) and its feed posts (`feedAt`). */
+export function getSeenEntry(accountId: string, vaultId: string): SeenEntry | undefined {
+  return load(accountId)[vaultId];
 }
 
 /** Whether `vaultId` was explicitly marked as unread by the user. */
@@ -73,23 +88,37 @@ export function isVaultManuallyUnread(accountId: string, vaultId: string): boole
   return !!load(accountId)[vaultId]?.unread;
 }
 
-/** Records that this account has seen entries in `vaultId` up to `at` (ms) and clears any manual unread flag. */
-export function markVaultSeen(accountId: string, vaultId: string, at: number): void {
+/**
+ * Records that this account has seen entries in `vaultId` up to `at` (ms), and feed posts that had arrived by `feedAt`,
+ * and clears any manual unread flag.
+ */
+export function markVaultSeen(accountId: string, vaultId: string, at: number, feedAt = 0): void {
   const current = load(accountId);
   const prev = current[vaultId];
   const nextAt = Math.max(prev?.at ?? 0, at);
-  if (prev && prev.at === nextAt && !prev.unread) return;
-  const entry: SeenEntry = { at: nextAt };
+  const nextFeedAt = Math.max(prev?.feedAt ?? 0, feedAt);
+  if (prev && prev.at === nextAt && (prev.feedAt ?? 0) === nextFeedAt && !prev.unread) return;
+  const entry = seenEntry(nextAt, nextFeedAt, false);
   persist(accountId, { ...current, [vaultId]: entry });
   boundDrafts.get(accountId)?.set('seen', vaultId, entry);
 }
+
+/** When a space already open was clicked again (its id, and the time by this device's clock). */
+let lastRevisit = { vaultId: '', at: 0 };
+
+/** A click on the space that's open, which is a visit too. */
+export function noteRevisit(vaultId: string): void {
+  lastRevisit = { vaultId, at: Date.now() };
+}
+
+export const revisitedAt = (vaultId: string): number => (lastRevisit.vaultId === vaultId ? lastRevisit.at : 0);
 
 /** Marks `vaultId` as unread manually (and syncs to the user's other devices). */
 export function markVaultUnread(accountId: string, vaultId: string): void {
   const current = load(accountId);
   const prev = current[vaultId];
   if (prev?.unread) return;
-  const entry: SeenEntry = { at: prev?.at ?? 0, unread: true };
+  const entry = seenEntry(prev?.at ?? 0, prev?.feedAt ?? 0, true);
   persist(accountId, { ...current, [vaultId]: entry });
   boundDrafts.get(accountId)?.set('seen', vaultId, entry);
 }
@@ -110,12 +139,12 @@ export function forgetVaultSeen(accountId: string): void {
  * Returns the merged entry when local state should change, or `null` when no update is needed.
  */
 export function mergeRemoteSeen(local: SeenEntry | undefined, remote: SeenEntry): SeenEntry | null {
-  if (local && local.at === remote.at && !!local.unread === !!remote.unread) return null;
+  const localFeedAt = local?.feedAt ?? 0;
+  const feedAt = Math.max(localFeedAt, remote.feedAt ?? 0);
   // Never regress a read watermark unless remote explicitly toggled manual unread.
-  if (local && remote.at < local.at && !remote.unread) return null;
-  const nextAt = Math.max(local?.at ?? 0, remote.at);
-  const merged: SeenEntry = remote.unread ? { at: nextAt, unread: true } : { at: nextAt };
-  if (local && local.at === merged.at && !!local.unread === !!merged.unread) return null;
+  if (local && remote.at < local.at && feedAt === localFeedAt && !remote.unread) return null;
+  const merged = seenEntry(Math.max(local?.at ?? 0, remote.at), feedAt, !!remote.unread);
+  if (local && local.at === merged.at && localFeedAt === feedAt && !!local.unread === !!merged.unread) return null;
   return merged;
 }
 
@@ -163,17 +192,45 @@ export function useVaultSeen(accountId: string): Readonly<SeenMap> {
   );
 }
 
-type Unread = { index: CardIndex; sharedInto: ReadonlyMap<string, readonly string[]>; vaults: readonly Vault[]; locked: ReadonlySet<string>; accountId: string; seen: Readonly<SeenMap> };
+/** Whether an entry came after what `seen` covers: a feed post by when it reached the space, the rest by when they were written. */
+export function isNewSince(card: NoteCard | TodoCard, seen: SeenEntry | undefined): boolean {
+  const importedAt = card.feed?.importedAt;
+  return importedAt ? importedAt > (seen?.feedAt ?? 0) : card.createdAt > (seen?.at ?? 0);
+}
+
+/** What seeing everything `vaultId` holds now marks as seen. */
+export function newestIn(index: CardIndex, sharedInto: ReadonlyMap<string, readonly string[]>, vaultId: string): { at: number; feedAt: number } {
+  let at = 0;
+  let feedAt = 0;
+  for (const card of index.live) {
+    if (card.type === 'tag' || (card.vaultId !== vaultId && !sharedInto.get(card.id)?.includes(vaultId))) continue;
+    at = Math.max(at, card.createdAt);
+    feedAt = Math.max(feedAt, card.feed?.importedAt ?? 0);
+  }
+  return { at, feedAt };
+}
+
+type Unread = {
+  index: CardIndex;
+  sharedInto: ReadonlyMap<string, readonly string[]>;
+  vaults: readonly Vault[];
+  locked: ReadonlySet<string>;
+  accountId: string;
+  seen: Readonly<SeenMap>;
+  /** Feed posts already read, which aren't new however they were opened (All feeds, a search, another device). */
+  readFeedIds?: ReadonlySet<string>;
+};
 let lastUnread: { args: Unread; counts: Map<string, number> } | null = null;
 
 /**
  * How many entries other members wrote in each shared or Telegram chat space this device can read, after it last saw
- * that space, plus any space manually marked as unread (showing at least 1). Spaces with none are left out.
+ * that space, and how many feed posts reached each Feed Space since it was last opened, plus any space manually marked
+ * as unread (showing at least 1). Spaces with none are left out.
  */
 export function unreadBySpace(args: Unread): Map<string, number> {
   const last = lastUnread?.args;
   if (last && (Object.keys(args) as (keyof Unread)[]).every((k) => last[k] === args[k])) return lastUnread!.counts;
-  const { index, sharedInto, vaults, locked, accountId, seen } = args;
+  const { index, sharedInto, vaults, locked, accountId, seen, readFeedIds } = args;
   const sharedIds = new Set<string>();
   const telegramIds = new Set<string>();
   const feedEligibleIds = new Set<string>();
@@ -201,24 +258,31 @@ export function unreadBySpace(args: Unread): Map<string, number> {
     else if ((seen[v.id]?.at ?? 0) > 0) feedEligibleIds.add(v.id);
   }
   const counts = new Map<string, number>();
-  const count = (vaultId: string, createdAt: number, authorId: string, isFeed: boolean) => {
+  const count = (vaultId: string, card: NoteCard | TodoCard) => {
+    const isFeed = !!card.feed;
     const tracked = sharedIds.has(vaultId) || telegramIds.has(vaultId) || (isFeed && feedEligibleIds.has(vaultId));
     if (!tracked) return;
-    if (!isFeed && authorId === ownAliasByVault.get(vaultId)) return;
-    if (createdAt > (seen[vaultId]?.at ?? 0)) counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
+    if (!isFeed && (card.author?.id ?? '') === ownAliasByVault.get(vaultId)) return;
+    if (!isNewSince(card, seen[vaultId])) return;
+    if (isFeed) {
+      const settings = vaultFeedById.get(vaultId);
+      // A muted post isn't shown in the feed, so a count holding it could never be reached.
+      const muted = !!(settings?.mutedAuthors?.length || settings?.mutedKeywords?.length) && feedMuteReason(card.feed, `${card.title} ${plainText(card.content)}`, settings);
+      if (muted) return;
+    }
+    counts.set(vaultId, (counts.get(vaultId) ?? 0) + 1);
   };
   if (sharedIds.size || telegramIds.size || feedEligibleIds.size) {
     for (const card of index.live) {
       if (card.type === 'tag' || card.archived || card.template) continue;
       const isFeed = !!card.feed;
       if (!isFeed && (!card.author || card.author.id === accountId)) continue;
-      if (isFeed && isFeedCardSensitive(card.feed, vaultFeedById.get(card.vaultId))) continue;
-      const authorId = card.author?.id ?? '';
-      count(card.vaultId, card.createdAt, authorId, isFeed);
+      if (isFeed && (readFeedIds?.has(card.id) || isFeedCardSensitive(card.feed, vaultFeedById.get(card.vaultId)))) continue;
+      count(card.vaultId, card);
       for (const vaultId of sharedInto.get(card.id) ?? []) {
         if (vaultId === card.vaultId) continue;
         if (isFeed && isFeedCardSensitive(card.feed, vaultFeedById.get(vaultId))) continue;
-        count(vaultId, card.createdAt, authorId, isFeed);
+        count(vaultId, card);
       }
     }
   }

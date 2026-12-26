@@ -516,6 +516,9 @@ function buildFeedCardPayload(
       ? { dcardDetailSyncedAt: item.dcardDetailSyncedAt }
       : {}),
     syncedAt: opts.now,
+    // The moment itself, not `opts.now`, which a sweep over many feeds fixes as it starts: a post imported late in one
+    // would then look older than a visit made while it ran, and never count as new.
+    importedAt: Date.now(),
     externalId: item.externalId,
   };
   const payload: Omit<NoteCard, 'id' | 'vaultId' | 'updatedAt' | 'deleted' | 'seq'> = {

@@ -92,3 +92,82 @@ describe('drafts that follow an account between devices', () => {
     expect((await put(ann.cookie, [{ kind: 'comment', key: 'brand-new', value: 'over limit' }])).status).toBe(413);
   });
 });
+
+describe('how far each space has been read, across devices', () => {
+  const seen = (value: unknown, key = 'space') => ({ kind: 'seen', key, value });
+  async function withSeen() {
+    const t = await withAccounts();
+    const mark = async (value: unknown) => {
+      t.advance(1000);
+      expect((await t.put(t.ann.cookie, [seen(value)])).status).toBe(200);
+      return (await t.get(t.ann.cookie)).drafts.find((d) => d.key === 'space')!.value;
+    };
+    const readMark = async () => (await t.db.prepare('SELECT read_mark FROM users WHERE id = ?').bind(t.ann.user.id).first<{ read_mark: number }>())!.read_mark;
+    return { ...t, mark, readMark };
+  }
+
+  it('only moves forward, so a device back from offline doesn’t bring entries back as unread', async () => {
+    const { mark } = await withSeen();
+    await mark({ at: 500, feedAt: 900 });
+    expect(await mark({ at: 200, feedAt: 300 })).toEqual({ at: 500, feedAt: 900 });
+    // Each half on its own: seen further in its entries here, and in its posts there.
+    expect(await mark({ at: 600, feedAt: 100 })).toEqual({ at: 600, feedAt: 900 });
+    expect(await mark({ at: 100, feedAt: 950 })).toEqual({ at: 600, feedAt: 950 });
+  });
+
+  it('takes “Mark as unread”, and opening the space after it', async () => {
+    const { mark } = await withSeen();
+    await mark({ at: 500, feedAt: 900 });
+    expect(await mark({ at: 500, feedAt: 900, unread: true })).toEqual({ at: 500, feedAt: 900, unread: true });
+    // An old visit reported late doesn't take it off; one that saw as much does.
+    expect(await mark({ at: 400, feedAt: 800 })).toEqual({ at: 500, feedAt: 900, unread: true });
+    expect(await mark({ at: 500, feedAt: 900 })).toEqual({ at: 500, feedAt: 900 });
+  });
+
+  it('takes a bare time or something unreadable without losing what it had', async () => {
+    const { mark } = await withSeen();
+    expect(await mark(400)).toEqual({ at: 400 });
+    expect(await mark(300)).toEqual({ at: 400 });
+    expect(await mark('soon')).toEqual({ at: 400 });
+    expect(await mark({ at: 'x', feedAt: -1 })).toEqual({ at: 400 });
+  });
+
+  it('counts a feed space as seen when an app that sends no post time opens it', async () => {
+    const { mark, put, get, ann, ben, db, call, advance } = await withSeen();
+    const { id } = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'News' }) }, ann.cookie)).json()) as { id: string };
+    const made = await call(`/api/vaults/${id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT' }) }, ann.cookie);
+    expect(made.status).toBe(201);
+    const value = async () => (await get(ann.cookie)).drafts.find((d) => d.key === id)!.value as { at: number; feedAt?: number };
+
+    advance(1000);
+    await put(ann.cookie, [seen({ at: 500 }, id)]);
+    const first = await value();
+    expect(first.at).toBe(500);
+    expect(first.feedAt).toBeGreaterThan(1_000_000);
+
+    // The same or an older visit sent again, days later, says nothing about posts that came since.
+    advance(3 * DAY);
+    await put(ann.cookie, [seen({ at: 500 }, id)]);
+    await put(ann.cookie, [seen({ at: 300 }, id)]);
+    expect(await value()).toEqual(first);
+    await put(ann.cookie, [seen({ at: 700 }, id)]);
+    expect((await value()).feedAt).toBeGreaterThan(first.feedAt!);
+
+    // Nor does it tell someone outside the space that it has feeds.
+    await put(ben.cookie, [seen({ at: 500 }, id)]);
+    expect((await get(ben.cookie)).drafts.map((d) => d.value)).toEqual([{ at: 500 }]);
+
+    // A space without feeds has no such time to keep.
+    expect(await mark({ at: 500 })).toEqual({ at: 500 });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM space_feeds').first()).toEqual({ n: 1 });
+  });
+
+  it('tells the account’s open devices about a mark, not about other drafts', async () => {
+    const { mark, put, ann, readMark } = await withSeen();
+    const before = await readMark();
+    await put(ann.cookie, [{ kind: 'comment', key: 'c', value: 'hi' }]);
+    expect(await readMark()).toBe(before);
+    await mark({ at: 500 });
+    expect(await readMark()).toBe(before + 1);
+  });
+});

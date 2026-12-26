@@ -54,6 +54,7 @@ import type { FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { isDcardArticleCard } from './DcardComments';
+import { FeedCardCommentSummary, type MadeSummary } from './FeedCommentSummary';
 import { selectedWordsIn, useEntryMenu, type MenuExtras } from './EntryMenu';
 import {
   putCachedFeedCardAiBatch,
@@ -82,7 +83,7 @@ import {
   type FeedCategoryFilter,
   type FeedGenderFilter,
 } from './feedQuickFilter';
-import { useReadFeedIds, useReadFeedTimes } from './feedReadState';
+import { markFeedCardRead, useReadFeedIds, useReadFeedTimes } from './feedReadState';
 import {
   applyFrozenFeedClusterOrder,
   captureFeedListScroll,
@@ -428,6 +429,7 @@ export default function FeedNewsroom({
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const [expandedWhy, setExpandedWhy] = useState<Set<string>>(() => new Set());
   const [expandedSummaries, setExpandedSummaries] = useState<Set<string>>(() => new Set());
+  const madeCommentSummaries = useRef(new Map<string, MadeSummary>());
   const [expandingDetailIds, setExpandingDetailIds] = useState<Set<string>>(() => new Set());
   const [peekedMuted, setPeekedMuted] = useState<Set<string>>(() => new Set());
 
@@ -1867,6 +1869,9 @@ export default function FeedNewsroom({
                   const summaryOpen = expandedSummaries.has(card.id);
                   const detailText = ai.detailSummary?.trim() || '';
                   const loadingDetail = expandingDetailIds.has(card.id);
+                  const canUseAi = aiAvailable && isVaultCloudAiAllowed(vaultById.get(card.vaultId)) && !viewOnly;
+                  const hasComments =
+                    isPttArticleCard(card) || (isDcardArticleCard(card) && effectiveFeedCommentCount(card.feed, liveCommentCounts.get(card.id)) > 0);
                   return (
                     <div className={`newsroom-card__tldr-wrap${summaryOpen ? ' is-open' : ''}`}>
                       <button
@@ -1879,6 +1884,9 @@ export default function FeedNewsroom({
                           if (e.detail > 0 && selectedWordsIn(e.currentTarget, window.getSelection())) return;
                           const willOpen = !summaryOpen;
                           toggleSet(setExpandedSummaries, card.id);
+                          // The summary is the post, for many. One already read keeps its time, or it would jump in the
+                          // Read list, which goes by that, while it's being read.
+                          if (willOpen && !isRead) markFeedCardRead(card.id);
                           if (willOpen && canTrackCardSignals(card)) {
                             queueFeedSignal(card.id, 'expand_summary');
                           }
@@ -1899,7 +1907,7 @@ export default function FeedNewsroom({
                           ) : (
                             <div className="newsroom-card__tldr-detail-empty">
                               <span>Full breakdown not generated for this older summary yet.</span>
-                              {aiAvailable && isVaultCloudAiAllowed(vaultById.get(card.vaultId)) && !viewOnly && (
+                              {canUseAi && (
                                 <button
                                   type="button"
                                   className="btn btn--quiet newsroom-card__tldr-more"
@@ -1911,6 +1919,7 @@ export default function FeedNewsroom({
                               )}
                             </div>
                           )}
+                          {canUseAi && hasComments && <FeedCardCommentSummary card={card} made={madeCommentSummaries.current} onOpenComments={() => handleOpenComments(card)} />}
                         </div>
                       )}
                     </div>

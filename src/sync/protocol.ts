@@ -345,6 +345,23 @@ export interface DraftsResponse {
   at: number;
 }
 
+/** A feed post read, or marked unread again, as a device sends it (`PUT /api/feeds/reads`) and gets others' back. */
+export interface FeedReadChange {
+  cardId: string;
+  /**
+   * When it was: the latest wins, whichever device's reaches the server last. By the device's clock as sent, along with
+   * what that clock says `now`, for the server to put it right; by the server's as answered.
+   */
+  at: number;
+  read: boolean;
+}
+
+/** `GET /api/feeds/reads?since=`: those changed after `since`, and the time to ask from next. */
+export interface FeedReadsResponse {
+  reads: FeedReadChange[];
+  at: number;
+}
+
 /** Someone in a vault, as its People list shows them. */
 export interface Member {
   user_id: string;

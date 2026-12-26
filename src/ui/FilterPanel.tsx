@@ -62,7 +62,7 @@ import {
 import { useCards, useCardsSelect, useServices, useToday } from '../state/CardsContext';
 import { languageName } from './translate';
 import { useCalls } from '../state/CallContext';
-import { markVaultSeen, markVaultUnread, unreadBySpace, useVaultSeen } from './vaultSeen';
+import { markVaultSeen, markVaultUnread, newestIn, noteRevisit, unreadBySpace, useVaultSeen } from './vaultSeen';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { LONG_PRESS_MS } from './selection';
 import { DatesDialog } from './DatesDialog';
@@ -1674,7 +1674,7 @@ export const FilterPanel = memo(function FilterPanel({
 }) {
   const filter = useJournalFilter();
   const navigate = useNavigate();
-  const { accountId, repo, engine, locks } = useServices();
+  const { accountId, repo, engine, locks, latest } = useServices();
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const { skipLangs } = useSkipLangs();
   const seen = useVaultSeen(accountId);
@@ -1689,7 +1689,7 @@ export const FilterPanel = memo(function FilterPanel({
       chatFolders: v.chatFolders,
       activity: spaceActivity(v.vaults, v.index, v.sharedInto, v.locked, v.accountId, readFeedIds, topFeedCardIds),
       locked: v.locked,
-      unread: unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen }),
+      unread: unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen, readFeedIds }),
     }),
     (a, b) => {
       if (
@@ -1917,6 +1917,13 @@ export const FilterPanel = memo(function FilterPanel({
               const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
               const handleSpaceClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
                 let targetTo = to;
+                if (active && !isLocked) {
+                  // Clicked again while open, for the posts that came since. Any space may have feeds, not only a Feed Space.
+                  const { index, sharedInto } = latest();
+                  const newest = newestIn(index, sharedInto, v.id);
+                  noteRevisit(v.id);
+                  markVaultSeen(accountId, v.id, newest.at, newest.feedAt);
+                }
                 if (active && feedSpace) {
                   const prev = getRememberedFeedPost(accountId, v.id);
                   clearRememberedFeedPost(accountId, v.id);
@@ -2126,7 +2133,10 @@ export const FilterPanel = memo(function FilterPanel({
                   unread={(unread.get(liveVault.id) ?? 0) > 0}
                   onPin={(on) => void repo.updateVaultLocal(liveVault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
                   onArchive={(on) => void repo.updateVaultLocal(liveVault.id, { archived_at: on ? Date.now() : null }).then(() => void engine.sync())}
-                  onRead={() => markVaultSeen(accountId, liveVault.id, Date.now())}
+                  onRead={() => {
+                    const { index, sharedInto } = latest();
+                    markVaultSeen(accountId, liveVault.id, Date.now(), newestIn(index, sharedInto, liveVault.id).feedAt);
+                  }}
                   onUnread={!liveVault.withheld ? () => markVaultUnread(accountId, liveVault.id) : undefined}
                   onLock={
                     liveVault.lock === 'pin' && !locked.has(liveVault.id)

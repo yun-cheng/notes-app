@@ -538,6 +538,17 @@ async function captureFeedScreens(page, vp, variantDir) {
       }, { vaultId: feedVaultId, items: demoFeedItems, taste: demoFeedTaste });
     }
 
+    // Which posts are read follows the account, so one opened for an earlier theme or viewport is unread again first.
+    await page.evaluate(async (cardIds) => {
+      const now = Date.now();
+      const res = await fetch('/api/feeds/reads', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ now, reads: cardIds.map((cardId) => ({ cardId, at: now, read: false })) }),
+      });
+      if (!res.ok) throw new Error(`Mark feed posts unread failed: ${res.status}`);
+    }, [seeded.pttCardId, seeded.dcardCardId].filter(Boolean));
+
     // Capture `feed-space` and `feed-all-hub` before opening any post detail so both sample posts remain unread in For You,
     // waiting for hydrated Like/Save active state when seeded so the Saved chip & filled heart/bookmark always render.
     if (want('feed-space')) {

@@ -247,8 +247,11 @@ export const AUTO_SUMMARIZE_MIN_COMMENTS = 5;
 /** Minimum plain-text characters on a post before auto-summarizing on open (avoids wasting AI on 1-line posts; manual click still works). */
 export const AUTO_SUMMARIZE_POST_MIN_CHARS = 120;
 
+/** How many boards can be chosen by name. The server keeps no more. */
+export const MAX_CHOSEN_SOURCES = 40;
+
 /** Sanitizes and deduplicates a list of normalized feed source/board keys (e.g. `ptt:stock`, `dcard:tech_job`). */
-export function sanitizeSourceKeyList(raw: unknown, max = 40): string[] {
+export function sanitizeSourceKeyList(raw: unknown, max = MAX_CHOSEN_SOURCES): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   const seen = new Set<string>();
@@ -383,12 +386,39 @@ export function toggleBatchAutoSummarize(
   rawTargetKeys: readonly string[],
   nextOn: boolean,
 ): { enabled: boolean; sources: string[] } {
-  const targets = sanitizeSourceKeyList(rawTargetKeys);
+  const targets = sanitizeSourceKeyList(rawTargetKeys, rawTargetKeys.length);
+  if (nextOn) {
+    // Too many to choose by name, but it's every board there is, which is kept as "all boards".
+    const chosen = [...(enabled ? sanitizeSourceKeyList(selectedSources) : []), ...targets];
+    if (new Set(chosen).size > MAX_CHOSEN_SOURCES && allKnownKeys.every((k) => isSourceAutoSummarizeEnabled(true, chosen, k))) {
+      return { enabled: true, sources: [] };
+    }
+  }
+  // Only so many are kept, so those turned off are left out before that: they'd take the places of boards elsewhere.
+  const known = nextOn ? allKnownKeys : allKnownKeys.filter((k) => !targets.includes(normalizeSourceKey(k)));
   let state = { enabled: Boolean(enabled), sources: sanitizeSourceKeyList(selectedSources) };
   for (const key of targets) {
-    state = togglePerBoardAutoSummarize(state.enabled, state.sources, allKnownKeys, key, nextOn);
+    state = togglePerBoardAutoSummarize(state.enabled, state.sources, known, key, nextOn);
   }
   return state;
+}
+
+/** Which boards one kind of AI summary is on for. None named is all of them. */
+export function boardAi(profile: FeedTasteProfile, kind: 'digest' | 'post' | 'comments'): { enabled: boolean | undefined; sources: readonly string[] | undefined } {
+  if (kind === 'digest') return { enabled: profile.autoDigest, sources: profile.autoDigestSources };
+  if (kind === 'post') return { enabled: profile.autoSummarizePosts, sources: profile.autoSummarizePostSources };
+  return { enabled: profile.autoSummarizeComments, sources: profile.autoSummarizeSources };
+}
+
+/** What to say when boards were turned on and nothing came of it, as no more can be chosen by name. */
+export const NO_MORE_SOURCES = `Only ${MAX_CHOSEN_SOURCES} boards can be chosen. Turn some off first.`;
+
+/** Whether turning boards on, from `before` to `after`, did nothing for want of room. */
+export function noRoomForSources(
+  before: { enabled: boolean | undefined; sources: readonly string[] | undefined },
+  after: { enabled: boolean; sources: readonly string[] },
+): boolean {
+  return !!before.enabled && after.sources.length >= MAX_CHOSEN_SOURCES && after.sources.join() === (before.sources ?? []).join();
 }
 
 /** Returns true when a normalized board/source key belongs to a platform with an in-app comment thread (PTT / Dcard). */

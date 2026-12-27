@@ -314,3 +314,64 @@ test('the briefing over all feeds has a PIN space only while it is unlocked, and
     for (const m of made) await removeSpace(page, m.vaultId);
   }
 });
+
+test('turning AI off for a space with many boards leaves the boards elsewhere on', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36);
+  const made: { vaultId: string; posts: Post[] }[] = [];
+  const saved: { autoDigest: boolean; autoDigestSources: string[] }[] = [];
+  try {
+    await signInDemo(page);
+    for (const name of [`Many ${stamp}`, `Other ${stamp}`]) made.push(await feedSpace(page, name, [name]));
+    const [here, elsewhere] = [
+      Array.from({ length: 45 }, (_, i) => `rss:here${i}`),
+      Array.from({ length: 30 }, (_, i) => `ptt:elsewhere${i}`),
+    ];
+    const taste = { autoDigest: true, autoDigestSources: [] as string[] };
+    await page.route('**/api/feeds/digest?**', async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as { profile: object };
+      const configuredSources = [...here.map((key) => ({ vaultId: made[0].vaultId, key })), ...elsewhere.map((key) => ({ vaultId: made[1].vaultId, key }))];
+      await route.fulfill({ response: res, json: { ...body, aiAvailable: true, configuredSources, profile: { ...body.profile, sourceWeights: {}, sourceStats: {}, ...taste } } });
+    });
+    // Kept here, so the demo account's own choices stay as they are.
+    await page.route('**/api/feeds/taste', async (route) => {
+      saved.push(route.request().postDataJSON() as (typeof saved)[number]);
+      Object.assign(taste, saved[saved.length - 1]);
+      const { profile } = (await (await page.request.get('/api/feeds/digest?profileOnly=1')).json()) as { profile: object };
+      await route.fulfill({ json: { profile: { ...profile, sourceWeights: {}, sourceStats: {}, ...taste } } });
+    });
+    await page.goto(`/vault/${made[0].vaultId}/algorithm`);
+    const region = page.getByRole('region', { name: 'Per-board AI summaries' });
+    // The bridge the space was made with is one too.
+    await expect(region).toContainText('All in this space (46)', { timeout: 15_000 });
+    const all = region.getByRole('button', { name: 'Background auto-digest for all boards in this space' });
+    await expect(all).toHaveAttribute('aria-pressed', 'true');
+    await all.click();
+    await expect(all).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(() => saved.length).toBe(1);
+    expect(saved[0].autoDigest).toBe(true);
+    expect(saved[0].autoDigestSources.filter((k) => here.includes(k))).toEqual([]);
+    expect(saved[0].autoDigestSources).toEqual(expect.arrayContaining(elsewhere));
+
+    // On again, that's all boards. From none they're more than can be chosen by name: the button still says on, and turns
+    // them off again.
+    await all.click();
+    await expect(all).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => saved.length).toBe(2);
+    expect(saved[1]).toMatchObject({ autoDigest: true, autoDigestSources: [] });
+    Object.assign(taste, { autoDigest: false, autoDigestSources: [] });
+    await page.reload();
+    await expect(all).toHaveAttribute('aria-pressed', 'false', { timeout: 15_000 });
+    await all.click();
+    await expect(all).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => saved.length).toBe(3);
+    await all.click();
+    await expect(all).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(() => saved.length).toBe(4);
+    expect(saved[3]).toMatchObject({ autoDigest: false, autoDigestSources: [] });
+    guard.assertClean();
+  } finally {
+    for (const m of made) await removeSpace(page, m.vaultId);
+  }
+});

@@ -29,6 +29,7 @@ import {
   sourceKeySupportsComments,
   spaceFeedSourceKey,
   TASTE_CHECKIN_COOLDOWN_MS,
+  noRoomForSources,
   toggleBatchAutoSummarize,
   togglePerBoardAutoSummarize,
   tzOffsetMinutesForZone,
@@ -503,6 +504,23 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
       enabled: false,
       sources: [],
     });
+    // Only so many are kept, so the boards turned off mustn't take the places of those elsewhere.
+    const here = Array.from({ length: 45 }, (_, i) => `rss:here${i}`);
+    const elsewhere = Array.from({ length: 30 }, (_, i) => `ptt:elsewhere${i}`);
+    expect(toggleBatchAutoSummarize(true, [], [...here, ...elsewhere], here, false)).toEqual({ enabled: true, sources: elsewhere });
+    expect(toggleBatchAutoSummarize(true, ['rss', 'ptt'], [...here, ...elsewhere], here, false)).toEqual({ enabled: true, sources: ['ptt'] });
+    // Turned on again they're too many to name, but they're all there are: all boards. Not so while another is left out.
+    expect(toggleBatchAutoSummarize(true, elsewhere, [...here, ...elsewhere], here, true)).toEqual({ enabled: true, sources: [] });
+    expect(toggleBatchAutoSummarize(true, elsewhere, [...here, ...elsewhere, 'dcard:left_out'], here, true)).toEqual({
+      enabled: true,
+      sources: [...elsewhere, ...here.slice(0, 10)],
+    });
+    const full = { enabled: true, sources: here.slice(0, 40) };
+    const more = togglePerBoardAutoSummarize(true, full.sources, here, 'rss:here44', true);
+    expect(noRoomForSources(full, more)).toBe(true);
+    // Off, with the names left from before: turning on does something.
+    expect(noRoomForSources({ ...full, enabled: false }, full)).toBe(false);
+    expect(noRoomForSources({ enabled: true, sources: ['ptt:a'] }, { enabled: true, sources: ['ptt:a', 'ptt:b'] })).toBe(false);
     // Already "All boards" (`[]`) -> enable batch -> stays "All boards" (`[]`)
     expect(toggleBatchAutoSummarize(true, [], allBoards, pttBoards, true)).toEqual({
       enabled: true,

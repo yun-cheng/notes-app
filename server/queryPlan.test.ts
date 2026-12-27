@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { READABLE_FEED_CARDS_BY_ID } from './feedDigest';
 import { FEED_READS_SINCE, KEEP_FEED_READS, REMOVE_OLD_FEED_READS } from './feedReads';
 import { createTestDb } from './testDb';
 
@@ -451,6 +452,13 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
             AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
     expectIndex: 'idx_space_feed_items_card',
     expectWithoutStats: { firstStep: /^SCAN ids\b/, index: 'idx_space_feed_items_card' },
+  },
+  {
+    source: 'server/feedDigest.ts:READABLE_FEED_CARDS_BY_ID',
+    name: 'posts reported while scrolling, or cited in a briefing, that are still readable',
+    sql: READABLE_FEED_CARDS_BY_ID,
+    expectIndex: 'sqlite_autoindex_cards_1',
+    expectWithoutStats: { firstStep: /^SCAN ids\b/, index: 'sqlite_autoindex_cards_1' },
   },
   {
     source: 'server/feedEmbeddings.ts:499',

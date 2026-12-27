@@ -151,10 +151,15 @@ Features here interact heavily. Before changing any route, sync path, or client 
   comments, shares, or admin settings must check `vault_access` (and `CAN_WRITE_ACCESS` / `EDITABLE_VAULTS` for writes),
   not `vault_members`. Use `vault_members` only for listing spaces, viewing the member list, leaving a space oneself, or
   waking live streams when a space or account is deleted.
+- **Three privacy tiers (`PRIVACY_TIERS` in `src/domain/privacyTiers.ts` is the rule):** *Standard* has everything.
+  *Screen-Locked (PIN)*, hidden or not, has everything Standard has, cloud and AI features included; the lock only adds
+  that while it's locked nothing of it shows outside it, and notifications don't say what's in it. *End-to-end encrypted*
+  is the only tier the server can't read, so the only one to hold features back from. Never add a rule for PIN spaces of
+  your own, or ask the owner for one: check the tier. The one difference is AI apps (MCP), off there until allowed.
 - **Encryption & PIN secrecy:** Encrypted spaces never store plaintext on the server (cards, comments, reminders,
   `photo_vision`, shares, public links) and never rescue offline plaintext into an unencrypted default space. Both
   space PINs (`vaults.lock = 'pin'`) and personal member PINs (`vault_members.pin_hash IS NOT NULL`) mask push previews
-  and exclude `photo_vision`. Match ciphertext prefixes in SQL with case-sensitive `GLOB 'e1:*'`, not `LIKE`.
+  and keep `photo_vision` out of AI apps' photo search. Match ciphertext prefixes in SQL with case-sensitive `GLOB 'e1:*'`, not `LIKE`.
 - **Moves, restores & deletions:** Moving a card between spaces or restoring it from Trash must enforce destination
   rules (`onlyAdminsPin`, `slowModeSeconds`), update or drop `photo_vision`, unshare cards entering encrypted spaces,
   and keep public-link attachment access scoped to the card's vault (or an authorized moved version). Deleting a space

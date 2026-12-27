@@ -1141,7 +1141,7 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(embRow?.title).toBe('Original Server Title');
     expect(embRow?.elen).toBe(0);
 
-    // 3. A PIN space's posts can be voted on by a member let in, but don't count over all feeds for an app that doesn't ask for them.
+    // 3. A PIN space's posts can be voted on by a member let in, but don't count over all feeds for an app that doesn't say it's unlocked.
     const carol = await signIn('carol');
     const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
     const pinSpace = (await (
@@ -1164,7 +1164,6 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(carolAsked.unenrichedCount).toBe(1);
     const carolPinFb = await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: pinPush.cardIds[0], signal: 'vote_up' }) }, carol.cookie);
     expect(carolPinFb.status).toBe(200);
-    expect(((await carolPinFb.json()) as FeedFeedbackResponse).teaches).toBe(false);
 
     // 4. Direct vote flip (vote_up -> vote_down) unwinds sourceStats cleanly and never overwrites explicit interestPrompt.
     await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ interestPrompt: 'Keep my explicit prompt' }) }, ann.cookie);
@@ -2439,30 +2438,16 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       expect(Object.keys(own.saved ?? {})).toEqual([cardId]);
     }
 
-    // They taught the account's taste nothing, which shows while the space is locked; the open one's did.
+    // They teach For You as any space's do, and a vote taken back unlearns.
     const taste = async () => ((await (await call('/api/feeds/digest?profileOnly=1', {}, ann.cookie)).json()) as FeedDigestStateResponse).profile;
-    const learnedOnce = await taste();
-    expect(Object.keys(learnedOnce.learnedAuthors)).toEqual(['open']);
-    expect(learnedOnce.learnedLabels.ai).toBeGreaterThan(0);
-    // So a vote there taken back, or turned around, unlearns nothing, in a space opened since as well.
-    const vote = (cardId: string, signal: string) => call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId, signal }) }, ann.cookie);
-    await vote(space.pin.cardId, 'vote_down');
-    await vote(space.pin.cardId, 'vote_up');
-    expect(await taste()).toEqual(learnedOnce);
-    await db.prepare(`UPDATE vaults SET lock = 'none' WHERE id = ?`).bind(space.pin.vaultId).run();
-    await db.prepare(`UPDATE vault_members SET pin_hash = NULL WHERE vault_id = ?`).bind(space.pin.vaultId).run();
-    await vote(space.pin.cardId, 'vote_clear');
-    expect((await taste()).learnedLabels).toEqual(learnedOnce.learnedLabels);
-    // Liked while open, it taught something; cleared once it has a PIN, that's taken back.
-    await vote(space.pin.cardId, 'vote_up');
-    expect(Object.keys((await taste()).learnedAuthors).sort()).toEqual(['open', 'pin']);
-    await db.prepare(`UPDATE vaults SET lock = 'pin' WHERE id = ?`).bind(space.pin.vaultId).run();
-    await vote(space.pin.cardId, 'vote_clear');
+    const signal = (cardId: string, name: string) => call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId, signal: name }) }, ann.cookie);
+    expect(Object.keys((await taste()).learnedAuthors).sort()).toEqual(['hidden', 'open', 'pin']);
+    await signal(space.pin.cardId, 'vote_clear');
     expect((await taste()).learnedAuthors.pin ?? 0).toBeCloseTo(0, 5);
-    await vote(space.pin.cardId, 'vote_up');
-    expect((await taste()).learnedAuthors.pin ?? 0).toBeCloseTo(0, 5);
-    // Reading there isn't noted either.
-    expect((await vote(space.pin.cardId, 'open')).status).toBe(404);
+    expect((await signal(space.pin.cardId, 'open')).status).toBe(200);
+    await signal(space.pin.cardId, 'vote_up');
+    const read = await call('/api/feeds/feedback/batch', { method: 'POST', body: JSON.stringify({ events: [{ cardId: space.hidden.cardId, signal: 'open' }] }) }, ann.cookie);
+    expect(((await read.json()) as { processed: number }).processed).toBe(1);
 
     // Over all feeds, an app gets them only by saying which are unlocked.
     const digest = async (query: string) => (await (await call(`/api/feeds/digest?lang=en${query}`, {}, ann.cookie)).json()) as FeedDigestStateResponse;
@@ -2479,16 +2464,42 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(Object.keys(asked.votes).sort()).toEqual([...cards].sort());
     expect(Object.keys(asked.saved ?? {}).sort()).toEqual([...cards].sort());
 
-    // A briefing, an answer and the morning notification over all feeds may show while one is locked, so they leave them out.
-    expect((await call('/api/feeds/briefing', { method: 'POST', body: JSON.stringify({ window: '24h', lang: 'en' }) }, ann.cookie)).status).toBe(200);
-    expect((await call('/api/feeds/ask', { method: 'POST', body: JSON.stringify({ question: 'What about gemma?', lang: 'en' }) }, ann.cookie)).status).toBe(200);
+    // A briefing and an answer over all feeds have only the ones said to be unlocked, and each such set is kept apart.
+    const briefing = async (privateSpaces?: string[]) => {
+      briefed.length = 0;
+      const res = await call('/api/feeds/briefing', { method: 'POST', body: JSON.stringify({ windowKey: '24h', lang: 'en', privateSpaces }) }, ann.cookie);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { briefing: { cached?: boolean }; includesPrivate?: boolean };
+      return { said: briefed.join('\n'), cached: body.briefing.cached, includesPrivate: body.includesPrivate };
+    };
+    const all = await briefing([space.pin.vaultId, space.hidden.vaultId]);
+    for (const kind of ['open', 'pin', 'hidden']) expect(all.said).toContain(`gemma post in ${kind}`);
+    expect(all.includesPrivate).toBe(true);
+    const locked = await briefing();
+    expect(locked.includesPrivate).toBe(false);
+    expect(locked.said).toContain('gemma post in open');
+    expect(locked.said).not.toMatch(/gemma post in (pin|hidden)/);
+    expect((await briefing([space.hidden.vaultId, space.pin.vaultId])).cached).toBe(true);
+    // An ordinary space sent along makes no other briefing of it.
+    expect(await briefing([space.open.vaultId])).toMatchObject({ cached: true, includesPrivate: false });
+    // Not somebody else's, whatever is sent.
+    const ben = await signIn('ben');
+    const bens = await call('/api/feeds/briefing', { method: 'POST', body: JSON.stringify({ windowKey: '24h', lang: 'en', privateSpaces: [space.pin.vaultId] }) }, ben.cookie);
+    expect(((await bens.json()) as { briefing: { cardCount: number } }).briefing.cardCount).toBe(0);
+    const ask = async (privateSpaces?: string[]) => {
+      briefed.length = 0;
+      expect((await call('/api/feeds/ask', { method: 'POST', body: JSON.stringify({ question: 'What about gemma?', lang: 'en', privateSpaces }) }, ann.cookie)).status).toBe(200);
+      return briefed.join('\n');
+    };
+    expect(await ask([space.pin.vaultId])).toContain('gemma post in pin');
+    expect(await ask()).not.toMatch(/gemma post in (pin|hidden)/);
+    // The morning one may notify while they're locked, so it never has them.
+    await db.prepare(`DELETE FROM feed_briefings`).run();
+    briefed.length = 0;
     await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ morningBriefingHour: 8, tzOffsetMinutes: 480, timeZone: 'Asia/Taipei' }) }, ann.cookie);
     expect((await runScheduledFeedAi({ DB: db, AI: spy }, now)).briefingsGenerated).toBe(1);
-    expect(briefed).toHaveLength(3);
-    for (const said of briefed) {
-      expect(said.join('\n')).toContain('gemma post in open');
-      expect(said.join('\n')).not.toMatch(/gemma post in (pin|hidden)/);
-    }
+    expect(briefed.join('\n')).toContain('gemma post in open');
+    expect(briefed.join('\n')).not.toMatch(/gemma post in (pin|hidden)/);
     // Its own page may be asked about it.
     briefed.length = 0;
     expect((await call('/api/feeds/briefing', { method: 'POST', body: JSON.stringify({ vaultId: space.pin.vaultId, window: '24h', lang: 'en' }) }, ann.cookie)).status).toBe(200);

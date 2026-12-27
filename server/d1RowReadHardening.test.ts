@@ -423,18 +423,21 @@ describe('D1 row-read hardening invariants', () => {
       expect((await push(cookie, [rec(vault, id, { payload })]))[0].status).toBe('ok');
     };
 
-    // One post in each kind of space, closed after the post is in it as its owner or an admin would.
-    const closed: Record<string, string> = {
-      encrypted: `UPDATE vaults SET encryption = '{}' WHERE id = ?`,
-      'no-cloud-ai': `UPDATE vaults SET cloud_translate = 0 WHERE id = ?`,
+    // One post in each kind of space, closed after the post is in it as its owner or an admin would. A PIN or hiding keeps a
+    // space off the screen, not from learning.
+    const pinned: Record<string, string> = {
       locked: `UPDATE vaults SET lock = 'pin' WHERE id = ?`,
       hidden: `UPDATE vaults SET hidden = 1 WHERE id = ?`,
       'own-pin': `UPDATE vault_members SET pin_hash = 'x' WHERE vault_id = ?`,
       'hidden-by-me': `UPDATE vault_members SET hidden = 1 WHERE vault_id = ?`,
+    };
+    const closed: Record<string, string> = {
+      encrypted: `UPDATE vaults SET encryption = '{}' WHERE id = ?`,
+      'no-cloud-ai': `UPDATE vaults SET cloud_translate = 0 WHERE id = ?`,
       trashed: `UPDATE cards SET deleted = 1 WHERE vault_id = ?`,
     };
     await post(ann.cookie, ann.vault, 'open');
-    for (const [id, close] of Object.entries(closed)) {
+    for (const [id, close] of Object.entries({ ...pinned, ...closed })) {
       const vault = await space(ann.cookie, id);
       await post(ann.cookie, vault, id);
       await db.prepare(close).bind(vault).run();
@@ -445,7 +448,8 @@ describe('D1 row-read hardening invariants', () => {
     await db.prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'editor')`).bind(withheld, ann.user.id).run();
     await db.prepare(`UPDATE vaults SET members_need_pin = 1 WHERE id = ?`).bind(withheld).run();
 
-    const ids = ['open', ...Object.keys(closed), 'withheld'];
+    const readable = ['open', ...Object.keys(pinned)].sort();
+    const ids = [...readable, ...Object.keys(closed), 'withheld'];
     const lookups: string[] = [];
     const realPrepare = db.prepare;
     db.prepare = (sql: string) => {
@@ -454,9 +458,9 @@ describe('D1 row-read hardening invariants', () => {
     };
     const events = ids.map((cardId) => ({ cardId, signal: 'open' }));
     const reported = await call('/api/feeds/feedback/batch', { method: 'POST', body: JSON.stringify({ events }) }, ann.cookie);
-    expect(((await reported.json()) as { processed: number }).processed).toBe(1);
+    expect(((await reported.json()) as { processed: number }).processed).toBe(readable.length);
     const learned = await db.prepare(`SELECT card_id FROM feed_feedback`).all<{ card_id: string }>();
-    expect(learned.results.map((r) => r.card_id)).toEqual(['open']);
+    expect(learned.results.map((r) => r.card_id).sort()).toEqual(readable);
     for (const vaultId of [undefined, ann.vault]) {
       await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ cardIds: ids, vaultId }) }, ann.cookie);
     }

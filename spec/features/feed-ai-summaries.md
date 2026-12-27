@@ -1,5 +1,5 @@
 ---
-status: draft
+status: final
 code:
   - src/ui/FeedPostAiSummary.tsx
   - src/ui/FeedCommentSummary.tsx
@@ -37,12 +37,13 @@ Get through many posts quickly: one line for each, more on demand, a summary of 
 - **Language of a post's summary,** the first that applies: the space's own; the post's, if the space says to match it; the
   account's default; the post's; the device's (English in the background). A post's own is known only when it's Chinese,
   Japanese or Korean; PTT and Dcard count as Traditional Chinese. One in the wrong language is never shown.
-- **While a space is locked,** nothing made from it shows: no summaries in all feeds, and in the app's settings none of its
-  boards, and no topic or author boosted in it. Its summaries leave memory when it locks, and a PIN or hidden space's are
-  never written to the device. An app names the PIN, hidden and other
-  people's spaces open now in `private=`, or leaves it out if it doesn't do all this.
-- **Over all feeds,** the briefing, Ask My Feed and the morning briefing leave PIN and hidden spaces out, even unlocked ones. On
-  such a space's own page the briefing and Ask work.
+- **While a space is locked,** nothing made from it shows: no summaries in all feeds, no briefing or answer that may be about it,
+  and in the app's settings none of its boards, topics or authors. Its summaries leave memory when it locks, and a PIN or hidden
+  space's are never written to the device.
+- **Over all feeds,** the briefing and Ask My Feed include the PIN and hidden spaces that are unlocked. One made with them is kept
+  apart, goes as one of them locks, and is asked for again. The morning briefing never has them.
+- **For this, an app sends** which PIN, hidden and other people's Feed Spaces are unlocked now (`private=` on the digest,
+  `privateSpaces` for the briefing and Ask), or leaves it out if it doesn't hide all of the above.
 - **When a space is encrypted, or Cloud translation is turned off,** each device drops the summaries it kept of it, on screen
   too, once it hears of it.
 - **Sensitive boards** are never summarized in the background, or used in briefings. One post's
@@ -81,7 +82,7 @@ Server: `GET /api/feeds/digest`, `POST /api/feeds/digest/enrich`, `/feeds/briefi
 
 - A PIN keeps a space off the screen, not from our server. Only encryption does that, so only encryption stops AI, as with
   cloud translation.
-- The briefings over all feeds may show, or notify, while a space is locked, so they never use a PIN or hidden one.
+- The morning briefing is made, and notifies, when nobody knows which spaces are unlocked, so it never uses a PIN or hidden one.
 - There's no AI button over the whole list: summaries come from each board's settings or from a post.
 - 20 calls a day are held back for what you ask for yourself.
 - What you say you like isn't sent for a post's summary, since everyone in the space sees the same one.

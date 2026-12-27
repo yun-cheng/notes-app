@@ -6971,7 +6971,7 @@ test('Expanded AI summary offers Summarize comments: error and retry, one reques
   }
 });
 
-test('a feed space turned private leaves no AI summaries in the browser, and its short-media links stay here', async ({ page }) => {
+test('a feed space given a PIN leaves no AI summaries in the browser, and opens its short-media links only once unlocked', async ({ page }) => {
   const guard = watchPageErrors(page);
   const stamp = Date.now().toString(36);
   const words = `Kept summary ${stamp}`;
@@ -7028,19 +7028,20 @@ test('a feed space turned private leaves no AI summaries in the browser, and its
     await page.goto('/settings');
     await expect.poll(stored, { timeout: 15_000 }).not.toContain(words);
 
-    // Unlocked, its link shows as a link only.
+    // Locked, its link stays here. Unlocked, it opens by itself, as in any space.
     resolved = 0;
     await page.goto(`/journal/${made.cardId}`);
     const pinInput = page.locator('.pin-input').first();
+    await expect(pinInput).toBeVisible();
+    // Longer than a card waits before it opens a link by itself.
+    await page.waitForTimeout(1500);
+    expect(resolved).toBe(0);
     await pinInput.fill('1234');
     await pinInput.press('Enter');
     await expect(pinInput).toHaveCount(0);
     const post = page.locator('.feed-post-page');
     await expect(post.locator('.short-media-card')).toContainText('lurl.cc/Demo1', { timeout: 15_000 });
-    await expect(post.getByRole('button', { name: 'Load preview' })).toHaveCount(0);
-    // Longer than a card waits before it opens a link by itself.
-    await page.waitForTimeout(1500);
-    expect(resolved).toBe(0);
+    await expect.poll(() => resolved).toBeGreaterThan(0);
     guard.assertClean();
   } finally {
     if (vaultId) await page.evaluate((id) => fetch(`/api/vaults/${id}`, { method: 'DELETE' }), vaultId).catch(() => undefined);

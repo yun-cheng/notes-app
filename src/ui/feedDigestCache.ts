@@ -105,11 +105,12 @@ export function isVaultFeedCacheEligible(v: Vault | undefined): boolean {
 
 /**
  * `privateSpaces` of `fetchFeedDigestState`: the Feed Spaces with a PIN, or hidden, that are unlocked now, and other people's,
- * whose owner may have a PIN on it that isn't told here.
+ * whose owner may have a PIN on it that isn't told here. Encrypted ones too: the server uses none of their posts, but only
+ * names what was learned while no such space is locked.
  */
 export function unlockedPrivateFeedSpaces(vaults: readonly Vault[], locked: ReadonlySet<string>): string[] {
   return vaults
-    .filter((v) => isFeedSpace(v) && vaultAllowsFeedAi(v) && !locked.has(v.id) && (!vaultIsOpenToFeedAi(v) || (!!v.role && v.role !== 'owner')))
+    .filter((v) => isFeedSpace(v) && !v.withheld && !locked.has(v.id) && (!vaultIsOpenToFeedAi(v) || (!!v.role && v.role !== 'owner')))
     .map((v) => v.id);
 }
 

@@ -1340,7 +1340,8 @@ export function computeTasteCheckInSuggestions(
   profile: FeedTasteProfile,
   labelDisplayByKey: ReadonlyMap<string, string>,
   now: number,
-  opts: { ignoreCooldown?: boolean } = {},
+  /** `allow`: which may be named, before the strongest are picked. */
+  opts: { ignoreCooldown?: boolean; allow?: (s: FeedTasteSuggestion) => boolean } = {},
 ): FeedTasteSuggestion[] {
   if (!opts.ignoreCooldown && profile.checkinDismissedAt > 0 && now - profile.checkinDismissedAt < TASTE_CHECKIN_COOLDOWN_MS) {
     return [];
@@ -1410,7 +1411,7 @@ export function computeTasteCheckInSuggestions(
   }
 
   out.sort((a, b) => Math.abs(b.learned) - Math.abs(a.learned) || a.bucket.localeCompare(b.bucket) || a.key.localeCompare(b.key));
-  return out.slice(0, 4);
+  return (opts.allow ? out.filter(opts.allow) : out).slice(0, 4);
 }
 
 // Strictly exclusive high-frequency Traditional vs Simplified distinguishing Hanzi sets.

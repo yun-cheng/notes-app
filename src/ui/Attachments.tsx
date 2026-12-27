@@ -241,8 +241,7 @@ export function useIsCardedAddress(card: Card): (line: string) => boolean {
 export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card }) {
   const { repo } = useServices();
   const prefs = usePreview(card);
-  // Links in an encrypted, locked, withheld, or invisible vault aren't sent anywhere to preview, nor a feed's in a PIN or
-  // hidden one, as when the post is open.
+  // Links in an encrypted, locked, withheld, or invisible vault aren't sent anywhere to preview.
   const previews = useCardsSelect((v) => {
     const vault = v.vaults.find((x) => x.id === card.vaultId);
     if (card.type !== 'tag' && card.feed && !canUnfurlFeedLinksForVault(vault)) return false;

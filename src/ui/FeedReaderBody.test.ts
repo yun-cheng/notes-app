@@ -188,7 +188,7 @@ describe('which links in a post become cards', () => {
     expect(isPreviewableFeedLinkUrl(`https://zh.wikipedia.org/wiki/${'中'.repeat(300)}`)).toBe(false);
   });
 
-  it('fail-closes canUnfurlFeedLinksForVault across every privacy, lock, encryption, and viewOnly boundary', () => {
+  it('sends links for a preview from any space but an encrypted, withheld or locked one, and never in view-only', () => {
     const baseVault: Vault = {
       id: 'v-1',
       name: 'PTT',
@@ -206,13 +206,14 @@ describe('which links in a post become cards', () => {
     expect(canUnfurlFeedLinksForVault(baseVault, { viewOnly: true })).toBe(false);
     expect(canUnfurlFeedLinksForVault(baseVault, { isVaultLocked: true })).toBe(false);
     expect(canUnfurlFeedLinksForVault(baseVault, { isKeyringEncrypted: true })).toBe(false);
-    expect(canUnfurlFeedLinksForVault({ ...baseVault, lock: 'pin' })).toBe(false);
+    // A PIN or hidden space is as any other while it's unlocked.
+    expect(canUnfurlFeedLinksForVault({ ...baseVault, lock: 'pin' })).toBe(true);
     expect(
       canUnfurlFeedLinksForVault({ ...baseVault, pin: { hash: 'h', salt: 's', iterations: 100_000 } }),
-    ).toBe(false);
-    expect(canUnfurlFeedLinksForVault({ ...baseVault, hidden: true })).toBe(false);
+    ).toBe(true);
+    expect(canUnfurlFeedLinksForVault({ ...baseVault, hidden: true })).toBe(true);
     expect(canUnfurlFeedLinksForVault({ ...baseVault, withheld: true })).toBe(false);
-    expect(canUnfurlFeedLinksForVault({ ...baseVault, members_need_pin: true })).toBe(false);
+    expect(canUnfurlFeedLinksForVault({ ...baseVault, members_need_pin: true })).toBe(true);
     expect(
       canUnfurlFeedLinksForVault({
         ...baseVault,

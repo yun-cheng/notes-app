@@ -192,11 +192,12 @@ describe('feedAdaptive', () => {
     expect(noFalseHit).toEqual([]);
   });
 
-  it('counts a boosted topic for a board, but names only what was read: the boost may be from a space that is locked', () => {
-    const suggest = (learnedLabels: Record<string, number>) =>
-      suggestUnfollowedPttBoards({ subscribedBoards: new Set(), learnedKeywords: {}, learnedLabels, labelWeights: { 台積電法說: 2 }, sourceWeights: {} }).find((d) => d.board === 'Stock');
-    expect(suggest({})?.reason).toBe('Posts similar to what you read');
-    expect(suggest({ 台積電法說: 0.5 })?.reason).toContain('台積電法說');
+  it('names no topic when told not to, as one may be from a space that is locked, and suggests the same boards', () => {
+    const suggest = (nameTopics?: boolean) =>
+      suggestUnfollowedPttBoards({ subscribedBoards: new Set(), learnedKeywords: {}, learnedLabels: { 台積電法說: 1 }, labelWeights: {}, sourceWeights: {}, nameTopics });
+    expect(suggest()[0].reason).toContain('台積電法說');
+    expect(suggest(false)[0].reason).toBe('Posts similar to what you read');
+    expect(suggest(false).map((d) => d.board)).toEqual(suggest().map((d) => d.board));
   });
 
   it('adapts cron poll interval faster for hot engaged boards and preserves user intervals > 240m', () => {

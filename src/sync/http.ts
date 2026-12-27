@@ -1646,6 +1646,8 @@ export const fetchFeedBriefing = (body: {
   windowKey?: FeedBriefingWindow;
   label?: string;
   vaultId?: string;
+  /** Over all feeds, the PIN and hidden spaces unlocked now, to be included. */
+  privateSpaces?: readonly string[];
   lang?: string;
   force?: boolean;
 } = {}) =>
@@ -1659,6 +1661,8 @@ export const askMyFeed = (body: {
   windowKey?: FeedBriefingWindow;
   label?: string;
   vaultId?: string;
+  /** Over all feeds, the PIN and hidden spaces unlocked now, to be included. */
+  privateSpaces?: readonly string[];
   lang?: string;
 }) =>
   jsonApiRequest<FeedAskResponse>('/feeds/ask', {

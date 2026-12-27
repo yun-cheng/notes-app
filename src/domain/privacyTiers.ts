@@ -115,10 +115,7 @@ export function vaultAllowsFeedAi(vault: Vault | null | undefined): boolean {
   return !!vault && !vault.withheld && vaultAllowsCloudTranslate(vault);
 }
 
-/**
- * Whether a space with feed AI also has no PIN and isn't hidden, so what's made from it may show and be kept at any time: on
- * this device, in a briefing over all feeds, and in what the account's taste learned.
- */
+/** Whether a space with feed AI also has no PIN and isn't hidden, so what's made from it may show, and be kept, at any time. */
 export function vaultIsOpenToFeedAi(vault: Vault | null | undefined): boolean {
   return vaultAllowsFeedAi(vault) && vault!.lock !== 'pin' && !vault!.pin && !vault!.hidden && !vault!.members_need_pin;
 }
@@ -223,16 +220,13 @@ export function formatRemainingCountdown(remainingMs: number): string {
 }
 
 /**
- * Whether the links in a feed's post may be sent to the server for a preview, short-media ones too. Stricter than for
- * one's own notes, which keep previews in a PIN space.
+ * Whether the links in a feed's post may be sent to the server for a preview, short-media ones too: in any space but an
+ * encrypted one, while it's unlocked.
  */
 export function canUnfurlFeedLinksForVault(
   vault: Vault | null | undefined,
   opts: { viewOnly?: boolean; isVaultLocked?: boolean; isKeyringEncrypted?: boolean } = {},
 ): boolean {
   if (opts.viewOnly || opts.isVaultLocked || opts.isKeyringEncrypted || !vault) return false;
-  if (vault.encryption || vault.withheld || vault.hidden || vault.lock === 'pin' || vault.pin || vault.members_need_pin) {
-    return false;
-  }
-  return true;
+  return !vault.encryption && !vault.withheld;
 }

@@ -44,15 +44,15 @@ describe('canProxyFeedImageForVault', () => {
     cloud_translate: true,
   };
 
-  it('allows server image proxy only for open, unencrypted, non-withheld, Cloud-AI-enabled spaces', () => {
+  it('lets the server fetch images for any space, a PIN or hidden one too, but an encrypted, withheld or Cloud-AI-off one', () => {
     expect(canProxyFeedImageForVault(baseVault, false)).toBe(true);
     expect(canProxyFeedImageForVault(undefined, false)).toBe(false);
     expect(canProxyFeedImageForVault(baseVault, true)).toBe(false);
     expect(canProxyFeedImageForVault({ ...baseVault, encryption: { version: 1, member: null } }, false)).toBe(false);
-    expect(canProxyFeedImageForVault({ ...baseVault, lock: 'pin' }, false)).toBe(false);
-    expect(canProxyFeedImageForVault({ ...baseVault, pin: { salt: 's', hash: 'h', iterations: 1 } }, false)).toBe(false);
-    expect(canProxyFeedImageForVault({ ...baseVault, hidden: true }, false)).toBe(false);
-    expect(canProxyFeedImageForVault({ ...baseVault, members_need_pin: true }, false)).toBe(false);
+    expect(canProxyFeedImageForVault({ ...baseVault, lock: 'pin' }, false)).toBe(true);
+    expect(canProxyFeedImageForVault({ ...baseVault, pin: { salt: 's', hash: 'h', iterations: 1 } }, false)).toBe(true);
+    expect(canProxyFeedImageForVault({ ...baseVault, hidden: true }, false)).toBe(true);
+    expect(canProxyFeedImageForVault({ ...baseVault, members_need_pin: true }, false)).toBe(true);
     expect(canProxyFeedImageForVault({ ...baseVault, withheld: true }, false)).toBe(false);
     expect(canProxyFeedImageForVault({ ...baseVault, cloud_translate: false }, false)).toBe(false);
   });

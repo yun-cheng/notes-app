@@ -143,8 +143,21 @@ const MAX_BACKOFF_MS = 24 * 60 * 60_000;
 const MAX_TITLE_CHARS = 120;
 const MAX_ERROR_CHARS = 240;
 const MAX_PUSH_HTML_CHARS = 64_000;
-const MAX_FETCH_LOGS_PER_VAULT = 100;
 const MIN_VALID_EPOCH_MS = Date.UTC(1995, 0, 1);
+
+const MAX_FETCH_LOGS_PER_VAULT = 100;
+
+/** Keeps each space's newest fetches. Run once a day: after every fetch it read 100 rows to delete one. */
+export function removeOldFetchLogs(db: Database) {
+  return db
+    .prepare(
+      `DELETE FROM feed_fetch_logs WHERE id IN (
+         SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY vault_id ORDER BY created_at DESC) AS n FROM feed_fetch_logs)
+         WHERE n > ?
+       )`,
+    )
+    .bind(MAX_FETCH_LOGS_PER_VAULT);
+}
 
 async function recordFeedFetchLog(
   db: Database,
@@ -176,39 +189,28 @@ async function recordFeedFetchLog(
   const updated = Math.max(0, Math.round(entry.updated ?? 0));
   const itemCount = Math.max(0, Math.round(entry.count ?? imported + updated));
   try {
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO feed_fetch_logs
-           (id, vault_id, feed_id, kind, platform, target, source, status, imported, updated, item_count, message, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          id,
-          entry.vaultId,
-          entry.feedId ?? null,
-          entry.kind,
-          entry.platform,
-          target,
-          source,
-          status,
-          imported,
-          updated,
-          itemCount,
-          message,
-          entry.at,
-        ),
-      db
-        .prepare(
-          `DELETE FROM feed_fetch_logs
-           WHERE vault_id = ?
-             AND created_at < COALESCE(
-               (SELECT created_at FROM feed_fetch_logs WHERE vault_id = ? ORDER BY created_at DESC LIMIT 1 OFFSET ?),
-               0
-             )`,
-        )
-        .bind(entry.vaultId, entry.vaultId, MAX_FETCH_LOGS_PER_VAULT - 1),
-    ]);
+    await db
+      .prepare(
+        `INSERT INTO feed_fetch_logs
+         (id, vault_id, feed_id, kind, platform, target, source, status, imported, updated, item_count, message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        entry.vaultId,
+        entry.feedId ?? null,
+        entry.kind,
+        entry.platform,
+        target,
+        source,
+        status,
+        imported,
+        updated,
+        itemCount,
+        message,
+        entry.at,
+      )
+      .run();
   } catch {
     // Logging must never break feed ingestion or polling.
   }

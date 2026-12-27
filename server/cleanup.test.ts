@@ -18,4 +18,22 @@ describe('removing expired rows', () => {
     await removeExpired(t.db, 1_000_000 + (SESSION_DAYS + 400) * DAY);
     expect([count('sessions'), count('oauth_tokens'), count('oauth_grants'), count('oauth_clients')]).toEqual([0, 0, 0, 0]);
   });
+
+  it("keeps each space's newest 100 feed fetches", async () => {
+    const t = setup();
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const add = t.db.raw.prepare(`INSERT INTO feed_fetch_logs (id, vault_id, kind, platform, target, created_at) VALUES (?, ?, 'board', 'web', 'x', ?)`);
+    for (let i = 0; i < 130; i++) add.run(`ann-${i}`, ann.vault, i);
+    for (let i = 0; i < 40; i++) add.run(`ben-${i}`, ben.vault, i);
+
+    await removeExpired(t.db, 1_000_000);
+    const kept = t.db.raw.prepare(`SELECT vault_id, COUNT(*) AS n, MIN(created_at) AS oldest FROM feed_fetch_logs GROUP BY vault_id`).all();
+    expect(kept).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ vault_id: ann.vault, n: 100, oldest: 30 }),
+        expect.objectContaining({ vault_id: ben.vault, n: 40, oldest: 0 }),
+      ]),
+    );
+  });
 });

@@ -4,7 +4,7 @@ How fast each app is with a real person's amount of notes, measured, so it needn
 was tried, how, the numbers before and after each fix, and what's still slow. Measure again after a change that could
 move these numbers, and update this file with the new ones and the date.
 
-_Last measured 2026-12-26 (server D1; web bundle & warm reload 2026-12-11; Photos 2026-12-08; the rest 2026-12-03)._
+_Last measured 2026-12-27 (server D1; web bundle & warm reload 2026-12-11; Photos 2026-12-08; the rest 2026-12-03)._
 
 ## The data
 
@@ -117,10 +117,13 @@ measure on D1 too).
 |---|---|---|---|
 | Whole database | about 4.9 million rows read by 17:00 UTC (a first reading, with `--limit 100` and Cloudflare's delay, said 4.36), most of it before #154 was live; the day's 5 million ran out about 19:55 | with #154 live, about 130,000 an hour while the digest worked through older posts, nearly all of it the two rows below | Feed AI digest and other crons (#154), deployed by hand 2026-12-26 |
 | Checking which posts on a feed page may use shared AI summaries (`loadTrustedSharedAiCardOrigins`), 30 posts | 5,048 rows read (every saved feed post in the person's spaces) | 270 | Starts from the posts asked about (`json_each … CROSS JOIN space_feed_items`) so `idx_space_feed_items_card` is used. The same check for public posts (`filterEligiblePublicRssCardOrigins`) already read 210 and is unchanged |
-| Learning from what was opened or skipped while scrolling a feed (`POST /feeds/feedback/batch`, up to 20 posts), and checking the posts a morning briefing cites | about 7,000 rows read a call (every card in the person's spaces; 27 calls were two thirds of all reads in two hours) | a few a post, each found by its ID; not measured live yet | Starts from the posts given (`READABLE_FEED_CARDS_BY_ID`), as above |
-| Summarizing given posts (`POST /feeds/digest/enrich` with `cardIds`: one post opened or Summarize tapped, or a push's new posts) | every feed post in the space, or in all of them, from the plan | a few a post, as above; not measured live yet | `loadUserFeedCards` starts from `cardIds` when it's given them |
+| Learning from what was opened or skipped while scrolling a feed (`POST /feeds/feedback/batch`, up to 20 posts), and checking the posts a morning briefing cites | about 7,000 rows read a call (every card in the person's spaces; 27 calls were two thirds of all reads in two hours) | 125 for 20 posts, where the old lookup read 7,119 for the same rows (2026-12-27) | Starts from the posts given (`READABLE_FEED_CARDS_BY_ID`), as above |
+| Summarizing given posts (`POST /feeds/digest/enrich` with `cardIds`: one post opened or Summarize tapped, or a push's new posts) | 20 posts: 2,611 in one space, 5,139 in all of them | 125 and 145 (2026-12-27) | `loadUserFeedCards` starts from `cardIds` when it's given them |
 | Polling a feed whose posts were all seen before | one write per post seen, every poll: about 2% of the daily write limit per feed | one write per post a day | `last_seen_at` refreshed only when over a day old (`touchSeenFeedItems`); cleanup drops posts unseen for 180 days |
 | Scheduled AI digest, finding posts to summarize, each run with new posts | about 5,700 rows (the past week's feed posts in both spaces) | about 1,500 (two days') | `AUTO_DIGEST_WINDOW_MS`: looks back two days, not seven |
+| The same, 2026-12-27: 43% of the reads reported since midnight UTC | 3,174 rows read a run (two days' posts, in 12 spaces) | 24 with nothing new, 723 with 500 changes since the last run | Reads only what came after `last_auto_digest_seq` (`sinceSeq`, by `cards_vault_seq`), the marker that already said whether to run. With over 1,000 changes since, it searches by date as before |
+| Trimming a space's fetch log to its newest 100 | about 100 rows read after every fetch, 10% of the reads reported since midnight UTC 2026-12-27 | once a day, each row read once | `removeOldFetchLogs` in the daily cleanup |
+| Whole database, 2026-12-27, 00:00 to 05:12 UTC, before the two rows above | | about 38,000 an hour, or 920,000 a day: 25,000 as reported, scaled by the background runs Cloudflare's delayed report left out (239 of 375 were in it) | #158 and #167 |
 
 ## Still slow
 

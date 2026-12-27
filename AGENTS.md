@@ -26,8 +26,10 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
 
 ## How to work
 
-- **Build, don't ask.** Don't stop for product questions: pick a sensible default, note it in PLAN.md, and say what was
-  chosen at the end. Ask only when truly blocked.
+- **Build, don't ask.** Before asking the owner anything, look for the answer here, in `spec/` and in the privacy tiers
+  (`PRIVACY_TIERS`, see Cross-cutting invariants), and ask only if they don't have it. For the details of what was asked
+  for, pick a sensible default, note it in PLAN.md, and say what was chosen at the end. What does need the owner first is
+  listed under "Ask the owner first" below.
 - **Web first.** A new feature, or a change to how something works or looks, that every platform shares is built on
   the web alone first. Bring it to the Mac, iPhone and Android only once the owner has tried it and said it's final:
   the design often changes a few times on the way, and building it four times over meanwhile is wasted. Until then
@@ -35,22 +37,23 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
   spec up to date and mark it `final`.
 - **Specs are how other agents learn what was decided.** They can't see your conversation. A pull request that changes
   web code a spec covers updates that spec, with the owner's choices and their reasons, or says in a commit why it still
-  holds (`spec/README.md`); CI checks it. Set it back to `draft` if the owner hasn't approved the change. To port, run
-  `node scripts/ci/specs.mjs pending <mac|iphone|android>`: what it prints is the work. Anything a spec doesn't list
+  holds (`spec/README.md`); CI checks it. Set it back to `draft` if the owner asked for the change but hasn't said it's
+  final. To port, run `node scripts/ci/specs.mjs pending <mac|iphone|android>`: what it prints is the work. Anything a spec doesn't list
   as a platform difference must match the web. When all of a spec matches, record it with `specs.mjs ported` in the same
   pull request, even if the task is limited to `android/**` or `apple/**`. If a prompt lists fewer changes than
   `pending`, do the prompt's and say what's left.
 - **Refine the whole, not only what's named.** Asked to refine or polish something, or told of one flaw in it, go
   over all of it against common UI and UX practice (platform menus and sheets, filter chips as Gmail or GitHub have
   them, and the like): naming, states, sizes and alignment, order, what each control shows, keyboard and back, phone
-  and computer. Fix what's found, and say what was found beyond what was named.
+  and computer. Fix what's found, and say what was found beyond what was named. Fixing flaws is part of what was asked; a
+  new design or behaviour isn't, so ask first (below).
 - **Work in isolated PR branches, never push directly to `main`** (the owner's decision, 2026-12-18, superseding the
   2026-12-11 direct-to-`main` rule). Several agents work in parallel in separate git worktrees:
   - Always branch from latest `origin/main` (`git fetch origin`) in your own worktree/branch. Never edit sibling
     worktrees, never run `git checkout main`, and never kill existing dev servers on ports `8788` or `5191`.
   - Resolve any merge clashes in shared files (`PARITY.md`, `README.md`, `PLAN.md`, `AGENTS.md`) by keeping both sides.
   - Once local checks and the 4-gate review pass, push your PR branch explicitly (`git push -u origin HEAD:refs/heads/<branch>`),
-    open a PR against `main`, and watch all CI checks until green.
+    open a PR against `main`, watch all CI checks until green, and merge it as below.
 - **Finish every task unasked:** small commits, one idea each, each one typechecking, passing its tests and building.
   Update README.md and PLAN.md in the same commit as what they describe, and the spec with every feature or behavior
   change. Where there's no spec yet, PARITY.md: a web change rewrites its row; a native change updates that app's cell.
@@ -58,10 +61,30 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
 - **Co-author trailer:** commits made by Antigravity / Gemini end with
   `Co-Authored-By: Gemini <200291788+gemini-code-assist@users.noreply.github.com>` so GitHub lists Google's Gemini user
   account in the Contributors sidebar.
-- **Never merge to `main`, push directly to `main`, deploy, apply remote migrations, or change Google or Cloudflare
-  settings until the user says so.** Merging or pushing to `main` automatically deploys the web app (GitHub Actions /
-  Cloudflare) and publishes Mac/Android releases when `apple/` or `android/` changed. Opening and updating a PR branch
-  for CI verification is encouraged; merging requires the owner's explicit go-ahead.
+- **Merge your own finished work, without waiting to be told** (the owner's decision, 2026-12-27). Merging to `main`
+  releases what changed: the web app with its database migrations when web or server files did, the Mac and Android apps
+  when `apple/` or `android/` did. So squash-merge your own PR (`gh pr merge <n> --squash`, never with `--delete-branch`)
+  only once all of these are true:
+  - The fresh review (gate 4, Pass 3), which every PR gets however small, has no blockers left, and what it found is fixed.
+  - Local checks and all PR checks are green. A skipped check is fine only if the change doesn't need it. The Android
+    emulator check is always skipped on a PR: when the change needs it, start it on the branch
+    (`gh workflow run android-ci.yml --ref <branch> -f run_emulator=true`) and wait for green. If no check started, that's
+    fine only for a change to nothing but Markdown outside `spec/`. For anything else no check covers (`web-release.yml`,
+    `extension/`, `bridges/`, most of `scripts/`), run what tests it here, and say in the PR what was run.
+  - The branch is up to date with `main`. If `main` moved, rebase, test again, and wait for green checks again.
+  - For a UI change, the screenshots have been checked against its spec.
+
+  After merging, watch every workflow it starts on `main` until all are green and any release is live, and fix what
+  breaks. If a newer merge cancels one, watch the newer run instead. Then tell the owner briefly what changed.
+- **Ask the owner first,** however ready the PR is, for:
+  - anything that deletes or could lose people's data, or a risky database migration;
+  - a change to Google or Cloudflare settings, secrets or costs;
+  - a new design or behaviour the owner neither asked for nor approved (marking its spec `draft` doesn't replace asking).
+    What the owner did ask for can be merged with its spec as `draft`, for them to try;
+  - merging another agent's PR.
+
+  Never push directly to `main`, and never deploy or apply remote migrations by hand: merging does both. A spec still
+  becomes `final` only when the owner approves it.
 - **Verify before claiming.** Before saying what's done or missing, read the web code, the native code and the
   PARITY.md rows together, and try it. A ✅ marked C (checked in code) isn't proof; correct a row, or a spec, found wrong. Mark T
   only once tried.
@@ -102,9 +125,9 @@ not depend on the owner manually clicking through four clients:
      `e2e/layoutInvariants.ts`, plus Compose / `NotesTests` coverage whenever native platforms are touched, respecting
      **Web first**) asserting zero console/page/HTTP errors, zero horizontal overflow, no overlapping header actions,
      and persistence across reloads.
-3. **Visual check before asking to merge:** For UI changes, capture targeted Light and Dark screenshots/videos
+3. **Visual check before merging:** For UI changes, capture targeted Light and Dark screenshots/videos
    locally (Playwright/simulator/emulator) or via `screenshots.yml` on your PR branch, and have an agent inspect the
-   rendered output—fixing clipping, contrast, truncation, and parity flaws—before asking the owner to merge.
+   rendered output against its spec—fixing clipping, contrast, truncation, and parity flaws—before merging.
 4. **Multi-pass code review, adversarial second pass, and green CI:**
    - **Before pushing your PR branch**, run these passes in order and auto-fix valid findings after each:
      - **Pass 1 (Code):** Logical correctness (bugs, edge cases, contracts) → Performance → Simplicity.
@@ -120,7 +143,7 @@ not depend on the owner manually clicking through four clients:
        Android `:core:test` / `:app:testDebugUnitTest` / `:app:compileDebugAndroidTestKotlin` locally.
    - **PR CI gate:** Push your PR branch, open a PR against `main`, and watch Web (`check:spec`, unit, build, Playwright
      E2E + layout invariants), Apple (`NotesKit` + macOS `NotesTests` + iOS Simulator tests), and Android (`:core` +
-     Robolectric + `androidTest` compile) until 100% green before asking the owner to merge.
+     Robolectric + `androidTest` compile) until 100% green, then merge as "How to work" says.
 
 ## Reports from people using the app
 

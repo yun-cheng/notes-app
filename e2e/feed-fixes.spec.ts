@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { hashPin } from '../src/domain/pin';
-import { signInDemo, watchPageErrors } from './helpers';
+import { letGoOfRoutes, signInDemo, watchPageErrors } from './helpers';
+
+test.afterEach(letGoOfRoutes);
 
 type Post = { id: string; title: string };
 

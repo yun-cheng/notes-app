@@ -43,6 +43,12 @@ export function watchPageErrors(
   };
 }
 
+/**
+ * For `test.afterEach` where a test passes requests on with `route.fetch()`: one still on its way as the test ends would
+ * otherwise fail whichever test comes next.
+ */
+export const letGoOfRoutes = ({ page }: { page: Page }) => page.unrouteAll({ behavior: 'ignoreErrors' });
+
 /** Signs the browser into the local demo account (`/demo` or `/demo/sam`) and waits for the app shell to load. */
 export async function signInDemo(page: Page, who: 'demo' | 'sam' = 'demo') {
   await page.goto(who === 'sam' ? '/demo/sam' : '/demo');

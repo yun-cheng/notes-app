@@ -37,7 +37,7 @@ import {
   type FeedTimeRange,
 } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
@@ -71,6 +71,7 @@ import {
   persistFeedDigestScopeIfEligible,
   putFeedDigestCacheEntry,
   seedFeedDigestCacheFromGlobal,
+  unlockedPrivateFeedSpaces,
 } from './feedDigestCache';
 import { STREAM_END } from './ScrollJump';
 import { useLiveFeedCommentCounts } from './feedCommentCounts';
@@ -107,12 +108,15 @@ import {
   setFeedCardSaved,
   setFeedCardVote,
   useFeedInteractions,
+  feedLikeTitle,
+  feedVoteMessage,
 } from './feedInteractions';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { isPttArticleCard } from './PttComments';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, sameLanguageCode } from './translate';
+import { canProxyFeedImageForVault } from './useFeedImageSrc';
 import { markFeedCardEngaged, queueFeedSignal, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
 import { usePermissions, useViewOnly } from './viewOnly';
 
@@ -319,6 +323,7 @@ export default function FeedNewsroom({
 }: FeedNewsroomProps) {
   const { repo, engine, accountId, latest, keyring } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
+  const locked = useCardsSelect((v) => v.locked);
   const may = usePermissions();
   const viewOnly = useViewOnly();
   const navigate = useNavigate();
@@ -351,7 +356,7 @@ export default function FeedNewsroom({
   const initialVault = vaultId ? vaults.find((v) => v.id === vaultId) : undefined;
   const initialCache = useMemo(
     () =>
-      initialVault && !isVaultFeedCacheEligible(initialVault)
+      initialVault && !vaultAllowsFeedAi(initialVault)
         ? null
         : getFeedDigestCacheEntry(accountId, vaultId, undefined, {
             expectedSpaceSummaryLang: initialVault ? (initialVault.chat?.feed?.summaryLang ?? '') : undefined,
@@ -423,6 +428,8 @@ export default function FeedNewsroom({
   const [expandedWhy, setExpandedWhy] = useState<Set<string>>(() => new Set());
   const [expandedSummaries, setExpandedSummaries] = useState<Set<string>>(() => new Set());
   const madeCommentSummaries = useRef(new Map<string, MadeSummary>());
+  /** Raised to ask for the briefing on screen again: the one there, or on its way, was about spaces it may no longer be about. */
+  const [briefingEpoch, setBriefingEpoch] = useState(0);
   const [expandingDetailIds, setExpandingDetailIds] = useState<Set<string>>(() => new Set());
   const [peekedMuted, setPeekedMuted] = useState<Set<string>>(() => new Set());
 
@@ -481,7 +488,7 @@ export default function FeedNewsroom({
     setLoadError(null);
 
     const targetVault = vaultId ? latest().vaults.find((v) => v.id === vaultId) : undefined;
-    const eligible = !targetVault || isVaultFeedCacheEligible(targetVault);
+    const eligible = !targetVault || vaultAllowsFeedAi(targetVault);
     const hit = eligible
       ? getFeedDigestCacheEntry(accountId, vaultId, undefined, {
           expectedSpaceSummaryLang: targetVault ? (targetVault.chat?.feed?.summaryLang ?? '') : undefined,
@@ -541,35 +548,14 @@ export default function FeedNewsroom({
     [vaults],
   );
   const canManageCurrentFeedSpace = !!vaultId && isVaultAdmin(currentVault?.role);
-  const isVaultCloudAiAllowed = useCallback(
-    (v: (typeof vaults)[number] | undefined) =>
-      !!v &&
-      !v.encryption &&
-      v.lock !== 'pin' &&
-      !v.pin &&
-      !v.hidden &&
-      !v.members_need_pin &&
-      !v.withheld &&
-      vaultAllowsCloudTranslate(v),
-    [],
-  );
-  const cloudAiAllowed = aiAvailable && (!currentVault || isVaultCloudAiAllowed(currentVault));
+  const cloudAiAllowed = aiAvailable && (!currentVault || vaultAllowsFeedAi(currentVault));
   const canMutateTaste = !viewOnly && profileLoaded && !loadError && !loading;
 
   const canTrackCardSignals = useCallback(
     (card: NoteCard | TodoCard) => {
       if (viewOnly || !card.feed || card.deleted || card.archived || card.template || card.seq <= 0) return false;
       const v = vaultById.get(card.vaultId);
-      return (
-        !!v &&
-        !v.encryption &&
-        v.lock !== 'pin' &&
-        !v.pin &&
-        !v.hidden &&
-        !v.members_need_pin &&
-        !v.withheld &&
-        vaultAllowsCloudTranslate(v)
-      );
+      return vaultAllowsFeedAi(v);
     },
     [viewOnly, vaultById],
   );
@@ -695,8 +681,8 @@ export default function FeedNewsroom({
       const reqId = ++stateReqRef.current;
       const profSeq = ++profileSeqRef.current;
       const targetVault = vaultId ? latest().vaults.find((v) => v.id === vaultId) : undefined;
-      // Fail-closed: never call `/api/feeds/digest?vaultId=...` for E2EE, PIN-locked, hidden, withheld, or no-AI spaces.
-      if (vaultId && targetVault && !isVaultCloudAiAllowed(targetVault)) {
+      // Fail-closed: never call `/api/feeds/digest?vaultId=...` for E2EE, withheld, or no-AI spaces.
+      if (vaultId && targetVault && !vaultAllowsFeedAi(targetVault)) {
         setEnrichments(new Map());
         setEmbeddingsByCard(EMPTY_EMBEDDINGS);
         setDiscoveries([]);
@@ -708,7 +694,7 @@ export default function FeedNewsroom({
         loadedVaultKeyRef.current = targetKey;
         return;
       }
-      const cacheEligible = !targetVault || isVaultFeedCacheEligible(targetVault);
+      const cacheEligible = !targetVault || vaultAllowsFeedAi(targetVault);
       const expectedSpaceSummaryLang = targetVault ? (targetVault.chat?.feed?.summaryLang ?? '') : undefined;
       const cached = cacheEligible
         ? getFeedDigestCacheEntry(targetAccountId, vaultId, undefined, { expectedSpaceSummaryLang })
@@ -729,7 +715,11 @@ export default function FeedNewsroom({
       const startedToken = captureFeedInteractionsHydrationToken(targetAccountId);
       try {
         const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
-        const reqPromise = fetchFeedDigestState({ vaultId, limit: 300, lang: browserLang }, targetAccountId);
+        const asked = latest();
+        const reqPromise = fetchFeedDigestState(
+          { vaultId, limit: 300, lang: browserLang, privateSpaces: vaultId ? [] : unlockedPrivateFeedSpaces(asked.vaults, asked.locked) },
+          targetAccountId,
+        );
         registerFeedInteractionsHydration(targetAccountId, interactionScopeKey, reqPromise);
         const res = await reqPromise;
         const isCurrent =
@@ -755,10 +745,12 @@ export default function FeedNewsroom({
         });
         if (!isCurrent) return;
         const resolvedLang = res.profile.lang || browserLang;
-        const allVaults = latest().vaults;
+        const { vaults: allVaults, locked: lockedNow } = latest();
+        // One may have been locked since it was asked for.
         const eligibleFeedIds = new Set(
-          allVaults.filter((v) => isFeedSpace(v) && isVaultFeedCacheEligible(v)).map((v) => v.id),
+          allVaults.filter((v) => isFeedSpace(v) && vaultAllowsFeedAi(v) && !lockedNow.has(v.id)).map((v) => v.id),
         );
+        const persistVaultIds = new Set(allVaults.filter((v) => isVaultFeedCacheEligible(v)).map((v) => v.id));
         const persistable = vaultId
           ? isVaultFeedCacheEligible(allVaults.find((v) => v.id === vaultId))
           : eligibleFeedIds.size > 0;
@@ -777,6 +769,7 @@ export default function FeedNewsroom({
           ? (seedFeedDigestCacheFromGlobal(targetAccountId, res, eligibleFeedIds, resolvedLang, {
               preserveRankingSnapshot: preserveRanking,
               spaceSummaryLangByVault,
+              persistVaultIds,
             }),
             getFeedDigestCacheEntry(targetAccountId, undefined, resolvedLang))
           : putFeedDigestCacheEntry(targetAccountId, vaultId, res, {
@@ -815,7 +808,7 @@ export default function FeedNewsroom({
             setRankingVotes(cacheEntry?.rankingSnapshot.votes ?? new Map(voteMap));
           }
         }
-        const skipVaultIds = new Set(allVaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
+        const skipVaultIds = new Set(allVaults.filter((v) => !vaultAllowsFeedAi(v) || lockedNow.has(v.id)).map((v) => v.id));
         putCachedFeedCardAiBatch(accountId, res.enrichments, { skipVaultIds });
         setProfileLoaded(true);
         loadedVaultKeyRef.current = targetKey;
@@ -835,7 +828,7 @@ export default function FeedNewsroom({
         }
       }
     },
-    [vaultId, accountId, latest, isVaultCloudAiAllowed],
+    [vaultId, accountId, latest],
   );
 
   useEffect(() => {
@@ -871,20 +864,42 @@ export default function FeedNewsroom({
     void loadState({ force: true });
   }, [refreshSeq, loadState, accountId, vaultId]);
 
-  // A space that turned private takes its summaries off the screen too, and a briefing that may be about it. Loading again
-  // also drops an answer still on its way, which was asked for before.
-  const aiVaultIds = useMemo(() => new Set(vaults.filter((v) => isVaultCloudAiAllowed(v)).map((v) => v.id)), [vaults, isVaultCloudAiAllowed]);
+  // A space that was locked takes its summaries off the screen. One given a PIN, encrypted or without cloud AI from now on takes
+  // off a briefing that may be about it too. Loading again then also drops an answer still on its way, asked for before.
+  const aiVaultIds = useMemo(() => {
+    const all = vaults.filter((v) => vaultAllowsFeedAi(v)).map((v) => v.id);
+    return {
+      open: new Set(all.filter((id) => !locked.has(id))),
+      all: new Set(all),
+      /** With no PIN and not hidden: those a briefing over all feeds may be about. */
+      public: new Set(vaults.filter((v) => vaultIsOpenToFeedAi(v)).map((v) => v.id)),
+    };
+  }, [vaults, locked]);
   const prevAiVaultIdsRef = useRef(aiVaultIds);
   useEffect(() => {
     const prev = prevAiVaultIdsRef.current;
     prevAiVaultIdsRef.current = aiVaultIds;
-    if ([...prev].every((id) => aiVaultIds.has(id))) return;
-    setEnrichments((cur) => new Map([...cur].filter(([, ai]) => aiVaultIds.has(ai.vaultId))));
+    if ([...prev.open].some((id) => !aiVaultIds.open.has(id))) {
+      setEnrichments((cur) => new Map([...cur].filter(([, ai]) => aiVaultIds.open.has(ai.vaultId))));
+      madeCommentSummaries.current.clear();
+      // The topic picked may be named after its posts. A space's own page has only its own.
+      if (!vaultId && latest().vaults.some((v) => isFeedSpace(v) && prev.open.has(v.id) && !aiVaultIds.open.has(v.id))) setSelectedLabel('');
+    }
+    if ([...prev.all].every((id) => aiVaultIds.all.has(id)) && [...prev.public].every((id) => aiVaultIds.public.has(id))) {
+      // Unlocked while all feeds are open: its posts have just joined them, without their summaries.
+      if (!vaultId && [...aiVaultIds.open].some((id) => prev.all.has(id) && !prev.open.has(id))) void loadState({ force: true });
+      return;
+    }
+    briefingReqRef.current++;
+    askReqRef.current++;
+    setBriefingLoading(false);
+    setAskLoading(false);
     setLatestMorningBriefing(null);
     setBriefing(null);
     setAskResult(null);
+    setBriefingEpoch((n) => n + 1);
     void loadState({ force: true });
-  }, [aiVaultIds, loadState]);
+  }, [aiVaultIds, vaultId, latest, loadState]);
 
   // Background implicit signal batches update learned state silently without changing displayed scores or list order!
   useFeedSignalProfileUpdates((updatedProfile) => {
@@ -1003,10 +1018,12 @@ export default function FeedNewsroom({
     latestMorningBriefing,
     effectiveLang,
     loadBriefing,
+    briefingEpoch,
   ]);
 
   useEffect(() => {
     askReqRef.current++;
+    setAskLoading(false);
     setAskResult(null);
     setAskError(null);
   }, [vaultId, briefingWindow, selectedLabel]);
@@ -1103,6 +1120,7 @@ export default function FeedNewsroom({
             : rawKey;
     if (!key) return Promise.resolve();
     const targetAccountId = accountId;
+    const lockedBefore = latest().locked;
     const seq = ++profileSeqRef.current;
     const cur = profileRef.current;
     const curBucketMap = cur[bucket] ?? {};
@@ -1122,7 +1140,8 @@ export default function FeedNewsroom({
         applyServerProfile(res.profile, seq, { rerank: true });
         if (mountedRef.current) {
           setLatestMorningBriefing(null);
-          toast(toastLabel);
+          // It names a topic, author or board, which may be of a space locked meanwhile.
+          if ([...latest().locked].every((id) => lockedBefore.has(id))) toast(toastLabel);
         }
       } catch (err) {
         if (seq === profileSeqRef.current) {
@@ -1144,6 +1163,8 @@ export default function FeedNewsroom({
       markFeedCardEngaged(card.id);
     }
     const isVote = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
+    // Only votes count there, and it mustn't look as if a newer profile were on its way.
+    if (!isVote && !vaultIsOpenToFeedAi(vaultById.get(card.vaultId))) return;
     const seq = ++profileSeqRef.current;
     if (isVote) {
       const nextVote: -1 | 0 | 1 = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
@@ -1152,8 +1173,7 @@ export default function FeedNewsroom({
         if (!mountedRef.current) return;
         // Keep current list order & scores frozen while browsing; new preferences take effect on next visit.
         applyServerProfile(res.profile, seq, { rerank: false });
-        if (signal === 'vote_up') toast('Liked · boosts similar topics & author');
-        else if (signal === 'vote_down') toast('Dialed down similar topics & author');
+        if (nextVote !== 0) toast(feedVoteMessage(nextVote, res));
       } catch (err) {
         if (mountedRef.current) {
           toast(err instanceof Error ? err.message : 'Could not save feedback.');
@@ -1412,15 +1432,7 @@ export default function FeedNewsroom({
     if (!vaultId || topForYouCardId === undefined) return;
     rememberFeedTopPost(accountId, vaultId, topForYouCardId);
   }, [accountId, vaultId, topForYouCardId]);
-  const currentVaultTrackable =
-    !currentVault ||
-    (!currentVault.encryption &&
-      currentVault.lock !== 'pin' &&
-      !currentVault.pin &&
-      !currentVault.hidden &&
-      !currentVault.members_need_pin &&
-      !currentVault.withheld &&
-      vaultAllowsCloudTranslate(currentVault));
+  const currentVaultTrackable = !currentVault || vaultIsOpenToFeedAi(currentVault);
   useFeedScrollSkipObserver(
     storyListRef,
     !viewOnly &&
@@ -1554,7 +1566,7 @@ export default function FeedNewsroom({
 
   const handleExpandLegacyDetail = async (card: NoteCard | TodoCard) => {
     const cardVault = latest().vaults.find((v) => v.id === card.vaultId);
-    if (!aiAvailable || !isVaultCloudAiAllowed(cardVault) || viewOnly || expandingDetailIds.has(card.id)) return;
+    if (!aiAvailable || !vaultAllowsFeedAi(cardVault) || viewOnly || expandingDetailIds.has(card.id)) return;
     const targetAccountId = accountId;
     setExpandingDetailIds((cur) => {
       const next = new Set(cur);
@@ -1577,7 +1589,7 @@ export default function FeedNewsroom({
       );
       if (!mountedRef.current || (targetAccountId !== 'local' && getRequestAccount() !== targetAccountId)) return;
       if (res.enriched.length > 0) {
-        const skipVaultIds = new Set(latest().vaults.filter((v) => !isVaultCloudAiAllowed(v)).map((v) => v.id));
+        const skipVaultIds = new Set(latest().vaults.filter((v) => !vaultAllowsFeedAi(v) || latest().locked.has(v.id)).map((v) => v.id));
         // `notify: true` updates both FeedNewsroom state and `feedDigestCache` via `subscribeFeedCardAiUpdates`.
         putCachedFeedCardAiBatch(targetAccountId, res.enriched, { notify: true, skipVaultIds });
       }
@@ -1622,10 +1634,10 @@ export default function FeedNewsroom({
             aria-label={liked ? (dcardLikes ? `Unlike (${dcardLikes})` : 'Unlike') : dcardLikes ? `Like (${dcardLikes})` : 'Like'}
             title={
               liked
-                ? 'Liked · boosts similar posts in For You (click to remove)'
+                ? `${feedLikeTitle(true, vaultById.get(card.vaultId))} (click to remove)`
                 : dcardLikes
-                  ? `${card.feed?.dcardLikeCount ?? 0} likes · Like to boost similar posts`
-                  : 'Like · boosts similar posts in For You'
+                  ? `${card.feed?.dcardLikeCount ?? 0} likes${vaultIsOpenToFeedAi(vaultById.get(card.vaultId)) ? ' · Like to boost similar posts' : ''}`
+                  : feedLikeTitle(false, vaultById.get(card.vaultId))
             }
             onClick={(e) => {
               e.stopPropagation();
@@ -1761,7 +1773,7 @@ export default function FeedNewsroom({
                   seed={avatarSeed}
                   gender={card.feed?.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
                   avatarUrl={card.feed?.platform === 'dcard' ? card.feed.dcardAuthorAvatar : undefined}
-                  proxyOnError={isVaultCloudAiAllowed(vaultById.get(card.vaultId))}
+                  proxyOnError={canProxyFeedImageForVault(vaultById.get(card.vaultId))}
                   className="feed-post__avatar"
                 />
                 {hasThreadBelow && <span className="feed-post__thread-line" />}
@@ -1889,7 +1901,7 @@ export default function FeedNewsroom({
                   const summaryOpen = expandedSummaries.has(card.id);
                   const detailText = ai.detailSummary?.trim() || '';
                   const loadingDetail = expandingDetailIds.has(card.id);
-                  const canUseAi = aiAvailable && isVaultCloudAiAllowed(vaultById.get(card.vaultId)) && !viewOnly;
+                  const canUseAi = aiAvailable && vaultAllowsFeedAi(vaultById.get(card.vaultId)) && !viewOnly;
                   const hasComments =
                     isPttArticleCard(card) || (isDcardArticleCard(card) && effectiveFeedCommentCount(card.feed, liveCommentCounts.get(card.id)) > 0);
                   return (
@@ -1908,7 +1920,7 @@ export default function FeedNewsroom({
                           // Read list, which goes by that, while it's being read.
                           if (willOpen && !isRead) markFeedCardRead(card.id);
                           if (willOpen && canTrackCardSignals(card)) {
-                            queueFeedSignal(card.id, 'expand_summary');
+                            if (vaultIsOpenToFeedAi(vaultById.get(card.vaultId))) queueFeedSignal(card.id, 'expand_summary');
                           }
                         }}
                       >

@@ -1552,7 +1552,7 @@ export const clearSpaceFeedLogs = (vaultId: string) =>
   });
 
 export const fetchFeedDigestState = (
-  opts: { vaultId?: string; limit?: number; lang?: string; profileOnly?: boolean } = {},
+  opts: { vaultId?: string; limit?: number; lang?: string; profileOnly?: boolean; privateSpaces?: readonly string[] } = {},
   accountId?: string | null,
 ) => {
   const qs = new URLSearchParams();
@@ -1560,6 +1560,9 @@ export const fetchFeedDigestState = (
   if (opts.limit) qs.set('limit', String(opts.limit));
   if (opts.lang) qs.set('lang', opts.lang);
   if (opts.profileOnly) qs.set('profileOnly', '1');
+  // The PIN and hidden spaces unlocked now, whose posts count too when no space is asked for by itself. Whoever sends it shows
+  // nothing of a locked one.
+  if (opts.privateSpaces) qs.set('private', opts.privateSpaces.slice(0, 50).join(','));
   const suffix = qs.toString() ? `?${qs}` : '';
   return jsonApiRequest<FeedDigestStateResponse>(`/feeds/digest${suffix}`, undefined, accountId);
 };

@@ -50,7 +50,7 @@ export const PRIVACY_TIERS: readonly PrivacyTierInfo[] = [
     tagline: 'Always open while signed in. Full cloud & device features.',
     keeps: [
       'Global Search, Today, Calendar, Photos, Map, and rich notifications',
-      'Cloud translation, Photo search & OCR, voice transcripts, link previews',
+      'Cloud translation, Photo search & OCR, voice transcripts, feed AI summaries, link previews',
       'MCP / AI access (permanent or timed) and instant sharing',
     ],
     loses: [],
@@ -62,7 +62,7 @@ export const PRIVACY_TIERS: readonly PrivacyTierInfo[] = [
     keeps: [
       'PIN / biometric unlock, discreet or disguised sidebar, lock on unfocus',
       'MCP / AI access (off by default; supports 5–30 min timed sessions)',
-      'Cloud translation, Photo search & OCR, voice transcripts, link previews',
+      'Cloud translation, Photo search & OCR, voice transcripts, feed AI summaries, link previews',
       'Easy PIN reset (no recovery key needed) and instant sharing',
     ],
     loses: [
@@ -105,6 +105,22 @@ export function vaultPrivacyTier(vault: Pick<Vault, 'lock' | 'encryption'>): Pri
 export function vaultAllowsCloudTranslate(vault: Pick<Vault, 'encryption' | 'cloud_translate'> | null | undefined): boolean {
   if (!vault) return true;
   return !vault.encryption && vault.cloud_translate !== false;
+}
+
+/**
+ * Whether a feed's posts in this space may be summarized, voted on and saved. A PIN keeps a space off the screen, not from
+ * the server; only encryption does that. What shows while it's locked is up to where it's shown.
+ */
+export function vaultAllowsFeedAi(vault: Vault | null | undefined): boolean {
+  return !!vault && !vault.withheld && vaultAllowsCloudTranslate(vault);
+}
+
+/**
+ * Whether a space with feed AI also has no PIN and isn't hidden, so what's made from it may show and be kept at any time: on
+ * this device, in a briefing over all feeds, and in what the account's taste learned.
+ */
+export function vaultIsOpenToFeedAi(vault: Vault | null | undefined): boolean {
+  return vaultAllowsFeedAi(vault) && vault!.lock !== 'pin' && !vault!.pin && !vault!.hidden && !vault!.members_need_pin;
 }
 
 /** Whether the server may read this space's photos for search and OCR. An unknown space's aren't. */

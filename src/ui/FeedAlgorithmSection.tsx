@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { isFeedSpace, isVaultAdmin, parseVaultChatSettings, type SpaceFeedSettings } from '../domain/chatSettings';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import {
   computeAdaptiveReadingPace,
   decayedSourceStat,
@@ -34,7 +34,7 @@ import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
 import { clearCachedFeedCardAiForVault, updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { clearCachedCommentSummaries, clearFeedCommentsCacheForVault } from './feedCommentsCache';
-import { clearFeedDigestCacheForVault, patchFeedDigestCacheProfile } from './feedDigestCache';
+import { clearFeedDigestCacheForVault, patchFeedDigestCacheProfile, unlockedPrivateFeedSpaces } from './feedDigestCache';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
 import { resetFeedSignalsSession } from './useFeedSignals';
@@ -257,10 +257,12 @@ function PerBoardAiList({
 export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?: string; standalone?: boolean }) {
   const viewOnly = useViewOnly();
   const toast = useToast();
-  const { accountId } = useServices();
+  const services = useServices();
+  const { accountId } = services;
   const saveVault = useVaultSaver();
   const liveCards = useCardsSelect((v) => v.index.live);
   const vaults = useCardsSelect((v) => v.vaults);
+  const locked = useCardsSelect((v) => v.locked);
   const currentVault = useMemo(() => (vaultId ? vaults.find((v) => v.id === vaultId) : undefined), [vaults, vaultId]);
   const [spaceFeeds, setSpaceFeeds] = useState<SpaceFeedItem[]>([]);
   const [configuredSources, setConfiguredSources] = useState<Array<{ vaultId: string; key: string }>>([]);
@@ -332,29 +334,37 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     [accountId],
   );
 
+  const draftsOfRef = useRef('');
+  // A space unlocked or locked with this page open changes what may be named on it. Loading again for that takes only the names,
+  // and leaves alone the choices, being saved or not, and what's being typed.
+  const privateKey = vaultId ? '' : unlockedPrivateFeedSpaces(vaults, locked).join(',');
   const load = useCallback(async () => {
     const reqId = ++loadReqRef.current;
-    const profSeq = ++profileSeqRef.current;
-    setLoading(true);
+    const draftsOf = `${accountId}|${vaultId ?? ''}`;
+    const again = draftsOfRef.current === draftsOf;
+    const profSeq = again ? profileSeqRef.current : ++profileSeqRef.current;
+    if (!again) setLoading(true);
     setLoadError(null);
     try {
       const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
-      const res = await fetchFeedDigestState({ vaultId, limit: 200, lang: browserLang }, accountId);
+      const res = await fetchFeedDigestState({ vaultId, limit: 200, lang: browserLang, privateSpaces: privateKey.split(',').filter(Boolean) }, accountId);
       if (!mountedRef.current || reqId !== loadReqRef.current) return;
       setEnrichments(res.enrichments);
       setUsage(res.usage);
       setAiAvailable(res.aiAvailable);
       setConfiguredSources(res.configuredSources ?? []);
-      if (profSeq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
+      if (!again && profSeq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
+      draftsOfRef.current = draftsOf;
       setProfileLoaded(true);
     } catch (err) {
-      if (mountedRef.current && reqId === loadReqRef.current) {
+      // What was loaded before still holds.
+      if (mountedRef.current && reqId === loadReqRef.current && !again) {
         setLoadError(err instanceof Error ? err.message : 'Could not load feed algorithm preferences.');
       }
     } finally {
       if (mountedRef.current && reqId === loadReqRef.current) setLoading(false);
     }
-  }, [vaultId, accountId, syncDraftsFromProfile]);
+  }, [vaultId, accountId, privateKey, syncDraftsFromProfile]);
 
   useEffect(() => {
     if (viewOnly) return;
@@ -382,28 +392,20 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
   const canMutate = !viewOnly && profileLoaded && !loadError && !loading;
   const spaceCloudAiAllowed =
-    !vaultId ||
-    (!!currentVault &&
-      !currentVault.encryption &&
-      currentVault.lock !== 'pin' &&
-      !currentVault.pin &&
-      !currentVault.hidden &&
-      !currentVault.members_need_pin &&
-      !currentVault.withheld &&
-      vaultAllowsCloudTranslate(currentVault));
+    !vaultId || vaultAllowsFeedAi(currentVault);
 
-  // All open, non-encrypted, Cloud-AI-enabled vaults across the user's account (used for global /settings/feeds
-  // AND for safely expanding "All boards" `[]` without wiping other Spaces' settings).
-  const allOpenVaultIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const v of vaults) {
-      if (v.encryption || v.lock === 'pin' || v.pin || v.hidden || v.members_need_pin || v.withheld || !vaultAllowsCloudTranslate(v)) {
-        continue;
-      }
-      ids.add(v.id);
-    }
-    return ids;
-  }, [vaults]);
+  // The spaces whose boards may be named here: those that allow AI and aren't locked now.
+  const allOpenVaultIds = useMemo(
+    () => new Set(vaults.filter((v) => vaultAllowsFeedAi(v) && !locked.has(v.id)).map((v) => v.id)),
+    [vaults, locked],
+  );
+  // A space locked with this page open: its summaries go at once, even if loading again fails.
+  useEffect(() => {
+    if (!vaultId) setEnrichments((cur) => (cur.every((e) => allOpenVaultIds.has(e.vaultId)) ? cur : cur.filter((e) => allOpenVaultIds.has(e.vaultId))));
+  }, [vaultId, allOpenVaultIds]);
+  // Weights don't say in which space they were set. While a private one is locked, only those also in an unlocked one are shown.
+  // What was learned is always from open spaces.
+  const someLocked = vaults.some((v) => isFeedSpace(v) && locked.has(v.id));
 
   // Scoped vault IDs for DISPLAY: when `vaultId` is set, strictly THIS Space only (even if Cloud AI is off, so zero-AI board
   // ranking weights still work, while never bleeding Dcard or other Spaces' boards into a PTT Space).
@@ -426,7 +428,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     [liveCards, scopedVaultIds],
   );
 
-  // Active open-space source keys (strictly filtered to `allOpenVaultIds` so locked/hidden/encrypted/members_need_pin/no-AI spaces never leak).
+  // Active open-space source keys (strictly filtered to `allOpenVaultIds` so locked, encrypted and no-AI spaces never leak).
   const openSpaceSourceKeys = useMemo(() => {
     const keys = new Set<string>();
     if (!vaultId || allOpenVaultIds.has(vaultId)) {
@@ -461,6 +463,14 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   // Active open-space boards come FIRST so historical `sourceWeights`/`sourceStats` never push active boards past caps.
   const allUserSourceKeys = useMemo(() => {
     const keys = new Set<string>(openSpaceSourceKeys);
+    // Locked spaces' too, or turning one board off would turn theirs off with it.
+    for (const cs of configuredSources) if (cs.key) keys.add(cs.key);
+    for (const v of vaults) {
+      for (const alias of vaultAllowsFeedAi(v) ? (v.chat?.feed?.dcardBoards ?? []) : []) {
+        const norm = normalizeSourceKey(`dcard:${alias}`);
+        if (norm) keys.add(norm);
+      }
+    }
     for (const k of profile.autoDigestSources ?? []) keys.add(k);
     for (const k of profile.autoSummarizePostSources ?? []) keys.add(k);
     for (const k of profile.autoSummarizeSources ?? []) keys.add(k);
@@ -469,6 +479,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     return [...keys];
   }, [
     openSpaceSourceKeys,
+    configuredSources,
+    vaults,
     profile.autoDigestSources,
     profile.autoSummarizePostSources,
     profile.autoSummarizeSources,
@@ -479,35 +491,36 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const knownLabels = useMemo(() => {
     const map = new Map<string, string>();
     for (const e of enrichments) {
-      if (vaultId && e.vaultId !== vaultId) continue;
+      if (vaultId ? e.vaultId !== vaultId : !allOpenVaultIds.has(e.vaultId)) continue;
       for (const lbl of e.labels) {
         const k = feedLabelKey(lbl);
         if (k && !map.has(k)) map.set(k, lbl);
       }
     }
     if (!vaultId) {
-      for (const k of [...Object.keys(profile.labelWeights), ...Object.keys(profile.learnedLabels)]) {
+      for (const k of [...(someLocked ? [] : Object.keys(profile.labelWeights)), ...Object.keys(profile.learnedLabels)]) {
         if (!map.has(k)) map.set(k, k);
       }
     }
     return [...map.entries()].slice(0, 24).map(([key, label]) => ({ key, label }));
-  }, [enrichments, vaultId, profile.labelWeights, profile.learnedLabels]);
+  }, [enrichments, vaultId, allOpenVaultIds, someLocked, profile.labelWeights, profile.learnedLabels]);
 
   const knownAuthors = useMemo(() => {
     const set = new Set<string>();
-    if (vaultId) {
+    if (vaultId || someLocked) {
       for (const c of scopedFeedCards) {
         if (c.type === 'tag') continue;
         const k = feedAuthorKey(c.feed?.author || '');
         if (k && (profile.authorWeights[k] || profile.learnedAuthors[k])) set.add(k);
       }
-    } else {
-      for (const k of [...Object.keys(profile.authorWeights), ...Object.keys(profile.learnedAuthors)]) {
+    }
+    if (!vaultId) {
+      for (const k of [...(someLocked ? [] : Object.keys(profile.authorWeights)), ...Object.keys(profile.learnedAuthors)]) {
         set.add(k);
       }
     }
     return [...set].slice(0, 16).map((key) => ({ key, label: key }));
-  }, [vaultId, scopedFeedCards, profile.authorWeights, profile.learnedAuthors]);
+  }, [vaultId, someLocked, scopedFeedCards, profile.authorWeights, profile.learnedAuthors]);
 
   // Visible boards/sources: strictly THIS Space when `vaultId` is set (zero cross-space Dcard/PTT bleed),
   // or all open Feed Spaces on global `/settings/feeds`.
@@ -539,7 +552,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       }
     } else {
       // Global `/settings/feeds`: strictly show boards from open, non-encrypted, Cloud-AI-enabled spaces
-      // (never raw `profile.sourceStats`/`sourceWeights` keys that could belong to locked/hidden/encrypted/no-AI spaces).
+      // (never raw `profile.sourceStats`/`sourceWeights` keys that could belong to locked, encrypted or no-AI spaces).
       for (const k of openSpaceSourceKeys) keys.add(k);
     }
 
@@ -701,12 +714,18 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     mutationQueueRef.current = queued;
   };
 
+  /** A toast that names a topic, author or board, which may be of a space locked since it was pressed. */
+  const toastUnlessLockedSince = (before: ReadonlySet<string>, label: string) => {
+    if (mountedRef.current && [...services.latest().locked].every((id) => before.has(id))) toast(label);
+  };
+
   const persistAiBoardPatch = (
     savingTag: string,
     optimistic: FeedTasteProfile,
     toastLabel: string,
   ): Promise<void> => {
     const targetAccountId = accountId;
+    const lockedBefore = services.latest().locked;
     const seq = ++profileSeqRef.current;
     profileRef.current = optimistic;
     setProfile(optimistic);
@@ -729,7 +748,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           targetAccountId,
         );
         applyServerProfile(res.profile, seq, targetAccountId);
-        if (mountedRef.current && seq === profileSeqRef.current) toast(toastLabel);
+        if (seq === profileSeqRef.current) toastUnlessLockedSince(lockedBefore, toastLabel);
       } catch (err) {
         if (seq === profileSeqRef.current) {
           const confirmed = lastConfirmedProfileRef.current;
@@ -823,6 +842,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
             : rawKey;
     if (!key) return Promise.resolve();
     const targetAccountId = accountId;
+    const lockedBefore = services.latest().locked;
     const seq = ++profileSeqRef.current;
     const cur = profileRef.current;
     const curBucketMap = cur[bucket] ?? {};
@@ -840,7 +860,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       try {
         const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap }, targetAccountId);
         applyServerProfile(res.profile, seq, targetAccountId);
-        if (mountedRef.current) toast(toastLabel);
+        toastUnlessLockedSince(lockedBefore, toastLabel);
       } catch (err) {
         if (seq === profileSeqRef.current) {
           const confirmed = lastConfirmedProfileRef.current;
@@ -955,9 +975,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           <p className="prose-note">
             {currentVault.encryption
               ? 'End-to-end encrypted spaces do not use Cloud AI summaries.'
-              : currentVault.lock === 'pin' || currentVault.pin || currentVault.hidden || currentVault.members_need_pin || currentVault.withheld
-                ? 'PIN-locked and hidden spaces do not use Cloud AI summaries.'
-                : 'Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries for this space.'}
+              : 'Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries for this space.'}
           </p>
         ) : null}
 

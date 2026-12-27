@@ -92,8 +92,10 @@ partial one erases the space's description, icon, muted lists and boards.
 - **A source that failed to sync** shows its last error in red on its row.
 - **Not an admin:** only Feed algorithm shows under Feeds, and the space's language can't be changed.
 - **Encrypted space:** no Reader; Sources & sync only explains why; no AI.
-- **PIN, hidden, or Cloud translation off:** the AI pills, language and briefing go, with a line saying why. The prompt, serendipity
+- **Cloud translation off:** the AI pills, language and briefing go, with a line saying why. The prompt, serendipity
   and weights stay.
+- **A PIN or hidden Feed Space is locked:** the app's page leaves out its boards, and any topic or author with a weight that
+  isn't learned or in an unlocked space.
 - **View-only:** Feed algorithm shows only "Turn off view-only mode to change feed algorithm preferences."
 
 ## Deliberate choices

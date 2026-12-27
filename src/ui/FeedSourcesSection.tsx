@@ -31,7 +31,7 @@ import {
 } from '../domain/feedDigest';
 import { isGenericAnonymousAuthor } from '../domain/feedDisplay';
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import { resolveDcardForumSelection } from '../domain/feedSourcesCatalog';
 import { buildOpml, parseOpml, type OpmlFeedEntry } from '../domain/opml';
 import {
@@ -168,14 +168,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const toast = useToast();
   const viewOnly = useViewOnly();
   const admin = isVaultAdmin(vault.role);
-  const cloudAiEnabled =
-    !vault.encryption &&
-    vault.lock !== 'pin' &&
-    !vault.pin &&
-    !vault.hidden &&
-    !vault.members_need_pin &&
-    !vault.withheld &&
-    vaultAllowsCloudTranslate(vault);
+  const cloudAiEnabled = vaultAllowsFeedAi(vault);
   const [feeds, setFeeds] = useState<SpaceFeedItem[]>([]);
   const [aiProfile, setAiProfile] = useState<FeedTasteProfile | null>(null);
   const [aiAvailable, setAiAvailable] = useState(false);
@@ -286,7 +279,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       return;
     }
     let cancelled = false;
-    void fetchFeedDigestState({ vaultId: targetVaultId, limit: 1, profileOnly: true }, targetAccountId)
+    void fetchFeedDigestState({ vaultId: targetVaultId, limit: 1, profileOnly: true, privateSpaces: [] }, targetAccountId)
       .then((res) => {
         if (cancelled || !mountedRef.current || vaultIdRef.current !== targetVaultId || seq !== aiSeqRef.current) return;
         if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
@@ -1159,8 +1152,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const set = new Set<string>();
     const openVaultIds = new Set<string>();
     for (const v of vaults) {
-      if (v.encryption || v.withheld || v.members_need_pin || !vaultAllowsCloudTranslate(v)) continue;
-      if (v.hidden || v.lock === 'pin' || v.pin) continue;
+      if (!vaultAllowsFeedAi(v)) continue;
       openVaultIds.add(v.id);
       for (const b of v.chat?.feed?.dcardBoards ?? []) {
         const k = normalizeSourceKey(`dcard:${b}`);
@@ -2467,9 +2459,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             <p className="prose-note">
               {vault.encryption
                 ? 'End-to-end encrypted spaces do not use Cloud AI summaries.'
-                : vault.lock === 'pin' || vault.pin || vault.hidden || vault.members_need_pin || vault.withheld
-                  ? 'PIN-locked and hidden spaces do not use Cloud AI summaries.'
-                  : 'Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries.'}
+                : 'Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries.'}
             </p>
           )}
         </>

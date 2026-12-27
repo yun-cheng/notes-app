@@ -41,13 +41,15 @@ import {
   setFeedCardSaved,
   setFeedCardVote,
   useFeedInteractions,
+  feedLikeTitle,
+  feedVoteMessage,
 } from './feedInteractions';
 import { formatPttPushLabel } from '../domain/pttParser';
 import { isShortMediaHostedUrl } from '../domain/shortMediaLink';
 import { isPttArticleCard, pttPushTone } from './PttComments';
 import { canProxyFeedImageForVault, useFeedImageSrc } from './useFeedImageSrc';
 import { getRequestAccount } from '../sync/http';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsCloudTranslate, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import type { ScheduledCardItem } from '../sync/protocol';
 import { deleteEntryReminder, rescheduleEntryReminder, useCardReminders } from '../state/entryReminders';
@@ -889,8 +891,8 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
     e.stopPropagation();
     const nextVote: 0 | 1 = liked ? 0 : 1;
     void setFeedCardVote(accountId, card.id, nextVote)
-      .then(() => {
-        if (isSameActiveAccount()) toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like');
+      .then((res) => {
+        if (isSameActiveAccount()) toast(nextVote === 1 ? feedVoteMessage(1, res) : 'Removed like');
       })
       .catch((err) => {
         if (!isSameActiveAccount() || (err instanceof Error && err.message === 'Account changed')) return;
@@ -920,10 +922,10 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
           aria-label={liked ? (dcardLikeLabel ? `Unlike (${dcardLikeLabel})` : 'Unlike') : dcardLikeLabel ? `Like (${dcardLikeLabel})` : 'Like'}
           title={
             liked
-              ? 'Liked · boosts similar posts in For You (click to remove)'
+              ? `${feedLikeTitle(true, homeVault)} (click to remove)`
               : dcardLikeLabel
-                ? `${feed.dcardLikeCount ?? 0} likes · Like to boost similar posts`
-                : 'Like · boosts similar posts in For You'
+                ? `${feed.dcardLikeCount ?? 0} likes${vaultIsOpenToFeedAi(homeVault) ? ' · Like to boost similar posts' : ''}`
+                : feedLikeTitle(false, homeVault)
           }
           onPointerDown={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}

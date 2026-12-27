@@ -774,6 +774,8 @@ export interface FeedFeedbackResponse {
   profile: FeedTasteProfile;
   vote: -1 | 0 | 1;
   saved?: boolean;
+  /** False for a post of a PIN or hidden space: the vote stays on the post, and For You learns nothing. */
+  teaches?: boolean;
 }
 
 export interface FeedFeedbackBatchResponse {

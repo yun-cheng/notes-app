@@ -22,7 +22,7 @@ import { isDirectDcardHost } from '../src/domain/dcardParser';
 import { detectFeedPlatform, isFeedPlatform } from '../src/domain/feedParser';
 import { parsePttBoardUrl } from '../src/domain/pttParser';
 import type { NoteCard, TodoCard } from '../src/domain/types';
-import { loadTasteProfile, persistTasteProfile, VOTE_FORGOTTEN, WITHOUT_FORGOTTEN_SQL } from './feedDigest';
+import { loadTasteProfile, OPEN_SPACE, persistTasteProfile, VOTE_FORGOTTEN, WITHOUT_FORGOTTEN_SQL } from './feedDigest';
 import { notifyVaultMembers, wakeUsers } from './live';
 import {
   aiMayChangeSettings,
@@ -616,13 +616,15 @@ export const FEED_TOOLS: Tool[] = [
       const at = w.now();
       const row = await w.db
         .prepare(
-          `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings
+          `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings,
+                  (v.cloud_translate = 1 AND ${OPEN_SPACE}) AS teaches
            FROM cards c
            JOIN vaults v ON v.id = c.vault_id
+           LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
            WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)`,
         )
-        .bind(cardId, at)
-        .first<RawCardRow & { chat_settings: string | null }>();
+        .bind(w.caller.user.id, cardId, at)
+        .first<RawCardRow & { chat_settings: string | null; teaches: number }>();
       if (!row || row.payload.startsWith('e1:')) throw new ToolError(`No visible feed card with ID ${cardId}.`);
       const vault = w.scope.vaults.get(row.vault_id);
       if (!vault) throw new ToolError(`No visible feed card with ID ${cardId}.`);
@@ -654,12 +656,20 @@ export const FEED_TOOLS: Tool[] = [
         )
         .bind(userId, cardId, nextVote, at)
         .run();
+      // As in the app: a vote in a PIN or hidden space, or one without cloud AI, stays on the post and teaches nothing.
+      const nextLearned = row.teaches ? nextVote : 0;
+      if (nextVote !== 0 && nextLearned === 0) {
+        await w.db
+          .prepare(`UPDATE feed_feedback SET signals = json_insert(signals, '$[#]', ?) WHERE user_id = ? AND card_id = ?`)
+          .bind(VOTE_FORGOTTEN, userId, cardId)
+          .run();
+      }
 
       const weightOf = (v: -1 | 0 | 1) => (v === 1 ? VOTE_WEIGHT[1] : v === -1 ? VOTE_WEIGHT['-1'] : VOTE_WEIGHT[0]);
-      const delta = weightOf(nextVote) - weightOf(learnedVote);
+      const delta = weightOf(nextLearned) - weightOf(learnedVote);
       if (Math.abs(delta) >= 0.001) {
         const ai = aiRow ? { labels: parseStringArray(aiRow.labels), kind: isFeedContentKind(aiRow.kind) ? aiRow.kind : ('news' as const) } : null;
-        const nextProfile = applyTasteDelta(profile, ai, card.feed.author || card.feed.source, delta, at, { skipDecay: nextVote === 0 });
+        const nextProfile = applyTasteDelta(profile, ai, card.feed.author || card.feed.source, delta, at, { skipDecay: nextLearned === 0 });
         await persistTasteProfile(w.db, userId, nextProfile, at, {
           mode: 'learned',
           expectedUpdatedAt: profile.updatedAt,
@@ -668,7 +678,7 @@ export const FEED_TOOLS: Tool[] = [
 
       await wakeUsers(w.db, [userId]);
       const verb = nextVote === 1 ? 'Upvoted' : nextVote === -1 ? 'Downvoted' : 'Cleared vote on';
-      return `${verb} "${safeDisplayTitle(linkScope, card)}" and updated your feed ranking preferences.`;
+      return `${verb} "${safeDisplayTitle(linkScope, card)}"${row.teaches ? ' and updated your feed ranking preferences' : ''}.`;
     },
   },
   {

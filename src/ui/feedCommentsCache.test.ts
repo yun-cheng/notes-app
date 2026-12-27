@@ -164,21 +164,18 @@ describe('feedCommentsCache', () => {
     expect(freshMod.getCachedCommentSummary('acct-1', 'c-lock', 'zh-Hant|')).toBeNull();
   });
 
-  it('rejects encrypted, PIN-locked, hidden, withheld, and cloud-AI-off vaults from caching', () => {
+  it('keeps comments of a PIN or hidden space in memory, but none of an encrypted or withheld one, nor a summary with cloud AI off', () => {
     expect(isVaultFeedCommentsCacheEligible(mkVault())).toBe(true);
     expect(isVaultFeedCommentSummaryCacheEligible(mkVault())).toBe(true);
     expect(isVaultFeedCommentsCacheEligible(mkVault({ cloud_translate: false }))).toBe(true);
     expect(isVaultFeedCommentSummaryCacheEligible(mkVault({ cloud_translate: false }))).toBe(false);
     expect(isVaultFeedCommentsCacheEligible(undefined)).toBe(false);
-    expect(isVaultFeedCommentsCacheEligible(mkVault({ lock: 'pin' }))).toBe(false);
-    expect(
-      isVaultFeedCommentsCacheEligible(
-        mkVault({ pin: { hash: 'h', salt: 's', iterations: 100_000 } }),
-      ),
-    ).toBe(false);
-    expect(isVaultFeedCommentsCacheEligible(mkVault({ hidden: true }))).toBe(false);
+    for (const over of [{ lock: 'pin' as const }, { pin: { hash: 'h', salt: 's', iterations: 100_000 } }, { hidden: true }, { members_need_pin: true }]) {
+      expect(isVaultFeedCommentsCacheEligible(mkVault(over))).toBe(true);
+      expect(isVaultFeedCommentSummaryCacheEligible(mkVault(over))).toBe(true);
+    }
     expect(isVaultFeedCommentsCacheEligible(mkVault({ withheld: true }))).toBe(false);
-    expect(isVaultFeedCommentsCacheEligible(mkVault({ members_need_pin: true }))).toBe(false);
+    expect(isVaultFeedCommentSummaryCacheEligible(mkVault({ withheld: true }))).toBe(false);
     expect(
       isVaultFeedCommentsCacheEligible(
         mkVault({ encryption: { version: 1, kdf: { name: 'argon2id', salt: 's', memory: 1, iterations: 1, parallelism: 1 }, wrapped: 'w', recovery: 'r' } }),

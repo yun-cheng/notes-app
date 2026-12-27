@@ -69,7 +69,7 @@ import {
   parseFeedTitle,
 } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
-import { canUnfurlFeedLinksForVault, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { canUnfurlFeedLinksForVault, vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
 import {
   clearDcardPostAutoSynced,
   isDcardExtensionLinkedToVault,
@@ -100,6 +100,8 @@ import {
   setFeedCardSaved,
   setFeedCardVote,
   useFeedInteractions,
+  feedLikeTitle,
+  feedVoteMessage,
 } from './feedInteractions';
 
 /** A note or todo, in a sheet over the page it was opened from. */
@@ -485,8 +487,8 @@ function EntryDetail({
     if (!canInteractFeed) return;
     const nextVote: 0 | 1 = isFeedLiked ? 0 : 1;
     try {
-      await setFeedCardVote(accountId, card.id, nextVote);
-      if (isSameActiveAccount()) toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like');
+      const res = await setFeedCardVote(accountId, card.id, nextVote);
+      if (isSameActiveAccount()) toast(nextVote === 1 ? feedVoteMessage(1, res) : 'Removed like');
     } catch (err) {
       if (!isSameActiveAccount() || (err instanceof Error && err.message === 'Account changed')) return;
       toast(err instanceof Error ? err.message : 'Could not update like.');
@@ -507,14 +509,7 @@ function EntryDetail({
     card.id,
     !viewOnly &&
       !!card.feed &&
-      !!homeVault &&
-      !homeVault.encryption &&
-      homeVault.lock !== 'pin' &&
-      !homeVault.pin &&
-      !homeVault.hidden &&
-      !homeVault.members_need_pin &&
-      !homeVault.withheld &&
-      vaultAllowsCloudTranslate(homeVault) &&
+      vaultIsOpenToFeedAi(homeVault) &&
       !card.deleted &&
       !card.archived &&
       !card.template &&
@@ -1018,15 +1013,8 @@ function EntryDetail({
     isFeedReader &&
     !onLaterPage &&
     !viewOnly &&
-    !!homeVault &&
-    !homeVault.encryption &&
-    homeVault.lock !== 'pin' &&
-    !homeVault.pin &&
-    !homeVault.hidden &&
-    !homeVault.members_need_pin &&
-    !homeVault.withheld &&
     !keyring.isEncrypted(card.vaultId) &&
-    vaultAllowsCloudTranslate(homeVault) &&
+    vaultAllowsFeedAi(homeVault) &&
     !card.deleted &&
     !card.archived &&
     !card.template &&
@@ -1282,7 +1270,7 @@ function EntryDetail({
                       type="button"
                       className={`btn btn--quiet feed-post-page__like${isFeedLiked ? ' is-active is-liked' : ''}`}
                       aria-pressed={isFeedLiked}
-                      title={isFeedLiked ? 'Liked · boosts similar posts in For You' : 'Like · boosts similar posts in For You'}
+                      title={feedLikeTitle(isFeedLiked, homeVault)}
                       onClick={() => void handleToggleFeedLike()}
                     >
                       <Icon name="heart" size={14} />

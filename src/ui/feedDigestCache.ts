@@ -9,7 +9,7 @@ import {
 import type { FeedBoardDiscovery } from '../domain/feedAdaptive';
 import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import { decodeEmbedding } from '../domain/photoVision';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
 import type { Vault } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import type { FeedDigestStateResponse } from '../sync/protocol';
@@ -30,11 +30,10 @@ import { sameLanguageCode } from './translate';
  * - RAM cache: bounded LRU per account (`MAX_SCOPES_PER_ACCOUNT = 16`), holds already-decoded
  *   `Int8Array` embeddings and frozen ranking snapshots so switching Feed Spaces renders at t=0ms
  *   with zero network wait and zero list order jump.
- * - `localStorage` persistence: stores compact `FeedCardAi` summaries & profile ONLY for open,
- *   non-encrypted, unlocked, visible, Cloud-AI-enabled Feed Spaces so even a fresh page load
- *   shows already-summarized posts immediately on first paint.
+ * - `localStorage` persistence: stores compact `FeedCardAi` summaries & profile ONLY for Cloud-AI-enabled Feed Spaces
+ *   with no PIN and not hidden, so even a fresh page load shows already-summarized posts immediately on first paint.
  * - Privacy & multi-account: strictly keyed by `accountId`, cleared on sign-out/account deletion
- *   and `BEFORE_LOCK_EVENT`, and never caches encrypted, PIN-locked, hidden, or Cloud-AI-off spaces.
+ *   and `BEFORE_LOCK_EVENT`, and never caches encrypted, locked, or Cloud-AI-off spaces.
  */
 
 export const FEED_DIGEST_FRESH_MS = 300_000;
@@ -96,17 +95,22 @@ export function feedDigestScopeKey(vaultId?: string | null): string {
   return vaultId ? vaultId : '__all__';
 }
 
+/**
+ * Whether this space's summaries may be written to the browser's storage, where they'd stay while it's locked. In memory,
+ * which locking clears, any space's may be (`vaultAllowsFeedAi`).
+ */
 export function isVaultFeedCacheEligible(v: Vault | undefined): boolean {
-  return (
-    !!v &&
-    !v.encryption &&
-    v.lock !== 'pin' &&
-    !v.pin &&
-    !v.hidden &&
-    !v.members_need_pin &&
-    !v.withheld &&
-    vaultAllowsCloudTranslate(v)
-  );
+  return vaultIsOpenToFeedAi(v);
+}
+
+/**
+ * `privateSpaces` of `fetchFeedDigestState`: the Feed Spaces with a PIN, or hidden, that are unlocked now, and other people's,
+ * whose owner may have a PIN on it that isn't told here.
+ */
+export function unlockedPrivateFeedSpaces(vaults: readonly Vault[], locked: ReadonlySet<string>): string[] {
+  return vaults
+    .filter((v) => isFeedSpace(v) && vaultAllowsFeedAi(v) && !locked.has(v.id) && (!vaultIsOpenToFeedAi(v) || (!!v.role && v.role !== 'owner')))
+    .map((v) => v.id);
 }
 
 function storageKey(accountId: string): string {
@@ -271,6 +275,8 @@ export function putFeedDigestCacheEntry(
     lang: string;
     spaceSummaryLang?: string;
     persistable: boolean;
+    /** Spaces whose summaries may be written to the browser's storage; all of them if left out. */
+    persistVaultIds?: ReadonlySet<string>;
     preserveRankingSnapshot?: boolean;
     seededFromGlobal?: boolean;
     now?: number;
@@ -318,18 +324,21 @@ export function putFeedDigestCacheEntry(
   setLruEntry(map, scopeKey, entry);
 
   if (opts.persistable) {
-    persistScopeEntry(accountId, entry);
+    persistScopeEntry(accountId, entry, opts.persistVaultIds);
   }
   return entry;
 }
 
-function persistScopeEntry(accountId: string, entry: FeedDigestCacheEntry): void {
+function persistScopeEntry(accountId: string, entry: FeedDigestCacheEntry, vaultIds?: ReadonlySet<string>): void {
   const persisted = readPersisted(accountId) ?? { scopes: {} };
   persisted.profile = entry.profile;
-  const compactEnrichments = [...entry.enrichments.values()].slice(0, MAX_PERSISTED_ENRICHMENTS_PER_SCOPE);
+  const kept = [...entry.enrichments.values()].filter((e) => !vaultIds || vaultIds.has(e.vaultId));
+  const compactEnrichments = kept.slice(0, MAX_PERSISTED_ENRICHMENTS_PER_SCOPE);
+  const keptIds = vaultIds && new Set(kept.map((e) => e.cardId));
   const compactVotes: Record<string, -1 | 0 | 1> = {};
   let vCount = 0;
   for (const [k, v] of entry.votes) {
+    if (keptIds && !keptIds.has(k)) continue;
     if (vCount++ >= 250) break;
     compactVotes[k] = v;
   }
@@ -388,8 +397,8 @@ export function persistFeedDigestScopeIfEligible(
 /**
  * Splits a global `GET /api/feeds/digest` response into per-space cache entries for every eligible open
  * Cloud-AI Feed Space so clicking into any Feed Space (e.g., PTT, Dcard) renders existing AI summaries at t=0ms.
- * Strictly filters out ineligible (encrypted, PIN-locked, hidden, Cloud-AI-off) vaults BEFORE storing in
- * either RAM or `localStorage` under `scopes.__all__`.
+ * Keeps only `eligibleFeedVaultIds` (which leave out locked and encrypted spaces) in memory, and of those only
+ * `persistVaultIds` in the browser's storage: a PIN space's summaries aren't written where they'd stay once it's locked.
  */
 export function seedFeedDigestCacheFromGlobal(
   accountId: string | undefined | null,
@@ -400,9 +409,11 @@ export function seedFeedDigestCacheFromGlobal(
     now?: number;
     preserveRankingSnapshot?: boolean;
     spaceSummaryLangByVault?: ReadonlyMap<string, string>;
+    persistVaultIds?: ReadonlySet<string>;
   } = {},
 ): void {
   if (!accountId || accountId === 'local') return;
+  const persistVaultIds = opts.persistVaultIds ?? eligibleFeedVaultIds;
   const now = opts.now ?? Date.now();
   const preserveRankingSnapshot = opts.preserveRankingSnapshot ?? true;
   ensureHydratedFromStorage(accountId);
@@ -419,7 +430,7 @@ export function seedFeedDigestCacheFromGlobal(
     if (eligibleCardIds.has(cardId)) filteredEmbeddings[cardId] = b64;
   }
 
-  // Store global `'__all__'` scope strictly with eligible open vaults only.
+  // Store global `'__all__'` scope with eligible vaults only.
   putFeedDigestCacheEntry(
     accountId,
     undefined,
@@ -431,7 +442,8 @@ export function seedFeedDigestCacheFromGlobal(
     },
     {
       lang,
-      persistable: eligibleFeedVaultIds.size > 0,
+      persistable: persistVaultIds.size > 0,
+      persistVaultIds,
       preserveRankingSnapshot,
       now,
     },
@@ -497,7 +509,7 @@ export function seedFeedDigestCacheFromGlobal(
         lang,
         spaceSummaryLang: nextSpaceLang,
         // Don't persist empty background-warmed spaces into localStorage (keeps storage lean & prevents eviction).
-        persistable: mergedEnrichments.length > 0,
+        persistable: mergedEnrichments.length > 0 && persistVaultIds.has(vid),
         preserveRankingSnapshot: true,
         seededFromGlobal: true,
         now,
@@ -522,12 +534,7 @@ export function patchFeedDigestCacheEnrichments(
     let nextEnrichments: Map<string, FeedCardAi> | null = null;
     for (const item of items) {
       if (!item?.cardId || !item.summary) continue;
-      if (scopeKey === '__all__') {
-        // Never leak private/PIN-locked/hidden/no-AI vault summaries into the global `__all__` cache.
-        if (opts?.persistableVaultIds && !opts.persistableVaultIds.has(item.vaultId)) continue;
-      } else if (item.vaultId !== scopeKey) {
-        continue;
-      }
+      if (scopeKey !== '__all__' && item.vaultId !== scopeKey) continue;
       if (!nextEnrichments) nextEnrichments = new Map(entry.enrichments);
       nextEnrichments.set(item.cardId, item);
       changed = true;
@@ -556,12 +563,13 @@ export function patchFeedDigestCacheEnrichments(
 }
 
 /**
- * Purges any RAM or `localStorage` cached scopes/enrichments belonging to vaults that are no longer
- * eligible (e.g. encrypted, PIN-locked, hidden, or Cloud AI disabled locally or on another device).
+ * Drops what's kept of spaces not among `eligibleVaultIds` from memory, and of those not among `persistVaultIds` from the
+ * browser's storage.
  */
 export function pruneIneligibleFeedDigestCache(
   accountId: string | undefined | null,
   eligibleVaultIds: ReadonlySet<string>,
+  persistVaultIds: ReadonlySet<string> = eligibleVaultIds,
 ): void {
   if (!accountId || accountId === 'local') return;
   ensureHydratedFromStorage(accountId);
@@ -588,12 +596,16 @@ export function pruneIneligibleFeedDigestCache(
     for (const scopeKey of Object.keys(persisted.scopes)) {
       if (scopeKey === '__all__') {
         const prev = persisted.scopes.__all__.enrichments;
-        const next = prev.filter((e) => eligibleVaultIds.has(e.vaultId));
+        const next = prev.filter((e) => persistVaultIds.has(e.vaultId));
         if (next.length !== prev.length) {
+          const gone = new Set(prev.filter((e) => !persistVaultIds.has(e.vaultId)).map((e) => e.cardId));
           persisted.scopes.__all__.enrichments = next;
+          persisted.scopes.__all__.votes = Object.fromEntries(
+            Object.entries(persisted.scopes.__all__.votes ?? {}).filter(([cardId]) => !gone.has(cardId)),
+          );
           dirty = true;
         }
-      } else if (!eligibleVaultIds.has(scopeKey)) {
+      } else if (!persistVaultIds.has(scopeKey)) {
         delete persisted.scopes[scopeKey];
         dirty = true;
       }
@@ -695,25 +707,28 @@ export function clearFeedDigestCache(accountId?: string): void {
 }
 
 /**
- * Removes what's kept here, in memory and in the browser's storage, of spaces that became encrypted, PIN-locked, hidden or
- * turned cloud AI off, on this device or another, or that changed their summary language. The whole app runs it, as the
- * change can come while no feed is open. It fetches nothing.
+ * Removes what's kept here of spaces that became encrypted, turned cloud AI off or changed their summary language, on this
+ * device or another; of locked ones from memory; and of PIN and hidden ones from the browser's storage. The whole app runs
+ * it, as the change can come while no feed is open. It fetches nothing.
  */
 export function useFeedCachePruning(): void {
   const { accountId } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
+  const locked = useCardsSelect((v) => v.locked);
   const vaultsRef = useRef(vaults);
   vaultsRef.current = vaults;
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
 
   const eligibleAllVaultKey = vaults
-    .filter((v) => isVaultFeedCacheEligible(v))
-    .map((v) => v.id)
+    .filter((v) => vaultAllowsFeedAi(v))
+    .map((v) => `${v.id}:${locked.has(v.id) ? 0 : 1}${isVaultFeedCacheEligible(v) ? 1 : 0}`)
     .sort()
     .join(',');
 
   const eligibleCommentsVaultKey = vaults
     .filter((v) => isVaultFeedCommentsCacheEligible(v))
-    .map((v) => `${v.id}:${isVaultFeedCommentSummaryCacheEligible(v) ? 1 : 0}`)
+    .map((v) => `${v.id}:${locked.has(v.id) ? 0 : 1}${isVaultFeedCommentSummaryCacheEligible(v) ? 1 : 0}`)
     .sort()
     .join(',');
 
@@ -754,15 +769,13 @@ export function useFeedCachePruning(): void {
   // Whenever vault privacy metadata changes (locally or from sync), purge any newly ineligible scopes immediately.
   useEffect(() => {
     if (!accountId || accountId === 'local' || vaultsRef.current.length === 0) return;
-    const eligibleAll = new Set(vaultsRef.current.filter((v) => isVaultFeedCacheEligible(v)).map((v) => v.id));
-    pruneIneligibleFeedDigestCache(accountId, eligibleAll);
+    const open = vaultsRef.current.filter((v) => !lockedRef.current.has(v.id));
+    const idsOf = (rule: (v: Vault) => boolean, among = open) => new Set(among.filter(rule).map((v) => v.id));
+    const eligibleAll = idsOf(vaultAllowsFeedAi);
+    pruneIneligibleFeedDigestCache(accountId, eligibleAll, idsOf(isVaultFeedCacheEligible, vaultsRef.current));
     pruneCachedFeedCardAi(accountId, eligibleAll);
-    const eligibleComments = new Set(
-      vaultsRef.current.filter((v) => isVaultFeedCommentsCacheEligible(v)).map((v) => v.id),
-    );
-    const eligibleSummaries = new Set(
-      vaultsRef.current.filter((v) => isVaultFeedCommentSummaryCacheEligible(v)).map((v) => v.id),
-    );
+    const eligibleComments = idsOf(isVaultFeedCommentsCacheEligible);
+    const eligibleSummaries = idsOf(isVaultFeedCommentSummaryCacheEligible);
     pruneIneligibleFeedCommentsCache(accountId, eligibleComments, eligibleSummaries);
   }, [accountId, eligibleAllVaultKey, eligibleCommentsVaultKey]);
 }

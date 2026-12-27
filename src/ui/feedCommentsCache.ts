@@ -38,16 +38,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   });
 }
 
+/** Only in memory, which locking a space clears, so a PIN space's comments may be kept too. */
 export function isVaultFeedCommentsCacheEligible(vault: Vault | undefined): boolean {
-  return (
-    !!vault &&
-    !vault.encryption &&
-    vault.lock !== 'pin' &&
-    !vault.pin &&
-    !vault.hidden &&
-    !vault.members_need_pin &&
-    !vault.withheld
-  );
+  return !!vault && !vault.encryption && !vault.withheld;
 }
 
 export function isVaultFeedCommentSummaryCacheEligible(vault: Vault | undefined): boolean {

@@ -13,7 +13,7 @@ import {
 } from '../domain/feedDisplay';
 import { shouldAutoSummarizeComments } from '../domain/feedDigest';
 import { safeHttpHref } from '../domain/feedParser';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardComment, DcardSubComment, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
@@ -391,14 +391,7 @@ export function DcardComments({
     comments.length > 0 &&
     !card.deleted &&
     card.seq > 0 &&
-    !!homeVault &&
-    !homeVault.encryption &&
-    homeVault.lock !== 'pin' &&
-    !homeVault.pin &&
-    !homeVault.hidden &&
-    !homeVault.members_need_pin &&
-    !homeVault.withheld &&
-    vaultAllowsCloudTranslate(homeVault);
+    vaultAllowsFeedAi(homeVault);
 
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const autoSummarizePrefs = useFeedAutoSummarizePrefs(canAiSummarize && !collapsed);

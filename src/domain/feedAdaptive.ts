@@ -781,6 +781,8 @@ export function suggestUnfollowedPttBoards(opts: {
   for (const [k, v] of Object.entries(opts.learnedLabels)) {
     if (v > 0.1) positiveInterests.set(k.toLowerCase(), Math.max(positiveInterests.get(k.toLowerCase()) ?? 0, v));
   }
+  // Boosted ones count but aren't named: one may be of a space that's locked now, where what's read is never learned.
+  const read = new Set(positiveInterests.keys());
   for (const [k, v] of Object.entries(opts.labelWeights)) {
     if (v > 0) positiveInterests.set(k.toLowerCase(), Math.max(positiveInterests.get(k.toLowerCase()) ?? 0, v));
   }
@@ -799,7 +801,7 @@ export function suggestUnfollowedPttBoards(opts: {
       const w = positiveInterests.get(kw);
       if (w && w > 0) {
         kwScore += w * 10;
-        if (matchedTerms.length < 3) matchedTerms.push(kw);
+        if (matchedTerms.length < 3 && read.has(kw)) matchedTerms.push(kw);
         continue;
       }
       // Substring match ONLY for CJK compound labels/keywords (e.g. "台積電" inside "台積電法說"); never substring-match Latin tokens like "ai" in "daily".
@@ -807,7 +809,7 @@ export function suggestUnfollowedPttBoards(opts: {
         for (const [userTerm, userW] of positiveInterests) {
           if (HAS_CJK_RE.test(userTerm) && userTerm.length >= 2 && kw.length >= 2 && (userTerm.includes(kw) || kw.includes(userTerm))) {
             kwScore += userW * 7;
-            if (matchedTerms.length < 3 && !matchedTerms.includes(userTerm)) matchedTerms.push(userTerm);
+            if (matchedTerms.length < 3 && read.has(userTerm) && !matchedTerms.includes(userTerm)) matchedTerms.push(userTerm);
             break;
           }
         }

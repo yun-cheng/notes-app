@@ -7,6 +7,7 @@ code:
   - src/ui/feedDigestCache.ts
   - src/ui/feedAutoSummarizePrefs.ts
   - src/domain/feedDigest.ts
+  - src/domain/privacyTiers.ts
   - server/feedDigest.ts
 appears:
   - ui/feed-list
@@ -21,9 +22,9 @@ Get through many posts quickly: one line for each, more on demand, a summary of 
 
 ## Rules
 
-- **Which spaces:** only those that aren't encrypted, PIN-locked (even while unlocked) or hidden, where members don't need a PIN,
-  and with Cloud translation on. Elsewhere the app shows no AI and sends nothing. View-only makes nothing new:
-  the list still shows summaries that are there, and an open post shows none.
+- **Which spaces:** every one that isn't end-to-end encrypted, with Cloud translation on. A PIN or hiding doesn't matter, but a
+  space that asks its members for a PIN has none for one who hasn't set it. Elsewhere the app shows no AI and sends nothing.
+  View-only makes nothing new: the list still shows summaries that are there, and an open post shows none.
 - **Which posts:** never an archived, view-once, expired or deleted one, or a template.
 - **A post's summary** is one line, a longer version, up to 4 topics, a kind and a quality from 1 to 5. Everyone in the space
   with the same summary language sees the same one.
@@ -36,7 +37,14 @@ Get through many posts quickly: one line for each, more on demand, a summary of 
 - **Language of a post's summary,** the first that applies: the space's own; the post's, if the space says to match it; the
   account's default; the post's; the device's (English in the background). A post's own is known only when it's Chinese,
   Japanese or Korean; PTT and Dcard count as Traditional Chinese. One in the wrong language is never shown.
-- **When a space becomes private,** each device drops the summaries it kept of it, on screen too, once it hears of it.
+- **While a space is locked,** nothing made from it shows: no summaries in all feeds, and in the app's settings none of its
+  boards, and no topic or author boosted in it. Its summaries leave memory when it locks, and a PIN or hidden space's are
+  never written to the device. An app names the PIN, hidden and other
+  people's spaces open now in `private=`, or leaves it out if it doesn't do all this.
+- **Over all feeds,** the briefing, Ask My Feed and the morning briefing leave PIN and hidden spaces out, even unlocked ones. On
+  such a space's own page the briefing and Ask work.
+- **When a space is encrypted, or Cloud translation is turned off,** each device drops the summaries it kept of it, on screen
+  too, once it hears of it.
 - **Sensitive boards** are never summarized in the background, or used in briefings. One post's
   works, asked for or by itself with Post on open.
 
@@ -71,7 +79,9 @@ Server: `GET /api/feeds/digest`, `POST /api/feeds/digest/enrich`, `/feeds/briefi
 
 ## Deliberate choices
 
-- A PIN space gets no summaries even while unlocked, though it does get cloud translation.
+- A PIN keeps a space off the screen, not from our server. Only encryption does that, so only encryption stops AI, as with
+  cloud translation.
+- The briefings over all feeds may show, or notify, while a space is locked, so they never use a PIN or hidden one.
 - There's no AI button over the whole list: summaries come from each board's settings or from a post.
 - 20 calls a day are held back for what you ask for yourself.
 - What you say you like isn't sent for a post's summary, since everyone in the space sees the same one.

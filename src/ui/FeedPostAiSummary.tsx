@@ -6,6 +6,7 @@ import {
   shouldAutoSummarizePost,
   type FeedCardAi,
 } from '../domain/feedDigest';
+import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import { enrichFeedDigest, getRequestAccount } from '../sync/http';
@@ -263,29 +264,19 @@ export function FeedPostAiSummary({
           const wasCached = (res.cacheHits ?? 0) > 0 && (res.freshCount ?? 0) === 0;
           setCached(wasCached);
           const homeVault = latest().vaults.find((v) => v.id === card.vaultId);
-          const isPrivate =
-            !homeVault ||
-            !!homeVault.encryption ||
-            homeVault.lock === 'pin' ||
-            !!homeVault.pin ||
-            !!homeVault.hidden ||
-            !!homeVault.members_need_pin ||
-            !!homeVault.withheld;
-          if (!isPrivate) {
+          if (vaultAllowsFeedAi(homeVault) && !latest().locked.has(card.vaultId)) {
             putCachedFeedCardAiBatch(targetAccountId, [match], {
               notify: true,
               sourceKeys: new Map([[targetCardId, reqSourceKey]]),
             });
             // Also patch `feedDigestCache` directly so posts summarized while `FeedNewsroom` is unmounted
             // (deep link, Cmd+K, reload) appear immediately upon returning to the Space.
-            if (isVaultFeedCacheEligible(homeVault)) {
-              const persistableVaultIds = new Set(
-                latest()
-                  .vaults.filter((v) => isVaultFeedCacheEligible(v))
-                  .map((v) => v.id),
-              );
-              patchFeedDigestCacheEnrichments(targetAccountId, [match], { persistableVaultIds });
-            }
+            const persistableVaultIds = new Set(
+              latest()
+                .vaults.filter((v) => isVaultFeedCacheEligible(v))
+                .map((v) => v.id),
+            );
+            patchFeedDigestCacheEnrichments(targetAccountId, [match], { persistableVaultIds });
           }
         } else {
           setError('Could not generate a summary for this post.');

@@ -1806,6 +1806,13 @@ describe('MCP server', () => {
     expect(rated.error).toBe(false);
     expect(rated.text).toContain('Upvoted');
     expect((await tool('get_feed_taste')).text).toContain('webgpu');
+    // Hidden, but still open to AI: the vote stays on the post, and what it taught is taken back.
+    await db.prepare(`UPDATE vault_members SET hidden = 1 WHERE vault_id = ?`).bind(ann.vault).run();
+    expect((await tool('rate_feed_item', { card_id: 'feed-card-1', vote: 'up' })).text).toMatch(/^Upvoted .*\"\.$/);
+    expect((await tool('get_feed_taste')).text).not.toContain('webgpu');
+    await db.prepare(`UPDATE vault_members SET hidden = 0 WHERE vault_id = ?`).bind(ann.vault).run();
+    expect((await tool('rate_feed_item', { card_id: 'feed-card-1', vote: 'up' })).error).toBe(false);
+    expect((await tool('get_feed_taste')).text).toContain('webgpu');
 
     // manage_feed and update_feed_taste require "Let AI apps change settings".
     expect((await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://blog.example.com/rss.xml' })).text).toContain('Let AI apps change settings');

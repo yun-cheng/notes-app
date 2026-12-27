@@ -698,6 +698,14 @@ function decodeFeedCard(row: ReadableFeedCardRow, at: number): (NoteCard | TodoC
 }
 
 /**
+ * Leaves out PIN and hidden spaces (`v` a vault, `vm` the person's membership). A PIN keeps a space off the screen, not from
+ * the server, so its posts are summarized, voted on and saved as any other's; this is for what may be shown while it's
+ * locked (a briefing over all feeds, a notification, what the account's taste learned) or is shared between accounts, and
+ * for an app that doesn't say which of them are unlocked (`private=`).
+ */
+export const OPEN_SPACE = `v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`;
+
+/**
  * Verifies a specific `vaultId` is readable by `userId` via `vault_access` (non-withheld),
  * unencrypted, and allows cloud AI (`cloud_translate = 1`).
  */
@@ -726,8 +734,8 @@ async function loadVaultFeedSummaryLang(db: Database, vaultId: string): Promise<
 
 /**
  * Loads readable, non-encrypted, cloud-AI-enabled feed cards for `userId`.
- * Uses `vault_access` (blocking withheld members) and, when `vaultId` is omitted, excludes
- * hidden and PIN-locked spaces so private spaces never leak into global AI summaries/digests.
+ * Uses `vault_access` (blocking withheld members) and, when `vaultId` is omitted, leaves PIN and hidden spaces out but for those
+ * in `privateSpaces` (see `OPEN_SPACE`).
  */
 async function loadUserFeedCards(
   db: Database,
@@ -746,6 +754,8 @@ async function loadUserFeedCards(
     labelLang?: string;
     sourceFilter?: readonly string[];
     includeSensitive?: boolean;
+    /** The PIN and hidden spaces to have too: the unlocked ones, or, where nothing is shown, all. */
+    privateSpaces?: 'all' | readonly string[];
     /** Optional output map populated with each encountered vault's `chat_settings.feed.summaryLang` at zero extra DB cost. */
     outSpaceSummaryLangs?: Map<string, string>;
     at?: number;
@@ -777,6 +787,12 @@ async function loadUserFeedCards(
   // For cross-space reads without explicit `cardIds`, query open vaults via per-vault `idx_cards_feed_vault_created`
   // seeks (zero temp B-tree sort, 0 rows read for non-feed vaults) instead of scanning every historical feed card globally.
   let results: ReadableFeedCardRow[];
+  const allowed =
+    opts.privateSpaces === 'all'
+      ? { sql: '1 = 1', binds: [] }
+      : opts.privateSpaces?.length
+        ? { sql: `((${OPEN_SPACE}) OR v.id IN (SELECT value FROM json_each(?)))`, binds: [JSON.stringify(opts.privateSpaces)] }
+        : { sql: OPEN_SPACE, binds: [] };
   if (!opts.vaultId && !opts.cardIds) {
     const { results: openVaults } = await db
       .prepare(
@@ -785,9 +801,9 @@ async function loadUserFeedCards(
          JOIN vaults v ON v.id = va.vault_id
          LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
          WHERE va.user_id = ? AND v.encryption IS NULL AND v.cloud_translate = 1
-           AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+           AND ${allowed.sql}`,
       )
-      .bind(userId, userId)
+      .bind(userId, userId, ...allowed.binds)
       .all<{ id: string; chat_settings: string | null }>();
     if (!openVaults.length) return [];
 
@@ -900,7 +916,7 @@ async function loadUserFeedCards(
         `(c.expires_at IS NULL OR c.expires_at > ?)`,
         `v.encryption IS NULL`,
         `v.cloud_translate = 1`,
-        `v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+        allowed.sql,
         `substr(c.payload, 1, 1) = '{'`,
         `json_valid(c.payload)`,
         `json_type(c.payload, '$.feed') = 'object'`,
@@ -908,7 +924,7 @@ async function loadUserFeedCards(
         `coalesce(json_extract(c.payload, '$.template'), 0) = 0`,
         NOT_VIEW_ONCE_SQL('c'),
       ];
-      const condBinds: unknown[] = [at];
+      const condBinds: unknown[] = [at, ...allowed.binds];
       if (opts.sinceSeq) {
         conds.push(`c.seq > ?`);
         condBinds.push(opts.sinceSeq);
@@ -977,7 +993,8 @@ async function loadUserFeedCards(
     } else {
       joins.push(`LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?`);
       joinBinds.push(userId);
-      conds.push(`v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`);
+      conds.push(allowed.sql);
+      condBinds.push(...allowed.binds);
     }
 
     if (opts.onlyUnenrichedForLang) {
@@ -1095,7 +1112,7 @@ async function loadEnrichmentsForCards(
 async function loadSavedFeedBookmarks(
   db: Database,
   userId: string,
-  opts: { vaultId?: string; at: number; limit?: number },
+  opts: { vaultId?: string; includePrivate?: boolean; at: number; limit?: number },
 ): Promise<Map<string, number>> {
   const limit = opts.limit ?? 500;
   type SavedBookmarkRow = ReadableFeedCardRow & { card_id: string; saved_at: number };
@@ -1107,7 +1124,6 @@ async function loadSavedFeedBookmarks(
            JOIN cards c ON c.id = ff.card_id
            JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
            JOIN vaults v ON v.id = c.vault_id
-           LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
            WHERE ff.user_id = ? AND ff.saved = 1
              AND c.vault_id = ? AND c.deleted = 0
              AND (c.expires_at IS NULL OR c.expires_at > ?)
@@ -1118,11 +1134,10 @@ async function loadSavedFeedBookmarks(
              AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
-             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
            ORDER BY ff.saved_at DESC
            LIMIT ?`,
         )
-        .bind(userId, userId, userId, opts.vaultId, opts.at, limit)
+        .bind(userId, userId, opts.vaultId, opts.at, limit)
         .all<SavedBookmarkRow>()
     : await db
         .prepare(
@@ -1142,7 +1157,7 @@ async function loadSavedFeedBookmarks(
              AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
-             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+             ${opts.includePrivate ? '' : `AND ${OPEN_SPACE}`}
            ORDER BY ff.saved_at DESC
            LIMIT ?`,
         )
@@ -1163,7 +1178,7 @@ async function loadSavedFeedBookmarks(
 async function loadRecentFeedVotes(
   db: Database,
   userId: string,
-  opts: { vaultId?: string; at: number; limit?: number },
+  opts: { vaultId?: string; includePrivate?: boolean; at: number; limit?: number },
 ): Promise<Map<string, -1 | 0 | 1>> {
   const limit = opts.limit ?? 500;
   type RecentVoteRow = ReadableFeedCardRow & { card_id: string; vote: number };
@@ -1175,7 +1190,6 @@ async function loadRecentFeedVotes(
            JOIN cards c ON c.id = ff.card_id
            JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
            JOIN vaults v ON v.id = c.vault_id
-           LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
            WHERE ff.user_id = ? AND ff.vote != 0
              AND c.vault_id = ? AND c.deleted = 0
              AND (c.expires_at IS NULL OR c.expires_at > ?)
@@ -1186,11 +1200,10 @@ async function loadRecentFeedVotes(
              AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
-             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
            ORDER BY ff.updated_at DESC
            LIMIT ?`,
         )
-        .bind(userId, userId, userId, opts.vaultId, opts.at, limit)
+        .bind(userId, userId, opts.vaultId, opts.at, limit)
         .all<RecentVoteRow>()
     : await db
         .prepare(
@@ -1210,7 +1223,7 @@ async function loadRecentFeedVotes(
              AND coalesce(json_extract(c.payload, '$.template'), 0) = 0
              AND ${NOT_VIEW_ONCE_SQL('c')}
              AND v.encryption IS NULL AND v.cloud_translate = 1
-             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+             ${opts.includePrivate ? '' : `AND ${OPEN_SPACE}`}
            ORDER BY ff.updated_at DESC
            LIMIT ?`,
         )
@@ -1810,7 +1823,7 @@ export const READABLE_FEED_CARDS_BY_ID = `SELECT c.id, c.vault_id, c.payload, c.
     AND (c.expires_at IS NULL OR c.expires_at > ?)
     AND ${NOT_VIEW_ONCE_SQL('c')}
     AND v.encryption IS NULL AND v.cloud_translate = 1
-    AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`;
+    AND ${OPEN_SPACE}`;
 
 /** Runs `READABLE_FEED_CARDS_BY_ID` for `cardIds`, which mustn't repeat: a repeated id returns its row twice. */
 async function loadReadableFeedCardRows(
@@ -1901,6 +1914,8 @@ async function enrichFeedCardsForUser(
     force?: boolean;
     /** Opt-in to include cards from `sensitiveSources` (ONLY for interactive explicit-card clicks, never background auto-digest). */
     includeSensitive?: boolean;
+    /** Without `vaultId`, PIN and hidden spaces too. */
+    includePrivate?: boolean;
     /** Skip already-enriched cards in SQL even when `lang` is auto-resolved (prevents stuck >250 rank loops in cron). */
     onlyUnenriched?: boolean;
     sourceFilter?: readonly string[];
@@ -1929,6 +1944,7 @@ async function enrichFeedCardsForUser(
     onlyUnenrichedAuto: !opts.cardIds && !explicitLang && opts.onlyUnenriched ? { profileLang: profile.lang } : undefined,
     sourceFilter: opts.sourceFilter,
     includeSensitive: opts.includeSensitive === true,
+    privateSpaces: opts.includePrivate ? 'all' : undefined,
     outSpaceSummaryLangs: spaceSummaryLangs,
     limit: opts.cardIds ? opts.cardIds.length : MAX_ENRICH_SEARCH,
     at: opts.at,
@@ -2622,7 +2638,7 @@ async function generateOrGetBriefingForUser(
        LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
        WHERE v.id IN (SELECT value FROM json_each(?))
          AND v.encryption IS NULL AND v.cloud_translate = 1
-         ${vaultId ? '' : "AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0"}`,
+         ${vaultId ? '' : `AND ${OPEN_SPACE}`}`,
     )
     .bind(userId, userId, JSON.stringify(usedVaultIds))
     .all<{ id: string; chat_settings: string | null }>();
@@ -2700,12 +2716,12 @@ export async function autoDigestVaultCards(
 ): Promise<{ enrichedCount: number; languages: number }> {
   if (!ai || !cardIds.length) return { enrichedCount: 0, languages: 0 };
 
-  // Never auto-digest encrypted, cloud-AI-disabled, PIN-locked, or hidden spaces in the background.
+  // Never auto-digest encrypted or cloud-AI-disabled spaces in the background.
   const vault = await db
-    .prepare(`SELECT encryption, cloud_translate, lock, hidden FROM vaults WHERE id = ?`)
+    .prepare(`SELECT encryption, cloud_translate FROM vaults WHERE id = ?`)
     .bind(vaultId)
-    .first<{ encryption: string | null; cloud_translate: number; lock: string; hidden: number }>();
-  if (!vault || vault.encryption !== null || vault.cloud_translate !== 1 || vault.lock !== 'none' || vault.hidden !== 0) {
+    .first<{ encryption: string | null; cloud_translate: number }>();
+  if (!vault || vault.encryption !== null || vault.cloud_translate !== 1) {
     return { enrichedCount: 0, languages: 0 };
   }
 
@@ -2714,12 +2730,9 @@ export async function autoDigestVaultCards(
     .prepare(
       `SELECT va.user_id, tp.lang, tp.auto_digest_sources
        FROM vault_access va
-       JOIN vaults v ON v.id = va.vault_id
-       LEFT JOIN vault_members vm ON vm.vault_id = va.vault_id AND vm.user_id = va.user_id
        JOIN feed_taste_profiles tp ON tp.user_id = va.user_id
        LEFT JOIN feed_ai_counts c ON c.user_id = va.user_id AND c.day = ?
        WHERE va.vault_id = ? AND tp.auto_digest = 1 AND COALESCE(c.used, 0) < ?
-         AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
        ORDER BY tp.updated_at DESC
        LIMIT 20`,
     )
@@ -2872,9 +2885,7 @@ export async function runScheduledFeedAi(
                 SELECT COALESCE(MAX((SELECT MAX(c.seq) FROM cards c WHERE c.vault_id = v.id)), 0)
                 FROM vault_access va
                 JOIN vaults v ON v.id = va.vault_id
-                LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = tp.user_id
                 WHERE va.user_id = tp.user_id AND v.encryption IS NULL AND v.cloud_translate = 1
-                  AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
               ) AS max_seq
        FROM feed_taste_profiles tp
        LEFT JOIN feed_ai_counts cnt ON cnt.user_id = tp.user_id AND cnt.day = ?
@@ -2900,6 +2911,7 @@ export async function runScheduledFeedAi(
       maxItems: MAX_ENRICH_BATCH,
       maxDailyLimit: AUTO_DIGEST_DAILY_CAP,
       onlyUnenriched: true,
+      includePrivate: true,
       ...(sourceFilter.length > 0 ? { sourceFilter } : {}),
       at,
     }).catch(() => null);
@@ -3013,10 +3025,11 @@ export async function runScheduledFeedAi(
 }
 
 /** Session-authenticated routes for the AI Personal Newsroom. */
-/** Lists configured `space_feeds` board/source keys across all open, non-encrypted, Cloud-AI-enabled spaces the user can read. */
-async function loadConfiguredOpenFeedSources(
+/** Lists configured `space_feeds` board/source keys across all non-encrypted, Cloud-AI-enabled spaces the user can read (PIN and hidden ones if `includePrivate`). */
+async function loadConfiguredFeedSources(
   db: Database,
   userId: string,
+  includePrivate: boolean,
 ): Promise<Array<{ vaultId: string; key: string }>> {
   const { results } = await db
     .prepare(
@@ -3026,7 +3039,7 @@ async function loadConfiguredOpenFeedSources(
        JOIN vaults v ON v.id = sf.vault_id
        LEFT JOIN vault_members vm ON vm.vault_id = sf.vault_id AND vm.user_id = ?
        WHERE v.encryption IS NULL AND v.cloud_translate = 1
-         AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
+         ${includePrivate ? '' : `AND ${OPEN_SPACE}`}
        LIMIT 200`,
     )
     .bind(userId, userId)
@@ -3059,6 +3072,12 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const userId = c.get('user').id;
     const vaultId = c.req.query('vaultId')?.trim() || undefined;
     const profileOnly = c.req.query('profileOnly') === '1';
+    // Sent by an app that shows nothing of a space while it's locked: the PIN, hidden and other people's spaces open to it now,
+    // if any. Only those' posts count, so a busy locked one can't fill the limit. Votes, saves and source names come for all of them,
+    // for the app to keep and not show.
+    const privateQuery = c.req.query('private');
+    const includePrivate = privateQuery !== undefined;
+    const privateSpaces = (privateQuery ?? '').split(',').filter(Boolean).slice(0, 50);
     const rawLimit = Number(c.req.query('limit') ?? '250');
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(400, Math.round(rawLimit))) : 250;
     const at = now();
@@ -3068,7 +3087,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       const [profile, usage, configuredSources] = await Promise.all([
         loadTasteProfile(c.env.DB, userId),
         readFeedAiUsage(c.env.DB, userId, day),
-        loadConfiguredOpenFeedSources(c.env.DB, userId),
+        loadConfiguredFeedSources(c.env.DB, userId, includePrivate),
       ]);
       return c.json<FeedDigestStateResponse>({
         enrichments: [],
@@ -3087,10 +3106,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const [profile, usage, cards, savedBookmarks, recentVotes, configuredSources] = await Promise.all([
       loadTasteProfile(c.env.DB, userId),
       readFeedAiUsage(c.env.DB, userId, day),
-      loadUserFeedCards(c.env.DB, userId, { vaultId, limit, outSpaceSummaryLangs: spaceSummaryLangs, at }),
-      loadSavedFeedBookmarks(c.env.DB, userId, { vaultId, at }),
-      loadRecentFeedVotes(c.env.DB, userId, { vaultId, at }),
-      loadConfiguredOpenFeedSources(c.env.DB, userId),
+      loadUserFeedCards(c.env.DB, userId, { vaultId, limit, privateSpaces, outSpaceSummaryLangs: spaceSummaryLangs, at }),
+      loadSavedFeedBookmarks(c.env.DB, userId, { vaultId, includePrivate, at }),
+      loadRecentFeedVotes(c.env.DB, userId, { vaultId, includePrivate, at }),
+      loadConfiguredFeedSources(c.env.DB, userId, includePrivate),
     ]);
 
     const saved: Record<string, number> = {};
@@ -3169,7 +3188,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
              LEFT JOIN vault_members vm ON vm.vault_id = sf.vault_id AND vm.user_id = ?
              WHERE sf.platform = 'ptt' AND sf.paused = 0
                AND v.encryption IS NULL AND v.cloud_translate = 1
-               AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+               ${includePrivate ? '' : `AND ${OPEN_SPACE}`}`,
           )
             .bind(userId, userId)
             .all<{ vault_id: string; url: string | null; title: string }>(),
@@ -3179,11 +3198,9 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
             `SELECT 1 AS open
              FROM vaults v
              JOIN vault_access va ON va.vault_id = v.id AND va.user_id = ?
-             LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
-             WHERE v.id = ? AND v.encryption IS NULL AND v.cloud_translate = 1
-               AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+             WHERE v.id = ? AND v.encryption IS NULL AND v.cloud_translate = 1`,
           )
-            .bind(userId, userId, vaultId)
+            .bind(userId, vaultId)
             .first<{ open: number }>()
         : Promise.resolve({ open: 1 }),
     ]);
@@ -3194,7 +3211,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     if (latestMorningRow) {
       const candidate = toFeedBriefing(latestMorningRow, '24h', true);
       const citedIds = [...new Set(candidate.highlights.flatMap((h) => h.cardIds))];
-      const missingFromPage = citedIds.filter((id) => !readableSet.has(id));
+      // Asked for with PIN and hidden spaces, being on the page doesn't say a post is in an open one.
+      const missingFromPage = privateSpaces.length > 0 ? citedIds : citedIds.filter((id) => !readableSet.has(id));
       let allCitedReadable = true;
       if (missingFromPage.length > 0) {
         const citedRows = await loadReadableFeedCardRows(c.env.DB, userId, missingFromPage, at);
@@ -3473,29 +3491,32 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const signal = body.signal as FeedFeedbackSignal;
 
     const at = now();
-    // Authorize via `vault_access` (blocks withheld members) + non-encrypted + cloud AI enabled + unlocked & visible.
+    // Authorize via `vault_access` (blocks withheld members) + non-encrypted + cloud AI enabled.
     const row = await c.env.DB.prepare(
-      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings
+      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at, v.chat_settings, (${OPEN_SPACE}) AS open
        FROM cards c
        JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
        JOIN vaults v ON v.id = c.vault_id
-       LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+       LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
        WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)
          AND ${NOT_VIEW_ONCE_SQL('c')}
-         AND v.encryption IS NULL AND v.cloud_translate = 1
-         AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+         AND v.encryption IS NULL AND v.cloud_translate = 1`,
     )
       .bind(userId, userId, cardId, at)
-      .first<ReadableFeedCardRow>();
+      .first<ReadableFeedCardRow & { open: number }>();
     const card = row ? decodeFeedCard(row, at) : null;
-    if (!card) return c.json({ error: 'Feed post not found' }, 404);
     const isSaveSignal = signal === 'save' || signal === 'unsave';
+    const isVoteSignal = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
+    // A PIN or hidden space's posts can be voted on and saved, but teach nothing: what's learned is the account's, says
+    // nothing of where it's from, and shows while the space is locked.
+    const teaches = !!row?.open;
+    if (!card || (!teaches && !isSaveSignal && !isVoteSignal)) return c.json({ error: 'Feed post not found' }, 404);
     // Read cached shared BGE-M3 embedding first; only call Workers AI if uncached AND within per-user daily embedding quota.
     let preEmbMap =
-      signal !== 'vote_clear' && !isSaveSignal
+      teaches && signal !== 'vote_clear' && !isSaveSignal
         ? await loadEmbeddingsForCards(c.env.DB, [card]).catch(() => new Map<string, string>())
         : new Map<string, string>();
-    if (signal !== 'vote_clear' && signal !== 'skip' && !isSaveSignal && c.env.AI && !preEmbMap.has(card.id)) {
+    if (teaches && signal !== 'vote_clear' && signal !== 'skip' && !isSaveSignal && c.env.AI && !preEmbMap.has(card.id)) {
       const embedBucket = `${utcDay(at)}:embed`;
       const usedEmbed = await consumeFeedAiUnit(c.env.DB, userId, embedBucket, DAILY_FEED_EMBED_CALLS);
       if (usedEmbed !== null) {
@@ -3537,6 +3558,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const appliedSignals = new Set(parseJsonStringArray(existingFb?.signals, 24));
     const learnedVote = appliedSignals.has(VOTE_FORGOTTEN) ? 0 : prevVote;
     let nextVote: -1 | 0 | 1 = prevVote;
+    // What the profile has of this post's vote afterwards.
+    let nextLearned: -1 | 0 | 1 = learnedVote;
     let nextSaved: 0 | 1 = prevSaved;
     let nextSavedAt = prevSavedAt;
     let nextProfile = profile;
@@ -3553,7 +3576,6 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       appliedSignals.has('save_photo') ||
       appliedSignals.has('todo') ||
       appliedSignals.has('remind');
-    const isVoteSignal = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
 
     let appliedNonVoteSignal = false;
     let hadReadBefore = false;
@@ -3562,12 +3584,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       nextSavedAt = signal === 'save' ? (prevSaved === 1 && prevSavedAt > 0 ? prevSavedAt : at) : 0;
     } else if (isVoteSignal) {
       nextVote = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
+      nextLearned = teaches ? nextVote : 0;
       appliedSignals.delete(VOTE_FORGOTTEN);
-      if (nextVote !== learnedVote) {
-        if (nextVote === 1) {
+      if (nextLearned !== learnedVote) {
+        if (nextLearned === 1) {
           centroidPolarity = 1;
           centroidLr = 0.28;
-        } else if (nextVote === -1) {
+        } else if (nextLearned === -1) {
           centroidPolarity = -1;
           centroidLr = 0.28;
         }
@@ -3594,8 +3617,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const applySingleTo = (base: FeedTasteProfile): FeedTasteProfile => {
       let updated = base;
       if (isVoteSignal) {
-        if (nextVote !== learnedVote) {
-          if (learnedVote !== 0 && nextVote !== 0) {
+        if (nextLearned !== learnedVote) {
+          if (learnedVote !== 0 && nextLearned !== 0) {
             // Direct vote flip (👍 ↔ 👎): reverse previous vote cleanly first, then apply new vote without global decay.
             const reversed = applyTasteDelta(base, cardAi, author, -VOTE_WEIGHT[learnedVote], at, {
               skipDecay: true,
@@ -3603,18 +3626,18 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
               sourceKey,
               title: card.title,
             });
-            updated = applyTasteDelta(reversed, cardAi, author, VOTE_WEIGHT[nextVote], at, {
+            updated = applyTasteDelta(reversed, cardAi, author, VOTE_WEIGHT[nextLearned], at, {
               skipDecay: true,
               reverseBandit: false,
               sourceKey,
               title: card.title,
             });
           } else {
-            const netDelta = VOTE_WEIGHT[nextVote] - VOTE_WEIGHT[learnedVote];
+            const netDelta = VOTE_WEIGHT[nextLearned] - VOTE_WEIGHT[learnedVote];
             if (Math.abs(netDelta) >= 0.001) {
               updated = applyTasteDelta(base, cardAi, author, netDelta, at, {
-                skipDecay: nextVote === 0,
-                reverseBandit: nextVote === 0,
+                skipDecay: nextLearned === 0,
+                reverseBandit: nextLearned === 0,
                 sourceKey,
                 title: card.title,
               });
@@ -3691,6 +3714,11 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         .first<{ vote: number; saved: number }>();
     }
 
+    const markForgotten = () =>
+      c.env.DB.prepare(`UPDATE feed_feedback SET signals = json_insert(signals, '$[#]', ?) WHERE user_id = ? AND card_id = ? AND vote = ?`)
+        .bind(VOTE_FORGOTTEN, userId, cardId, nextVote)
+        .run();
+    if (isVoteSignal && nextVote !== 0 && nextLearned === 0) await markForgotten();
     if (nextProfile !== profile) {
       const firstWrite = await persistTasteProfileWithStatus(c.env.DB, userId, nextProfile, at, {
         mode: 'learned',
@@ -3706,18 +3734,14 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       } else {
         nextProfile = firstWrite.profile;
         // Reset while this vote was on its way: it stays, and taught nothing.
-        if (firstWrite.casMissed && isVoteSignal && nextVote !== 0) {
-          await c.env.DB.prepare(`UPDATE feed_feedback SET signals = json_insert(signals, '$[#]', ?) WHERE user_id = ? AND card_id = ? AND vote = ?`)
-            .bind(VOTE_FORGOTTEN, userId, cardId, nextVote)
-            .run();
-        }
+        if (firstWrite.casMissed && isVoteSignal && nextLearned !== 0) await markForgotten();
       }
     }
 
     const liveVote: -1 | 0 | 1 =
       writtenRow?.vote === 1 || writtenRow?.vote === -1 || writtenRow?.vote === 0 ? writtenRow.vote : nextVote;
     const liveSaved = writtenRow ? writtenRow.saved === 1 : nextSaved === 1;
-    return c.json<FeedFeedbackResponse>({ profile: nextProfile, vote: liveVote, saved: liveSaved });
+    return c.json<FeedFeedbackResponse>({ profile: nextProfile, vote: liveVote, saved: liveSaved, teaches });
   });
 
   app.post('/feeds/feedback/batch', async (c) => {
@@ -3751,6 +3775,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const uniqueCardIds = [...new Set(events.map((e) => e.cardId))];
     const [cardRows, { results: fbRows }] = await Promise.all([
+      // Reading in a PIN or hidden space teaches nothing, as votes there don't.
       loadReadableFeedCardRows(c.env.DB, userId, uniqueCardIds, at),
       c.env.DB.prepare(
         `SELECT card_id, vote, signals FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT value FROM json_each(?))`,

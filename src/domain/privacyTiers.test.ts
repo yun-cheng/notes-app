@@ -10,6 +10,7 @@ import {
   quickAiSessionAccess,
   startCountdown,
   vaultAllowsCloudTranslate,
+  vaultAllowsFeedAi,
   vaultAllowsPhotoOcr,
   vaultPrivacyTier,
   watchAiSessions,
@@ -127,6 +128,13 @@ describe('privacyTiers', () => {
     expect(aiSessionAccessOptions(makeVault({ ai_access: 'off' }))).toEqual(['read', 'write']);
     expect(aiSessionAccessOptions(makeVault({ ai_access: 'read' }))).toEqual(['write']);
     expect(quickAiSessionAccess()).toBe('write');
+  });
+
+  it('allows feed AI in a PIN or hidden space, and only encryption, being withheld or cloud AI off stops it', () => {
+    const pin = { salt: 's', hash: 'h', iterations: 1 };
+    for (const over of [{}, { lock: 'pin' as const, pin }, { hidden: true }, { members_need_pin: true }]) expect(vaultAllowsFeedAi(makeVault(over))).toBe(true);
+    for (const over of [{ encryption: enc }, { cloud_translate: false }, { withheld: true }]) expect(vaultAllowsFeedAi(makeVault(over))).toBe(false);
+    expect(vaultAllowsFeedAi(undefined)).toBe(false);
   });
 
   it('formats the countdown', () => {

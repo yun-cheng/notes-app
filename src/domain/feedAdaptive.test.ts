@@ -192,6 +192,13 @@ describe('feedAdaptive', () => {
     expect(noFalseHit).toEqual([]);
   });
 
+  it('counts a boosted topic for a board, but names only what was read: the boost may be from a space that is locked', () => {
+    const suggest = (learnedLabels: Record<string, number>) =>
+      suggestUnfollowedPttBoards({ subscribedBoards: new Set(), learnedKeywords: {}, learnedLabels, labelWeights: { 台積電法說: 2 }, sourceWeights: {} }).find((d) => d.board === 'Stock');
+    expect(suggest({})?.reason).toBe('Posts similar to what you read');
+    expect(suggest({ 台積電法說: 0.5 })?.reason).toContain('台積電法說');
+  });
+
   it('adapts cron poll interval faster for hot engaged boards and preserves user intervals > 240m', () => {
     let engaged: Record<string, { a: number; b: number; seenAt: number }> = {};
     for (let i = 0; i < 6; i++) engaged = updateSourceBandit(engaged, 'ptt:stock', 0.5, NOW);

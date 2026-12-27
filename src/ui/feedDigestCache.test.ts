@@ -128,11 +128,11 @@ describe('feedDigestCache', () => {
     // Hidden/ineligible vault MUST NEVER leak into global `scopes.__all__` in RAM or localStorage!
     expect(globalHit?.enrichments.has('h1')).toBe(false);
     expect([...storage.values()].join('')).not.toContain('Hidden summary');
-    // Patching an ineligible vault's summary MUST NOT leak into `scopes.__all__` either!
+    // A post summarized in a PIN space joins all feeds in memory, never the browser's storage.
     patchFeedDigestCacheEnrichments('acct-1', [mkAi('h2', 'v-hidden', 'Secret PIN summary')], {
       persistableVaultIds: new Set(['v-ptt', 'v-dcard']),
     });
-    expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('h2')).toBe(false);
+    expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('h2')).toBe(true);
     expect([...storage.values()].join('')).not.toContain('Secret PIN summary');
     const all = getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')!;
     (all as { latestMorningBriefing: unknown }).latestMorningBriefing = { headline: 'About v-dcard' };
@@ -145,6 +145,38 @@ describe('feedDigestCache', () => {
     expect([...storage.values()].join('')).not.toContain('Dcard 摘要');
     // Seeded entries paint immediately but still allow a direct space-scoped revalidation (discoveries/full 300 cap).
     expect(isFeedDigestCacheFresh(pttHit, 1_766_500_000_000)).toBe(false);
+  });
+
+  it("keeps an unlocked PIN space's summaries in memory only, and drops them once it locks", () => {
+    const saved = () => [...storage.values()].join('');
+    const open = new Set(['v-ptt']);
+    const unlocked = new Set(['v-ptt', 'v-pin']);
+    const seed = () =>
+      seedFeedDigestCacheFromGlobal('acct-1', mkRes([mkAi('p1', 'v-ptt', 'PTT 摘要'), mkAi('s1', 'v-pin', 'PIN 摘要')]), unlocked, 'zh-Hant', {
+        now: 1_766_500_000_000,
+        persistVaultIds: open,
+      });
+    seed();
+    expect(getFeedDigestCacheEntry('acct-1', 'v-pin', 'zh-Hant')?.enrichments.has('s1')).toBe(true);
+    expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('s1')).toBe(true);
+    expect(saved()).toContain('PTT 摘要');
+    expect(saved()).not.toContain('PIN 摘要');
+
+    // Still unlocked: pruning takes nothing. Then it locks.
+    pruneIneligibleFeedDigestCache('acct-1', unlocked, open);
+    expect(getFeedDigestCacheEntry('acct-1', 'v-pin', 'zh-Hant')?.enrichments.has('s1')).toBe(true);
+    expect(saved()).not.toContain('PIN 摘要');
+    pruneIneligibleFeedDigestCache('acct-1', open, open);
+    expect(getFeedDigestCacheEntry('acct-1', 'v-pin', 'zh-Hant')).toBeNull();
+    expect(getFeedDigestCacheEntry('acct-1', undefined, 'zh-Hant')?.enrichments.has('s1')).toBe(false);
+    expect(getFeedDigestCacheEntry('acct-1', 'v-ptt', 'zh-Hant')?.enrichments.has('p1')).toBe(true);
+
+    // A space given a PIN after its summaries were stored loses them from storage, while memory may keep them.
+    seedFeedDigestCacheFromGlobal('acct-1', mkRes([mkAi('s1', 'v-pin', 'PIN 摘要')]), unlocked, 'zh-Hant', { now: 1_766_500_000_000 });
+    expect(saved()).toContain('PIN 摘要');
+    pruneIneligibleFeedDigestCache('acct-1', unlocked, open);
+    expect(saved()).not.toContain('PIN 摘要');
+    expect(getFeedDigestCacheEntry('acct-1', 'v-pin', 'zh-Hant')?.enrichments.has('s1')).toBe(true);
   });
 
   it('patches enrichments/profile, invalidates on language switch, and clears per-vault or per-account', () => {

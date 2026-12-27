@@ -23,11 +23,11 @@ export function FeedCardCommentSummary({
   onOpenComments,
 }: {
   card: NoteCard | TodoCard;
-  /** Those made while the feed is open, by card: where the cache isn't allowed (a space with a PIN), closing a summary mustn't cost asking again. */
+  /** Those made while the feed is open, by card: where the cache isn't allowed, closing a summary mustn't cost asking again. */
   made: Map<string, MadeSummary>;
   onOpenComments: () => void;
 }) {
-  const { accountId, keyring } = useServices();
+  const { accountId, keyring, latest } = useServices();
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const prefs = useFeedAutoSummarizePrefs(true);
   const langKey = commentSummaryCacheKey(vault?.chat?.feed?.summaryLang ?? '', prefs?.lang ?? '');
@@ -83,6 +83,8 @@ export function FeedCardCommentSummary({
     try {
       const res = await (isDcardArticleCard(card) ? summarizeDcardComments(card.id) : summarizePttComments(card.id));
       if (getRequestAccount() && getRequestAccount() !== accountId) return;
+      // Locked meanwhile: locking has just cleared what was kept.
+      if (latest().locked.has(card.vaultId)) return;
       // Nothing to keep: comments may come later, and then it's worth asking again.
       if (res.commentCount === 0) {
         if (mounted.current) setNone(true);

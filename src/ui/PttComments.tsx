@@ -12,7 +12,7 @@ import {
 } from '../domain/feedDisplay';
 import { shouldAutoSummarizeComments } from '../domain/feedDigest';
 import { safeHttpHref } from '../domain/feedParser';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import {
   extractPttAuthorId,
   extractPttCommentMedia,
@@ -388,14 +388,7 @@ export function PttComments({
   const cloudAiAllowed =
     !viewOnly &&
     aiAvailable &&
-    !!vault &&
-    !vault.encryption &&
-    vault.lock !== 'pin' &&
-    !vault.pin &&
-    !vault.hidden &&
-    !vault.members_need_pin &&
-    !vault.withheld &&
-    vaultAllowsCloudTranslate(vault);
+    vaultAllowsFeedAi(vault);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const autoSummarizePrefs = useFeedAutoSummarizePrefs(cloudAiAllowed && !collapsed);
   const summaryLangKey = commentSummaryCacheKey(spaceSummaryLang, autoSummarizePrefs?.lang ?? '');

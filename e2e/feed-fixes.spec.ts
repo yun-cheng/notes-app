@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { hashPin } from '../src/domain/pin';
 import { signInDemo, watchPageErrors } from './helpers';
 
 type Post = { id: string; title: string };
@@ -170,5 +171,89 @@ test('a shared space that opens as Files is seen once opened there', async ({ pa
   } finally {
     await removeSpace(page, vaultId);
     await samContext.close();
+  }
+});
+
+test('a PIN space has AI summaries, Like and Save once unlocked, and shows and keeps none of them while locked', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36);
+  const [secret, open] = [`Secret ${stamp}`, `Open ${stamp}`];
+  const made: { vaultId: string; posts: Post[] }[] = [];
+  const stored = () => page.evaluate(() => JSON.stringify(Object.entries(localStorage)));
+  try {
+    await signInDemo(page);
+    for (const title of [secret, open]) made.push(await feedSpace(page, title, [title]));
+    const status = await page.evaluate(
+      async ({ id, pin }) =>
+        (await fetch(`/api/vaults/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lock: 'pin', pin }) })).status,
+      { id: made[0].vaultId, pin: await hashPin('1234') },
+    );
+    expect(status).toBe(200);
+    // As a server with AI would answer: what's asked for, and the PIN space's over all feeds only once it's said to be unlocked.
+    await page.route('**/api/feeds/digest?**', async (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const res = await route.fetch();
+      const enrichments = made
+        .filter((m, i) => (query.get('vaultId') ? query.get('vaultId') === m.vaultId : i > 0 || (query.get('private') ?? '').split(',').includes(m.vaultId)))
+        .map((m) => ({ cardId: m.posts[0].id, vaultId: m.vaultId, lang: 'en', summary: `Summary of ${m.posts[0].title}`, labels: [m.posts[0].title], clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [], updatedAt: Date.now() }));
+      await route.fulfill({ response: res, json: { ...(await res.json()), aiAvailable: true, enrichments } });
+    });
+
+    // Locked, all feeds have the open space's only.
+    await page.goto('/journal?feeds=1');
+    const list = page.locator('#newsroom-panel');
+    await expect(list.getByText(`Summary of ${open}`)).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('body')).not.toContainText(`Summary of ${secret}`);
+
+    // Unlocked, it has its own.
+    await page.locator('.sidebar').getByText(secret).first().click();
+    await page.locator('.pin-input').first().fill('1234');
+    await page.locator('.pin-input').first().press('Enter');
+    await page.getByRole('button', { name: /^Feed view/ }).click();
+    await page.getByRole('menuitemradio', { name: 'For You' }).click();
+    const post = page.locator('.newsroom-card', { hasText: `About ${secret}` });
+    await expect(post.getByText(`Summary of ${secret}`)).toBeVisible({ timeout: 15_000 });
+    await post.getByRole('button', { name: /^Like/ }).click();
+    await expect(page.locator('.toast')).toHaveText(/^Liked(?! ·)/);
+    await post.getByRole('button', { name: /^Save/ }).click();
+    await expect(page.locator('.toast')).toContainText('Saved post');
+    expect(await stored()).toContain(`Summary of ${open}`);
+    expect(await stored()).not.toContain(`Summary of ${secret}`);
+
+    // Unlocked still, all feeds have both; locked again, only the open one's.
+    await page.locator('.sidebar').getByRole('tab', { name: 'More' }).click();
+    await page.locator('.sidebar').getByRole('link', { name: 'Feeds' }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Feeds');
+    await expect(list.getByText(`Summary of ${open}`)).toBeVisible({ timeout: 15_000 });
+    await expect(list.getByText(`Summary of ${secret}`)).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press('ControlOrMeta+Shift+L');
+    await expect(list.getByText(`Summary of ${secret}`)).toHaveCount(0);
+    await expect(list.getByText(`Summary of ${open}`)).toBeVisible();
+    await page.waitForTimeout(1000);
+    await expect(page.locator('body')).not.toContainText(`Summary of ${secret}`);
+    expect(await stored()).not.toContain(`Summary of ${secret}`);
+
+    // The app's feed settings name its topic only while it's unlocked, and locking it keeps what's being typed.
+    await page.locator('.sidebar').getByRole('tab', { name: /Spaces/ }).click();
+    await page.locator('.sidebar').getByText(secret).first().click();
+    await page.locator('.pin-input').first().fill('1234');
+    await page.locator('.pin-input').first().press('Enter');
+    await expect(list.getByText(`About ${secret}`)).toBeVisible({ timeout: 15_000 });
+    await page.locator('.sidebar').getByRole('tab', { name: 'More' }).click();
+    await page.locator('.sidebar').getByRole('link', { name: 'Feeds' }).click();
+    await page.locator('main a[href^="/settings/feeds"]').first().click();
+    const settings = page.locator('main');
+    const prompt = settings.getByLabel('Interest prompt');
+    await expect(prompt).toBeVisible({ timeout: 15_000 });
+    // Loading fills the box in, so wait for that before typing. Only then is the topic named.
+    await expect(settings).toContainText(secret, { timeout: 15_000 });
+    await prompt.fill('More about typography');
+    await page.keyboard.press('ControlOrMeta+Shift+L');
+    await expect(settings).not.toContainText(secret);
+    await expect(settings).toContainText(open);
+    await expect(prompt).toHaveValue('More about typography');
+    guard.assertClean();
+  } finally {
+    for (const m of made) await removeSpace(page, m.vaultId);
   }
 });

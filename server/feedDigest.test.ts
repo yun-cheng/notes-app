@@ -489,7 +489,7 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(tasteSave.profile.timeZone).toBe('Asia/Taipei');
     expect(tasteSave.profile.morningBriefingPush).toBe(true);
 
-    // Hidden + PIN-locked spaces are NEVER auto-digested in the background even when `autoDigest: true`!
+    // A PIN keeps a space off the screen, not from the server: its new posts are summarized too.
     const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
     const secretSpace = (await (
       await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PrivateAuto', pin, hidden: true }) }, ann.cookie)
@@ -502,7 +502,8 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       headers: { Authorization: `Bearer ${secretBridge.token}` },
       body: JSON.stringify({ items: [{ externalId: 'priv-1', platform: 'x', author: '@sec', text: 'Private hidden feed post' }] }),
     });
-    expect(calls).toHaveLength(0);
+    expect(calls.map((c) => c.schema)).toEqual(['feed_enrichment_batch']);
+    calls.length = 0;
 
     // 3. Pushing a new post into the normal unencrypted space automatically enriches it in the background!
     await call('/api/feeds/push', {
@@ -1140,7 +1141,7 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(embRow?.title).toBe('Original Server Title');
     expect(embRow?.elen).toBe(0);
 
-    // 3. Space-level PIN lock (`v.lock = 'pin'`) blocks non-owner members in global digest, feedback, and batch!
+    // 3. A PIN space's posts can be voted on by a member let in, but don't count over all feeds for an app that doesn't ask for them.
     const carol = await signIn('carol');
     const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
     const pinSpace = (await (
@@ -1159,8 +1160,11 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     ).json()) as { cardIds: string[] };
     const carolDigest = (await (await call('/api/feeds/digest', {}, carol.cookie)).json()) as FeedDigestStateResponse;
     expect(carolDigest.unenrichedCount).toBe(0);
+    const carolAsked = (await (await call(`/api/feeds/digest?private=${pinSpace.id}`, {}, carol.cookie)).json()) as FeedDigestStateResponse;
+    expect(carolAsked.unenrichedCount).toBe(1);
     const carolPinFb = await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: pinPush.cardIds[0], signal: 'vote_up' }) }, carol.cookie);
-    expect(carolPinFb.status).toBe(404);
+    expect(carolPinFb.status).toBe(200);
+    expect(((await carolPinFb.json()) as FeedFeedbackResponse).teaches).toBe(false);
 
     // 4. Direct vote flip (vote_up -> vote_down) unwinds sourceStats cleanly and never overwrites explicit interestPrompt.
     await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ interestPrompt: 'Keep my explicit prompt' }) }, ann.cookie);
@@ -2388,7 +2392,119 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(row).toEqual({ vote: 1, saved: 0, saved_at: 0 });
   });
 
-  it('returns configuredSources from open Cloud-AI spaces (even with 0 cards) and excludes PIN-locked/hidden/no-AI spaces', async () => {
+  it('summarizes, votes on and saves posts in PIN and hidden spaces, and keeps them out of what shows while one is locked', async () => {
+    const now = Date.parse('2026-12-17T00:10:00Z');
+    const { ai } = mockFeedAi();
+    const briefed: string[][] = [];
+    const spy: AiBinding = {
+      run: async (model, input) => {
+        const { messages, response_format } = input as { messages: { content: string }[]; response_format?: { json_schema: { name: string } } };
+        if (response_format?.json_schema.name !== 'feed_enrichment_batch' && messages?.[1]) briefed.push(messages.map((m) => m.content));
+        return ai.run(model, input);
+      },
+    };
+    const { db, signIn, call } = setup({ startAt: now, ai: spy });
+    const ann = await signIn('ann');
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const kinds: Record<string, object> = { open: {}, pin: { lock: 'pin', pin }, hidden: { lock: 'pin', pin, hidden: true } };
+    const space: Record<string, { vaultId: string; cardId: string }> = {};
+    for (const [kind, extra] of Object.entries(kinds)) {
+      const vault = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: kind, ...extra }) }, ann.cookie)).json()) as { id: string };
+      const bridge = (await (
+        await call(`/api/vaults/${vault.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'x', title: kind }) }, ann.cookie)
+      ).json()) as CreateSpaceFeedResponse;
+      const pushed = (await (
+        await call('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${bridge.token}` },
+          body: JSON.stringify({ items: [{ externalId: `${kind}-1`, platform: 'x', author: `@${kind}`, text: `gemma post in ${kind}` }] }),
+        })
+      ).json()) as { cardIds: string[] };
+      space[kind] = { vaultId: vault.id, cardId: pushed.cardIds[0] };
+    }
+    const cards = Object.values(space).map((s) => s.cardId);
+
+    for (const { vaultId, cardId } of Object.values(space)) {
+      const made = (await (
+        await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ vaultId, cardIds: [cardId], lang: 'en' }) }, ann.cookie)
+      ).json()) as EnrichFeedDigestResponse;
+      expect(made.enriched.map((e) => e.cardId)).toEqual([cardId]);
+      for (const signal of ['vote_up', 'save']) {
+        expect((await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId, signal }) }, ann.cookie)).status).toBe(200);
+      }
+      // Its own page has them.
+      const own = (await (await call(`/api/feeds/digest?vaultId=${vaultId}&lang=en`, {}, ann.cookie)).json()) as FeedDigestStateResponse;
+      expect(own.enrichments.map((e) => e.cardId)).toEqual([cardId]);
+      expect(own.votes).toEqual({ [cardId]: 1 });
+      expect(Object.keys(own.saved ?? {})).toEqual([cardId]);
+    }
+
+    // They taught the account's taste nothing, which shows while the space is locked; the open one's did.
+    const taste = async () => ((await (await call('/api/feeds/digest?profileOnly=1', {}, ann.cookie)).json()) as FeedDigestStateResponse).profile;
+    const learnedOnce = await taste();
+    expect(Object.keys(learnedOnce.learnedAuthors)).toEqual(['open']);
+    expect(learnedOnce.learnedLabels.ai).toBeGreaterThan(0);
+    // So a vote there taken back, or turned around, unlearns nothing, in a space opened since as well.
+    const vote = (cardId: string, signal: string) => call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId, signal }) }, ann.cookie);
+    await vote(space.pin.cardId, 'vote_down');
+    await vote(space.pin.cardId, 'vote_up');
+    expect(await taste()).toEqual(learnedOnce);
+    await db.prepare(`UPDATE vaults SET lock = 'none' WHERE id = ?`).bind(space.pin.vaultId).run();
+    await db.prepare(`UPDATE vault_members SET pin_hash = NULL WHERE vault_id = ?`).bind(space.pin.vaultId).run();
+    await vote(space.pin.cardId, 'vote_clear');
+    expect((await taste()).learnedLabels).toEqual(learnedOnce.learnedLabels);
+    // Liked while open, it taught something; cleared once it has a PIN, that's taken back.
+    await vote(space.pin.cardId, 'vote_up');
+    expect(Object.keys((await taste()).learnedAuthors).sort()).toEqual(['open', 'pin']);
+    await db.prepare(`UPDATE vaults SET lock = 'pin' WHERE id = ?`).bind(space.pin.vaultId).run();
+    await vote(space.pin.cardId, 'vote_clear');
+    expect((await taste()).learnedAuthors.pin ?? 0).toBeCloseTo(0, 5);
+    await vote(space.pin.cardId, 'vote_up');
+    expect((await taste()).learnedAuthors.pin ?? 0).toBeCloseTo(0, 5);
+    // Reading there isn't noted either.
+    expect((await vote(space.pin.cardId, 'open')).status).toBe(404);
+
+    // Over all feeds, an app gets them only by saying which are unlocked.
+    const digest = async (query: string) => (await (await call(`/api/feeds/digest?lang=en${query}`, {}, ann.cookie)).json()) as FeedDigestStateResponse;
+    const older = await digest('');
+    expect(older.enrichments.map((e) => e.cardId)).toEqual([space.open.cardId]);
+    expect(older.votes).toEqual({ [space.open.cardId]: 1 });
+    expect(Object.keys(older.saved ?? {})).toEqual([space.open.cardId]);
+    const oneOpen = await digest(`&private=${space.pin.vaultId}`);
+    expect(oneOpen.enrichments.map((e) => e.cardId).sort()).toEqual([space.open.cardId, space.pin.cardId].sort());
+    // A locked one takes no place in the limit, though its post is the newest.
+    expect((await digest('&private=&limit=1')).enrichments.map((e) => e.cardId)).toEqual([space.open.cardId]);
+    const asked = await digest(`&private=${space.pin.vaultId},${space.hidden.vaultId}`);
+    expect(asked.enrichments.map((e) => e.cardId).sort()).toEqual([...cards].sort());
+    expect(Object.keys(asked.votes).sort()).toEqual([...cards].sort());
+    expect(Object.keys(asked.saved ?? {}).sort()).toEqual([...cards].sort());
+
+    // A briefing, an answer and the morning notification over all feeds may show while one is locked, so they leave them out.
+    expect((await call('/api/feeds/briefing', { method: 'POST', body: JSON.stringify({ window: '24h', lang: 'en' }) }, ann.cookie)).status).toBe(200);
+    expect((await call('/api/feeds/ask', { method: 'POST', body: JSON.stringify({ question: 'What about gemma?', lang: 'en' }) }, ann.cookie)).status).toBe(200);
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ morningBriefingHour: 8, tzOffsetMinutes: 480, timeZone: 'Asia/Taipei' }) }, ann.cookie);
+    expect((await runScheduledFeedAi({ DB: db, AI: spy }, now)).briefingsGenerated).toBe(1);
+    expect(briefed).toHaveLength(3);
+    for (const said of briefed) {
+      expect(said.join('\n')).toContain('gemma post in open');
+      expect(said.join('\n')).not.toMatch(/gemma post in (pin|hidden)/);
+    }
+    // Its own page may be asked about it.
+    briefed.length = 0;
+    expect((await call('/api/feeds/briefing', { method: 'POST', body: JSON.stringify({ vaultId: space.pin.vaultId, window: '24h', lang: 'en' }) }, ann.cookie)).status).toBe(200);
+    expect(briefed.join('\n')).toContain('gemma post in pin');
+
+    // Encrypting it is what ends it.
+    await db.prepare(`UPDATE vaults SET encryption = '{}' WHERE id = ?`).bind(space.pin.vaultId).run();
+    const sealed = (await (
+      await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ vaultId: space.pin.vaultId, cardIds: [space.pin.cardId], lang: 'en', force: true }) }, ann.cookie)
+    ).json()) as EnrichFeedDigestResponse;
+    expect(sealed.enriched).toEqual([]);
+    expect((await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: space.pin.cardId, signal: 'vote_up' }) }, ann.cookie)).status).toBe(404);
+    expect((await digest(`&private=${space.pin.vaultId}`)).enrichments.map((e) => e.cardId)).not.toContain(space.pin.cardId);
+  });
+
+  it('returns configuredSources from open Cloud-AI spaces (even with 0 cards) and excludes no-AI spaces, and PIN and hidden ones unless asked for', async () => {
     const { signIn, call, db } = setup({ startAt: 1_766_100_000_000 });
     const ann = await signIn('ann-cfg');
 
@@ -2451,6 +2567,8 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(res.status).toBe(200);
     const body = (await res.json()) as FeedDigestStateResponse;
     expect(body.configuredSources).toEqual([{ vaultId: openVaultId, key: 'ptt:stock' }]);
+    const all = (await (await call('/api/feeds/digest?private=', {}, ann.cookie)).json()) as FeedDigestStateResponse;
+    expect(new Set(all.configuredSources?.map((s) => s.vaultId))).toEqual(new Set([openVaultId, lockedVaultId]));
   });
 
   it('immediately runs background auto-digest when RSS/PTT feed sync imports new posts for an opted-in board', async () => {
@@ -2873,7 +2991,7 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(digestAutoDel.saved?.[visibleCardId]).toBeUndefined();
     expect(digestAutoDel.votes[visibleCardId]).toBeUndefined();
 
-    // Remove autoDeleteSeconds and lock the space -> GET /feeds/digest?vaultId=<locked> must not hydrate votes/saved.
+    // A PIN doesn't take votes and saves away; turning AI off does.
     await db.prepare(`UPDATE cards SET payload = ? WHERE id = ?`).bind(rawCard.payload, visibleCardId).run();
     await call(
       `/api/vaults/${space.id}`,
@@ -2884,8 +3002,14 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     const digestLocked = (await (
       await call(`/api/feeds/digest?vaultId=${encodeURIComponent(space.id)}`, {}, owner.cookie)
     ).json()) as FeedDigestStateResponse;
-    expect(digestLocked.saved?.[visibleCardId]).toBeUndefined();
-    expect(digestLocked.votes[visibleCardId]).toBeUndefined();
+    expect(digestLocked.saved?.[visibleCardId]).toBeGreaterThan(0);
+    expect(digestLocked.votes[visibleCardId]).toBe(1);
+    await db.prepare(`UPDATE vaults SET cloud_translate = 0 WHERE id = ?`).bind(space.id).run();
+    const digestNoAi = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(space.id)}`, {}, owner.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(digestNoAi.saved?.[visibleCardId]).toBeUndefined();
+    expect(digestNoAi.votes[visibleCardId]).toBeUndefined();
   });
 
   it('auto-digests PTT posts in zh-Hant by default (never drifting to en) and honors per-space summaryLang overrides across digest, cron & comments', async () => {

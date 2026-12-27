@@ -113,7 +113,7 @@ Chips, in order. A chip shows its name until something other than its default is
   "Manage feed sources" for admins. **Filtered to nothing:** "No feed posts match the current filters."
 - **All read:** "You’re all caught up (12 read posts)." with "Show read posts".
 - **Only sensitive ones left:** "3 posts from sensitive boards are hidden." with "Show sensitive".
-- **Offline:** the list works, and Refresh says "Couldn't check for new posts. Showing what's on this device." **No cloud AI** (encrypted, PIN, hidden or turned off): no summaries, Like or Save.
+- **Offline:** the list works, and Refresh says "Couldn't check for new posts. Showing what's on this device." **No cloud AI** (encrypted, or Cloud translation off): no summaries, Like or Save.
 - **View-only:** no Like, Save, Sync feeds or round buttons.
 
 ## Deliberate choices

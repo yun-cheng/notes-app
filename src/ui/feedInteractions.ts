@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
 import type { NoteCard, TodoCard, Vault } from '../domain/types';
 import { fetchFeedDigestState, getRequestAccount, sendFeedFeedback } from '../sync/http';
 import type { FeedFeedbackResponse } from '../sync/protocol';
@@ -136,10 +136,19 @@ export function canInteractWithFeedCard(
   viewOnly: boolean,
 ): boolean {
   if (viewOnly || !card || !card.feed || card.deleted || card.archived || card.template || card.seq <= 0) return false;
-  if (!vault || vault.encryption || vault.lock === 'pin' || vault.pin || vault.hidden || vault.members_need_pin || vault.withheld) {
-    return false;
-  }
-  return vaultAllowsCloudTranslate(vault);
+  return vaultAllowsFeedAi(vault);
+}
+
+/** What to say once a post is liked or shown less. In a PIN or hidden space that's kept on the post alone, and teaches nothing. */
+export function feedVoteMessage(vote: 1 | -1, { teaches = true }: Pick<FeedFeedbackResponse, 'teaches'>): string {
+  if (vote === 1) return teaches ? 'Liked · boosts similar topics & author' : 'Liked';
+  return teaches ? 'Dialed down similar topics & author' : 'Shown less';
+}
+
+/** The Like button's tooltip, by the same rule. */
+export function feedLikeTitle(liked: boolean, vault: Vault | undefined): string {
+  const name = liked ? 'Liked' : 'Like';
+  return vaultIsOpenToFeedAi(vault) ? `${name} · boosts similar posts in For You` : name;
 }
 
 /**
@@ -266,7 +275,7 @@ export function ensureFeedInteractionsHydrated(accountId: string, vaultId?: stri
     return;
   }
   const startedToken = captureFeedInteractionsHydrationToken(accountId);
-  const p = fetchFeedDigestState({ vaultId, limit: 250 }, accountId)
+  const p = fetchFeedDigestState({ vaultId, limit: 250, privateSpaces: [] }, accountId)
     .then((res) => {
       if (!isBucketCurrent(accountId, b)) return;
       hydrateFeedInteractions(accountId, res.votes, res.saved, { scopeKey, startedToken });

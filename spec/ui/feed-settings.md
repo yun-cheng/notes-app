@@ -1,5 +1,5 @@
 ---
-status: draft
+status: final
 code:
   - src/ui/pages/vaults.tsx
   - src/ui/FeedSourcesSection.tsx
@@ -94,8 +94,8 @@ partial one erases the space's description, icon, muted lists and boards.
 - **Encrypted space:** no Reader; Sources & sync only explains why; no AI.
 - **Cloud translation off:** the AI pills, language and briefing go, with a line saying why. The prompt, serendipity
   and weights stay.
-- **A PIN or hidden Feed Space is locked:** the app's page leaves out its boards, and any topic or author with a weight that
-  isn't learned or in an unlocked space.
+- **A PIN or hidden Feed Space is locked:** the app's page leaves out its boards, and any topic or author, learned or
+  boosted, that isn't also in an unlocked space.
 - **View-only:** Feed algorithm shows only "Turn off view-only mode to change feed algorithm preferences."
 
 ## Deliberate choices

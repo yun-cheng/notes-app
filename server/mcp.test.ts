@@ -1805,14 +1805,22 @@ describe('MCP server', () => {
     const rated = await tool('rate_feed_item', { card_id: 'feed-card-1', vote: 'up' });
     expect(rated.error).toBe(false);
     expect(rated.text).toContain('Upvoted');
-    expect((await tool('get_feed_taste')).text).toContain('webgpu');
-    // Hidden, but still open to AI: the vote stays on the post, and what it taught is taken back.
-    await db.prepare(`UPDATE vault_members SET hidden = 1 WHERE vault_id = ?`).bind(ann.vault).run();
-    expect((await tool('rate_feed_item', { card_id: 'feed-card-1', vote: 'up' })).text).toMatch(/^Upvoted .*\"\.$/);
+    // Topics don't say where they're from, so none are named while a PIN Feed Space is closed to AI, as this one is.
+    const quiet = (await tool('get_feed_taste')).text;
+    expect(quiet).not.toContain('webgpu');
+    expect(quiet).toContain('Topics and authors aren’t shown');
+    // Without its sources it's still one, as what was read there stays learned.
+    await db.prepare(`UPDATE vaults SET chat_settings = '{"feed":{"enabled":true}}' WHERE id = ?`).bind(secret.id).run();
+    const sources = await db.prepare(`SELECT id FROM space_feeds WHERE vault_id = ?`).bind(secret.id).all<{ id: string }>();
+    await db.prepare(`UPDATE space_feeds SET vault_id = ? WHERE vault_id = ?`).bind(ann.vault, secret.id).run();
     expect((await tool('get_feed_taste')).text).not.toContain('webgpu');
-    await db.prepare(`UPDATE vault_members SET hidden = 0 WHERE vault_id = ?`).bind(ann.vault).run();
-    expect((await tool('rate_feed_item', { card_id: 'feed-card-1', vote: 'up' })).error).toBe(false);
+    for (const s of sources.results) await db.prepare(`UPDATE space_feeds SET vault_id = ? WHERE id = ?`).bind(secret.id, s.id).run();
+    await db.prepare(`UPDATE vaults SET cloud_translate = 0 WHERE id = ?`).bind(ann.vault).run();
+    expect((await tool('rate_feed_item', { card_id: 'feed-card-1', vote: 'down' })).text).toContain('Cloud translation off');
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(ann.vault).run();
+    await db.prepare(`UPDATE vaults SET lock = 'none' WHERE id = ?`).bind(secret.id).run();
     expect((await tool('get_feed_taste')).text).toContain('webgpu');
+    await db.prepare(`UPDATE vaults SET lock = 'pin' WHERE id = ?`).bind(secret.id).run();
 
     // manage_feed and update_feed_taste require "Let AI apps change settings".
     expect((await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://blog.example.com/rss.xml' })).text).toContain('Let AI apps change settings');
@@ -1863,10 +1871,12 @@ describe('MCP server', () => {
       time_zone: 'America/Los_Angeles',
     });
     expect(tuned.error).toBe(false);
+    await db.prepare(`UPDATE vaults SET lock = 'none' WHERE id = ?`).bind(secret.id).run();
     const tasteText = (await tool('get_feed_taste')).text;
     expect(tasteText).toContain('Deep graphics & compilers');
     expect(tasteText).toContain('Serendipity: 25%');
     expect(tasteText).toContain('webgpu (+2)');
+    await db.prepare(`UPDATE vaults SET lock = 'pin' WHERE id = ?`).bind(secret.id).run();
     expect(tasteText).toContain('crypto (-2)');
     expect(tasteText).toContain('08:00 (America/Los_Angeles)');
     const storedTaste = await db

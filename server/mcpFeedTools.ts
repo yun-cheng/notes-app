@@ -22,7 +22,7 @@ import { isDirectDcardHost } from '../src/domain/dcardParser';
 import { detectFeedPlatform, isFeedPlatform } from '../src/domain/feedParser';
 import { parsePttBoardUrl } from '../src/domain/pttParser';
 import type { NoteCard, TodoCard } from '../src/domain/types';
-import { loadTasteProfile, OPEN_SPACE, persistTasteProfile, VOTE_FORGOTTEN, WITHOUT_FORGOTTEN_SQL } from './feedDigest';
+import { hasPrivateFeedSpace, loadTasteProfile, persistTasteProfile, VOTE_FORGOTTEN, WITHOUT_FORGOTTEN_SQL } from './feedDigest';
 import { notifyVaultMembers, wakeUsers } from './live';
 import {
   aiMayChangeSettings,
@@ -616,15 +616,13 @@ export const FEED_TOOLS: Tool[] = [
       const at = w.now();
       const row = await w.db
         .prepare(
-          `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings,
-                  (v.cloud_translate = 1 AND ${OPEN_SPACE}) AS teaches
+          `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings, v.cloud_translate
            FROM cards c
            JOIN vaults v ON v.id = c.vault_id
-           LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
            WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)`,
         )
-        .bind(w.caller.user.id, cardId, at)
-        .first<RawCardRow & { chat_settings: string | null; teaches: number }>();
+        .bind(cardId, at)
+        .first<RawCardRow & { chat_settings: string | null; cloud_translate: number }>();
       if (!row || row.payload.startsWith('e1:')) throw new ToolError(`No visible feed card with ID ${cardId}.`);
       const vault = w.scope.vaults.get(row.vault_id);
       if (!vault) throw new ToolError(`No visible feed card with ID ${cardId}.`);
@@ -634,6 +632,8 @@ export const FEED_TOOLS: Tool[] = [
       const { card } = parsed;
       const linkScope = await hydrateCardLinkScope(w.db, w.scope, [card], at);
       if (!card.feed) throw new ToolError(`"${safeDisplayTitle(linkScope, card)}" is not a feed item.`);
+      // As in the app.
+      if (!row.cloud_translate) throw new ToolError(`"${vault.name}" has Cloud translation off, so its posts can’t be voted on.`);
 
       const userId = w.caller.user.id;
       const [prevRow, aiRow, profile] = await Promise.all([
@@ -656,20 +656,12 @@ export const FEED_TOOLS: Tool[] = [
         )
         .bind(userId, cardId, nextVote, at)
         .run();
-      // As in the app: a vote in a PIN or hidden space, or one without cloud AI, stays on the post and teaches nothing.
-      const nextLearned = row.teaches ? nextVote : 0;
-      if (nextVote !== 0 && nextLearned === 0) {
-        await w.db
-          .prepare(`UPDATE feed_feedback SET signals = json_insert(signals, '$[#]', ?) WHERE user_id = ? AND card_id = ?`)
-          .bind(VOTE_FORGOTTEN, userId, cardId)
-          .run();
-      }
 
       const weightOf = (v: -1 | 0 | 1) => (v === 1 ? VOTE_WEIGHT[1] : v === -1 ? VOTE_WEIGHT['-1'] : VOTE_WEIGHT[0]);
-      const delta = weightOf(nextLearned) - weightOf(learnedVote);
+      const delta = weightOf(nextVote) - weightOf(learnedVote);
       if (Math.abs(delta) >= 0.001) {
         const ai = aiRow ? { labels: parseStringArray(aiRow.labels), kind: isFeedContentKind(aiRow.kind) ? aiRow.kind : ('news' as const) } : null;
-        const nextProfile = applyTasteDelta(profile, ai, card.feed.author || card.feed.source, delta, at, { skipDecay: nextLearned === 0 });
+        const nextProfile = applyTasteDelta(profile, ai, card.feed.author || card.feed.source, delta, at, { skipDecay: nextVote === 0 });
         await persistTasteProfile(w.db, userId, nextProfile, at, {
           mode: 'learned',
           expectedUpdatedAt: profile.updatedAt,
@@ -678,7 +670,7 @@ export const FEED_TOOLS: Tool[] = [
 
       await wakeUsers(w.db, [userId]);
       const verb = nextVote === 1 ? 'Upvoted' : nextVote === -1 ? 'Downvoted' : 'Cleared vote on';
-      return `${verb} "${safeDisplayTitle(linkScope, card)}"${row.teaches ? ' and updated your feed ranking preferences' : ''}.`;
+      return `${verb} "${safeDisplayTitle(linkScope, card)}" and updated your feed ranking preferences.`;
     },
   },
   {
@@ -689,9 +681,10 @@ export const FEED_TOOLS: Tool[] = [
     cards: false,
     inputSchema: { type: 'object', properties: {} },
     run: async (_args, w) => {
-      const [profile, allowed] = await Promise.all([
+      const [profile, allowed, closedPrivate] = await Promise.all([
         loadTasteProfile(w.db, w.caller.user.id),
         aiMayChangeSettings(w),
+        hasPrivateFeedSpace(w.db, w.caller.user.id, [...w.scope.vaults.keys()], { ignoreEncrypted: true }),
       ]);
       const lines = [
         '# AI Newsroom taste profile',
@@ -708,12 +701,13 @@ export const FEED_TOOLS: Tool[] = [
       const kindOverrides = Object.entries(profile.kindWeights).map(([k, v]) => `${k} (${v > 0 ? `+${v}` : v})`);
       const learnedTopics = formatWeightList(profile.learnedLabels, 'pos').slice(0, 8);
 
-      if (boostedTopics.length) lines.push(`Boosted topics: ${boostedTopics.join(', ')}`);
-      if (mutedTopics.length) lines.push(`Muted topics: ${mutedTopics.join(', ')}`);
-      if (boostedAuthors.length) lines.push(`Boosted authors: ${boostedAuthors.join(', ')}`);
-      if (mutedAuthors.length) lines.push(`Muted authors: ${mutedAuthors.join(', ')}`);
+      if (closedPrivate) lines.push('Topics and authors aren’t shown to AI apps right now.');
+      if (!closedPrivate && boostedTopics.length) lines.push(`Boosted topics: ${boostedTopics.join(', ')}`);
+      if (!closedPrivate && mutedTopics.length) lines.push(`Muted topics: ${mutedTopics.join(', ')}`);
+      if (!closedPrivate && boostedAuthors.length) lines.push(`Boosted authors: ${boostedAuthors.join(', ')}`);
+      if (!closedPrivate && mutedAuthors.length) lines.push(`Muted authors: ${mutedAuthors.join(', ')}`);
       if (kindOverrides.length) lines.push(`Content kind overrides: ${kindOverrides.join(', ')}`);
-      if (learnedTopics.length) lines.push(`Learned favorite topics: ${learnedTopics.join(', ')}`);
+      if (!closedPrivate && learnedTopics.length) lines.push(`Learned favorite topics: ${learnedTopics.join(', ')}`);
       lines.push(
         '',
         allowed

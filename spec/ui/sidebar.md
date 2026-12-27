@@ -1,5 +1,5 @@
 ---
-status: draft
+status: final
 code:
   - src/ui/App.tsx
   - src/ui/FilterPanel.tsx

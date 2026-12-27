@@ -214,7 +214,7 @@ test('a PIN space has AI summaries, Like and Save once unlocked, and shows and k
     const post = page.locator('.newsroom-card', { hasText: `About ${secret}` });
     await expect(post.getByText(`Summary of ${secret}`)).toBeVisible({ timeout: 15_000 });
     await post.getByRole('button', { name: /^Like/ }).click();
-    await expect(page.locator('.toast')).toHaveText(/^Liked(?! ·)/);
+    await expect(page.locator('.toast')).toContainText('Liked · boosts similar topics');
     await post.getByRole('button', { name: /^Save/ }).click();
     await expect(page.locator('.toast')).toContainText('Saved post');
     expect(await stored()).toContain(`Summary of ${open}`);
@@ -252,6 +252,61 @@ test('a PIN space has AI summaries, Like and Save once unlocked, and shows and k
     await expect(settings).not.toContainText(secret);
     await expect(settings).toContainText(open);
     await expect(prompt).toHaveValue('More about typography');
+    guard.assertClean();
+  } finally {
+    for (const m of made) await removeSpace(page, m.vaultId);
+  }
+});
+
+test('the briefing over all feeds has a PIN space only while it is unlocked, and asks once each time that changes', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36);
+  const [secret, open] = [`Hush ${stamp}`, `Plain ${stamp}`];
+  const made: { vaultId: string; posts: Post[] }[] = [];
+  const asked: string[][] = [];
+  try {
+    await signInDemo(page);
+    for (const title of [secret, open]) made.push(await feedSpace(page, title, [title]));
+    const pinned = made[0].vaultId;
+    await page.evaluate(
+      ({ id, pin }) => fetch(`/api/vaults/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lock: 'pin', pin }) }),
+      { id: pinned, pin: await hashPin('1234') },
+    );
+    await page.route('**/api/feeds/digest?**', async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...(await res.json()), aiAvailable: true } });
+    });
+    await page.route('**/api/feeds/briefing', (route) => {
+      const spaces = ((route.request().postDataJSON() as { privateSpaces?: string[] }).privateSpaces ?? []).filter((id) => id === pinned);
+      asked.push(spaces);
+      return route.fulfill({
+        json: {
+          includesPrivate: spaces.length > 0,
+          usage: { used: 1, limit: 100, day: '2026-12-27' },
+          briefing: { windowKey: '7d', label: '', lang: 'en', headline: spaces.length ? `About ${secret} too` : `Only ${open}`, summary: 'Summary', highlights: [], contrarian: '', cardCount: 2, generatedAt: Date.now(), cached: false, scopeKey: '' },
+        },
+      });
+    });
+    const sidebar = page.locator('.sidebar');
+    const main = page.locator('main');
+    await page.goto('/journal');
+    await sidebar.getByText(secret).first().click();
+    await page.locator('.pin-input').first().fill('1234');
+    await page.locator('.pin-input').first().press('Enter');
+    await expect(page.locator('#newsroom-panel').getByText(`About ${secret}`)).toBeVisible({ timeout: 15_000 });
+    await sidebar.getByRole('tab', { name: 'More' }).click();
+    await sidebar.getByRole('link', { name: 'Feeds' }).click();
+    await main.getByRole('button', { name: /^Feed view/ }).click();
+    await page.getByRole('menuitemradio', { name: /Briefing/ }).click();
+    await expect(main).toContainText(`About ${secret} too`, { timeout: 15_000 });
+    await page.waitForTimeout(500);
+    expect(asked).toEqual([[pinned]]);
+
+    await page.keyboard.press('ControlOrMeta+Shift+L');
+    await expect(main).not.toContainText(secret);
+    await expect(main).toContainText(`Only ${open}`);
+    await page.waitForTimeout(500);
+    expect(asked).toEqual([[pinned], []]);
     guard.assertClean();
   } finally {
     for (const m of made) await removeSpace(page, m.vaultId);

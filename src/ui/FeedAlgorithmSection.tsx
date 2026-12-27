@@ -403,8 +403,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   useEffect(() => {
     if (!vaultId) setEnrichments((cur) => (cur.every((e) => allOpenVaultIds.has(e.vaultId)) ? cur : cur.filter((e) => allOpenVaultIds.has(e.vaultId))));
   }, [vaultId, allOpenVaultIds]);
-  // Weights don't say in which space they were set. While a private one is locked, only those also in an unlocked one are shown.
-  // What was learned is always from open spaces.
+  // Weights, set or learned, don't say from which space. While a private one is locked, only those also in an unlocked one are shown.
   const someLocked = vaults.some((v) => isFeedSpace(v) && locked.has(v.id));
 
   // Scoped vault IDs for DISPLAY: when `vaultId` is set, strictly THIS Space only (even if Cloud AI is off, so zero-AI board
@@ -497,8 +496,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         if (k && !map.has(k)) map.set(k, lbl);
       }
     }
-    if (!vaultId) {
-      for (const k of [...(someLocked ? [] : Object.keys(profile.labelWeights)), ...Object.keys(profile.learnedLabels)]) {
+    if (!vaultId && !someLocked) {
+      for (const k of [...Object.keys(profile.labelWeights), ...Object.keys(profile.learnedLabels)]) {
         if (!map.has(k)) map.set(k, k);
       }
     }
@@ -513,9 +512,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         const k = feedAuthorKey(c.feed?.author || '');
         if (k && (profile.authorWeights[k] || profile.learnedAuthors[k])) set.add(k);
       }
-    }
-    if (!vaultId) {
-      for (const k of [...(someLocked ? [] : Object.keys(profile.authorWeights)), ...Object.keys(profile.learnedAuthors)]) {
+    } else {
+      for (const k of [...Object.keys(profile.authorWeights), ...Object.keys(profile.learnedAuthors)]) {
         set.add(k);
       }
     }

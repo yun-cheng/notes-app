@@ -69,7 +69,7 @@ import {
   parseFeedTitle,
 } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
-import { canUnfurlFeedLinksForVault, vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
+import { canUnfurlFeedLinksForVault, vaultAllowsFeedAi } from '../domain/privacyTiers';
 import {
   clearDcardPostAutoSynced,
   isDcardExtensionLinkedToVault,
@@ -100,8 +100,6 @@ import {
   setFeedCardSaved,
   setFeedCardVote,
   useFeedInteractions,
-  feedLikeTitle,
-  feedVoteMessage,
 } from './feedInteractions';
 
 /** A note or todo, in a sheet over the page it was opened from. */
@@ -487,8 +485,8 @@ function EntryDetail({
     if (!canInteractFeed) return;
     const nextVote: 0 | 1 = isFeedLiked ? 0 : 1;
     try {
-      const res = await setFeedCardVote(accountId, card.id, nextVote);
-      if (isSameActiveAccount()) toast(nextVote === 1 ? feedVoteMessage(1, res) : 'Removed like');
+      await setFeedCardVote(accountId, card.id, nextVote);
+      if (isSameActiveAccount()) toast(nextVote === 1 ? 'Liked · boosts similar topics & author' : 'Removed like');
     } catch (err) {
       if (!isSameActiveAccount() || (err instanceof Error && err.message === 'Account changed')) return;
       toast(err instanceof Error ? err.message : 'Could not update like.');
@@ -509,7 +507,7 @@ function EntryDetail({
     card.id,
     !viewOnly &&
       !!card.feed &&
-      vaultIsOpenToFeedAi(homeVault) &&
+      vaultAllowsFeedAi(homeVault) &&
       !card.deleted &&
       !card.archived &&
       !card.template &&
@@ -1000,8 +998,7 @@ function EntryDetail({
     </>
   );
 
-  // Fail-closed: never read cached previews or send encrypted/unknown vault URLs to the server. A feed's links aren't sent
-  // from a PIN or hidden space either, as for any link's preview in a post.
+  // Fail-closed: never read cached previews or send encrypted/unknown vault URLs to the server.
   const canAutoLoadShortMedia = card.feed
     ? canUnfurlFeedLinksForVault(homeVault, { viewOnly, isKeyringEncrypted: keyring.isEncrypted(card.vaultId) })
     : !viewOnly && !!homeVault && !homeVault.encryption && !keyring.isEncrypted(card.vaultId);
@@ -1270,7 +1267,7 @@ function EntryDetail({
                       type="button"
                       className={`btn btn--quiet feed-post-page__like${isFeedLiked ? ' is-active is-liked' : ''}`}
                       aria-pressed={isFeedLiked}
-                      title={feedLikeTitle(isFeedLiked, homeVault)}
+                      title={isFeedLiked ? 'Liked · boosts similar posts in For You' : 'Like · boosts similar posts in For You'}
                       onClick={() => void handleToggleFeedLike()}
                     >
                       <Icon name="heart" size={14} />

@@ -1,24 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { dcardMegapxFallbackUrls, normalizeDcardMegapxImageUrl } from '../domain/feedDisplay';
-import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import type { Vault } from '../domain/types';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchWebPicture } from '../sync/http';
 import { useViewOnly } from './viewOnly';
 
-/**
- * Fail-closed gate for server-side `/api/fetch-image` proxying: never leak image URLs from
- * encrypted, PIN-locked, hidden, withheld, `members_need_pin`, or Cloud-AI-disabled spaces.
- */
+/** Whether our server may fetch a feed's image: never for an encrypted, withheld or Cloud-AI-disabled space. */
 export function canProxyFeedImageForVault(
   vault: Vault | null | undefined,
   isKeyringEncrypted = false,
 ): boolean {
-  if (!vault || isKeyringEncrypted) return false;
-  if (vault.encryption || vault.lock === 'pin' || vault.pin || vault.hidden || vault.members_need_pin || vault.withheld) {
-    return false;
-  }
-  return vaultAllowsCloudTranslate(vault);
+  return !isKeyringEncrypted && vaultAllowsFeedAi(vault);
 }
 
 /**

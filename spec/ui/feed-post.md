@@ -1,5 +1,5 @@
 ---
-status: draft
+status: final
 code:
   - src/ui/EntrySheet.tsx
   - src/ui/FeedReaderBody.tsx
@@ -80,7 +80,7 @@ the top are icons only.
   stays a link in the sentence. Written again on its own it goes, whatever a share button added to the address. 4 cards at
   most, then addresses. A card is 68px high waiting, loaded, or with only the site and path, for a page that says nothing or
   asks to sign in. Settings can make them one line, or off, which leaves the addresses.
-- **Photos:** http:// is tried as https://, then through our server (not in private spaces), then shown as a link. A press opens
+- **Photos:** http:// is tried as https://, then through our server (not in encrypted spaces, or with Cloud translation off), then shown as a link. A press opens
   the viewer over all the post's photos; one in a comment, only that comment's.
 - **YouTube:** its picture first. The player loads only when pressed.
 - **Short-media links** (lurl.cc, myppt.cc and others) load by themselves, one at a time, trying passwords that opened another
@@ -107,7 +107,7 @@ the top are icons only.
   yet.", or, when it says there are some, "This post has 24 comments." and how to get them.
 - **Dcard wants a check:** a bar above the text says why, with "Open Dcard to verify ↗" and "Retry". It tries again when you
   come back to the app.
-- **Private spaces (encrypted, PIN or hidden) and view-only:** nothing about a link leaves the app, short-media links
+- **Encrypted spaces and view-only:** nothing about a link leaves the app, short-media links
   too: its card shows only the site and path, and opens outside.
 - **Encrypted, Cloud translation off, or view-only:** no AI, Like or Save.
 - **Dark:** PTT's text colours have their own dark set, in `styles.css` (`ptt`); on a coloured background they stay the same.

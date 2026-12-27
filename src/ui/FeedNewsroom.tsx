@@ -108,8 +108,6 @@ import {
   setFeedCardSaved,
   setFeedCardVote,
   useFeedInteractions,
-  feedLikeTitle,
-  feedVoteMessage,
 } from './feedInteractions';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
@@ -274,6 +272,9 @@ export interface FeedNewsroomProps {
 
 const NEWSROOM_PAGE_SIZE = 36;
 const EMPTY_EMBEDDINGS: ReadonlyMap<string, Int8Array> = new Map();
+
+/** A board suggested without saying which topics it matches. */
+const withoutTopics = (d: FeedBoardDiscovery): FeedBoardDiscovery => ({ ...d, reason: 'Posts similar to what you read' });
 
 export default function FeedNewsroom({
   cards,
@@ -717,11 +718,15 @@ export default function FeedNewsroom({
         const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
         const asked = latest();
         const reqPromise = fetchFeedDigestState(
-          { vaultId, limit: 300, lang: browserLang, privateSpaces: vaultId ? [] : unlockedPrivateFeedSpaces(asked.vaults, asked.locked) },
+          { vaultId, limit: 300, lang: browserLang, privateSpaces: unlockedPrivateFeedSpaces(asked.vaults, asked.locked) },
           targetAccountId,
         );
         registerFeedInteractionsHydration(targetAccountId, interactionScopeKey, reqPromise);
-        const res = await reqPromise;
+        const answer = await reqPromise;
+        // One may have been locked since it was asked for: then the reason a board is suggested may name a topic read there.
+        const res = asked.vaults.some((v) => isFeedSpace(v) && !asked.locked.has(v.id) && latest().locked.has(v.id))
+          ? { ...answer, discoveries: answer.discoveries?.map(withoutTopics) }
+          : answer;
         const isCurrent =
           mountedRef.current &&
           reqId === stateReqRef.current &&
@@ -871,6 +876,8 @@ export default function FeedNewsroom({
     return {
       open: new Set(all.filter((id) => !locked.has(id))),
       all: new Set(all),
+      /** Feed Spaces that aren't locked, encrypted ones too: what was learned in one stays known. */
+      feeds: new Set(vaults.filter((v) => isFeedSpace(v) && !v.withheld && !locked.has(v.id)).map((v) => v.id)),
       /** With no PIN and not hidden: those a briefing over all feeds may be about. */
       public: new Set(vaults.filter((v) => vaultIsOpenToFeedAi(v)).map((v) => v.id)),
     };
@@ -882,24 +889,37 @@ export default function FeedNewsroom({
     if ([...prev.open].some((id) => !aiVaultIds.open.has(id))) {
       setEnrichments((cur) => new Map([...cur].filter(([, ai]) => aiVaultIds.open.has(ai.vaultId))));
       madeCommentSummaries.current.clear();
-      // The topic picked may be named after its posts. A space's own page has only its own.
-      if (!vaultId && latest().vaults.some((v) => isFeedSpace(v) && prev.open.has(v.id) && !aiVaultIds.open.has(v.id))) setSelectedLabel('');
     }
-    if ([...prev.all].every((id) => aiVaultIds.all.has(id)) && [...prev.public].every((id) => aiVaultIds.public.has(id))) {
-      // Unlocked while all feeds are open: its posts have just joined them, without their summaries.
-      if (!vaultId && [...aiVaultIds.open].some((id) => prev.all.has(id) && !prev.open.has(id))) void loadState({ force: true });
+    const dropBriefing = () => {
+      briefingReqRef.current++;
+      askReqRef.current++;
+      setBriefingLoading(false);
+      setAskLoading(false);
+      setBriefing(null);
+      setAskResult(null);
+      setBriefingEpoch((n) => n + 1);
+    };
+    if ([...prev.feeds].some((id) => !aiVaultIds.feeds.has(id))) {
+      // The reason a board is suggested may name a topic read there.
+      setDiscoveries((cur) => cur.map(withoutTopics));
+      // A space's own page has only its own. Over all feeds, the briefing, an answer and the topic picked may be about its posts.
+      if (!vaultId) {
+        dropBriefing();
+        setSelectedLabel('');
+      }
+    }
+    if (![...prev.all].every((id) => aiVaultIds.all.has(id)) || ![...prev.public].every((id) => aiVaultIds.public.has(id))) {
+      dropBriefing();
+      setLatestMorningBriefing(null);
+      void loadState({ force: true });
       return;
     }
-    briefingReqRef.current++;
-    askReqRef.current++;
-    setBriefingLoading(false);
-    setAskLoading(false);
-    setLatestMorningBriefing(null);
-    setBriefing(null);
-    setAskResult(null);
-    setBriefingEpoch((n) => n + 1);
-    void loadState({ force: true });
-  }, [aiVaultIds, vaultId, latest, loadState]);
+    // Unlocked while all feeds are open: its posts have just joined them, without their summaries, and the briefing has none.
+    if (!vaultId && [...aiVaultIds.feeds].some((id) => prev.all.has(id) && !prev.open.has(id) && aiVaultIds.open.has(id))) {
+      setBriefingEpoch((n) => n + 1);
+      void loadState({ force: true });
+    }
+  }, [aiVaultIds, vaultId, loadState]);
 
   // Background implicit signal batches update learned state silently without changing displayed scores or list order!
   useFeedSignalProfileUpdates((updatedProfile) => {
@@ -945,6 +965,8 @@ export default function FeedNewsroom({
       const win = opts.windowKey ?? briefingWindow;
       const lbl = opts.label !== undefined ? opts.label : selectedLabel;
       const reqId = ++briefingReqRef.current;
+      const { vaults: allVaults, locked: lockedNow } = latest();
+      const privateSpaces = vaultId ? [] : unlockedPrivateFeedSpaces(allVaults, lockedNow);
       setBriefingLoading(true);
       setBriefingError(null);
       if (!opts.force) setBriefing(null);
@@ -953,12 +975,14 @@ export default function FeedNewsroom({
           windowKey: win,
           label: lbl || undefined,
           vaultId,
+          privateSpaces,
           lang: effectiveLang,
           force: opts.force,
         });
         if (!mountedRef.current || reqId !== briefingReqRef.current) return;
         setBriefing(res.briefing);
-        if (win === '24h' && !lbl && !vaultId && res.briefing.cardCount > 0) {
+        // The morning one is kept, and shown while they're locked.
+        if (win === '24h' && !lbl && !vaultId && !res.includesPrivate && res.briefing.cardCount > 0) {
           setLatestMorningBriefing(res.briefing);
         }
       } catch (err) {
@@ -969,13 +993,27 @@ export default function FeedNewsroom({
         if (mountedRef.current && reqId === briefingReqRef.current) setBriefingLoading(false);
       }
     },
-    [viewOnly, cloudAiAllowed, briefingWindow, selectedLabel, vaultId, effectiveLang],
+    [viewOnly, cloudAiAllowed, briefingWindow, selectedLabel, vaultId, effectiveLang, latest],
   );
 
   const hasCards = unmutedCards.length > 0;
   const currentVaultKey = vaultId ?? '__all__';
+  // The morning briefing is the last 24 hours' over all feeds, but has none of the PIN and hidden spaces unlocked now.
+  const morningBriefing =
+    briefingWindow === '24h' &&
+    !selectedLabel &&
+    !vaultId &&
+    latestMorningBriefing &&
+    sameLanguageCode(latestMorningBriefing.lang, effectiveLang) &&
+    !vaults.some((v) => isFeedSpace(v) && vaultAllowsFeedAi(v) && !vaultIsOpenToFeedAi(v) && !locked.has(v.id))
+      ? latestMorningBriefing
+      : null;
   useEffect(() => {
-    if (mode !== 'briefing' || loading || loadError || loadedVaultKeyRef.current !== currentVaultKey) return;
+    if (mode !== 'briefing' || loading || loadError || loadedVaultKeyRef.current !== currentVaultKey) {
+      // One about to be asked for no longer is; its own answer, if already asked for, ends this itself.
+      if (loadError) setBriefingLoading(false);
+      return;
+    }
     if (!hasCards || !cloudAiAllowed) {
       briefingReqRef.current++;
       setBriefing(null);
@@ -983,15 +1021,9 @@ export default function FeedNewsroom({
       setBriefingLoading(false);
       return;
     }
-    if (
-      briefingWindow === '24h' &&
-      !selectedLabel &&
-      !vaultId &&
-      latestMorningBriefing &&
-      sameLanguageCode(latestMorningBriefing.lang, effectiveLang)
-    ) {
+    if (morningBriefing) {
       briefingReqRef.current++;
-      setBriefing(latestMorningBriefing);
+      setBriefing(morningBriefing);
       setBriefingError(null);
       setBriefingLoading(false);
       return;
@@ -1003,7 +1035,13 @@ export default function FeedNewsroom({
       setBriefingLoading(false);
       return;
     }
-    void loadBriefing({ windowKey: briefingWindow, label: selectedLabel });
+    // Each request may use a daily AI call, so it waits a moment: locking or unlocking a space changes several of these one
+    // after another, and just after a page opens its address can still take the view back to For You and here again.
+    briefingReqRef.current++;
+    setBriefing(null);
+    setBriefingLoading(true);
+    const soon = setTimeout(() => void loadBriefing({ windowKey: briefingWindow, label: selectedLabel }), 150);
+    return () => clearTimeout(soon);
   }, [
     mode,
     briefingWindow,
@@ -1014,9 +1052,7 @@ export default function FeedNewsroom({
     hasCards,
     cloudAiAllowed,
     viewOnly,
-    vaultId,
-    latestMorningBriefing,
-    effectiveLang,
+    morningBriefing,
     loadBriefing,
     briefingEpoch,
   ]);
@@ -1163,8 +1199,6 @@ export default function FeedNewsroom({
       markFeedCardEngaged(card.id);
     }
     const isVote = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
-    // Only votes count there, and it mustn't look as if a newer profile were on its way.
-    if (!isVote && !vaultIsOpenToFeedAi(vaultById.get(card.vaultId))) return;
     const seq = ++profileSeqRef.current;
     if (isVote) {
       const nextVote: -1 | 0 | 1 = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
@@ -1173,7 +1207,8 @@ export default function FeedNewsroom({
         if (!mountedRef.current) return;
         // Keep current list order & scores frozen while browsing; new preferences take effect on next visit.
         applyServerProfile(res.profile, seq, { rerank: false });
-        if (nextVote !== 0) toast(feedVoteMessage(nextVote, res));
+        if (signal === 'vote_up') toast('Liked · boosts similar topics & author');
+        else if (signal === 'vote_down') toast('Dialed down similar topics & author');
       } catch (err) {
         if (mountedRef.current) {
           toast(err instanceof Error ? err.message : 'Could not save feedback.');
@@ -1294,6 +1329,7 @@ export default function FeedNewsroom({
         windowKey: briefingWindow,
         label: selectedLabel || undefined,
         vaultId,
+        privateSpaces: vaultId ? [] : unlockedPrivateFeedSpaces(latest().vaults, latest().locked),
         lang: effectiveLang,
       });
       if (!mountedRef.current || reqId !== askReqRef.current) return;
@@ -1432,7 +1468,7 @@ export default function FeedNewsroom({
     if (!vaultId || topForYouCardId === undefined) return;
     rememberFeedTopPost(accountId, vaultId, topForYouCardId);
   }, [accountId, vaultId, topForYouCardId]);
-  const currentVaultTrackable = !currentVault || vaultIsOpenToFeedAi(currentVault);
+  const currentVaultTrackable = !currentVault || vaultAllowsFeedAi(currentVault);
   useFeedScrollSkipObserver(
     storyListRef,
     !viewOnly &&
@@ -1531,10 +1567,18 @@ export default function FeedNewsroom({
     return map;
   }, [trends, enrichments]);
 
-  const checkInSuggestions = useMemo(
-    () => computeTasteCheckInSuggestions(profile, labelDisplayByKey, nowTick),
-    [profile, labelDisplayByKey, nowTick],
-  );
+  // What was learned doesn't say from which space. While a private one is locked, only what's also in the posts here is named.
+  const someLocked = vaults.some((v) => isFeedSpace(v) && locked.has(v.id));
+  const checkInSuggestions = useMemo(() => {
+    if (!someLocked) return computeTasteCheckInSuggestions(profile, labelDisplayByKey, nowTick);
+    const here: Record<FeedTasteSuggestion['bucket'], ReadonlySet<string> | null> = {
+      labelWeights: new Set(labelDisplayByKey.keys()),
+      authorWeights: new Set(cards.map((c) => feedAuthorKey(c.feed?.author || c.feed?.source || ''))),
+      sourceWeights: new Set(cards.map((c) => feedSourceKey(c.feed))),
+      kindWeights: null,
+    };
+    return computeTasteCheckInSuggestions(profile, labelDisplayByKey, nowTick, { allow: (s) => here[s.bucket]?.has(s.key) ?? true });
+  }, [profile, labelDisplayByKey, nowTick, someLocked, cards]);
 
   const visibleDiscoveries = useMemo(
     () => discoveries.filter((d) => !dismissedDiscoveries.has(d.board)),
@@ -1634,10 +1678,10 @@ export default function FeedNewsroom({
             aria-label={liked ? (dcardLikes ? `Unlike (${dcardLikes})` : 'Unlike') : dcardLikes ? `Like (${dcardLikes})` : 'Like'}
             title={
               liked
-                ? `${feedLikeTitle(true, vaultById.get(card.vaultId))} (click to remove)`
+                ? 'Liked · boosts similar posts in For You (click to remove)'
                 : dcardLikes
-                  ? `${card.feed?.dcardLikeCount ?? 0} likes${vaultIsOpenToFeedAi(vaultById.get(card.vaultId)) ? ' · Like to boost similar posts' : ''}`
-                  : feedLikeTitle(false, vaultById.get(card.vaultId))
+                  ? `${card.feed?.dcardLikeCount ?? 0} likes · Like to boost similar posts`
+                  : 'Like · boosts similar posts in For You'
             }
             onClick={(e) => {
               e.stopPropagation();
@@ -1920,7 +1964,7 @@ export default function FeedNewsroom({
                           // Read list, which goes by that, while it's being read.
                           if (willOpen && !isRead) markFeedCardRead(card.id);
                           if (willOpen && canTrackCardSignals(card)) {
-                            if (vaultIsOpenToFeedAi(vaultById.get(card.vaultId))) queueFeedSignal(card.id, 'expand_summary');
+                            queueFeedSignal(card.id, 'expand_summary');
                           }
                         }}
                       >

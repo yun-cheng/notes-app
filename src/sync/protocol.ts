@@ -774,8 +774,6 @@ export interface FeedFeedbackResponse {
   profile: FeedTasteProfile;
   vote: -1 | 0 | 1;
   saved?: boolean;
-  /** False for a post of a PIN or hidden space: the vote stays on the post, and For You learns nothing. */
-  teaches?: boolean;
 }
 
 export interface FeedFeedbackBatchResponse {
@@ -786,6 +784,8 @@ export interface FeedFeedbackBatchResponse {
 export interface FeedBriefingResponse {
   briefing: FeedBriefing;
   usage: FeedAiUsage;
+  /** Over all feeds: whether PIN or hidden spaces were in it, so it mustn't show while they're locked. */
+  includesPrivate?: boolean;
 }
 
 export interface FeedAskCitation {

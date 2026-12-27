@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
+import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import type { NoteCard, TodoCard, Vault } from '../domain/types';
 import { fetchFeedDigestState, getRequestAccount, sendFeedFeedback } from '../sync/http';
 import type { FeedFeedbackResponse } from '../sync/protocol';
@@ -137,18 +137,6 @@ export function canInteractWithFeedCard(
 ): boolean {
   if (viewOnly || !card || !card.feed || card.deleted || card.archived || card.template || card.seq <= 0) return false;
   return vaultAllowsFeedAi(vault);
-}
-
-/** What to say once a post is liked or shown less. In a PIN or hidden space that's kept on the post alone, and teaches nothing. */
-export function feedVoteMessage(vote: 1 | -1, { teaches = true }: Pick<FeedFeedbackResponse, 'teaches'>): string {
-  if (vote === 1) return teaches ? 'Liked · boosts similar topics & author' : 'Liked';
-  return teaches ? 'Dialed down similar topics & author' : 'Shown less';
-}
-
-/** The Like button's tooltip, by the same rule. */
-export function feedLikeTitle(liked: boolean, vault: Vault | undefined): string {
-  const name = liked ? 'Liked' : 'Like';
-  return vaultIsOpenToFeedAi(vault) ? `${name} · boosts similar posts in For You` : name;
 }
 
 /**

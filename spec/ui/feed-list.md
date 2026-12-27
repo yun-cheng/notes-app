@@ -1,5 +1,5 @@
 ---
-status: draft
+status: final
 code:
   - src/ui/FeedNewsroom.tsx
   - src/ui/pages/journal.tsx

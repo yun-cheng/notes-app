@@ -110,6 +110,13 @@ export const AUTO_DIGEST_DAILY_CAP = DAILY_FEED_AI_CALLS - 20;
  */
 const AUTO_DIGEST_WINDOW_MS = 2 * 86_400_000;
 const MAX_ENRICH_BATCH = 10;
+/** The most posts one search for unsummarized posts returns. */
+const MAX_ENRICH_SEARCH = 250;
+/**
+ * With more changes than this since auto-digest last finished (an import, or AI that keeps failing), reading them all
+ * would cost more than reading the window's posts by date.
+ */
+const MAX_AUTO_DIGEST_CHANGES = 1_000;
 const MAX_CRON_AUTO_DIGEST_USERS = 3;
 const MAX_CRON_BRIEFINGS_PER_TICK = 3;
 const MAX_PUSH_AUTO_DIGEST_LANGS = 3;
@@ -728,6 +735,8 @@ async function loadUserFeedCards(
   opts: {
     vaultId?: string;
     sinceMs?: number;
+    /** Only posts added or changed after this `seq`. Reads just those, where `sinceMs` alone reads every post in the window. */
+    sinceSeq?: number;
     limit?: number;
     cardIds?: string[];
     onlyUnenrichedForLang?: string;
@@ -799,6 +808,12 @@ async function loadUserFeedCards(
           NOT_VIEW_ONCE_SQL('c'),
         ];
         const condBinds: unknown[] = [v.id, at];
+        // Named, as the `ORDER BY` would otherwise draw the planner to the index by date, which knows nothing of `seq`.
+        const index = opts.sinceSeq ? ' INDEXED BY cards_vault_seq' : '';
+        if (opts.sinceSeq) {
+          conds.push(`c.seq > ?`);
+          condBinds.push(opts.sinceSeq);
+        }
         if (opts.onlyUnenrichedForLang) {
           joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
           joinBinds.push(opts.onlyUnenrichedForLang);
@@ -855,7 +870,7 @@ async function loadUserFeedCards(
           .prepare(
             `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, c.expires_at,
                     coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) AS sort_at
-             FROM cards c
+             FROM cards c${index}
              ${joins.join('\n             ')}
              WHERE ${conds.join(' AND ')}
              ORDER BY coalesce(json_extract(c.payload, '$.createdAt'), c.updated_at) DESC
@@ -894,6 +909,10 @@ async function loadUserFeedCards(
         NOT_VIEW_ONCE_SQL('c'),
       ];
       const condBinds: unknown[] = [at];
+      if (opts.sinceSeq) {
+        conds.push(`c.seq > ?`);
+        condBinds.push(opts.sinceSeq);
+      }
       if (opts.onlyUnenrichedForLang) {
         joins.push(`LEFT JOIN feed_card_ai fa ON fa.card_id = c.id AND fa.lang = ?`);
         joinBinds.push(opts.onlyUnenrichedForLang);
@@ -1875,6 +1894,7 @@ async function enrichFeedCardsForUser(
     lang?: string;
     maxItems?: number;
     sinceMs?: number;
+    sinceSeq?: number;
     maxDailyLimit?: number;
     includeAlreadyFresh?: boolean;
     /** Force regeneration via Gemma 4 (bypassing `alreadyFresh` and `feed_url_ai` cache; only honored for explicit small cardIds). */
@@ -1904,18 +1924,22 @@ async function enrichFeedCardsForUser(
     vaultId: opts.vaultId,
     cardIds: opts.cardIds,
     sinceMs: opts.sinceMs,
+    sinceSeq: opts.sinceSeq,
     onlyUnenrichedForLang: !opts.cardIds && explicitLang ? explicitLang : undefined,
     onlyUnenrichedAuto: !opts.cardIds && !explicitLang && opts.onlyUnenriched ? { profileLang: profile.lang } : undefined,
     sourceFilter: opts.sourceFilter,
     includeSensitive: opts.includeSensitive === true,
     outSpaceSummaryLangs: spaceSummaryLangs,
-    limit: opts.cardIds ? opts.cardIds.length : 250,
+    limit: opts.cardIds ? opts.cardIds.length : MAX_ENRICH_SEARCH,
     at: opts.at,
   });
   if (!cards.length) {
     const usage = await readFeedAiUsage(db, userId, day);
     return { ok: true, enriched: [], cacheHits: 0, freshCount: 0, remainingUnenriched: 0, usage };
   }
+
+  // A full search may have left posts out, so while it still finds some to summarize it isn't the last.
+  const maybeMore = opts.onlyUnenriched && cards.length >= MAX_ENRICH_SEARCH ? 1 : 0;
 
   const cardTextById = new Map<string, string>();
   const targetLangByCard = new Map<string, string>();
@@ -2136,7 +2160,7 @@ async function enrichFeedCardsForUser(
       enriched: opts.includeAlreadyFresh ? [...alreadyFresh, ...hydrated] : hydrated,
       cacheHits: hydrated.length + alreadyFreshCount,
       freshCount: 0,
-      remainingUnenriched: deferredHydrateCount,
+      remainingUnenriched: deferredHydrateCount + maybeMore,
       usage,
       ...(Object.keys(embeddings).length ? { embeddings } : {}),
     };
@@ -2416,7 +2440,7 @@ async function enrichFeedCardsForUser(
     enriched: opts.includeAlreadyFresh ? [...alreadyFresh, ...combined] : combined,
     cacheHits: hydrated.length + alreadyFreshCount,
     freshCount: saved.length,
-    remainingUnenriched: Math.max(0, needModel.length - saved.length) + deferredHydrateCount,
+    remainingUnenriched: Math.max(0, needModel.length - saved.length) + deferredHydrateCount + maybeMore,
     usage: usagePayload(used, day),
     ...(Object.keys(embeddings).length ? { embeddings } : {}),
   };
@@ -2836,6 +2860,9 @@ export async function runScheduledFeedAi(
 
   // Step 1: Background Auto-Digest sweep — filter in SQL by `max_seq > tp.last_auto_digest_seq` (using covering
   // index `cards_vault_seq` per open vault) so caught-up users neither scan feed cards nor starve active accounts.
+  // A change of settings, members or privacy sets it to 0, to look at the whole window again. Starting on that makes it
+  // -1, so another change while the AI runs still shows as 0, and isn't lost when the run ends.
+  await env.DB.prepare(`UPDATE feed_taste_profiles SET last_auto_digest_seq = -1 WHERE auto_digest = 1 AND last_auto_digest_seq = 0`).run();
   const { results: autoUsers } = await env.DB.prepare(
     `SELECT user_id, lang, auto_digest_sources, last_auto_digest_seq, max_seq
      FROM (
@@ -2867,6 +2894,9 @@ export async function runScheduledFeedAi(
     const sourceFilter = parseJsonObject(row.auto_digest_sources, sanitizeSourceKeyList, []);
     const outcome = await enrichFeedCardsForUser(env.DB, env.AI, row.user_id, {
       sinceMs: autoSinceMs,
+      ...(row.last_auto_digest_seq > 0 && maxSeq - row.last_auto_digest_seq <= MAX_AUTO_DIGEST_CHANGES
+        ? { sinceSeq: row.last_auto_digest_seq }
+        : {}),
       maxItems: MAX_ENRICH_BATCH,
       maxDailyLimit: AUTO_DIGEST_DAILY_CAP,
       onlyUnenriched: true,
@@ -2880,9 +2910,9 @@ export async function runScheduledFeedAi(
       }
       if (outcome.remainingUnenriched === 0) {
         await env.DB.prepare(
-          `UPDATE feed_taste_profiles SET last_auto_digest_seq = MAX(last_auto_digest_seq, ?) WHERE user_id = ?`,
+          `UPDATE feed_taste_profiles SET last_auto_digest_seq = ? WHERE user_id = ? AND last_auto_digest_seq = ?`,
         )
-          .bind(maxSeq, row.user_id)
+          .bind(maxSeq, row.user_id, row.last_auto_digest_seq)
           .run()
           .catch(() => undefined);
       }

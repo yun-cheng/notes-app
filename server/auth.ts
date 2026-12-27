@@ -100,6 +100,10 @@ export async function upsertUser(db: Database, identity: GoogleIdentity, now: nu
          FROM vault_invites WHERE email = lower(?)`,
       )
       .bind(now, user.id, user.id, user.email),
+    // The posts of a space just joined are older than what auto-digest has looked at.
+    db
+      .prepare(`UPDATE feed_taste_profiles SET last_auto_digest_seq = 0 WHERE user_id = ? AND EXISTS (SELECT 1 FROM vault_invites WHERE email = lower(?))`)
+      .bind(user.id, user.email),
     db.prepare(`DELETE FROM vault_invites WHERE email = lower(?)`).bind(user.email),
     db
       .prepare(

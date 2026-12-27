@@ -280,6 +280,130 @@ describe('D1 row-read hardening invariants', () => {
     expect(await summarized()).toEqual(recent.map((r) => r.id).sort());
   });
 
+  it('auto-digests what came since its last run without reading the posts before, and starts over when a setting changes meanwhile', async () => {
+    const now = Date.UTC(2026, 11, 20, 12);
+    const { signIn, call, push, db } = setup({ startAt: now });
+    const ann = await signIn('ann');
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ autoDigest: true, lang: 'en' }) }, ann.cookie);
+    const post = async (id: string, createdAt: number) => {
+      const payload = notePayload(id, { createdAt, feed: { platform: 'rss', source: 'Blog', url: `https://example.com/${id}`, externalId: id } });
+      expect((await push(ann.cookie, [rec(ann.vault, id, { payload })]))[0].status).toBe('ok');
+    };
+    let whileAiRuns = async () => {};
+    const ai = {
+      run: async (_model: string, input: { messages?: { content: string }[] }) => {
+        await whileAiRuns();
+        const { posts = [] } = JSON.parse(input.messages?.[1]?.content ?? '{}') as { posts?: { id: number }[] };
+        const items = posts.map((p) => ({ id: p.id, labels: ['tech'], summary: 'Summary.', clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [] }));
+        return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
+      },
+    };
+    const searches: { sql: string; binds: unknown[] }[] = [];
+    const realPrepare = db.prepare;
+    db.prepare = (sql: string) => {
+      const stmt = realPrepare(sql);
+      if (!sql.includes('AS sort_at')) return stmt;
+      const realBind = stmt.bind.bind(stmt);
+      stmt.bind = (...binds: unknown[]) => {
+        searches.push({ sql, binds });
+        return realBind(...binds);
+      };
+      return stmt;
+    };
+    const run = async () => (await runScheduledFeedAi({ DB: db, AI: ai as never }, now)).autoDigestedCards;
+    const marker = async () =>
+      (await db.prepare(`SELECT last_auto_digest_seq AS seq FROM feed_taste_profiles WHERE user_id = ?`).bind(ann.user.id).first<{ seq: number }>())!.seq;
+    const seqOf = async (id: string) => (await db.prepare(`SELECT seq FROM cards WHERE id = ?`).bind(id).first<{ seq: number }>())!.seq;
+
+    const setLanguage = async (summaryLang: string) => {
+      await call(`/api/vaults/${ann.vault}`, { method: 'PATCH', body: JSON.stringify({ chat: { feed: { enabled: true, summaryLang } } }) }, ann.cookie);
+    };
+
+    // The first run looks at the whole window. The language changes while its AI runs, so the next one does too.
+    await post('first', now);
+    whileAiRuns = () => setLanguage('ja');
+    expect(await run()).toBe(1);
+    expect(await marker()).toBe(0);
+    whileAiRuns = async () => {};
+    expect(await run()).toBe(1);
+    expect(searches.some((q) => q.sql.includes('c.seq > ?'))).toBe(false);
+    const done = await marker();
+    expect(done).toBe(await seqOf('first'));
+
+    // Published before `first`, but it came after: told apart by when it came, not by its date.
+    await post('came-late', now - 3_600_000);
+    searches.length = 0;
+    whileAiRuns = () => setLanguage('zh-Hant');
+    expect(await run()).toBe(1);
+    const forVault = searches.filter((q) => q.binds.includes(ann.vault));
+    expect(forVault).toHaveLength(1);
+    expect(forVault[0].binds).toContain(done);
+    // With no `sqlite_stat1`, as on D1.
+    const plan = db.raw.prepare(`EXPLAIN QUERY PLAN ${forVault[0].sql}`).all() as { detail: string }[];
+    expect(plan.map((p) => p.detail).join('\n')).toContain('SEARCH c USING INDEX cards_vault_seq (vault_id=? AND seq>?)');
+
+    // The language changed while the AI ran, so both posts are wanted again, in the new one.
+    expect(await marker()).toBe(0);
+    whileAiRuns = async () => {};
+    expect(await run()).toBe(2);
+    expect(await marker()).toBe(await seqOf('came-late'));
+
+    // After very many changes, the window by date is the shorter read.
+    await post('after-an-import', now);
+    await db.prepare(`UPDATE cards SET seq = seq + 5000 WHERE id = 'after-an-import'`).run();
+    searches.length = 0;
+    expect(await run()).toBe(1);
+    expect(searches.some((q) => q.sql.includes('c.seq > ?'))).toBe(false);
+    db.prepare = realPrepare;
+  });
+
+  it('auto-digest goes on past a full search whose posts were mostly done already', async () => {
+    const now = Date.UTC(2026, 11, 20, 12);
+    const { signIn, call, push, db } = setup({ startAt: now });
+    const ann = await signIn('ann');
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ autoDigest: true }) }, ann.cookie);
+    await call(`/api/vaults/${ann.vault}`, { method: 'PATCH', body: JSON.stringify({ chat: { feed: { enabled: true, summaryLang: 'auto' } } }) }, ann.cookie);
+    const ai = {
+      run: async (_model: string, input: { messages?: { content: string }[] }) => {
+        const { posts = [] } = JSON.parse(input.messages?.[1]?.content ?? '{}') as { posts?: { id: number }[] };
+        const items = posts.map((p) => ({ id: p.id, labels: ['tech'], summary: 'Summary.', clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [] }));
+        return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
+      },
+    };
+    const post = (id: string, title: string, createdAt: number) =>
+      rec(ann.vault, id, { payload: notePayload(title, { createdAt, feed: { platform: 'rss', source: 'Blog', url: `https://example.com/${id}`, externalId: id } }) });
+
+    // Mostly English with one Chinese character: SQL takes them for Chinese, so finds no summary of theirs, and they
+    // fill the search each time though each has its English one.
+    const mixed = Array.from({ length: 245 }, (_, i) => post(`mixed-${i}`, `A long English headline about the word 茶 in story number ${i}`, now - i));
+    const plain = Array.from({ length: 12 }, (_, i) => post(`plain-${i}`, `Plain story ${i}`, now - 3_600_000 - i));
+    for (let i = 0; i < mixed.length; i += 40) await push(ann.cookie, mixed.slice(i, i + 40));
+    await push(ann.cookie, plain);
+    const rows = (await db.prepare(`SELECT id FROM cards WHERE id LIKE 'mixed-%'`).all<{ id: string }>()).results;
+    expect(rows).toHaveLength(245);
+
+    // Runs until nothing is left to do, as the schedule would.
+    for (let i = 0; i < 60; i++) if ((await runScheduledFeedAi({ DB: db, AI: ai as never }, now)).autoDigestedCards === 0) break;
+    const done = await db.prepare(`SELECT COUNT(DISTINCT card_id) AS n FROM feed_card_ai WHERE card_id LIKE 'plain-%'`).first<{ n: number }>();
+    expect(done?.n).toBe(12);
+  });
+
+  it("auto-digest looks at a space's older posts once an invited person joins it by signing in", async () => {
+    const { signIn, db } = setup();
+    const ann = await signIn('ann');
+    const ben = await signIn('ben');
+    const setMarker = db.prepare(`INSERT INTO feed_taste_profiles (user_id, auto_digest, last_auto_digest_seq, updated_at) VALUES (?, 1, 500, 0)`);
+    await db.batch([setMarker.bind(ann.user.id), setMarker.bind(ben.user.id)]);
+    const markers = async () =>
+      (await db.prepare(`SELECT last_auto_digest_seq AS seq FROM feed_taste_profiles ORDER BY user_id = ? DESC`).bind(ann.user.id).all<{ seq: number }>()).results.map((r) => r.seq);
+
+    await signIn('ann');
+    expect(await markers()).toEqual([500, 500]);
+    await db.prepare(`INSERT INTO vault_invites (vault_id, email, role, invited_by, created_at) VALUES (?, ?, 'viewer', ?, 0)`).bind(ben.vault, ann.user.email, ben.user.id).run();
+    await signIn('ann');
+    expect(await markers()).toEqual([0, 500]);
+  });
+
   it('looks up reported and summarized posts by ID, and only where they may be read', async () => {
     const now = Date.UTC(2026, 11, 20, 12);
     const summary = { labels: ['tech'], summary: 'Summary.', clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [] };

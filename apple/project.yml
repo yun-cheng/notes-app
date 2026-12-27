@@ -43,6 +43,9 @@ targets:
       - package: WebRTC
       - package: Sparkle
         destinationFilters: [macOS]
+      # What SwiftUI's VideoPlayer is made of. Importing it doesn't link it on the Mac, and showing a video then closes
+      # the app (VideoPlayerTests).
+      - sdk: AVKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.notesapp.notes

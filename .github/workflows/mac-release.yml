@@ -111,6 +111,8 @@ jobs:
           codesign --force --sign - --options runtime --entitlements "$RUNNER_TEMP/entitlements.plist" "$app"
           codesign -d --entitlements - "$app" | grep -q app-sandbox
           codesign --verify --deep --strict "$app"
+          # Without AVKit linked (project.yml), the app builds and opens, but closes as soon as it shows a video.
+          otool -L "$app/Contents/MacOS/Notes App" | grep '/AVKit.framework/'
           # It has to open: an installed app that updates to one that can't has no way to the next.
           "$app/Contents/MacOS/Notes App" &
           opened=$!

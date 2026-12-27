@@ -41,8 +41,8 @@ screens:             its ids in scripts/screenshots/screens.json
 A pull request that changes a file under `code:` updates that spec too. CI checks it. If nothing a person sees or relies on
 changed, say so in a commit message: `Spec-Unchanged: ui/example - ` and why.
 
-**If the owner hasn't approved the change yet, set the spec back to `draft` in the same pull request.** What's `final` is what
-the native apps build next.
+**If the owner asked for the change but hasn't said it's final, set the spec back to `draft` in the same pull
+request.** What's `final` is what the native apps build next.
 
 CI can tell that a spec was updated, not that it's right, so the review compares the two. It doesn't watch `styles.css`, which
 everything shares: a change to a size, a colour or an order made there needs its spec updated all the same.

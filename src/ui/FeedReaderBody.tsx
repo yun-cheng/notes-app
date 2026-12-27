@@ -11,9 +11,10 @@ import {
   type YouTubeEmbedInfo,
 } from '../domain/feedDisplay';
 import { cleanHttpUrl, safeHttpHref } from '../domain/feedParser';
+import { sameLinkKey } from '../domain/linkAddress';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import { canUnfurlFeedLinksForVault } from '../domain/privacyTiers';
-import { reflowPttDoc } from '../domain/pttReflow';
+import { pttDisplayWidth, reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
 import {
   isShortMediaDestructiveUrl,
@@ -36,21 +37,8 @@ import { useViewOnly } from './viewOnly';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
 
+/** How many of a post's links become cards; the rest stay as they were written. */
 export const MAX_FEED_LINKS = 4;
-
-/** Canonical deduplication key for comparing feed links (ignores scheme, leading `www.`, trailing slash, and `#hash`). */
-export function normalizeFeedLinkKey(raw: string): string | null {
-  const safe = safeHttpHref(raw);
-  if (!safe) return null;
-  try {
-    const u = new URL(safe);
-    const host = u.hostname.toLowerCase().replace(/^www\./, '');
-    const path = u.pathname.replace(/\/+$/, '') || '/';
-    return `${host}${u.port ? `:${u.port}` : ''}${path}${u.search}`;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Returns true when a feed link is safe and eligible for `/api/unfurl` previewing (public `http(s)` host,
@@ -72,63 +60,143 @@ export function isPreviewableFeedLinkUrl(raw: string): boolean {
   return true;
 }
 
+interface LinkSurroundings {
+  feedImageSet?: ReadonlySet<string>;
+  quotedPostById?: ReadonlyMap<string, DcardQuotedPost>;
+}
+
+/** Whether a link shows where it was written as a photo, YouTube, a quoted post or short media, not by its address. */
+export function showsInPlace(raw: string, { feedImageSet, quotedPostById }: LinkSurroundings = {}): boolean {
+  return !!(
+    resolveInlineImageUrl(raw, feedImageSet ?? new Set<string>()) ||
+    parseYouTubeEmbed(raw) ||
+    parseShortMediaLink(raw) ||
+    quotedPostById?.has(parseDcardPostUrl(raw)?.postId ?? '')
+  );
+}
+
 /**
- * Extracts ordinary public web URLs from a feed post body for `<LinkCard>` unfurl previews,
- * skipping URLs already rendered inline as images, YouTube videos, Dcard quoted posts, or short-media cards,
- * as well as code blocks, non-public/non-default-port URLs, and the post's own canonical `selfUrl`.
+ * The key (`sameLinkKey`) of a link to show as a card, or null for one that shows as something else, can't be previewed,
+ * or is to the post itself.
  */
-export function extractFeedPreviewLinks(
-  content: JSONNode | undefined | null,
-  opts: {
-    feedImageSet?: ReadonlySet<string>;
-    quotedPostById?: ReadonlyMap<string, DcardQuotedPost>;
-    selfUrl?: string | null;
-  } = {},
-): string[] {
-  if (!content) return [];
-  const feedImageSet = opts.feedImageSet ?? new Set<string>();
-  const quotedPostById = opts.quotedPostById ?? new Map<string, DcardQuotedPost>();
-  const selfKey = opts.selfUrl ? normalizeFeedLinkKey(opts.selfUrl) : null;
-  const selfDcardPostId = opts.selfUrl ? (parseDcardPostUrl(opts.selfUrl)?.postId ?? null) : null;
-  const seenKeys = new Set<string>();
-  const out: string[] = [];
+export function feedLinkCardKey(raw: string, opts: LinkSurroundings & { selfUrl?: string | null } = {}): string | null {
+  if (!raw || showsInPlace(raw, opts) || !isPreviewableFeedLinkUrl(raw)) return null;
+  const key = sameLinkKey(raw);
+  if (!key || !opts.selfUrl) return key;
+  const dcardId = parseDcardPostUrl(raw)?.postId;
+  return key === sameLinkKey(opts.selfUrl) || (dcardId && dcardId === parseDcardPostUrl(opts.selfUrl)?.postId) ? null : key;
+}
 
-  const consider = (raw: string) => {
-    if (!raw) return;
-    if (resolveInlineImageUrl(raw, feedImageSet)) return;
-    if (parseYouTubeEmbed(raw)) return;
-    const parsedDcard = parseDcardPostUrl(raw);
-    if (parsedDcard && (quotedPostById.has(parsedDcard.postId) || (selfDcardPostId && parsedDcard.postId === selfDcardPostId))) {
-      return;
+const AFTER_ADDRESS = new Set(' \t\u3000.。,，;；!！');
+
+/**
+ * Text without what may follow an address at the end of a line and go with it. Null after "…" or "..", as that address was
+ * cut short. A bracket stays: its other half is before the address.
+ */
+function untilAddress(text: string): string | null {
+  let end = text.length;
+  while (end > 0 && AFTER_ADDRESS.has(text[end - 1])) end--;
+  return /^(?:\.\.|…)/.test(text.slice(end)) || text[end - 1] === '…' ? null : text.slice(0, end);
+}
+
+/** An address as written, and not a link with words of its own. Sites cut a long one short with "…". */
+function isWrittenAddress(label: string, href: string): boolean {
+  const bare = (t: string) => {
+    const plain = t.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').toLowerCase();
+    try {
+      return decodeURI(plain);
+    } catch {
+      return plain;
     }
-    if (parseShortMediaLink(raw)) return;
-    const safe = safeHttpHref(raw);
-    if (!safe || !isPreviewableFeedLinkUrl(safe)) return;
-    const key = normalizeFeedLinkKey(safe);
-    if (!key || key === selfKey || seenKeys.has(key)) return;
-    seenKeys.add(key);
-    out.push(safe);
   };
+  const written = bare(label).replace(/(?:…|\.{3})$/, '');
+  return !label.trim() || (!!written && /[./]/.test(written) && bare(href).startsWith(written));
+}
 
-  const walk = (node: JSONNode | undefined) => {
-    if (!node || node.type === 'codeBlock') return;
-    if (node.type === 'text' && typeof node.text === 'string') {
-      const linkMark = (node.marks ?? []).find((m) => m.type === 'link' && typeof m.attrs?.href === 'string');
-      if (linkMark) {
-        consider(String(linkMark.attrs?.href ?? ''));
-      } else {
-        for (const part of splitLinks(node.text)) {
-          if (part.href) consider(part.href);
-        }
+const linkHref = (node: JSONNode): string | null => {
+  const href = node.marks?.find((m) => m.type === 'link')?.attrs?.href;
+  return typeof href === 'string' ? href : null;
+};
+
+/** What says nothing on a line once its address is gone: a quote's colon, an arrow, a bullet. */
+const MARKS_ONLY = /^[\s:：>＞→➜※|｜•‧·*–—-]*$/;
+const saysNothing = (line: readonly JSONNode[]) => line.every((n) => n.type === 'text' && linkHref(n) === null && MARKS_ONLY.test(n.text ?? ''));
+
+/** Whether a line says something besides addresses. */
+const hasWords = (line: readonly JSONNode[]) =>
+  line.some((n) => {
+    if (n.type !== 'text') return true;
+    const href = linkHref(n);
+    if (href !== null) return !isWrittenAddress(n.text ?? '', href);
+    return splitLinks(n.text ?? '').some((part) => !part.href && !MARKS_ONLY.test(part.text));
+  });
+
+/**
+ * What to do with an address at the end of a line: take it out, for its card to show in its place; pass over it, as it
+ * shows as something else (a photo, a video); or leave it, and those before it, in the text.
+ */
+type LineEndLink = 'take' | 'pass' | 'leave';
+
+/**
+ * Takes the addresses at the end of a line out of it. One with words after it, or words for its label, is part of a
+ * sentence and stays. `decide` is told whether the line says something besides.
+ */
+export function takeLineEndLinks(line: readonly JSONNode[], decide: (url: string, withWords: boolean) => LineEndLink): JSONNode[] {
+  let kept = [...line];
+  let taken = false;
+  let at = [...line];
+  const passed: JSONNode[] = [];
+  for (;;) {
+    const last = at[at.length - 1];
+    if (last?.type !== 'text' || typeof last.text !== 'string' || last.marks?.some((m) => m.type === 'code')) break;
+    const before = at.slice(0, -1);
+    const href = linkHref(last);
+    if (href === null) {
+      const text = untilAddress(last.text);
+      if (text === null) break;
+      if (!text) {
+        at = before;
+        continue;
       }
-      return;
+      const end = splitLinks(text).at(-1);
+      if (!end?.href) break;
+      const head = text.slice(0, text.length - end.text.length);
+      if (head) before.push({ ...last, text: head });
+      const what = decide(end.href, hasWords(before));
+      if (what === 'leave') break;
+      if (what === 'pass') passed.unshift({ ...last, text: end.text });
+      else kept = [...before, ...passed];
+      taken ||= what === 'take';
+    } else {
+      if (!last.text.trim() || !isWrittenAddress(last.text, href)) break;
+      const what = decide(href, hasWords(before));
+      if (what === 'leave') break;
+      if (what === 'pass') passed.unshift(last);
+      else kept = [...before, ...passed];
+      taken ||= what === 'take';
     }
-    if (node.content?.length) {
-      for (const child of node.content) walk(child);
-    }
-  };
-  walk(content);
-  return out;
+    at = before;
+  }
+  return taken && saysNothing(kept) ? [] : kept;
+}
+
+/** Columns a line of a BBS post has when it was likely cut at the margin (80, less what quoting and long words leave). */
+const FULL_LINE = 70;
+
+const textOf = (line: readonly JSONNode[]) => line.map((n) => (n.type === 'text' ? (n.text ?? '') : '\uFFFC')).join('');
+
+/**
+ * Whether the BBS cut the address ending this line at its margin, the rest of it starting the next: alone, it would open
+ * the wrong page.
+ */
+export const isCutAtMargin = (line: readonly JSONNode[], next: readonly JSONNode[] | undefined): boolean =>
+  !!next && pttDisplayWidth(textOf(line).trimEnd()) >= FULL_LINE && /^(?!https?:|--|[=_*]{3})[\w~!$&'()*+,;=:@%/?#.-]/i.test(textOf(next));
+
+/** Blocks inside one, or null when none of them shows anything, so a list has no bullet with nothing by it. */
+function renderInside(node: JSONNode, ctx: RenderContext): ReactNode[] | null {
+  const start = node.type === 'orderedList' ? Number(node.attrs?.start ?? 1) || 1 : null;
+  const inside = (node.content ?? []).map((c, i) => renderBlock(c, i, ctx, start === null ? undefined : start + i));
+  return inside.some((n) => n !== null) ? inside : null;
 }
 
 /**
@@ -272,6 +340,19 @@ interface RenderContext {
   seenShortMediaUrls: Set<string>;
   quotedPostById: ReadonlyMap<string, DcardQuotedPost>;
   seenQuotedIds: Set<string>;
+  /** The card key of a link, or null (`feedLinkCardKey`). */
+  linkCardKey: (raw: string) => string | null;
+  /** Whether a link shows as a photo, a video, a quoted post or short media instead of its address. */
+  showsInPlace: (raw: string) => boolean;
+  /** Links shown so far, as cards or in the text. */
+  seenLinkKeys: Set<string>;
+  isPtt: boolean;
+  /** The line before ends in a colon, naming what comes next. */
+  afterColon: boolean;
+  /** How many more may be cards: none with link previews off. */
+  linkCardsLeft: number;
+  allowLinkPreviews: boolean;
+  compactLinks: boolean;
   title: string;
   onOpenImage: (src: string) => void;
 }
@@ -289,6 +370,11 @@ function renderInlineChildren(
   let hasVisibleText = false;
 
   if (!children?.length) return { nodes, images, videos, quotedPosts, shortMedia, hasVisibleText };
+
+  const noteTextLink = (href: string) => {
+    const key = ctx.linkCardKey(href);
+    if (key) ctx.seenLinkKeys.add(key);
+  };
 
   const pushShortMedia = (sm: ParsedShortMediaLink) => {
     if (ctx.seenShortMediaUrls.has(sm.canonicalUrl)) return;
@@ -386,6 +472,8 @@ function renderInlineChildren(
       }
 
       const safe = safeHttpHref(rawHref);
+      // Not one whose label shows nothing: written again, it's the first anyone sees.
+      if (safe && /[^\s\p{Cf}]/u.test(text)) noteTextLink(safe);
       if (labelTrim) hasVisibleText = true;
       let inner: ReactNode = text;
       let pttClass = '';
@@ -448,6 +536,7 @@ function renderInlineChildren(
           return;
         }
         const safe = safeHttpHref(part.href);
+        if (safe) noteTextLink(safe);
         hasVisibleText = true;
         renderedParts.push(
           safe ? (
@@ -510,7 +599,8 @@ export function splitInlineLines(children: readonly JSONNode[] | undefined): JSO
   return lines;
 }
 
-function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode {
+/** `number` is an item's own in its numbered list, for the rest to keep theirs when one shows nothing. */
+function renderBlock(node: JSONNode, idx: number, ctx: RenderContext, number?: number): ReactNode {
   const key = `b-${idx}`;
   switch (node.type) {
     case 'paragraph': {
@@ -536,16 +626,35 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
         pendingLines = [];
       };
 
-      lines.forEach((line, lIdx) => {
+      lines.forEach((written, lIdx) => {
+        const cards: string[] = [];
+        const onThisLine = new Set<string>();
+        let lineEnd = true;
+        const line = takeLineEndLinks(written, (url, withWords) => {
+          const linkKey = ctx.linkCardKey(url);
+          if (!linkKey) return ctx.showsInPlace(url) ? 'pass' : 'leave';
+          if (ctx.isPtt && lineEnd && isCutAtMargin(written, lines[lIdx + 1])) return 'leave';
+          lineEnd = false;
+          // Once each: one written again, or added at the end by its source, goes. Not from after words that name it.
+          if (ctx.seenLinkKeys.has(linkKey)) return (withWords || ctx.afterColon) && !onThisLine.has(linkKey) ? 'leave' : 'take';
+          if (ctx.linkCardsLeft === 0) return 'leave';
+          onThisLine.add(linkKey);
+          ctx.seenLinkKeys.add(linkKey);
+          ctx.linkCardsLeft--;
+          cards.unshift(url);
+          return 'take';
+        });
         const { nodes, images, videos, quotedPosts, shortMedia, hasVisibleText } = renderInlineChildren(
           line,
           ctx,
           `${key}-l${lIdx}`,
         );
+        const said = textOf(line).trim();
+        if (said || cards.length) ctx.afterColon = !cards.length && /[:：]$/.test(said);
         if (hasVisibleText) {
           pendingLines.push(<Fragment key={`ln-${lIdx}`}>{nodes}</Fragment>);
         }
-        if (images.length || videos.length || quotedPosts.length || shortMedia.length) {
+        if (images.length || videos.length || quotedPosts.length || shortMedia.length || cards.length) {
           flushPending();
           images.forEach((img, i) => {
             segments.push(
@@ -576,6 +685,13 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
                 allowServerPreview={ctx.autoLoadShortMedia}
                 autoLoad={ctx.autoLoadShortMedia}
               />,
+            );
+          });
+          cards.forEach((url) => {
+            segments.push(
+              <div key={`${key}-l${lIdx}-link-${url}`} className="feed-reader-link">
+                <LinkCard url={url} preview={ctx.allowLinkPreviews} compact={ctx.compactLinks} />
+              </div>,
             );
           });
         }
@@ -620,29 +736,21 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
       );
     }
     case 'blockquote':
-      return (
-        <blockquote key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
-        </blockquote>
-      );
     case 'bulletList':
-      return (
-        <ul key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
-        </ul>
-      );
-    case 'orderedList':
-      return (
-        <ol key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
-        </ol>
-      );
-    case 'listItem':
-      return (
-        <li key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
+    case 'orderedList': {
+      const inside = renderInside(node, ctx);
+      if (!inside) return null;
+      const Tag = ({ blockquote: 'blockquote', bulletList: 'ul', orderedList: 'ol' } as const)[node.type];
+      return <Tag key={key}>{inside}</Tag>;
+    }
+    case 'listItem': {
+      const inside = renderInside(node, ctx);
+      return inside && (
+        <li key={key} value={number}>
+          {inside}
         </li>
       );
+    }
     case 'codeBlock': {
       const codeText = (node.content ?? []).map((c) => (typeof c.text === 'string' ? c.text : '')).join('');
       return (
@@ -734,7 +842,7 @@ export function FeedReaderBody({
     isKeyringEncrypted: keyring.isEncrypted(card.vaultId),
   });
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
-  const { renderedBlocks, embeddedUrls, embeddedKeys, previewLinks } = useMemo(() => {
+  const { renderedBlocks, embeddedUrls, embeddedKeys } = useMemo(() => {
     const rawFeedImages = card.feed?.images ?? [];
     const rawArchivedImages = card.feed?.archivedImages ?? [];
     const feedImageSet = new Set(
@@ -775,15 +883,18 @@ export function FeedReaderBody({
       seenShortMediaUrls: new Set<string>(),
       quotedPostById,
       seenQuotedIds: new Set<string>(),
+      linkCardKey: (raw) => feedLinkCardKey(raw, { feedImageSet, quotedPostById, selfUrl: card.feed?.url }),
+      showsInPlace: (raw) => showsInPlace(raw, { feedImageSet, quotedPostById }),
+      seenLinkKeys: new Set<string>(),
+      isPtt: card.feed?.platform === 'ptt',
+      afterColon: false,
+      linkCardsLeft: linkStyle === 'off' ? 0 : MAX_FEED_LINKS,
+      allowLinkPreviews,
+      compactLinks: linkStyle === 'compact',
       title: card.title,
       onOpenImage: setViewingUrl,
     };
     const blocks = (effectiveContent.content ?? []).map((node, idx) => renderBlock(node, idx, ctx));
-    const links = extractFeedPreviewLinks(effectiveContent, {
-      feedImageSet,
-      quotedPostById,
-      selfUrl: card.feed?.url,
-    });
     const excluded = new Set<string>(seen);
     for (const raw of rawFeedImages) {
       const norm = normalizePttImageUrl(raw) ?? raw;
@@ -793,12 +904,14 @@ export function FeedReaderBody({
         excluded.add(norm);
       }
     }
-    return { renderedBlocks: blocks, embeddedUrls: excluded, embeddedKeys: seenKeys, previewLinks: links };
+    return { renderedBlocks: blocks, embeddedUrls: excluded, embeddedKeys: seenKeys };
   }, [
     content,
     card.vaultId,
     card.createdAt,
     allowHttpProxy,
+    allowLinkPreviews,
+    linkStyle,
     card.feed?.platform,
     card.feed?.url,
     card.feed?.images,
@@ -809,24 +922,9 @@ export function FeedReaderBody({
     autoLoadShortMedia,
   ]);
 
-  const shownPreviewLinks = linkStyle === 'off' ? [] : previewLinks.slice(0, MAX_FEED_LINKS);
-  const extraLinkCount = linkStyle === 'off' ? 0 : Math.max(0, previewLinks.length - MAX_FEED_LINKS);
-
   return (
     <div className="note-sheet__feed-body">
       <div className="feed-reader-prose">{renderedBlocks}</div>
-      {shownPreviewLinks.length > 0 && (
-        <div className="feed-reader-links" aria-label="Link previews">
-          {shownPreviewLinks.map((url) => (
-            <LinkCard key={url} url={url} preview={allowLinkPreviews} compact={linkStyle === 'compact'} />
-          ))}
-          {extraLinkCount > 0 && (
-            <span className="attachments__more">
-              and {extraLinkCount} more {extraLinkCount === 1 ? 'link' : 'links'}
-            </span>
-          )}
-        </div>
-      )}
       <FeedMedia card={card} excludeUrls={embeddedUrls} excludeKeys={embeddedKeys} />
       <AttachedPhotos card={card} includePureMedia />
       {viewingUrl && (

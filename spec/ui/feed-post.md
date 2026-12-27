@@ -13,6 +13,7 @@ code:
   - src/domain/pttReflow.ts
   - src/domain/pttStyle.ts
   - src/domain/shortMediaLink.ts
+  - src/domain/linkAddress.ts
 features:
   - features/feed-ai-summaries
   - features/feed-likes-and-bookmarks
@@ -38,7 +39,7 @@ opening it marks the post read.
 3. AI summary of the post.
 4. Dcard's verification bar, when needed.
 5. The text, with photos, videos and link cards in their places.
-6. Previews of ordinary links, then photos that had no place in the text, then those saved to Drive.
+6. Photos that had no place in the text, then those saved to Drive.
 7. Dcard: posts it quotes, #tags, then likes, comments, saves and views.
 8. Like and Save.
 9. PTT: Related posts. Then Comments. Other sources have no comments.
@@ -74,7 +75,11 @@ the top are icons only.
 - **PTT's text** keeps its colours. Lines the BBS cut at its margin are joined again, never across lists, headings,
   tables, links, photos or drawings, nor from a quote into the text around it; inside a quote they're joined too. The rules are
   `pttReflow.ts` and its tests. Original line breaks turns it off for this post.
-- **Photos, YouTube, quoted posts and short-media links** show where they are in the text, instead of the address, once each.
+- **Photos, YouTube, quoted posts, short-media and ordinary links** show where they are in the text, instead of the address, once
+  each. An ordinary link becomes its preview card where a line ends with it; with words after it, or words for its label, it
+  stays a link in the sentence. Written again on its own it goes, whatever a share button added to the address. 4 cards at
+  most, then addresses. A card is 68px high waiting, loaded, or with only the site and path, for a page that says nothing or
+  asks to sign in. Settings can make them one line, or off, which leaves the addresses.
 - **Photos:** http:// is tried as https://, then through our server (not in private spaces), then shown as a link. A press opens
   the viewer over all the post's photos; one in a comment, only that comment's.
 - **YouTube:** its picture first. The player loads only when pressed.
@@ -117,6 +122,7 @@ the top are icons only.
 - A Dcard school name can't be pressed or blocked: many people share it. So OP can be highlighted there, but never blocked.
 - PTT lines are joined in the post, but not in the list's preview.
 - A 推 or 噓 line always starts a new comment: each is a vote. Only → lines join the one before.
+- A link is never both in the text and as a card at the end: that read as the post saying it twice.
 - Leftover photos stay in one column, so nothing jumps while the rest of a post loads.
 
 ## Platform differences

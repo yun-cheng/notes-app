@@ -1830,7 +1830,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(postPage.locator('.note-sheet__feed-title')).toHaveText(postSoftClean);
     await expect(postPage.locator('.note-sheet__feed-body')).toBeVisible();
     // Feed post fetches and displays rich link preview card (image + title + description + site) via /api/unfurl, skipping self-link!
-    const linkCards = postPage.locator('.feed-reader-links .link-card');
+    const linkCards = postPage.locator('.feed-reader-link .link-card');
     await expect(linkCards).toHaveCount(1, { timeout: 10_000 });
     const richCard = linkCards.first();
     await expect(richCard).toHaveClass(/link-card--rich/);
@@ -1841,6 +1841,9 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect
       .poll(() => richCard.locator('img.link-card__image').evaluate((img: HTMLImageElement) => img.naturalWidth))
       .toBeGreaterThan(0);
+    // The card is the link: its address isn't written over it as well.
+    await expect(postPage.locator('.note-sheet__feed-body')).toContainText('參考文章');
+    await expect(postPage.locator('.note-sheet__feed-body')).not.toContainText(previewArticleUrl);
     expect(unfurlRequestedUrls).toContain(previewArticleUrl);
     expect(unfurlRequestedUrls.some((u) => u.includes('M.1766001111'))).toBe(false);
     // Verify rich link preview card layout invariants on Desktop Light and Mobile 390px Dark!
@@ -4174,7 +4177,7 @@ test('Feed text selection right-click menu works across Newsroom cards, feed bub
                 platform: 'dcard',
                 author: '@barista',
                 title,
-                text: `${body}\nReference guide ${link}\nhttps://feed-img.test/pour-over.png`,
+                text: `${body}\nReference guide ${link} is worth a read\n${link}/card\nhttps://feed-img.test/pour-over.png`,
                 url: `https://www.dcard.tw/f/coffee/p/99001122`,
                 dcardForum: 'coffee',
                 dcardForumName: '咖啡',
@@ -4340,6 +4343,12 @@ test('Feed text selection right-click menu works across Newsroom cards, feed bub
     const linkMenu = page.getByRole('menu', { name: 'Link' });
     await expect(linkMenu).toBeVisible();
     await expect(linkMenu.getByRole('menuitem', { name: 'Open link' })).toBeVisible();
+    await expect(linkMenu.getByRole('menuitem', { name: 'Copy link address' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(linkMenu).toHaveCount(0);
+
+    // A link shown as its card has the same menu.
+    await prose.locator(`a.link-card[href="${articleLink}/card"]`).click({ button: 'right' });
     await expect(linkMenu.getByRole('menuitem', { name: 'Copy link address' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(linkMenu).toHaveCount(0);
@@ -7035,5 +7044,124 @@ test('a feed space turned private leaves no AI summaries in the browser, and its
     guard.assertClean();
   } finally {
     if (vaultId) await page.evaluate((id) => fetch(`/api/vaults/${id}`, { method: 'DELETE' }), vaultId).catch(() => undefined);
+  }
+});
+
+test('A link in a feed post shows once, as its card where it was written: not again at the foot, nor the text moving as the preview comes', async ({ page }) => {
+  test.setTimeout(90_000);
+  const guard = watchPageErrors(page);
+  const marker = `lk${Date.now().toString(36)}`;
+  const thread = `https://www.threads.com/@someone/post/${marker}`;
+  const official = `https://official-${marker}.example/notes`;
+  const plain = `https://nothing-${marker}.example/a/page`;
+  let vaultId = '';
+
+  try {
+    await signInDemo(page);
+    const feed = await makeFeedSpace(page, `Links ${marker}`);
+    vaultId = feed.id;
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const asked: string[] = [];
+    await page.route('**/api/unfurl', async (route) => {
+      const { url } = route.request().postDataJSON() as { url: string };
+      asked.push(url);
+      await held;
+      const preview = url.startsWith(thread)
+        ? { url, title: 'Someone (@someone) on Threads', description: '今天的發表會重點整理，還有現場照片跟大家分享。'.repeat(4), site: 'Threads' }
+        : { url };
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(preview) });
+    });
+    await pushPosts(page, feed.token, [
+      {
+        externalId: `dcard:28${Date.now()}`,
+        platform: 'dcard',
+        dcardForum: 'tech_job',
+        dcardForumName: '科技業',
+        title: `Thread story ${marker}`,
+        // As a source gives it: the thread, a link within a sentence, and then both again at the end with what sharing adds.
+        text: [
+          '有人看到這串嗎',
+          `${thread}?xmt=AQF0abcdefghijklmnop&slof=1`,
+          '留言也很精彩',
+          `官方說明 ${official} 寫得很清楚`,
+          `也有人貼這個：${plain}`,
+          '以上分享',
+          `${thread.replace('threads.com', 'threads.net')} ${official}?utm_source=share`,
+          `- ${thread}\n- ${official}`,
+        ].join('\n\n'),
+        url: `https://www.dcard.tw/f/tech_job/p/28${Date.now()}`,
+        author: '國立臺灣大學',
+        dcardCommentCount: 0,
+        publishedAt: Date.now() - 5 * 60_000,
+      },
+    ]);
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await page.locator('.newsroom-card', { hasText: `Thread story ${marker}` }).locator('.newsroom-card__title-btn').click();
+    const body = page.locator('.feed-post-page .note-sheet__feed-body');
+    const cards = body.locator('.link-card');
+    const after = body.getByText('留言也很精彩');
+    await expect(cards).toHaveCount(2, { timeout: 15_000 });
+    await expect.poll(() => asked.length).toBe(2);
+    const waitingTop = (await after.boundingBox())!.y;
+    const last = body.getByText('以上分享');
+    const waitingLast = (await last.boundingBox())!.y;
+
+    answer();
+    const card = cards.first();
+    await expect(card).toContainText('Someone (@someone) on Threads');
+    expect((await after.boundingBox())!.y).toBe(waitingTop);
+    // Under the card of a page that had nothing to show, too.
+    expect((await last.boundingBox())!.y).toBe(waitingLast);
+    expect((await body.boundingBox())!.y + (await body.boundingBox())!.height - waitingLast, 'nothing after the last words, not even empty bullets').toBeLessThan(60);
+    await expect(body.locator('li')).toHaveCount(0);
+    // Where it was written, between the lines it was between.
+    const box = (await card.boundingBox())!;
+    expect(box.y).toBeGreaterThan((await body.getByText('有人看到這串嗎').boundingBox())!.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(waitingTop);
+    // No address of it in the text, and nothing at the foot.
+    await expect(body).not.toContainText('threads.com/@someone');
+    await expect(body).not.toContainText('threads.net');
+    await expect(body.getByRole('link', { name: official })).toHaveCount(1);
+    await expect(body.locator(`a[href^="${official}"]`)).toHaveCount(1);
+    // One with no preview says its address.
+    await expect(cards.nth(1)).toContainText('/a/page');
+    await expect(cards.nth(1)).toHaveAttribute('href', plain);
+    expect([...asked].sort()).toEqual([`${thread}?xmt=AQF0abcdefghijklmnop&slof=1`, plain].sort());
+
+    await assertLayoutInvariants(page, 'Link in its place 1280px Light');
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Link in its place 768px');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await assertLayoutInvariants(page, 'Link in its place 390px Dark', { expectDark: true });
+
+    // Latest has its cards under the text, as a chat does, so an address on its own there isn't written as well.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await pickMenu(page.locator('main.main'), /^Feed view/, 'Latest');
+    await pickMenu(page.locator('main.main'), /^Read status/, /^All posts/);
+    const bubble = page.locator('.bubble--feed', { hasText: `Thread story ${marker}` });
+    await expect(bubble.locator('.link-card')).toHaveCount(3, { timeout: 15_000 });
+    await expect(bubble.locator('.link-card', { hasText: 'Someone (@someone) on Threads' })).toHaveCount(1);
+    await expect(bubble).toContainText('有人看到這串嗎');
+    await expect(bubble).not.toContainText('threads.com/@someone');
+    await expect(bubble).not.toContainText('threads.net');
+    await expect(bubble).not.toContainText('?utm_source=share');
+
+    // With previews off the addresses stay, once each still.
+    await page.evaluate(() => localStorage.setItem('notes-app:display', JSON.stringify({ links: 'off' })));
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await pickMenu(page.locator('main.main'), /^Feed view/, 'For You');
+    await pickMenu(page.locator('main.main'), /^Read status/, /^All posts/);
+    await page.locator('.newsroom-card', { hasText: `Thread story ${marker}` }).locator('.newsroom-card__title-btn').click();
+    await expect(last).toBeVisible({ timeout: 15_000 });
+    await expect(cards).toHaveCount(0);
+    await expect(body.locator(`a[href^="${thread}"]`)).toHaveCount(1);
+    await expect(body.locator(`a[href^="${official}"]`)).toHaveCount(1);
+    await expect(body).not.toContainText('threads.net');
+    guard.assertClean();
+  } finally {
+    if (vaultId) await page.evaluate((v) => fetch(`/api/vaults/${encodeURIComponent(v)}`, { method: 'DELETE' }).then(() => undefined), vaultId).catch(() => undefined);
   }
 });

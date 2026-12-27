@@ -27,6 +27,7 @@ import { FileChip } from './files';
 import { ContextMenu, PhotoItems, Shield, VideoItems, type Point } from './EntryMenu';
 import { Icon } from './Icon';
 import { useLinkPreview } from './useLinkPreview';
+import { sameLinkKey } from '../domain/linkAddress';
 import { isShortMediaDestructiveUrl, isShortMediaHostedUrl, parseShortMediaLink } from '../domain/shortMediaLink';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useBackdropClose } from './useBackdrop';
@@ -66,18 +67,23 @@ export function mediaCount(items: readonly Media[]): string {
 const MAX_PHOTOS = 6;
 const MAX_LINKS = 3;
 
+/** One key for the addresses of one page, or of one shared photo. */
+const cardedLinkKey = (url: string) => {
+  const sm = parseShortMediaLink(url);
+  return sm ? `sm:${sm.canonicalUrl}` : (sameLinkKey(url) ?? url);
+};
+
 /** An entry's photos and videos, its voice messages, files and web links, worked out again only when its text changes. */
 function useAttached(card: Card) {
   return useMemo(() => {
     const all = fileAttachments(card.content);
     const rawLinks = linkUrls(card.content);
     // Single-line todos store their text in `card.title`; include any `lurl.cc`/`myppt.cc` links there too,
-    // and deduplicate canonical short-media URL variants (`http://` vs `https://www.`).
+    // and show one page once, however its address was shared.
     const found: string[] = [];
     const seen = new Set<string>();
     const addLink = (url: string) => {
-      const sm = parseShortMediaLink(url);
-      const key = sm ? `sm:${sm.canonicalUrl}` : url;
+      const key = cardedLinkKey(url);
       if (seen.has(key)) return;
       seen.add(key);
       found.push(url);
@@ -205,6 +211,26 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card, includePureMe
     </>
   );
 });
+
+/** What `previewParts` writes before a list's item. */
+const LIST_MARKER = /^(?:[•☐☑]|\d+\.)\s+/;
+
+/**
+ * Whether a line of a feed post's bubble is only addresses that have their cards under the text, so they needn't be
+ * written as well. A source often gives a post's links again at its end.
+ */
+export function useIsCardedAddress(card: Card): (line: string) => boolean {
+  const off = usePreview(card).links === 'off' || card.type === 'tag' || !card.feed;
+  const { found } = useAttached(card);
+  return useMemo(() => {
+    const keys = new Set(off ? [] : found.filter((url) => !isShortMediaDestructiveUrl(url)).slice(0, MAX_LINKS).map(cardedLinkKey));
+    return (line) => {
+      if (!keys.size) return false;
+      const parts = splitLinks(line.trim().replace(LIST_MARKER, ''));
+      return parts.some((p) => p.href) && parts.every((p) => (p.href ? keys.has(cardedLinkKey(p.href)) : /^[\s.。,，;；!！]*$/.test(p.text)));
+    };
+  }, [off, found]);
+}
 
 /**
  * An entry's voice messages, files and web links, inside its bubble under its text and above its tags and time

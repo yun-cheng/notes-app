@@ -11,12 +11,13 @@ import {
   updateRememberedFeedPostScroll,
 } from './feedSpaceSession';
 import {
-  extractFeedPreviewLinks,
+  feedLinkCardKey,
+  isCutAtMargin,
   isPreviewableFeedLinkUrl,
-  normalizeFeedLinkKey,
   resolveInlineImageUrl,
   splitInlineLines,
   stripImageUrlsFromExcerpt,
+  takeLineEndLinks,
 } from './FeedReaderBody';
 import { canUnfurlFeedLinksForVault } from '../domain/privacyTiers';
 import type { Vault } from '../domain/types';
@@ -145,73 +146,37 @@ describe('feedSpaceSession', () => {
   });
 });
 
-describe('extractFeedPreviewLinks', () => {
-  it('extracts ordinary public web links while skipping inline media, self-links, code blocks, duplicates, and private/non-default-port URLs', () => {
-    const doc = {
-      type: 'doc',
-      content: [
-        {
-          type: 'paragraph',
-          content: [
-            { type: 'text', text: 'Read this article https://news.example.com/story/42 and ' },
-            {
-              type: 'text',
-              text: 'GitHub repo',
-              marks: [{ type: 'link', attrs: { href: 'https://github.com/org/repo#readme' } }],
-            },
-            // Duplicate of first URL differing only by www./scheme/trailing slash/fragment
-            { type: 'text', text: ' again http://www.news.example.com/story/42/#top' },
-          ],
-        },
-        {
-          type: 'paragraph',
-          content: [
-            // Inline image, YouTube, short-media, destructive short-media, quoted Dcard post, self-link, private IP, non-default port
-            {
-              type: 'text',
-              text: [
-                'https://i.imgur.com/AbCd123.jpg',
-                'https://youtu.be/dQw4w9WgXcQ',
-                'https://lurl.cc/AbCdE',
-                'https://drrop.cc/d/secret-token',
-                'https://www.dcard.tw/f/tech/p/250000001',
-                'https://www.ptt.cc/bbs/Stock/M.1766500000.A.001.html',
-                'http://127.0.0.1/admin',
-                'https://example.com:8443/internal',
-                'https://blog.example.org/deep-dive',
-              ].join('\n'),
-            },
-          ],
-        },
-        {
-          type: 'codeBlock',
-          content: [{ type: 'text', text: 'curl https://ignored-in-code.example.com/api' }],
-        },
-      ],
-    };
-    const quoted = new Map([
-      [
-        '250000001',
-        {
-          postId: '250000001',
-          url: 'https://www.dcard.tw/f/tech/p/250000001',
-          title: 'Quoted post',
-        },
-      ],
-    ]);
+describe('which links in a post become cards', () => {
+  const opts = {
+    feedImageSet: new Set(['https://media.example.org/enclosure/42']),
+    quotedPostById: new Map([['250000001', { postId: '250000001', url: 'https://www.dcard.tw/f/tech/p/250000001', title: 'Quoted post' }]]),
+    selfUrl: 'http://ptt.cc/bbs/Stock/M.1766500000.A.001.html',
+  };
 
-    const links = extractFeedPreviewLinks(doc, {
-      feedImageSet: new Set(['https://media.example.org/enclosure/42']),
-      quotedPostById: quoted,
-      selfUrl: 'http://ptt.cc/bbs/Stock/M.1766500000.A.001.html',
-    });
+  it('are ordinary public pages, not what shows as something else, nor the post itself', () => {
+    expect(feedLinkCardKey('https://news.example.com/story/42', opts)).toBe('news.example.com/story/42');
+    for (const url of [
+      'https://i.imgur.com/AbCd123.jpg',
+      'https://media.example.org/enclosure/42',
+      'https://megapx-assets.dcard.tw/images/f59a4724-e40d-4ee9-b4fd-87062dbfa076',
+      'https://youtu.be/dQw4w9WgXcQ',
+      'https://lurl.cc/AbCdE',
+      'https://drrop.cc/d/secret-token',
+      'https://www.dcard.tw/f/tech/p/250000001',
+      'https://www.ptt.cc/bbs/Stock/M.1766500000.A.001.html',
+      'http://127.0.0.1/admin',
+      'https://example.com:8443/internal',
+      '',
+    ]) {
+      expect(feedLinkCardKey(url, opts), url).toBeNull();
+    }
+    const dcardSelf = { selfUrl: 'https://www.dcard.tw/f/tech/p/250000999' };
+    expect(feedLinkCardKey('https://www.dcard.tw/p/250000999', dcardSelf)).toBeNull();
+    expect(feedLinkCardKey('https://www.dcard.tw/f/tech/p/250000999-some-slug?utm_source=share', dcardSelf)).toBeNull();
+    expect(feedLinkCardKey('https://www.dcard.tw/f/tech/p/250000998', dcardSelf)).not.toBeNull();
+  });
 
-    expect(links).toEqual([
-      'https://news.example.com/story/42',
-      'https://github.com/org/repo#readme',
-      'https://blog.example.org/deep-dive',
-    ]);
-    expect(normalizeFeedLinkKey('https://www.Example.com/a/')).toBe('example.com/a');
+  it('can be previewed by the server', () => {
     expect(isPreviewableFeedLinkUrl('https://example.com/ok')).toBe(true);
     expect(isPreviewableFeedLinkUrl('https://example.com:8080/bad-port')).toBe(false);
     expect(isPreviewableFeedLinkUrl('http://localhost/nope')).toBe(false);
@@ -221,39 +186,6 @@ describe('extractFeedPreviewLinks', () => {
     expect(isPreviewableFeedLinkUrl('https://[2001:10::1]/orchid')).toBe(false);
     // Percent-encoded CJK URL > 2048 chars must be rejected client-side to match server/unfurl.ts.
     expect(isPreviewableFeedLinkUrl(`https://zh.wikipedia.org/wiki/${'中'.repeat(300)}`)).toBe(false);
-
-    // Trailing CJK punctuation, meee.com.tw / megapx / ppt.cc / archived extensionless image, and Dcard self-link variants.
-    const edgeLinks = extractFeedPreviewLinks(
-      {
-        type: 'doc',
-        content: [
-          {
-            type: 'paragraph',
-            content: [
-              {
-                type: 'text',
-                text: [
-                  '看這篇 https://example.org/article。',
-                  'https://i.imgur.com/AbCd123.jpg。',
-                  'https://meee.com.tw/XyZ987',
-                  'https://meee.com.tw/a/Album1',
-                  'https://megapx-assets.dcard.tw/images/f59a4724-e40d-4ee9-b4fd-87062dbfa076',
-                  'https://ppt.cc/fAbCd',
-                  'https://media.example.org/archived/42',
-                  'https://www.dcard.tw/f/tech/p/250000999-some-slug?utm_source=share',
-                  'https://www.dcard.tw/p/250000999',
-                ].join('\n'),
-              },
-            ],
-          },
-        ],
-      },
-      {
-        feedImageSet: new Set(['https://media.example.org/archived/42']),
-        selfUrl: 'https://www.dcard.tw/f/tech/p/250000999',
-      },
-    );
-    expect(edgeLinks).toEqual(['https://example.org/article']);
   });
 
   it('fail-closes canUnfurlFeedLinksForVault across every privacy, lock, encryption, and viewOnly boundary', () => {
@@ -292,5 +224,115 @@ describe('extractFeedPreviewLinks', () => {
         },
       }),
     ).toBe(false);
+  });
+});
+
+describe('takeLineEndLinks', () => {
+  const A = 'https://www.threads.com/@someone/post/DExample123';
+  const B = 'https://news.example.com/story/42';
+  const t = (text: string, ...marks: { type: string; attrs?: Record<string, unknown> }[]) => ({ type: 'text', text, ...(marks.length ? { marks } : {}) });
+  const link = (href: string) => ({ type: 'link', attrs: { href } });
+  const run = (line: Parameters<typeof takeLineEndLinks>[0], decide: Parameters<typeof takeLineEndLinks>[1] = () => 'take') => {
+    const urls: string[] = [];
+    const left = takeLineEndLinks(line, (url, withWords) => {
+      const what = decide(url, withWords);
+      if (what === 'take') urls.unshift(url);
+      return what;
+    });
+    return [left.map((n) => n.text ?? n.type).join(''), urls];
+  };
+
+  it('takes an address on a line of its own, plain or as a link', () => {
+    expect(run([t(A)])).toEqual(['', [A]]);
+    expect(run([t(`  ${A}  `)])).toEqual(['', [A]]);
+    expect(run([t(A, link(A))])).toEqual(['', [A]]);
+    // As Dcard and Threads cut a long one short.
+    expect(run([t('threads.com/@someone/po…', link(A))])).toEqual(['', [A]]);
+    expect(run([t('www.threads.com/@someone/po...', link(A))])).toEqual(['', [A]]);
+  });
+
+  it('takes one that ends a line, and leaves the words before it', () => {
+    expect(run([t(`來源：${A}`)])).toEqual(['來源：', [A]]);
+    expect(run([t('看這篇 '), t(A, link(A)), t('。')])).toEqual(['看這篇 ', [A]]);
+    expect(run([t(`兩篇 ${A} ${B}`)])).toEqual(['兩篇 ', [A, B]]);
+    // A quote's colon or an arrow says nothing with its address gone.
+    expect(run([t(`: ${A}`)])).toEqual(['', [A]]);
+    expect(run([t('→ '), t(A, link(A))])).toEqual(['', [A]]);
+  });
+
+  it('leaves one that’s part of a sentence', () => {
+    for (const line of [
+      [t(`看 ${A} 這篇`)],
+      [t(`（來源 ${A}）`)],
+      [t(`${A} ?`)],
+      [t('全文', link(A))],
+      [t('threads.com', link(B))],
+      [t(A, { type: 'code' })],
+      [t(A), { type: 'cardLink', attrs: { id: 'x' } }],
+      [t('No link here.')],
+      [t('。')],
+      [],
+    ]) {
+      expect(run(line)).toEqual([line.map((n) => ('text' in n ? n.text : n.type)).join(''), []]);
+    }
+    expect(run([{ type: 'cardLink', attrs: { id: 'x' } }, t(` ${A}`)])).toEqual(['cardLink ', [A]]);
+  });
+
+  it('leaves one its source cut short, and an address’s own last character', () => {
+    expect(run([t(`${A}…`)])).toEqual([`${A}…`, []]);
+    expect(run([t(`${A}...`)])).toEqual([`${A}...`, []]);
+    expect(run([t('https://people.example.edu/~')])).toEqual(['', ['https://people.example.edu/~']]);
+    expect(run([t('EXAMPLE.com/%E4%B8%AD', link('https://example.com/中'))])).toEqual(['', ['https://example.com/中']]);
+  });
+
+  it('never takes with it anything that says something', () => {
+    expect(run([t('▶', link(B)), t(` ${A}`)])).toEqual(['▶ ', [A]]);
+    expect(run([t(`★★★★☆ ${A}`)])).toEqual(['★★★★☆ ', [A]]);
+    expect(run([t(`❤️ ${A}`)])).toEqual(['❤️ ', [A]]);
+  });
+
+  it('stops at the first one it’s told to leave', () => {
+    expect(run([t(`${A} ${B}`)], (url) => (url === B ? 'take' : 'leave'))).toEqual([`${A} `, [B]]);
+    expect(run([t(`${A} ${B}`)], (url) => (url === A ? 'take' : 'leave'))).toEqual([`${A} ${B}`, []]);
+    // Passed over, but with nothing before it to take: the line is as it was.
+    expect(run([t(`看 ${B}。`)], () => 'pass')).toEqual([`看 ${B}。`, []]);
+  });
+
+  it('reaches one written before a photo on the line, and leaves the photo', () => {
+    const photo = 'https://i.imgur.com/AbCd123.jpg';
+    expect(run([t(`${A} ${photo}`)], (url) => (url === photo ? 'pass' : 'take'))).toEqual([photo, [A]]);
+    expect(run([t('看 '), t(A, link(A)), t(' '), t(photo, link(photo))], (url) => (url === photo ? 'pass' : 'take'))).toEqual([`看 ${photo}`, [A]]);
+  });
+
+  it('says whether there are words before the address', () => {
+    const words: boolean[] = [];
+    const note = (_: string, withWords: boolean) => (words.push(withWords), 'take' as const);
+    run([t(`原文：${A}`)], note);
+    run([t(`: ${A}`)], note);
+    run([t('來源 ', { type: 'bold' }), t(A, link(A))], note);
+    run([t(`${A} ${B}`)], note);
+    run([t(A, link(A)), t(' '), t(B, link(B))], note);
+    run([t('▶', link(A)), t(` ${B}`)], note);
+    expect(words).toEqual([true, false, true, false, false, false, false, true]);
+  });
+
+  it('keeps an ellipsis that is a link’s own label', () => {
+    expect(run([t('今天天氣很好'), t('…', link(A))])).toEqual(['今天天氣很好…', []]);
+  });
+
+  it('knows an address the BBS cut at its margin from one that ends a line', () => {
+    const full = `${'字'.repeat(19)}https://news.example.com/2024/12/27/b`;
+    expect(isCutAtMargin([t(full)], [t('usiness/story-123.html 這篇很棒')])).toBe(true);
+    expect(isCutAtMargin([t(full)], [t('-123.html')])).toBe(true);
+    expect(isCutAtMargin([t(full)], undefined)).toBe(false);
+    for (const next of ['', '這篇很棒', '--', '======', 'https://b.example/x']) expect(isCutAtMargin([t(full)], [t(next)]), next).toBe(false);
+    expect(isCutAtMargin([t(A)], [t('Read.me')])).toBe(false);
+  });
+
+  it('takes a long run of punctuation in its stride', () => {
+    const started = performance.now();
+    run([t(`${'。'.repeat(200_000)}a`)]);
+    run([t(`a${'。'.repeat(200_000)}`)]);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });

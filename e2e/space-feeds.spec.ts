@@ -6992,6 +6992,9 @@ test('a feed space turned private leaves no AI summaries in the browser, and its
     vaultId = made.vaultId;
     expect(made.accountId).not.toBe('');
 
+    // The app has to know of the space first: it drops what it kept of any it doesn't have.
+    await page.goto('/settings');
+    await expect(page.locator('.sidebar').getByText(`Private feed ${stamp}`)).toBeVisible({ timeout: 15_000 });
     await page.evaluate(
       ({ accountId, vaultId: v, cardId, words: summary }) => {
         const card = { cardId, vaultId: v, lang: 'en', summary, labels: [], clusterKey: '', clusterTitle: '', kind: 'news', quality: 3, entities: [], updatedAt: Date.now() };

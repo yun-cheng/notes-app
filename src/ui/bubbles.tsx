@@ -22,7 +22,7 @@ import { CallBubble } from './CallBubble';
 import { DisappearingMark, LiveLocationBubble, ViewOnceBubble } from './ChatWaveBubbles';
 import { AnimatedSticker } from './AnimatedSticker';
 import { cardPath, mapFocusPath, sheetState } from './paths';
-import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
+import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, useIsCardedAddress, videosIn } from './Attachments';
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason, isFeedCardSensitive } from '../domain/chatSettings';
@@ -2086,6 +2086,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     return () => io.disconnect();
   }, [autoOn, requestAutoTranslate, skipAutoRequest, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
   const replaceDone = done && !bilingual ? done : null;
+  const isCarded = useIsCardedAddress(card);
   const displayParts = useMemo(() => {
     const base = replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked);
     if (!card.feed) return base;
@@ -2097,11 +2098,11 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
       }
       const cleaned = part.lines
         .map((line) => stripImageUrlsFromExcerpt(line, card.feed?.images))
-        .filter((line) => line.length > 0);
+        .filter((line) => line.length > 0 && !isCarded(line));
       if (cleaned.length) out.push({ ...part, lines: cleaned });
     }
     return out;
-  }, [replaceDone, plain, marked, card.feed, titleFromText, pager.at]);
+  }, [replaceDone, plain, marked, card.feed, titleFromText, pager.at, isCarded]);
   const text = useFold(card.id, displayParts, !!card.feed);
   const open = useOpen(card);
   const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n'), targetTo));

@@ -10870,50 +10870,52 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   overflow-x: auto;
   font-size: 13px;
 }
-.feed-reader-links {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
+/* A link in its place in a post. One height whatever its page says, so the text doesn't move as the preview comes. */
+.feed-reader-link {
+  margin: 10px 0;
 }
-.feed-reader-links .link-card {
-  width: 100%;
-  max-width: 100%;
-  border-radius: 12px;
+.feed-reader-link .link-card {
+  color: var(--text);
+  text-decoration: none;
   background: color-mix(in srgb, var(--sunken) 55%, var(--surface));
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
-.feed-reader-links .link-card:hover {
+.feed-reader-link .link-card:hover {
   background: var(--sunken);
 }
-.feed-reader-links .link-card--rich {
-  padding: 10px 12px;
+.feed-reader-link .link-card:not(.link-card--compact) {
+  width: 100%;
+  max-width: 100%;
+  height: 68px;
+  padding: 7px 12px 7px 7px;
   gap: 12px;
   align-items: center;
+  overflow: hidden;
 }
-.feed-reader-links .link-card__image {
-  width: 80px;
-  height: 80px;
-  border-radius: 9px;
+.feed-reader-link .link-card:not(.link-card--compact) :is(.link-card__image, .link-card__icon) {
+  width: 52px;
+  height: 52px;
+  border-radius: 7px;
 }
-.feed-reader-links .link-card__text {
+.feed-reader-link .link-card__text {
   flex: 1 1 auto;
-  gap: 2px;
 }
-.feed-reader-links .link-card--compact {
-  width: fit-content;
-  max-width: 100%;
-  border-radius: 999px;
+/* A line for the title when there's a description to read too, two when it's all there is. */
+.feed-reader-link :is(.link-card__desc, .link-card__title:has(~ .link-card__desc)) {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
 }
-@media (max-width: 639px) {
-  .feed-reader-links .link-card--rich {
-    padding: 8px 10px;
-    gap: 10px;
-  }
-  .feed-reader-links .link-card__image {
-    width: 64px;
-    height: 64px;
-  }
+.feed-reader-link .link-card--rich .link-card__site {
+  margin-top: 0;
+  line-height: 1.35;
+}
+.feed-reader-link .link-card__site {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feed-reader-link .link-card--compact {
+  display: inline-flex;
 }
 .feed-reader-prose code {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;

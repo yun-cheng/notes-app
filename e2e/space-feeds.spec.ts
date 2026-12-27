@@ -1,8 +1,10 @@
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { hashPin } from '../src/domain/pin';
-import { cleanupDemoCardsContaining, latestSeq, signInDemo, watchPageErrors } from './helpers';
+import { cleanupDemoCardsContaining, latestSeq, letGoOfRoutes, signInDemo, watchPageErrors } from './helpers';
 import { assertLayoutInvariants } from './layoutInvariants';
+
+test.afterEach(letGoOfRoutes);
 
 async function pickMenu(scope: Page | Locator, triggerName: RegExp | string, optionName: RegExp | string) {
   await scope.getByRole('button', { name: triggerName }).click();

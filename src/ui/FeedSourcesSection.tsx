@@ -23,7 +23,10 @@ import {
 import { feedSourceKey, normalizeSourceKey } from '../domain/feedAdaptive';
 import {
   DEFAULT_FEED_TASTE_PROFILE,
+  boardAi,
   isSourceAutoSummarizeEnabled,
+  NO_MORE_SOURCES,
+  noRoomForSources,
   sourceKeySupportsComments,
   spaceFeedSourceKey,
   togglePerBoardAutoSummarize,
@@ -1189,15 +1192,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     if (viewOnly || !aiAvailable || !aiProfile) return;
     const targetVaultId = vault.id;
     const targetAccountId = accountId;
-    const seq = ++aiSeqRef.current;
     const cur = aiProfileRef.current;
     const knownForKind = kind === 'comments' ? allBoardSourceKeys.filter(sourceKeySupportsComments) : allBoardSourceKeys;
-    const toggle =
-      kind === 'digest'
-        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, knownForKind, sourceKey, nextOn)
-        : kind === 'post'
-          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, knownForKind, sourceKey, nextOn)
-          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, knownForKind, sourceKey, nextOn);
+    const before = boardAi(cur, kind);
+    const toggle = togglePerBoardAutoSummarize(before.enabled, before.sources, knownForKind, sourceKey, nextOn);
+    if (nextOn && noRoomForSources(before, toggle)) return toast(NO_MORE_SOURCES);
+    const seq = ++aiSeqRef.current;
     const optimistic: FeedTasteProfile =
       kind === 'digest'
         ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }

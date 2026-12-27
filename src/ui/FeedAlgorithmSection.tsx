@@ -18,6 +18,10 @@ import {
   feedAuthorKey,
   feedLabelKey,
   isSourceAutoSummarizeEnabled,
+  boardAi,
+  MAX_CHOSEN_SOURCES,
+  NO_MORE_SOURCES,
+  noRoomForSources,
   resolveFeedSpaceDefaultLang,
   sourceKeySupportsComments,
   spaceFeedSourceKey,
@@ -108,6 +112,9 @@ function WeightChipGroup({
   );
 }
 
+/** How many boards are listed one by one. What's done to all of them goes for the rest too. */
+const SOURCES_SHOWN = 32;
+
 type BoardAiKind = 'digest' | 'post' | 'comments';
 
 function PerBoardAiList({
@@ -137,16 +144,16 @@ function PerBoardAiList({
     );
   }
 
-  const commentItems = items.filter((item) => sourceKeySupportsComments(item.key));
-  const allDigestOn = items.every((item) => isSourceAutoSummarizeEnabled(profile.autoDigest, profile.autoDigestSources, item.key));
-  const allPostOn = items.every((item) =>
-    isSourceAutoSummarizeEnabled(profile.autoSummarizePosts, profile.autoSummarizePostSources, item.key),
-  );
-  const allCommentsOn =
-    commentItems.length > 0 &&
-    commentItems.every((item) =>
-      isSourceAutoSummarizeEnabled(profile.autoSummarizeComments, profile.autoSummarizeSources, item.key),
-    );
+  const shown = items.slice(0, SOURCES_SHOWN);
+  const commentItems = items.filter((item) => sourceKeySupportsComments(item.key)).slice(0, SOURCES_SHOWN);
+  // Only so many can be chosen by name. With no room for the rest, some on counts as all on, so they can be turned off again.
+  const allOn = (list: typeof items, enabled: boolean | undefined, chosen: readonly string[] | undefined) => {
+    const on = list.filter((item) => isSourceAutoSummarizeEnabled(enabled, chosen, item.key)).length;
+    return on > 0 && (on === list.length || (chosen?.length ?? 0) >= MAX_CHOSEN_SOURCES);
+  };
+  const allDigestOn = allOn(shown, profile.autoDigest, profile.autoDigestSources);
+  const allPostOn = allOn(shown, profile.autoSummarizePosts, profile.autoSummarizePostSources);
+  const allCommentsOn = allOn(commentItems, profile.autoSummarizeComments, profile.autoSummarizeSources);
   const batchBusy = !!savingKeys['__all__:digest'] || !!savingKeys['__all__:post'] || !!savingKeys['__all__:comments'];
 
   return (
@@ -197,7 +204,7 @@ function PerBoardAiList({
         </div>
       )}
       <ul className="feed-cfg__dcard-ai-list">
-        {items.map(({ key, label }) => {
+        {shown.map(({ key, label }) => {
           const digestOn = isSourceAutoSummarizeEnabled(profile.autoDigest, profile.autoDigestSources, key);
           const postOn = isSourceAutoSummarizeEnabled(profile.autoSummarizePosts, profile.autoSummarizePostSources, key);
           const commentsOn = isSourceAutoSummarizeEnabled(profile.autoSummarizeComments, profile.autoSummarizeSources, key);
@@ -562,7 +569,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         if (Math.abs(s) >= 0.08) scores[k] = s;
       }
     }
-    const items = [...keys].slice(0, 32).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
+    const items = [...keys].map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
     return { knownSources: items, learnedSourceScores: scores };
   }, [vaultId, spaceFeeds, configuredSources, currentVault, scopedVaultIds, scopedFeedCards, openSpaceSourceKeys, profile.sourceStats]);
 
@@ -779,12 +786,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     if (!canMutate || !aiAvailable) return;
     const cur = profileRef.current;
     const knownForKind = kind === 'comments' ? allUserSourceKeys.filter(sourceKeySupportsComments) : allUserSourceKeys;
-    const toggle =
-      kind === 'digest'
-        ? togglePerBoardAutoSummarize(cur.autoDigest, cur.autoDigestSources, knownForKind, sourceKey, nextOn)
-        : kind === 'post'
-          ? togglePerBoardAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, knownForKind, sourceKey, nextOn)
-          : togglePerBoardAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, knownForKind, sourceKey, nextOn);
+    const before = boardAi(cur, kind);
+    const toggle = togglePerBoardAutoSummarize(before.enabled, before.sources, knownForKind, sourceKey, nextOn);
+    if (nextOn && noRoomForSources(before, toggle)) return toast(NO_MORE_SOURCES);
     const optimistic: FeedTasteProfile =
       kind === 'digest'
         ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
@@ -805,12 +809,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         : knownSources.map((s) => s.key);
     if (!targets.length) return;
     const knownForKind = kind === 'comments' ? allUserSourceKeys.filter(sourceKeySupportsComments) : allUserSourceKeys;
-    const toggle =
-      kind === 'digest'
-        ? toggleBatchAutoSummarize(cur.autoDigest, cur.autoDigestSources, knownForKind, targets, nextOn)
-        : kind === 'post'
-          ? toggleBatchAutoSummarize(cur.autoSummarizePosts, cur.autoSummarizePostSources, knownForKind, targets, nextOn)
-          : toggleBatchAutoSummarize(cur.autoSummarizeComments, cur.autoSummarizeSources, knownForKind, targets, nextOn);
+    const before = boardAi(cur, kind);
+    const toggle = toggleBatchAutoSummarize(before.enabled, before.sources, knownForKind, targets, nextOn);
+    if (nextOn && noRoomForSources(before, toggle)) return toast(NO_MORE_SOURCES);
     const optimistic: FeedTasteProfile =
       kind === 'digest'
         ? { ...cur, autoDigest: toggle.enabled, autoDigestSources: toggle.sources }
@@ -1082,7 +1083,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
         <WeightChipGroup
           title={vaultId ? 'Boards in this space (click to cycle Boost / Normal / Less)' : 'Boards & sources (click to cycle Boost / Normal / Less)'}
-          items={knownSources}
+          items={knownSources.slice(0, SOURCES_SHOWN)}
           explicit={profile.sourceWeights ?? {}}
           learned={learnedSourceScores}
           disabled={!canMutate || saving}

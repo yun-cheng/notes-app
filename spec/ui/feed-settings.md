@@ -83,6 +83,9 @@ partial one erases the space's description, icon, muted lists and boards.
 - **Weight chips:** at once. Each press goes Normal, +2, −2, Normal. Without one, what was learned shows as "auto +0.4".
 - **Saved together by the button:** prompt (800 characters), serendipity (0–50%, 15 by default), briefing hour (off by
   default) and its notification; on the app's page, the default language too.
+- **At most 40 boards** can be chosen for each kind of AI summary; all of them is no choice, so it has no limit. A press that
+  finds no room says "Only 40 boards can be chosen. Turn some off first." The row for all of them covers every board, though
+  only 32 are listed. Turning a space's off leaves other spaces' on.
 - **Reset learned signals** clears what was learned. The prompt and your own weights stay.
 - **A space's page** lists only its own boards, labels and authors.
 

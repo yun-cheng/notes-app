@@ -60,6 +60,15 @@ describe('readPreview', () => {
     expect(shown).toEqual(['Old']);
   });
 
+  it('drops a sign-in page kept as a link’s preview, and asks again', async () => {
+    url = `https://www.threads.com/@a/post/${n}`;
+    const meta: Record<string, unknown> = { [`link-preview:${url}`]: { preview: { url, title: 'Threads • Log in', image: 'https://cdn.example/logo.png' }, at: Date.now() - 2 * 3_600_000 } };
+    fetchLinkPreview.mockResolvedValue({ url });
+    const shown: LinkPreview[] = [];
+    await readPreview(url, store(meta), (k) => shown.push(k.preview));
+    expect(shown).toEqual([{ url }, { url }]);
+  });
+
   it('isolates in-memory preview caches per account repo, blocks non-HTTP URLs, and strips non-HTTPS preview images', async () => {
     const repoA = store({ [`link-preview:${url}`]: { preview: { url, title: 'Secret A', image: 'http://insecure.example/x.png' }, at: Date.now() } });
     const repoB = store({});

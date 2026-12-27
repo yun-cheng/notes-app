@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { DAY } from '../domain/dates';
+import { isLoginWall } from '../domain/linkAddress';
 import { fetchLinkPreview } from '../sync/http';
 import type { LinkPreview } from '../sync/protocol';
 import { useCards } from '../state/CardsContext';
@@ -52,6 +53,8 @@ function isHttpUrl(url: string): boolean {
 }
 
 function sanitizePreview(preview: LinkPreview): LinkPreview {
+  // Kept from before the server told a sign-in page from what was linked.
+  if (isLoginWall(preview.url, preview.url, preview.title)) return { url: preview.url };
   if (!preview.image) return preview;
   try {
     if (new URL(preview.image).protocol === 'https:') return preview;

@@ -145,6 +145,21 @@ describe('the preview route', () => {
     expect(asked).not.toContain('http://169.254.169.254/');
   });
 
+  it('gives just the address for a post that leads to a sign-in page', async () => {
+    const login = '<meta property="og:title" content="Threads &#x2022; Log in"><meta property="og:image" content="https://cdn.example/logo.webp">';
+    const webFetch = async (url: string) => {
+      if (url === 'https://www.threads.net/@a/post/Gone') return new Response(null, { status: 302, headers: { location: 'https://www.threads.com/?error=invalid_post' } });
+      if (url === 'https://www.threads.com/@a/post/Shown') return page('<meta property="og:title" content="A (@a) on Threads">');
+      return page(url === 'https://www.threads.com/?error=invalid_post' ? login.replace('Log in', 'Welcome') : login);
+    };
+    const { call, signIn } = setup({ webFetch });
+    const { cookie } = await signIn('ann');
+    const ask = async (url: string) => (await call('/api/unfurl', { method: 'POST', body: JSON.stringify({ url }) }, cookie)).json();
+    expect(await ask('https://www.threads.net/@a/post/Gone')).toEqual({ url: 'https://www.threads.net/@a/post/Gone' });
+    expect(await ask('https://www.threads.com/@a/post/Private')).toEqual({ url: 'https://www.threads.com/@a/post/Private' });
+    expect(await ask('https://www.threads.com/@a/post/Shown')).toMatchObject({ title: 'A (@a) on Threads' });
+  });
+
   it('gives just the address for pages that aren’t HTML or can’t be reached', async () => {
     const webFetch = async (url: string) => {
       if (url.endsWith('.pdf')) return new Response('%PDF', { headers: { 'content-type': 'application/pdf' } });

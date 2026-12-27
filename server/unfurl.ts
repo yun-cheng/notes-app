@@ -1,3 +1,4 @@
+import { isLoginWall } from '../src/domain/linkAddress';
 import type { Hono } from 'hono';
 import { isShortMediaHostedUrl } from '../src/domain/shortMediaLink';
 import type { LinkPreview } from '../src/sync/protocol';
@@ -549,7 +550,8 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
     if (isShortMediaHostedUrl(url) || isDestructiveShortMediaUrl(url)) return c.json({ url });
 
     const cache = edgeCache();
-    const key = new Request(`https://link-preview.invalid/${encodeURIComponent(url)}`);
+    // `v2`: those kept before could be a sign-in page's.
+    const key = new Request(`https://link-preview.invalid/v2/${encodeURIComponent(url)}`);
     const hit = await cache?.match(key);
     if (hit) return c.json((await hit.json()) as LinkPreview);
 
@@ -557,7 +559,10 @@ export function unfurlRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
     let cacheable = true;
     try {
       const page = await fetchPage(url, fetcher);
-      if (page) preview = { ...parsePreview(page.html, page.url), url };
+      if (page) {
+        const read = parsePreview(page.html, page.url);
+        if (!isLoginWall(url, page.url, read.title)) preview = { ...read, url };
+      }
     } catch {
       // Unreachable or too slow: the card shows just the address, without poisoning the 24h cache.
       cacheable = false;

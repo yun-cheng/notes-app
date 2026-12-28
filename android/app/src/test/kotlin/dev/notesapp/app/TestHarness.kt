@@ -162,6 +162,9 @@ class FakeNotesHttpServer : AutoCloseable {
     @Volatile var failNextFeedFeedback = false
     /** Holds a vote's answer back until it's opened. */
     @Volatile var voteGate: java.util.concurrent.CountDownLatch? = null
+    /** GIF pages by where each starts, the first by "". */
+    val gifPages = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.GifSearchResponse>()
+    val folderLinkRequests = CopyOnWriteArrayList<JsonObject>()
     val enrichRequests = CopyOnWriteArrayList<JsonObject>()
     val tasteRequests = CopyOnWriteArrayList<JsonObject>()
     val feedbackRequests = CopyOnWriteArrayList<JsonObject>()
@@ -907,6 +910,20 @@ class FakeNotesHttpServer : AutoCloseable {
                 purePath == "/api/feeds/reads" -> {
                     val reads = JsonArray(feedReads.values.map { json.encodeToJsonElement(dev.notesapp.core.FeedReadChange.serializer(), it) })
                     Triple(200, "application/json", jobj("reads" to reads, "at" to j(System.currentTimeMillis())).toString())
+                }
+                purePath.startsWith("/api/gifs/") && method == "GET" -> {
+                    val page = gifPages[query.substringAfter("pos=", "").substringBefore('&')]
+                    if (page == null) Triple(502, "application/json", """{"error":"GIFs are away"}""")
+                    else Triple(200, "application/json", json.encodeToString(dev.notesapp.core.GifSearchResponse.serializer(), page))
+                }
+                purePath == "/api/folder-invites" && method == "POST" -> {
+                    val asked = parseJson(body).obj ?: JsonObject(emptyMap())
+                    folderLinkRequests.add(asked)
+                    val link = dev.notesapp.core.FolderInviteLink(
+                        token = "tok", name = asked["name"].str.orEmpty(), vaultIds = asked["vaultIds"].arr?.mapNotNull { it.str }.orEmpty(),
+                        role = asked["role"].str.orEmpty(), maxUses = 5, uses = 1,
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.CreateFolderInviteResponse.serializer(), dev.notesapp.core.CreateFolderInviteResponse(link, listOf(link))))
                 }
                 purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")

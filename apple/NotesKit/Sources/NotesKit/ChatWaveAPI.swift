@@ -133,6 +133,27 @@ public struct FolderInviteLink: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// What a folder link's role lets people do, and how much of the link is left, in the web's words.
+public enum FolderInviteWords {
+    public static func role(_ role: String) -> String { role == "viewer" ? "Can view and comment" : "Can edit" }
+
+    public static func used(_ link: FolderInviteLink) -> String {
+        "Used \(link.uses)\(link.maxUses.map { "/\($0)" } ?? "") \(link.uses == 1 ? "time" : "times")"
+    }
+
+    /// "Expires Jan 4, 2027 · 3 uses left"; nil for a link without limits.
+    public static func limits(_ preview: FolderInvitePreview, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        var parts: [String] = []
+        if let at = preview.expiresAt {
+            var style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale)
+            style.timeZone = timeZone
+            parts.append("Expires \(Date(timeIntervalSince1970: Double(at) / 1000).formatted(style))")
+        }
+        if let left = preview.remainingUses { parts.append("\(left) \(left == 1 ? "use" : "uses") left") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
 public struct FolderInviteLinksResponse: Codable, Sendable {
     public var links: [FolderInviteLink]
 

@@ -120,4 +120,16 @@ class ChatWaveTest {
         assertNull(payload["liveLocation"])
         assertNotNull(payload["location"])
     }
+
+    @Test
+    fun aFolderLinkSaysWhatItAllowsAndWhatIsLeft() {
+        assertEquals("Can view and comment", FolderInviteWords.role("viewer"))
+        assertEquals("Can edit", FolderInviteWords.role("editor"))
+        assertEquals("Used 1/5 time", FolderInviteWords.used(FolderInviteLink(token = "t", name = "n", maxUses = 5, uses = 1)))
+        assertEquals("Used 0 times", FolderInviteWords.used(FolderInviteLink(token = "t", name = "n")))
+        val zone = java.time.ZoneId.of("UTC")
+        val limited = FolderInvitePreview(name = "n", expiresAt = 1_799_064_000_000, remainingUses = 1)
+        assertEquals("Expires Jan 4, 2027 · 1 use left", FolderInviteWords.limits(limited, java.util.Locale.US, zone))
+        assertEquals(null, FolderInviteWords.limits(FolderInvitePreview(name = "n"), java.util.Locale.US, zone))
+    }
 }

@@ -103,6 +103,7 @@ import dev.notesapp.core.ChatFolder
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FolderInviteLink
 import dev.notesapp.core.FolderInvitePreview
+import dev.notesapp.core.FolderInviteWords
 import dev.notesapp.core.GifItem
 import dev.notesapp.core.LiveLocation
 import dev.notesapp.core.ServerApi
@@ -1226,6 +1227,7 @@ fun ShareFolderSection(folder: ChatFolder) {
     var links by remember(folder.id) { mutableStateOf<List<FolderInviteLink>>(emptyList()) }
     var loading by remember(folder.id) { mutableStateOf(false) }
     var busy by remember(folder.id) { mutableStateOf(false) }
+    var role by remember(folder.id) { mutableStateOf("editor") }
 
     val eligibleIds = remember(folder.vaultIds, model.vaults, model.accountId) {
         folder.vaultIds.filter { vid ->
@@ -1258,6 +1260,12 @@ fun ShareFolderSection(folder: ChatFolder) {
             },
         )
         FormDivider()
+        ChoiceRow("People joining", FolderInviteWords.role(role)) { close ->
+            for (choice in listOf("editor", "viewer")) {
+                MenuCheck(FolderInviteWords.role(choice), role == choice) { close(); role = choice }
+            }
+        }
+        FormDivider()
         FormButton(
             if (busy) "Creating link…" else "Create invite link",
             enabled = eligibleIds.isNotEmpty() && !busy,
@@ -1265,7 +1273,7 @@ fun ShareFolderSection(folder: ChatFolder) {
             busy = true
             model.scope.launch {
                 try {
-                    val res = model.api.createFolderInviteLink(folder.name, eligibleIds)
+                    val res = model.api.createFolderInviteLink(folder.name, eligibleIds, role)
                     links = res.links.filter { it.name == folder.name || it.vaultIds.any { id -> id in folder.vaultIds } }
                     val url = "${model.api.site.trimEnd('/')}/join-folder/${res.link.token}"
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1291,7 +1299,7 @@ fun ShareFolderSection(folder: ChatFolder) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(link.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${link.vaultIds.size} spaces · ${link.uses} ${if (link.uses == 1) "use" else "uses"}", fontSize = 12.sp, color = Theme.muted)
+                        Text("${link.vaultIds.size} ${if (link.vaultIds.size == 1) "space" else "spaces"} · ${FolderInviteWords.role(link.role)} · ${FolderInviteWords.used(link)}", fontSize = 12.sp, color = Theme.muted)
                     }
                     IconButton(onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1348,7 +1356,7 @@ fun JoinFolderDialog(token: String, onDismiss: () -> Unit) {
                 else -> {
                     val p = preview!!
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${p.inviterName} invited you to join ${p.spaces.size} ${if (p.spaces.size == 1) "space" else "spaces"} as ${p.role}:", color = Theme.text, fontSize = 13.5.sp)
+                        Text("${p.inviterName} invited you to join ${p.spaces.size} ${if (p.spaces.size == 1) "space" else "spaces"} · ${FolderInviteWords.role(p.role)}", color = Theme.text, fontSize = 13.5.sp)
                         Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (s in p.spaces) {
                                 Row(
@@ -1360,6 +1368,7 @@ fun JoinFolderDialog(token: String, onDismiss: () -> Unit) {
                                 }
                             }
                         }
+                        FolderInviteWords.limits(p)?.let { Text(it, fontSize = 12.sp, color = Theme.muted) }
                     }
                 }
             }

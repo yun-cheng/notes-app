@@ -944,6 +944,7 @@ struct ShareFolderSectionView: View {
     @State private var links: [FolderInviteLink] = []
     @State private var loading = false
     @State private var busy = false
+    @State private var role = Vault.Role.editor
 
     private var eligibleVaultIds: [String] {
         folder.vaultIds.filter { vid in
@@ -963,6 +964,12 @@ struct ShareFolderSectionView: View {
             )
             .font(.caption)
             .foregroundStyle(Theme.muted)
+
+            Picker("People joining", selection: $role) {
+                Text("Can edit").tag(Vault.Role.editor)
+                Text("Can view and comment").tag(Vault.Role.viewer)
+            }
+            .disabled(eligibleVaultIds.isEmpty || busy)
 
             Button(busy ? "Creating link…" : "Create invite link") {
                 createLink()
@@ -988,7 +995,7 @@ struct ShareFolderSectionView: View {
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(link.name).font(.subheadline.weight(.medium))
-                Text("\(link.vaultIds.count) spaces · \(link.uses) \(link.uses == 1 ? "use" : "uses")")
+                Text("\(link.vaultIds.count) \(link.vaultIds.count == 1 ? "space" : "spaces") · \(FolderInviteWords.role(link.role)) · \(FolderInviteWords.used(link))")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
@@ -1001,6 +1008,7 @@ struct ShareFolderSectionView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.accent)
+            .accessibilityLabel("Copy link")
             Button(role: .destructive) {
                 revokeLink(link.token)
             } label: {
@@ -1008,6 +1016,7 @@ struct ShareFolderSectionView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.alert)
+            .accessibilityLabel("Revoke link")
         }
     }
 
@@ -1028,7 +1037,7 @@ struct ShareFolderSectionView: View {
         Task {
             defer { busy = false }
             do {
-                let res = try await api.createFolderInviteLink(name: folder.name, vaultIds: eligibleVaultIds)
+                let res = try await api.createFolderInviteLink(name: folder.name, vaultIds: eligibleVaultIds, role: role.rawValue)
                 links = res.links.filter { $0.name == folder.name || $0.vaultIds.contains(where: { folder.vaultIds.contains($0) }) }
                 let base = api.site.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 Clipboard.copy("\(base)/join-folder/\(res.link.token)")
@@ -1069,7 +1078,7 @@ struct JoinFolderSheet: View {
                 if let error {
                     Text(error).foregroundStyle(Theme.alert)
                 } else if let preview {
-                    Text("\(preview.inviterName) invited you to join \(preview.spaces.count) \(preview.spaces.count == 1 ? "space" : "spaces") as \(preview.role):")
+                    Text("\(preview.inviterName) invited you to join \(preview.spaces.count) \(preview.spaces.count == 1 ? "space" : "spaces") · \(FolderInviteWords.role(preview.role))")
                         .font(.subheadline)
                         .foregroundStyle(Theme.text)
                     List(preview.spaces) { space in
@@ -1082,7 +1091,9 @@ struct JoinFolderSheet: View {
                         }
                     }
                     .listStyle(.plain)
-                    .frame(maxHeight: 260)
+                    if let limits = FolderInviteWords.limits(preview) {
+                        Text(limits).font(.caption).foregroundStyle(Theme.muted)
+                    }
                     Button {
                         accept()
                     } label: {
@@ -1097,9 +1108,9 @@ struct JoinFolderSheet: View {
                         Text("Loading folder invite…").foregroundStyle(Theme.muted)
                     }
                 }
-                Spacer(minLength: 0)
             }
             .padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .navigationTitle(preview?.name ?? "Join folder")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1109,6 +1120,8 @@ struct JoinFolderSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 400, minHeight: 320)
+        #else
+        .presentationDetents([.medium, .large])
         #endif
         .task(id: token) {
             guard model.account != nil else {

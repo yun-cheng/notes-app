@@ -2536,6 +2536,9 @@ struct JournalView: View {
                     let willOpen = !expandedAiCardIds.contains(card.id)
                     if willOpen {
                         expandedAiCardIds.insert(card.id)
+                        // The summary is the post, for many. One already read keeps its time, or it would jump in the
+                        // Read list, which goes by that, while it's being read.
+                        if !model.isFeedCardRead(card.id) { model.markFeedCardRead(card.id) }
                         if FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) {
                             let appModel = model
                             FeedSignalsStore.shared.queue(

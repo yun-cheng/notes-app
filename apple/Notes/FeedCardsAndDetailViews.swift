@@ -2482,6 +2482,13 @@ struct FeedStreamCardView: View {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
     }
     private var isRead: Bool { model.isFeedCardRead(card.id) }
+    /// Cloud AI may read this post's comments, and it has some (PTT's are only known once asked for).
+    private var canSummarizeComments: Bool {
+        guard !model.viewOnly, card.seq > 0, let vault,
+              FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults),
+              !model.repo.keyring.isEncrypted(vault.id), model.repo.keyring.key(vault.id) == nil else { return false }
+        return feed.isPttArticle || (feed.isDcardPost && FeedDisplay.effectiveCommentCount(feed) > 0)
+    }
 
     var body: some View {
         let header = FeedDisplay.formatFeedHeader(feed, currentSpaceName: currentSpaceName, title: card.title)
@@ -2965,6 +2972,9 @@ struct FeedStreamCardView: View {
                         .controlSize(.small)
                         .disabled(generatingFullerSummary)
                     }
+                }
+                if canSummarizeComments {
+                    FeedCardCommentSummaryView(card: card) { openCard(scrollToComments: true) }
                 }
             }
         }
@@ -4522,8 +4532,20 @@ struct DcardCommentsSection: View {
         }
     }
 
+    /// As the feed keeps it, for one made there to show here.
+    private var summaryLangKey: String {
+        FeedCommentSummaries.langKey(space: vault?.chat?.feed?.summaryLang, account: FeedAutoSummarizeStore.shared.prefs(for: model.accountId)?.lang)
+    }
+
+    /// Shows the summary made of these comments before, here or in the feed.
+    private func takeKeptSummary() {
+        guard summary == nil, !summarizing, cloudAiAllowed else { return }
+        summary = FeedCommentSummaries.shared.summary(account: model.accountId, cardId: card.id, langKey: summaryLangKey)
+    }
+
     @MainActor
     private func maybeAutoSummarizeComments() {
+        takeKeptSummary()
         guard cloudAiAllowed,
               !summarizing,
               summary == nil,
@@ -4555,6 +4577,7 @@ struct DcardCommentsSection: View {
             url: card.feed?.url,
             fallback: "zh-Hant"
         )
+        let langKey = summaryLangKey
         summarySeq += 1
         let seq = summarySeq
         autoSummarizedForCardId = targetCardId
@@ -4569,6 +4592,7 @@ struct DcardCommentsSection: View {
             let res = try await model.api.summarizeDcardComments(cardId: targetCardId, lang: lang, force: force)
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summary = res
+            FeedCommentSummaries.shared.put(account: targetAccountId, cardId: targetCardId, langKey: langKey, summary: res)
         } catch {
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summaryError = PttFeeds.friendlyError(error, fallback: "Could not summarize comments.")

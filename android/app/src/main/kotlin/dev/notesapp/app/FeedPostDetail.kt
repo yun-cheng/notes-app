@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -71,18 +72,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -101,6 +101,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DcardComment
@@ -109,6 +112,7 @@ import dev.notesapp.core.DcardQuotedPost
 import dev.notesapp.core.DcardSubComment
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedDisplay
+import dev.notesapp.core.FeedLinks
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.PttCommentsSummaryResponse
 import dev.notesapp.core.PttFeeds
@@ -126,7 +130,10 @@ import dev.notesapp.core.YouTubeEmbedInfo
 import dev.notesapp.core.arr
 import dev.notesapp.core.get
 import dev.notesapp.core.str
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 
@@ -449,6 +456,17 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                             onClick = { menuOpen = false; model.panel = EntryPanel.Remind(card.id) },
                         )
                     }
+                    if (canInteract) {
+                        hasGroup1 = true
+                        // Like is under the post.
+                        val less = remember(FeedInteractionsStore.version, card.id) {
+                            FeedInteractionsStore.voteOf(model.accountId, card.id) == -1
+                        }
+                        FeedVoteMenuItem("Less like this", on = less, Icons.Outlined.ThumbDown) {
+                            menuOpen = false
+                            voteOnFeedPost(model, card, vault, if (less) 0 else -1, sayTakenBack = true)
+                        }
+                    }
                     if (hasGroup1) HorizontalDivider(color = Theme.line)
                     DropdownMenuItem(
                         text = { Text("Copy") },
@@ -505,12 +523,19 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
             }
         }
 
+        val scroll = rememberScrollState()
+        var commentsTop by remember(card.id) { mutableIntStateOf(-1) }
+        LaunchedEffect(card.id) {
+            if (model.feedPostAtComments != card.id) return@LaunchedEffect
+            model.feedPostAtComments = null
+            scroll.scrollTo(snapshotFlow { commentsTop }.first { it >= 0 })
+        }
         CompositionLocalProvider(LocalShortMediaGroup provides shortMediaGroup) {
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -661,21 +686,23 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                 }
 
                 // Comments section
-                if (isDcard) {
-                    DcardCommentsSection(
-                        card = card,
-                        vault = vault,
-                        allowShortMediaPreview = allowShortMediaPreview,
-                        onOpenImage = { lightboxUrl = it },
-                    )
-                } else if (feed?.isPttArticle == true) {
-                    PttCommentsSection(
-                        card = card,
-                        compact = false,
-                        allowShortMediaPreview = allowShortMediaPreview,
-                        refreshSeq = pttCommentsRefreshSeq,
-                        onOpenImage = { lightboxUrl = it },
-                    )
+                if (isDcard || feed?.isPttArticle == true) Box(Modifier.onPlaced { commentsTop = it.positionInParent().y.roundToInt() }) {
+                    if (isDcard) {
+                        DcardCommentsSection(
+                            card = card,
+                            vault = vault,
+                            allowShortMediaPreview = allowShortMediaPreview,
+                            onOpenImage = { lightboxUrl = it },
+                        )
+                    } else {
+                        PttCommentsSection(
+                            card = card,
+                            compact = false,
+                            allowShortMediaPreview = allowShortMediaPreview,
+                            refreshSeq = pttCommentsRefreshSeq,
+                            onOpenImage = { lightboxUrl = it },
+                        )
+                    }
                 }
             }
         }
@@ -735,6 +762,7 @@ private sealed class ReaderSegment {
     data class YouTube(val info: YouTubeEmbedInfo) : ReaderSegment()
     data class QuotedPost(val post: DcardQuotedPost) : ReaderSegment()
     data class ShortMedia(val match: ShortMediaMatch) : ReaderSegment()
+    data class Link(val url: String) : ReaderSegment()
 }
 
 private sealed class ReaderBlockModel {
@@ -780,11 +808,14 @@ fun FeedReaderBody(
     val sunkenColor = Theme.sunken
     val monoFont = Theme.mono
 
-    val prepared = remember(card.id, card.updatedAt, card.content, feed, preserveLineBreaks, dark, accent, textColor, mutedColor, sunkenColor) {
+    val linkStyle = card.payload["preview"]["links"].str ?: Settings.linkStyle
+
+    val prepared = remember(card.id, card.updatedAt, card.content, feed, preserveLineBreaks, linkStyle, dark, accent, textColor, mutedColor, sunkenColor) {
         val feedImageSet = feed?.images.orEmpty().mapTo(HashSet()) { PttFeeds.normalizeImageUrl(it) ?: it }
         val archivedKeys = feed?.archivedImages.orEmpty().mapNotNull(FeedDisplay::feedImageDedupeKey).toSet()
         val quotedByPostId = feed?.dcardQuotedPosts.orEmpty().associateBy { it.postId }
-        val effectiveDoc = if (feed?.platform.equals("ptt", ignoreCase = true) && !preserveLineBreaks) {
+        val isPtt = feed?.platform.equals("ptt", ignoreCase = true)
+        val effectiveDoc = if (isPtt && !preserveLineBreaks) {
             PttReflow.reflowDoc(card.content) { raw -> FeedDisplay.resolveInlineImageUrl(raw, feedImageSet) != null }
         } else {
             card.content
@@ -794,6 +825,18 @@ fun FeedReaderBody(
         val seenVideoIds = HashSet<String>()
         val embeddedQuotedIds = HashSet<String>()
         val seenShortMediaUrls = HashSet<String>()
+        // Links shown so far, as cards or in the text, and how many more may be cards.
+        val seenLinkKeys = HashSet<String>()
+        var linkCardsLeft = if (linkStyle == "off") 0 else FeedLinks.MAX_CARDS
+        // The line before ends in a colon, naming what comes next.
+        var afterColon = false
+
+        /** Whether a link shows as a photo, a video, a quoted post or short media instead of its address. */
+        fun showsInPlace(url: String) = FeedDisplay.resolveInlineImageUrl(url, feedImageSet) != null ||
+            FeedDisplay.parseYouTubeEmbed(url) != null || ShortMediaLink.parse(url) != null ||
+            DcardParser.parsePostUrl(url)?.postId in quotedByPostId
+
+        fun linkCardKey(url: String) = if (showsInPlace(url)) null else FeedLinks.cardKey(url, feed?.url)
 
         fun pttSpanStyle(attrs: PttStyleAttrs): SpanStyle {
             val resolved = PttStyle.resolveColors(attrs, dark)
@@ -880,7 +923,9 @@ fun FeedReaderBody(
 
             fun flushText() {
                 val built = current.toAnnotatedString()
-                if (built.text.isNotBlank()) segments.add(ReaderSegment.StyledText(built))
+                if (built.text.isNotBlank()) {
+                    segments.add(ReaderSegment.StyledText(built.subSequence(0, built.text.trimEnd('\n').length)))
+                }
                 current = AnnotatedString.Builder()
             }
 
@@ -940,6 +985,8 @@ fun FeedReaderBody(
                 // Regular clickable link
                 val safe = PttFeeds.safeHttpUrl(cleanHref)
                 if (safe != null) {
+                    // Not one whose label shows nothing: written again, it's the first anyone sees.
+                    if (label == null || label.any { !it.isWhitespace() && it.category != CharCategory.FORMAT }) linkCardKey(safe)?.let(seenLinkKeys::add)
                     val linkMark = dev.notesapp.core.jobj("type" to dev.notesapp.core.j("link"), "attrs" to dev.notesapp.core.jobj("href" to dev.notesapp.core.j(safe)))
                     val effectiveMarks = if (marks.any { it["type"].str == "link" }) marks else marks + linkMark
                     appendStyledText(current, label?.takeIf { it.isNotEmpty() } ?: cleanHref, effectiveMarks)
@@ -948,52 +995,73 @@ fun FeedReaderBody(
                 }
             }
 
-            for (child in children) {
-                when (Doc.type(child)) {
-                    "hardBreak" -> current.append("\n")
-                    "image" -> {
-                        val src = child["attrs"]["src"].str.orEmpty()
-                        val shortM = ShortMediaLink.parse(src)
-                        if (shortM != null) {
-                            if (seenShortMediaUrls.add(shortM.canonicalUrl)) {
-                                flushText()
-                                segments.add(ReaderSegment.ShortMedia(shortM))
-                            }
-                        } else {
-                            val imgSrc = FeedDisplay.resolveInlineImageUrl(src, feedImageSet)
-                            val k = imgSrc?.let { FeedDisplay.feedImageDedupeKey(it) ?: it }
-                            if (imgSrc != null && k != null && seenImageKeys.add(k)) {
-                                flushText()
-                                segments.add(ReaderSegment.InlineImage(imgSrc))
-                            }
-                        }
+            val lines = FeedLinks.lines(children)
+            lines.forEachIndexed { n, written ->
+                val cards = mutableListOf<String>()
+                val onThisLine = HashSet<String>()
+                var lineEnd = true
+                val line = FeedLinks.takeLineEnd(written) decide@{ url, withWords ->
+                    val key = linkCardKey(url)
+                        ?: return@decide if (showsInPlace(url)) FeedLinks.LineEnd.PASS else FeedLinks.LineEnd.LEAVE
+                    if (isPtt && lineEnd && FeedLinks.isCutAtMargin(written, lines.getOrNull(n + 1))) return@decide FeedLinks.LineEnd.LEAVE
+                    lineEnd = false
+                    // Once each: one written again, or added at the end by its source, goes. Not from after words that name it.
+                    if (key in seenLinkKeys) {
+                        return@decide if ((withWords || afterColon) && key !in onThisLine) FeedLinks.LineEnd.LEAVE else FeedLinks.LineEnd.TAKE
                     }
-                    "cardLink" -> {
-                        val lbl = child["attrs"]["label"].str.orEmpty()
-                        if (lbl.isNotEmpty()) current.append(lbl)
-                    }
-                    "text" -> {
-                        val txt = child["text"].str.orEmpty()
-                        val marks = child["marks"].arr.orEmpty()
-                        val linkHref = marks.firstOrNull { it["type"].str == "link" }?.get("attrs")?.get("href").str
-                        if (linkHref != null) {
-                            handleUrl(linkHref, txt, marks)
-                        } else if (txt.contains("http://", ignoreCase = true) || txt.contains("https://", ignoreCase = true)) {
-                            var cursor = 0
-                            for (m in READER_URL_RE.findAll(txt)) {
-                                if (m.range.first > cursor) {
-                                    appendStyledText(current, txt.substring(cursor, m.range.first), marks)
+                    if (linkCardsLeft == 0) return@decide FeedLinks.LineEnd.LEAVE
+                    onThisLine.add(key)
+                    seenLinkKeys.add(key)
+                    linkCardsLeft--
+                    cards.add(0, url)
+                    FeedLinks.LineEnd.TAKE
+                }
+                // A line that was only a link leaves no blank one behind.
+                if (current.length > 0 && (line.isNotEmpty() || written.isEmpty())) current.append("\n")
+                for (child in line) {
+                    when (Doc.type(child)) {
+                        "image" -> {
+                            val src = child["attrs"]["src"].str.orEmpty()
+                            val shortM = ShortMediaLink.parse(src)
+                            if (shortM != null) {
+                                if (seenShortMediaUrls.add(shortM.canonicalUrl)) {
+                                    flushText()
+                                    segments.add(ReaderSegment.ShortMedia(shortM))
                                 }
-                                handleUrl(m.value, null, marks)
-                                cursor = m.range.last + 1
+                            } else {
+                                val imgSrc = FeedDisplay.resolveInlineImageUrl(src, feedImageSet)
+                                val k = imgSrc?.let { FeedDisplay.feedImageDedupeKey(it) ?: it }
+                                if (imgSrc != null && k != null && seenImageKeys.add(k)) {
+                                    flushText()
+                                    segments.add(ReaderSegment.InlineImage(imgSrc))
+                                }
                             }
-                            if (cursor < txt.length) {
-                                appendStyledText(current, txt.substring(cursor), marks)
+                        }
+                        "cardLink" -> {
+                            val lbl = child["attrs"]["label"].str.orEmpty()
+                            if (lbl.isNotEmpty()) current.append(lbl)
+                        }
+                        "text" -> {
+                            val txt = child["text"].str.orEmpty()
+                            val marks = child["marks"].arr.orEmpty()
+                            val linkHref = marks.firstOrNull { it["type"].str == "link" }?.get("attrs")?.get("href").str
+                            if (linkHref != null) {
+                                handleUrl(linkHref, txt, marks)
+                            } else if (txt.contains("http://", ignoreCase = true) || txt.contains("https://", ignoreCase = true)) {
+                                for ((part, href) in FeedLinks.split(txt)) {
+                                    if (href != null) handleUrl(href, null, marks) else appendStyledText(current, part, marks)
+                                }
+                            } else {
+                                appendStyledText(current, txt, marks)
                             }
-                        } else {
-                            appendStyledText(current, txt, marks)
                         }
                     }
+                }
+                val said = FeedLinks.textOf(line).trim()
+                if (said.isNotEmpty() || cards.isNotEmpty()) afterColon = cards.isEmpty() && (said.endsWith(':') || said.endsWith('：'))
+                if (cards.isNotEmpty()) {
+                    flushText()
+                    cards.mapTo(segments) { ReaderSegment.Link(it) }
                 }
             }
             flushText()
@@ -1018,7 +1086,7 @@ fun FeedReaderBody(
                 val ordered = Doc.type(node) == "orderedList"
                 val start = node["attrs"]["start"].str?.toIntOrNull() ?: 1
                 val items = node["content"].arr.orEmpty().map { item -> item["content"].arr.orEmpty().flatMap(::buildBlocks) }
-                if (items.isNotEmpty()) listOf(ReaderBlockModel.ListBlock(ordered, start, items)) else emptyList()
+                if (items.any { it.isNotEmpty() }) listOf(ReaderBlockModel.ListBlock(ordered, start, items)) else emptyList()
             }
             "codeBlock" -> {
                 val code = Doc.inlineText(node).trimEnd('\n')
@@ -1077,6 +1145,7 @@ fun FeedReaderBody(
                 is ReaderSegment.YouTube -> FeedYouTubeCard(seg.info)
                 is ReaderSegment.QuotedPost -> DcardQuotedPostCardView(seg.post, card.vaultId, onOpenQuotedCard)
                 is ReaderSegment.ShortMedia -> ShortMediaLinkCard(seg.match, card.createdAt, allowShortMediaPreview, onOpenImage)
+                is ReaderSegment.Link -> LinkCard(seg.url, compact = linkStyle == "compact", preview = allowShortMediaPreview, inPost = true)
             }
         }
     }
@@ -1107,6 +1176,8 @@ fun FeedReaderBody(
             is ReaderBlockModel.ListBlock -> {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     block.items.forEachIndexed { idx, children ->
+                        // One that was only a link shown before has nothing left, and the rest keep their numbers.
+                        if (children.isEmpty()) return@forEachIndexed
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (block.ordered) "${block.start + idx}." else "•", fontSize = 15.sp, color = Theme.muted)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1626,7 +1697,8 @@ fun DcardCommentsSection(
     var expandedReplies by remember(card.id) { mutableStateOf<Set<Int>>(emptySet()) }
     var peekedBlocked by remember(card.id) { mutableStateOf<Set<String>>(emptySet()) }
 
-    var summary by remember(card.id) { mutableStateOf<PttCommentsSummaryResponse?>(null) }
+    val summaryLangKey = FeedCommentSummaries.langKey(spaceSummaryLang, autoSummarizePrefs?.lang)
+    val summary = model.commentSummaries.of(card.id, summaryLangKey)
     var summarizing by remember(card.id) { mutableStateOf(false) }
     var summaryError by remember(card.id) { mutableStateOf<String?>(null) }
     var summarySeq by remember(card.id) { mutableIntStateOf(0) }
@@ -1678,6 +1750,7 @@ fun DcardCommentsSection(
     fun runSummary(force: Boolean) {
         if (!cloudAiAllowed || summarizing) return
         val seq = ++summarySeq
+        val langKey = summaryLangKey
         val targetId = card.id
         val targetAccountId = model.accountId
         autoSummarizedFor = targetId
@@ -1687,7 +1760,7 @@ fun DcardCommentsSection(
             try {
                 // Omit `lang` so server resolves `vault.chat.feed.summaryLang` -> `profile.lang` -> `zh-Hant` (PR #136).
                 val res = model.api.summarizeDcardComments(targetId, lang = null, force = force)
-                if (seq == summarySeq && model.accountId == targetAccountId) summary = res
+                if (seq == summarySeq && model.accountId == targetAccountId) model.commentSummaries.put(card, langKey, res)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1704,7 +1777,6 @@ fun DcardCommentsSection(
     val normProfileLang = SpaceFeedSettings.canonicalFeedLang(autoSummarizePrefs?.lang)
     LaunchedEffect(normSpaceLang, normProfileLang) {
         summarySeq++
-        summary = null
         summarizing = false
         summaryError = null
         autoSummarizedFor = null
@@ -1713,7 +1785,7 @@ fun DcardCommentsSection(
     LaunchedEffect(cloudAiAllowed) {
         if (!cloudAiAllowed) {
             summarySeq++
-            summary = null
+            model.commentSummaries.drop(card.id)
             summarizing = false
             summaryError = null
         }
@@ -2360,13 +2432,7 @@ internal fun FeedCommentSummaryBox(
                 )
             }
         }
-        Text(summary.summary, fontSize = 13.sp, lineHeight = 19.sp, color = Theme.text)
-        for (h in summary.highlights) {
-            Text("• $h", fontSize = 12.5.sp, lineHeight = 18.sp, color = Theme.text)
-        }
-        if (summary.contrarian.isNotBlank()) {
-            Text("Different angle: ${summary.contrarian}", fontSize = 12.5.sp, lineHeight = 18.sp, color = Theme.muted)
-        }
+        FeedCommentSummaryText(summary)
     }
 }
 

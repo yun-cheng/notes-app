@@ -1065,7 +1065,9 @@ class AppModel(internal val context: Context, val site: String) {
     /** Per-card read tracking for Feed Spaces (persisted per account in `Settings`, hydrated on account open). */
     private var readFeedIdsAccount by mutableStateOf("")
     private var readFeedIdsCache by mutableStateOf<Set<String>>(emptySet())
-    private var feedReadTimes: Map<String, Long> = emptyMap()
+    /** When each post was read. Not observed: it changes with `readFeedIds`, which is. */
+    var feedReadTimes: Map<String, Long> = emptyMap()
+        private set
     /** What's read or marked unread here and still to be sent to the account's other devices. */
     private var feedReadOutbox = FeedReadOutbox()
     private var feedReadSend: Job? = null
@@ -1272,7 +1274,14 @@ class AppModel(internal val context: Context, val site: String) {
     /** Pending quick filter cue (`source`, `category`, or `topic`) set when tapping a breadcrumb/#topic from a Feed Post Detail page. */
     var feedQuickFilter by mutableStateOf<FeedQuickFilter?>(null)
 
-    fun openFeedPost(card: Card) {
+    /** Comment summaries made while the app is open, dropped as their space locks. */
+    val commentSummaries = FeedCommentSummaries()
+
+    /** The post being opened at its comments, until its page has gone to them. */
+    var feedPostAtComments: String? = null
+
+    fun openFeedPost(card: Card, atComments: Boolean = false) {
+        feedPostAtComments = card.id.takeIf { atComments }
         markFeedCardRead(card.id)
         openEntry = null
         page = Page.FeedPost(card.id, card.vaultId)
@@ -1778,6 +1787,7 @@ class AppModel(internal val context: Context, val site: String) {
         clearStickerCache()
         FeedRemoteImages.clearCache()
         FeedAutoSummarizeCache.clear()
+        commentSummaries.clear()
         FeedInteractionsStore.clear()
         PhotoPeopleStore.detach()
         liveFeedCommentCounts = emptyMap()
@@ -2226,6 +2236,7 @@ class AppModel(internal val context: Context, val site: String) {
         }
         if (closedCloudAiVaults.isNotEmpty()) {
             FeedAutoSummarizeCache.evictVaults(accountId, closedCloudAiVaults)
+            commentSummaries.dropVaults(closedCloudAiVaults)
             FeedInteractionsStore.evictVaults(accountId, closedCloudAiVaults) { cid ->
                 index.byId[cid]?.vaultId ?: index.lockedCards[cid]
             }
@@ -2432,6 +2443,7 @@ class AppModel(internal val context: Context, val site: String) {
         LinkPreviews.clear()
         FeedRemoteImages.clearCache()
         FeedAutoSummarizeCache.evictVaults(accountId, lockedIds)
+        commentSummaries.dropVaults(lockedIds)
         FeedInteractionsStore.evictVaults(accountId, lockedIds) { cid ->
             index.byId[cid]?.vaultId ?: index.lockedCards[cid]
         }

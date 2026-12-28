@@ -422,10 +422,10 @@ class FeedSpaceChromeVisibilityUiTest {
         }
         composeRule.onNodeWithText("Rust 分散式快取實測").assertIsDisplayed()
 
-        // Explicit Refresh feed sweeps the newly-read post and surfaces "All caught up".
+        // Explicit Refresh feed sweeps the newly-read post and says all is read.
         composeRule.onNodeWithContentDescription("Refresh feed").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("All caught up").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("You’re all caught up", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
     }
 
@@ -488,7 +488,7 @@ class FeedSpaceChromeVisibilityUiTest {
         composeRule.waitForIdle()
         composeRule.runOnIdle { m.page = Page.forSpace(feedVault, locked = false) }
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("All caught up").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("You’re all caught up", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
     }
 }

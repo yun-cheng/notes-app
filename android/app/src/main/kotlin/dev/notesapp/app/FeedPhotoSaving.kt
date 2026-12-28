@@ -33,9 +33,9 @@ object FeedPhotoSaving {
         return FeedPostMedia.photoUrls(card.content, feed)
     }
 
-    /** Fetches a post's photos and keeps them at its top. Some may have expired; the rest are still saved. */
-    fun save(model: AppModel, card: Card) {
-        val urls = photosToSave(model, card)
+    /** Fetches a post's photos, or `only` one, and keeps them at its top. Some may have expired; the rest are still saved. */
+    fun save(model: AppModel, card: Card, only: String? = null) {
+        val urls = photosToSave(model, card).filter { only == null || it == only }
         if (urls.isEmpty() || card.id in running) return
         running[card.id] = 0 to urls.size
         model.scope.launch {

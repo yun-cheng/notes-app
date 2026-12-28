@@ -97,13 +97,12 @@ object EntryReminders {
         "liveLocation",
     )
 
-    private fun clockFormatter(locale: Locale) = DateTimeFormatter.ofPattern("h:mm a", locale)
     private fun shortDayFormatter(locale: Locale) = DateTimeFormatter.ofPattern("MMM d", locale)
     private fun yearDayFormatter(locale: Locale) = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)
     private fun weekdayDayFormatter(locale: Locale) = DateTimeFormatter.ofPattern("EEE, MMM d", locale)
 
     private fun formatClock(at: Long, zone: ZoneId, locale: Locale): String =
-        Instant.ofEpochMilli(at).atZone(zone).toLocalTime().format(clockFormatter(locale))
+        Instant.ofEpochMilli(at).atZone(zone).toLocalTime().format(ClockTime.formatter(locale))
 
     /**
      * Quick reminder/schedule presets relative to `now`:

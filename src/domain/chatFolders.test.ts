@@ -247,4 +247,12 @@ describe('computeVaultActivity for Feed Spaces', () => {
     );
     expect(latestAct.get('v-dcard')?.preview).toBe('Quiet Latest Post');
   });
+
+  it('says a Feed Space has no posts yet, and any other space no messages', () => {
+    const empty = (id: string, chat: Vault['chat']) =>
+      computeVaultActivity([{ ...vault(id, 'Feeds', 1), chat }], [], new Map(), new Set(), 'u1', Date.now()).get(id)?.preview;
+    expect(empty('v-feeds', { feed: { enabled: true } })).toBe('No posts yet');
+    expect(empty('v-plain', { description: '' })).toBe('No messages yet');
+    expect(empty('v-about', { feed: { enabled: true }, description: 'Tech news' })).toBe('Tech news');
+  });
 });

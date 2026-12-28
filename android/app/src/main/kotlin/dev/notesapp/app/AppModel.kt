@@ -681,7 +681,7 @@ class AppModel(internal val context: Context, val site: String) {
         val nowZdt = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
         val todayDate = nowZdt.toLocalDate()
         val yesterdayDate = todayDate.minusDays(1)
-        val timeFmt = java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.getDefault())
+        val timeFmt = dev.notesapp.core.ClockTime.formatter()
         val dayFmt = java.time.format.DateTimeFormatter.ofPattern("EEE", java.util.Locale.getDefault())
         val dateFmt = java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.getDefault())
 
@@ -732,12 +732,12 @@ class AppModel(internal val context: Context, val site: String) {
                             "Sensitive posts hidden",
                             if (lastAt > 0L) formatTime(lastAt) else "",
                         )
-                        else -> VaultPreview(0L, v.chat?.description ?: "No posts yet", "")
+                        else -> VaultPreview(0L, v.chat?.description?.ifBlank { null } ?: "No posts yet", "")
                     }
                 }
                 else -> {
                     val last = latestByVault[v.id]
-                    if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
+                    if (last == null) VaultPreview(0L, v.chat?.description?.ifBlank { null } ?: "No messages yet", "")
                     else {
                         val own = dev.notesapp.core.SpacePresence.isOwnAuthor(last.author?.id, accountId, v)
                         val text = when {
@@ -1294,8 +1294,9 @@ class AppModel(internal val context: Context, val site: String) {
     fun openFeedPost(card: Card, atComments: Boolean = false) {
         feedPostAtComments = card.id.takeIf { atComments }
         markFeedCardRead(card.id)
-        openEntry = null
+        // The page first: with its space not being looked at, closing the entry would lock it.
         page = Page.FeedPost(card.id, card.vaultId)
+        openEntry = null
     }
 
     fun toggleStack(id: String) {
@@ -2688,8 +2689,8 @@ class AppModel(internal val context: Context, val site: String) {
             if (folder.id == dev.notesapp.core.FolderTab.ALL) return null
             return folder to dev.notesapp.core.FolderTab.spaces(folder.id, shownVaults, chatFolders).map { it.id }.toSet()
         }
-    /** A view across spaces kept to the folder picked; one space picked stays as it is. */
-    fun scoped(f: StreamFilter): StreamFilter = folderScope?.takeIf { f.vaultId == null }?.let { f.copy(vaultIds = it.second) } ?: f
+    /** A view across spaces kept to the folder picked; one space picked stays as it is, and Feeds is every Feed Space's. */
+    fun scoped(f: StreamFilter): StreamFilter = folderScope?.takeIf { f.vaultId == null && !f.feeds }?.let { f.copy(vaultIds = it.second) } ?: f
     /** Whether a card is in the folder picked: in one of its spaces, or shared into one. Every card is, with All. */
     fun inFolder(card: Card): Boolean {
         val ids = folderScope?.second ?: return true

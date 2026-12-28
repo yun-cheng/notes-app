@@ -20,6 +20,14 @@ import kotlinx.coroutines.launch
 
 val LocalModel = staticCompositionLocalOf<AppModel> { error("No model") }
 
+/** Times written as the phone's own: 12- or 24-hour, in its language. */
+internal fun followClock(context: android.content.Context) {
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(
+        java.util.Locale.getDefault(), if (android.text.format.DateFormat.is24HourFormat(context)) "Hm" else "hm",
+    )
+    dev.notesapp.core.ClockTime.pattern = pattern.takeIf { runCatching { java.time.format.DateTimeFormatter.ofPattern(it) }.isSuccess }
+}
+
 class NotesApplication : Application() {
     lateinit var model: AppModel
 
@@ -35,6 +43,7 @@ class NotesApplication : Application() {
         LinkPreviews.init(this)
         FeedInteractionsStore.init(this)
         ViewOnceState.init(this)
+        followClock(this)
         model = AppModel(this, BuildConfig.SERVER)
         model.syncPeriodically()
         // Defer WorkManager, notification channel, and link-preview cache decoding off the main thread at cold launch.
@@ -214,6 +223,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        followClock(this)
         pickerLockJob?.cancel()
         pickerLockJob = null
     }

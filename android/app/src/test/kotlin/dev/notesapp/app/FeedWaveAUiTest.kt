@@ -493,7 +493,7 @@ class FeedWaveAUiTest {
                         match = match,
                         postCreatedAt = System.currentTimeMillis(),
                         allowServerPreview = false,
-                        onOpenImage = {},
+                        onOpenPhoto = {},
                     )
                 }
             }

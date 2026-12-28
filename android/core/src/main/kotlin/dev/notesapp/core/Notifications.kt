@@ -3,8 +3,6 @@ package dev.notesapp.core
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /** Recurring quiet hours in local time (HH:MM, 24-hour). `start > end` wraps across midnight (e.g. 22:00–08:00). */
 @Serializable
@@ -101,8 +99,7 @@ data class VaultNotify(
         if (mutedUntil != null && mutedUntil > nowMs) {
             val zdt = Instant.ofEpochMilli(mutedUntil).atZone(fallbackZone)
             val nowZdt = Instant.ofEpochMilli(nowMs).atZone(fallbackZone)
-            val fmt = if (zdt.toLocalDate() == nowZdt.toLocalDate()) DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
-            else DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
+            val fmt = ClockTime.formatter(day = "MMM d".takeIf { zdt.toLocalDate() != nowZdt.toLocalDate() })
             return "Muted until ${zdt.format(fmt)}"
         }
         val parts = mutableListOf(if (resolved == "replies") "Replies to me" else "All messages")

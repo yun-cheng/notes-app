@@ -88,8 +88,17 @@ object TimeKey {
     fun format(key: String, locale: Locale = Locale.getDefault()): String {
         val parts = key.split(":").mapNotNull { it.toIntOrNull() }
         if (parts.size != 2 || parts[0] !in 0..23 || parts[1] !in 0..59) return key
-        return LocalTime.of(parts[0], parts[1]).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
+        return LocalTime.of(parts[0], parts[1]).format(ClockTime.pattern?.let { DateTimeFormatter.ofPattern(it, locale) } ?: DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
     }
+}
+
+/** How a time of day is written. The app gives the phone's own 12- or 24-hour pattern, which Java's formats don't follow. */
+object ClockTime {
+    @Volatile var pattern: String? = null
+
+    /** A time, after `day`'s pattern where one is given. */
+    fun formatter(locale: Locale = Locale.getDefault(), day: String? = null): DateTimeFormatter =
+        DateTimeFormatter.ofPattern((day?.let { "$it, " } ?: "") + (pattern ?: "h:mm a"), locale)
 }
 
 /** Repeating todos: ticking one moves its due date to the next time, as the web app's `repeat.ts`. */

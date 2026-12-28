@@ -32,8 +32,6 @@ import dev.notesapp.core.VaultNotify
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 private val DAY_NAMES = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
@@ -98,7 +96,7 @@ fun VaultNotifyControls(vault: Vault) {
         if (tempMuted && mutedUntil != null) {
             val zdt = Instant.ofEpochMilli(mutedUntil).atZone(ZoneId.systemDefault())
             val sameDay = zdt.toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate()
-            val fmt = if (sameDay) DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) else DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
+            val fmt = dev.notesapp.core.ClockTime.formatter(day = "MMM d".takeIf { !sameDay })
             FormRow("Muted until", zdt.format(fmt)) {
                 TextButton(onClick = { save(current.copy(mutedUntil = null), "Notifications unmuted") }) { Text("Unmute") }
             }

@@ -424,11 +424,12 @@ private final class PttThumbDownloadDelegate: NSObject, URLSessionDataDelegate, 
 actor PttCommentThumbLoader {
     static let shared = PttCommentThumbLoader()
 
-    static let maxBytes = 2 * 1024 * 1024
+    static let maxBytes = 10 * 1024 * 1024
     static let maxRedirects = 3
-    private static let maxThumbnailPixelSize = 480
+    /// The longest side of a small picture, of an opened post's photo, and of one in the viewer.
+    static let thumbPixels = 480, postPixels = 1600, viewerPixels = 2560
     private static let maxCacheEntries = 40
-    private static let maxCacheBytes = 16 * 1024 * 1024
+    private static let maxCacheBytes = 48 * 1024 * 1024
     private static let maxConcurrentDownloads = 4
 
     private static let session: URLSession = {
@@ -439,7 +440,7 @@ actor PttCommentThumbLoader {
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 12
+        config.timeoutIntervalForResource = 30
         return URLSession(configuration: config)
     }()
 
@@ -448,8 +449,13 @@ actor PttCommentThumbLoader {
         let bytes: Int
     }
 
-    private var cache: [URL: CacheEntry] = [:]
-    private var cacheOrder: [URL] = []
+    private struct Key: Hashable {
+        let url: URL
+        let pixels: Int
+    }
+
+    private var cache: [Key: CacheEntry] = [:]
+    private var cacheOrder: [Key] = []
     private var cacheBytes = 0
     private var generation: UInt64 = 0
 
@@ -463,12 +469,13 @@ actor PttCommentThumbLoader {
         cacheBytes = 0
     }
 
-    func load(url: URL, proxyAPI: ServerAPI? = nil) async -> CGImage? {
+    func load(url: URL, proxyAPI: ServerAPI? = nil, pixels: Int = thumbPixels) async -> CGImage? {
+        let key = Key(url: url, pixels: pixels)
         // Never issue direct or proxied GETs to destructive/management short-media URLs (e.g. drrop.cc/d/<token>).
         if ShortMediaLink.isDestructiveURL(url.absoluteString) {
             return nil
         }
-        if let cached = cachedImage(for: url) {
+        if let cached = cachedImage(for: key) {
             return cached
         }
         let gen = generation
@@ -480,12 +487,12 @@ actor PttCommentThumbLoader {
         defer { releaseSlot() }
 
         if gen != generation { return nil }
-        if let cached = cachedImage(for: url) {
+        if let cached = cachedImage(for: key) {
             return cached
         }
 
-        if let cgImage = await Self.fetchThumbnail(url: url) {
-            if gen == generation { storeCached(cgImage, for: url) }
+        if let cgImage = await Self.fetchThumbnail(url: url, pixels: pixels) {
+            if gen == generation { storeCached(cgImage, for: key) }
             return cgImage
         }
         // Optional authenticated SSRF-safe `/api/fetch-image` fallback for hotlink-protected or legacy http:// images
@@ -497,30 +504,30 @@ actor PttCommentThumbLoader {
            let host = url.host(), FeedDisplay.isPublicHost(host),
            let data = try? await proxyAPI.fetchWebPicture(url: url.absoluteString),
            data.count <= 10 * 1024 * 1024,
-           let cgImage = Self.decodeThumbnail(from: data) {
-            if gen == generation { storeCached(cgImage, for: url) }
+           let cgImage = Self.decodeThumbnail(from: data, pixels: pixels) {
+            if gen == generation { storeCached(cgImage, for: key) }
             return cgImage
         }
         return nil
     }
 
-    private func cachedImage(for url: URL) -> CGImage? {
-        guard let entry = cache[url] else { return nil }
-        if let idx = cacheOrder.firstIndex(of: url) {
+    private func cachedImage(for key: Key) -> CGImage? {
+        guard let entry = cache[key] else { return nil }
+        if let idx = cacheOrder.firstIndex(of: key) {
             cacheOrder.remove(at: idx)
         }
-        cacheOrder.append(url)
+        cacheOrder.append(key)
         return entry.image
     }
 
-    private func storeCached(_ image: CGImage, for url: URL) {
+    private func storeCached(_ image: CGImage, for key: Key) {
         let cost = max(1, image.bytesPerRow * image.height)
-        if let existing = cache.removeValue(forKey: url) {
+        if let existing = cache.removeValue(forKey: key) {
             cacheBytes -= existing.bytes
-            cacheOrder.removeAll { $0 == url }
+            cacheOrder.removeAll { $0 == key }
         }
-        cache[url] = CacheEntry(image: image, bytes: cost)
-        cacheOrder.append(url)
+        cache[key] = CacheEntry(image: image, bytes: cost)
+        cacheOrder.append(key)
         cacheBytes += cost
         while cacheOrder.count > Self.maxCacheEntries || (cacheBytes > Self.maxCacheBytes && cacheOrder.count > 1) {
             let oldest = cacheOrder.removeFirst()
@@ -569,7 +576,7 @@ actor PttCommentThumbLoader {
         }
     }
 
-    private nonisolated static func fetchThumbnail(url: URL) async -> CGImage? {
+    private nonisolated static func fetchThumbnail(url: URL, pixels: Int) async -> CGImage? {
         var current = url
         for hop in 0...maxRedirects {
             if Task.isCancelled { return nil }
@@ -602,7 +609,7 @@ actor PttCommentThumbLoader {
                 continue
             case .data(let data):
                 guard !data.isEmpty, !Task.isCancelled else { return nil }
-                return decodeThumbnail(from: data)
+                return decodeThumbnail(from: data, pixels: pixels)
             case .failed:
                 return nil
             }
@@ -610,11 +617,11 @@ actor PttCommentThumbLoader {
         return nil
     }
 
-    private nonisolated static func decodeThumbnail(from data: Data) -> CGImage? {
+    private nonisolated static func decodeThumbnail(from data: Data, pixels: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxThumbnailPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
         ]

@@ -2,12 +2,15 @@ package dev.notesapp.app
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -136,7 +139,7 @@ sealed interface FeedQuickFilter {
  * - Bounded in-memory LRU cache (`60` bitmaps, `200` failed URLs) cleared on account switch.
  */
 object FeedRemoteImages {
-    private const val MAX_BYTES = 4 * 1024 * 1024
+    private const val MAX_BYTES = 10 * 1024 * 1024
     private const val MAX_DECODE_DIM = 16_384
     private const val MAX_DECODE_PIXELS = 64_000_000L
     private const val MAX_REDIRECTS = 3
@@ -150,6 +153,11 @@ object FeedRemoteImages {
     private val sem = Semaphore(4)
 
     fun cached(url: String): ImageBitmap? = cache.get(url)
+
+    @VisibleForTesting
+    internal fun keep(url: String, bitmap: ImageBitmap, maxDim: Int = POST_PHOTO_PIXELS) {
+        cache.put("$url|$maxDim", bitmap)
+    }
 
     fun isFailed(key: String): Boolean = synchronized(failedLock) { key in failed }
 
@@ -196,13 +204,23 @@ object FeedRemoteImages {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         if (bounds.outWidth > MAX_DECODE_DIM || bounds.outHeight > MAX_DECODE_DIM) return null
         if (bounds.outWidth.toLong() * bounds.outHeight.toLong() > MAX_DECODE_PIXELS) return null
+        // As near `maxDim` as can be: halves alone could leave it half that, and blurred.
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
         var sample = 1
-        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
+        while (longest / (sample * 2) >= maxDim) sample *= 2
+        val tooBig = longest / sample > maxDim
         return BitmapFactory.decodeByteArray(
             bytes,
             0,
             bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample },
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inScaled = tooBig
+                if (tooBig) {
+                    inDensity = longest / sample
+                    inTargetDensity = maxDim
+                }
+            },
         )?.asImageBitmap()
     }
 
@@ -333,7 +351,14 @@ object FeedRemoteImages {
     }
 }
 
-/** Displays a remote feed image with Dcard megapx & `http://` -> `/api/fetch-image` fallback (when `allowProxy` is true) and broken-link fallback. */
+/** The most an opened post's photo takes, as on the web. */
+private val POST_PHOTO_MAX_HEIGHT = 620.dp
+internal const val POST_PHOTO_PIXELS = 1600
+
+/**
+ * Displays a remote feed image with Dcard megapx & `http://` -> `/api/fetch-image` fallback (when `allowProxy` is true) and
+ * broken-link fallback. `inPost` shows an opened post's photo: whole, across the column.
+ */
 @Composable
 fun FeedRemoteImage(
     url: String,
@@ -345,11 +370,13 @@ fun FeedRemoteImage(
     maxDim: Int = 1080,
     showBrokenLink: Boolean = true,
     isSticker: Boolean = false,
+    inPost: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val model = LocalModel.current
     val uriHandler = LocalUriHandler.current
-    val cacheKey = "${FeedDisplay.normalizeDcardMegapxImageUrl(url) ?: url}|$maxDim"
+    val edge = if (inPost) POST_PHOTO_PIXELS else maxDim
+    val cacheKey = "${FeedDisplay.normalizeDcardMegapxImageUrl(url) ?: url}|$edge"
     val failKey = "$cacheKey|$allowProxy|$proxyOnError"
     var resolved by remember(failKey) { mutableStateOf(FeedRemoteImages.cached(cacheKey) != null || FeedRemoteImages.isFailed(failKey)) }
     val bmp by produceState<ImageBitmap?>(initialValue = FeedRemoteImages.cached(cacheKey), key1 = cacheKey, key2 = proxyOnError, key3 = allowProxy) {
@@ -358,13 +385,33 @@ fun FeedRemoteImage(
             value = hit
             resolved = true
         } else {
-            value = FeedRemoteImages.load(url, model.api, proxyOnError = proxyOnError, allowProxy = allowProxy, maxDim = maxDim)
+            value = FeedRemoteImages.load(url, model.api, proxyOnError = proxyOnError, allowProxy = allowProxy, maxDim = edge)
             resolved = true
         }
     }
 
     val bitmap = bmp
-    if (bitmap != null) {
+    if (bitmap != null && inPost && !isSticker) {
+        Box(
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Theme.sunken)
+                .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                // Whole, and no bigger than it is.
+                modifier = Modifier
+                    .sizeIn(maxWidth = bitmap.width.dp, maxHeight = POST_PHOTO_MAX_HEIGHT)
+                    .aspectRatio(bitmap.width.toFloat() / bitmap.height),
+            )
+        }
+    } else if (bitmap != null) {
         val frameMod = if (isSticker) {
             modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         } else {
@@ -384,7 +431,7 @@ fun FeedRemoteImage(
             Box(modifier)
         } else {
             Box(
-                modifier
+                (if (inPost) modifier.fillMaxWidth().height(120.dp) else modifier)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Theme.sunken)
                     .border(1.dp, Theme.line, RoundedCornerShape(8.dp)),
@@ -677,6 +724,8 @@ fun FeedPostCard(
         !FeedDisplay.isGenericAnonymousAuthor(feed.author)
     val allowImageProxy = !model.viewOnly && homeVault != null && model.mayUseFeedAi(homeVault.id) && (vault == null || model.mayUseFeedAi(vault.id))
     val allowAvatarProxy = allowImageProxy
+    var pressedPhoto by remember(card.id) { mutableStateOf<FeedPhotoPress?>(null) }
+    pressedPhoto?.let { FeedPhotoViewer(card, it, allowImageProxy) { pressedPhoto = null } }
     val isSensitive = SpaceFeedSettings.isFeedCardSensitive(feed, vault?.chat?.feed) ||
         (homeVault?.chat?.feed !== vault?.chat?.feed && SpaceFeedSettings.isFeedCardSensitive(feed, homeVault?.chat?.feed))
     val safeUrl = PttFeeds.safeHttpUrl(feed.url)
@@ -698,7 +747,7 @@ fun FeedPostCard(
             .then(if (ownCard) Modifier.border(1.dp, Theme.line, RoundedCornerShape(14.dp)) else Modifier)
             .combinedClickable(onLongClickLabel = "Post actions", onLongClick = { menuOpen = true }, onClick = onOpen),
     ) {
-        if (wall) FeedWallMedia(card, previewImages, allowImageProxy, onOpen)
+        if (wall) FeedWallMedia(card, previewImages, allowImageProxy) { pressedPhoto = FeedPhotoPress(it) }
         Row(
             modifier = Modifier.fillMaxWidth().padding(
                 horizontal = if (related) 0.dp else if (ownCard) 12.dp else if (narrow) 16.dp else 18.dp,
@@ -1023,7 +1072,7 @@ fun FeedPostCard(
                             maxDim = if (previewImages.size == 1) 1080 else 480,
                             showBrokenLink = false,
                             isSticker = sticker,
-                            onClick = onOpen,
+                            onClick = { pressedPhoto = FeedPhotoPress(url) },
                         )
                     }
                     previewImages.singleOrNull()?.let { photo(it, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 360.dp)) }
@@ -1064,7 +1113,7 @@ fun FeedPostCard(
 
                 for (url in shownLinks) {
                     val shortMedia = remember(url) { ShortMediaLink.parse(url) }
-                    if (shortMedia != null) ShortMediaLinkCard(shortMedia, card.createdAt, allowImageProxy, autoLoad = false) { onOpen() }
+                    if (shortMedia != null) ShortMediaLinkCard(shortMedia, card.createdAt, allowImageProxy, autoLoad = false) { pressedPhoto = it }
                     else LinkCard(url, compact = linkStyle == "compact", preview = allowImageProxy, inBubble = true, fullWidth = false)
                 }
                 val moreLinks = links.size - shownLinks.size

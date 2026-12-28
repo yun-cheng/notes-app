@@ -272,7 +272,7 @@ export function computeVaultActivity(
     }
     const last = latestByVault.get(v.id);
     if (!last) {
-      out.set(v.id, { lastAt: 0, preview: v.chat?.description || 'No messages yet', timeLabel: '' });
+      out.set(v.id, { lastAt: 0, preview: v.chat?.description || (isFeedSpace(v) ? 'No posts yet' : 'No messages yet'), timeLabel: '' });
       continue;
     }
     if (isFeedSpace(v)) {

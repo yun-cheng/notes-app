@@ -16,9 +16,9 @@ extension AppModel {
     }
 
     /// Fetches a post's photos and keeps them at its top, as the web's `useSaveFeedImagesToDrive`. Some may have expired;
-    /// the rest are still saved.
-    func saveFeedPhotos(_ card: Card) async {
-        let urls = feedPhotosToSave(card)
+    /// the rest are still saved. `only` saves one of them.
+    func saveFeedPhotos(_ card: Card, only: String? = nil) async {
+        let urls = feedPhotosToSave(card).filter { only == nil || $0 == only }
         let saves = FeedPhotoSaves.shared, files = Attachments.shared
         guard !urls.isEmpty, saves.running[card.id] == nil else { return }
         let account = accountId, vaultId = card.vaultId, api = api

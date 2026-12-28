@@ -1,5 +1,12 @@
 package dev.notesapp.app
 
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
@@ -148,11 +155,11 @@ import androidx.compose.ui.window.DialogProperties
 
 /** A photo, or a video's still, as a square thumbnail. */
 @Composable
-private fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Modifier = Modifier) {
+private fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Modifier = Modifier, proxy: Boolean = false) {
     val model = LocalModel.current
     val id = when (media) { is Doc.Media.Photo -> media.id; is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id) }
     val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() * 2 }
-    val image by produceState<Bitmap?>(null, id) { value = Attachments.bitmap(id, model, maxOf(256, px)) }
+    val image by produceState<Bitmap?>(null, id) { value = viewerBitmap(id, model, maxOf(256, px), proxy) }
     Box(modifier.size(size).clip(RoundedCornerShape(6.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -789,7 +796,8 @@ private fun extensionLabel(name: String): String = Regex("\\.([A-Za-z0-9]{1,5})$
  * Photos and videos over the whole screen, as the web's viewer: paged through with a swipe or ‹ and ›, a photo zoomed
  * with a pinch or a double tap (swapping in full-res original when zoomed); how far along it is and a row of all of
  * them along the foot; star to favorite, trash for pure media entries, Details sheet for caption/date/EXIF/original
- * download, entry link at top, and close.
+ * download, entry link at top, and close. A feed post's photos are still on their site: their addresses are their IDs, and
+ * `feedPost` is the post they can be saved to Drive for.
  */
 @Composable
 fun MediaViewer(
@@ -798,9 +806,12 @@ fun MediaViewer(
     vaultId: String,
     entries: Map<String, Card> = emptyMap(),
     stackKey: String? = null,
+    feedPost: Card? = null,
+    proxyPhotos: Boolean = false,
     dismiss: () -> Unit,
 ) {
     val model = LocalModel.current
+    val uriHandler = LocalUriHandler.current
     val locked = model.lockedVaults
     var trashed by remember { mutableStateOf(setOf<String>()) }
     var infoOpen by remember { mutableStateOf(false) }
@@ -823,6 +834,7 @@ fun MediaViewer(
     val scope = rememberCoroutineScope()
 
     fun cardFor(mediaId: String): Card? {
+        if (isWebPhoto(mediaId)) return null
         entries[mediaId]?.let { entry ->
             if (entry.vaultId in locked) return null
             model.card(entry.id)?.takeIf { !it.deleted && !it.sealed && it.vaultId !in locked }?.let { return it }
@@ -924,6 +936,24 @@ fun MediaViewer(
                             tint = Color.White,
                         )
                     }
+                    if (isWebPhoto(currentMedia.id)) {
+                        val post = feedPost?.let { model.card(it.id) }
+                        val saving = post != null && post.id in FeedPhotoSaving.running
+                        if (post != null && (saving || currentMedia.id in FeedPhotoSaving.photosToSave(model, post))) {
+                            Icon(
+                                Icons.Outlined.CloudUpload, if (saving) "Saving to Drive…" else "Save to Drive",
+                                Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable(enabled = !saving) { FeedPhotoSaving.save(model, post, only = currentMedia.id) }.padding(9.dp),
+                                tint = Color.White.copy(alpha = if (saving) 0.5f else 1f),
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Outlined.OpenInNew, "Open original",
+                            Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                .clickable { runCatching { uriHandler.openUri(currentMedia.id) } }.padding(9.dp),
+                            tint = Color.White,
+                        )
+                    }
                     Icon(Icons.Outlined.Close, "Close", Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(onClick = dismiss).padding(9.dp), tint = Color.White)
                 }
 
@@ -935,6 +965,7 @@ fun MediaViewer(
                         MediaPage(
                             m, f, vaultId,
                             isCurrent = i == currentIdx,
+                            proxy = proxyPhotos,
                             liveReplayToken = liveReplayToken,
                             onLivePlaying = { if (i == currentIdx) livePlaying = it },
                         )
@@ -1010,7 +1041,7 @@ fun MediaViewer(
                         androidx.compose.foundation.lazy.LazyRow(state = strip, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
                             items(active.size) { i ->
                                 val on = i == currentIdx
-                                PhotoThumb(active[i], vaultId, 48.dp, Modifier.clip(RoundedCornerShape(6.dp)).border(if (on) 2.dp else 0.dp, Color.White, RoundedCornerShape(6.dp))
+                                PhotoThumb(active[i], vaultId, 48.dp, proxy = proxyPhotos, modifier = Modifier.clip(RoundedCornerShape(6.dp)).border(if (on) 2.dp else 0.dp, Color.White, RoundedCornerShape(6.dp))
                                     .graphicsLayer(alpha = if (on) 1f else 0.6f).clickable { scope.launch { pager.scrollToPage(i) } })
                             }
                         }
@@ -1461,12 +1492,58 @@ private fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title
     }
 }
 
+/** Whether a photo in the viewer is a feed post's, still on its site: its ID is its address. */
+private fun isWebPhoto(id: String) = id.startsWith("https://") || id.startsWith("http://")
+
+private suspend fun viewerBitmap(id: String, model: AppModel, edge: Int, proxy: Boolean): Bitmap? =
+    if (isWebPhoto(id)) FeedRemoteImages.load(id, model.api, proxyOnError = true, allowProxy = proxy, maxDim = edge)?.asAndroidBitmap()
+    else Attachments.bitmap(id, model, edge)
+
+/** How far a photo in the viewer is zoomed, and what part shows: its edges never come further in than the screen's. */
+@Stable
+internal class PhotoZoom {
+    var scale by mutableFloatStateOf(1f)
+        private set
+    var offset by mutableStateOf(Offset.Zero)
+        private set
+    var size = IntSize.Zero
+
+    fun by(zoom: Float, pan: Offset) {
+        val next = (scale * zoom).coerceIn(1f, 5f)
+        offset = within(offset * (next / scale) + pan, next)
+        scale = next
+    }
+
+    /** A double tap: closer, to where it was, or back to the whole photo. */
+    fun toggle(at: Offset) {
+        if (scale > 1f) return reset()
+        offset = within((Offset(size.width / 2f, size.height / 2f) - at) * (DOUBLE_TAP - 1f), DOUBLE_TAP)
+        scale = DOUBLE_TAP
+    }
+
+    fun reset() {
+        scale = 1f
+        offset = Offset.Zero
+    }
+
+    private fun within(to: Offset, scale: Float): Offset {
+        val x = size.width * (scale - 1f) / 2f
+        val y = size.height * (scale - 1f) / 2f
+        return Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y))
+    }
+
+    private companion object {
+        const val DOUBLE_TAP = 2.5f
+    }
+}
+
 @Composable
 private fun MediaPage(
     media: Doc.Media,
     facts: dev.notesapp.core.PhotoFacts?,
     vaultId: String,
     isCurrent: Boolean = true,
+    proxy: Boolean = false,
     liveReplayToken: Int = 0,
     onLivePlaying: (Boolean) -> Unit = {},
 ) {
@@ -1475,8 +1552,7 @@ private fun MediaPage(
         when (media) {
             is Doc.Media.Photo -> {
                 val displayId = PhotoMeta.displayPhotoId(media.id, facts)
-                var scale by remember(media.id) { mutableFloatStateOf(1f) }
-                var offset by remember(media.id) { mutableStateOf(Offset.Zero) }
+                val zoom = remember(media.id) { PhotoZoom() }
                 var loadOriginal by remember(media.id) { mutableStateOf(false) }
                 val motion = if (facts?.edited == null) facts?.motion else null
                 var playMotion by remember(media.id) { mutableStateOf(motion != null && isCurrent) }
@@ -1484,30 +1560,32 @@ private fun MediaPage(
                     if (playMotion && motion != null) value = Attachments.fileFor(motion.id, "live.mp4", model)
                 }
                 LaunchedEffect(isCurrent, media.id) {
-                    playMotion = isCurrent && motion != null && scale <= 1f
+                    if (!isCurrent) zoom.reset()
+                    playMotion = isCurrent && motion != null && zoom.scale <= 1f
                 }
                 LaunchedEffect(liveReplayToken) {
                     if (liveReplayToken > 0 && isCurrent && motion != null) {
-                        scale = 1f; offset = Offset.Zero
+                        zoom.reset()
                         playMotion = !playMotion
                     }
                 }
                 LaunchedEffect(playMotion) { onLivePlaying(playMotion && motionFile != null) }
-                val baseImage by produceState<Bitmap?>(null, displayId) { value = Attachments.bitmap(displayId, model, 2048) }
+                var missing by remember(displayId) { mutableStateOf(false) }
+                val baseImage by produceState<Bitmap?>(null, displayId) {
+                    value = viewerBitmap(displayId, model, 2048, proxy)
+                    missing = value == null
+                }
                 val origId = if (facts?.edited == null) facts?.original?.id else null
                 val origImage by produceState<Bitmap?>(null, origId, loadOriginal) {
                     if (loadOriginal && origId != null) value = Attachments.bitmap(origId, model, 4096)
                 }
-                LaunchedEffect(scale) {
-                    if (scale > 1f) playMotion = false
-                    if (scale > 1.2f && origId != null) loadOriginal = true
+                LaunchedEffect(zoom.scale) {
+                    if (zoom.scale > 1f) playMotion = false
+                    if (zoom.scale > 1.2f && origId != null) loadOriginal = true
                 }
-                val state = rememberTransformableState { zoom, pan, _ ->
-                    scale = (scale * zoom).coerceIn(1f, 5f)
-                    offset = if (scale > 1f) offset + pan else Offset.Zero
-                }
+                val state = rememberTransformableState { by, pan, _ -> zoom.by(by, pan) }
                 val mf = motionFile
-                if (playMotion && mf != null && scale <= 1f) {
+                if (playMotion && mf != null && zoom.scale <= 1f) {
                     AndroidView(
                         { c ->
                             VideoView(c).apply {
@@ -1523,12 +1601,13 @@ private fun MediaPage(
                     )
                 } else {
                     val b = origImage ?: baseImage
-                    if (b == null) CircularProgressIndicator(color = Color.White)
+                    if (b == null && missing) Text("This photo can’t be loaded now.", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+                    else if (b == null) CircularProgressIndicator(color = Color.White)
                     else Image(
-                        b.asImageBitmap(), null,
-                        Modifier.fillMaxSize().transformable(state, canPan = { scale > 1f })
-                            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = Offset.Zero }) }
-                            .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+                        b.asImageBitmap(), "Photo",
+                        Modifier.fillMaxSize().onSizeChanged { zoom.size = it }.transformable(state, canPan = { zoom.scale > 1f })
+                            .pointerInput(zoom) { detectTapGestures(onDoubleTap = zoom::toggle) }
+                            .graphicsLayer(scaleX = zoom.scale, scaleY = zoom.scale, translationX = zoom.offset.x, translationY = zoom.offset.y),
                         contentScale = ContentScale.Fit,
                     )
                 }

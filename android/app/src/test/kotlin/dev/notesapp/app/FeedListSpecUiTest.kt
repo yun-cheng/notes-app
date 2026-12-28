@@ -113,6 +113,19 @@ class FeedListSpecUiTest {
         composeRule.waitForIdle()
     }
 
+    /** Under More, as the Feeds pill above the spaces only filters those. */
+    @Test
+    fun feedsHasEveryFeedSpaceWhateverFolderIsPicked() {
+        server.vaults.add(Vault(id = "v-shared", name = "Family", owner_id = "u-demo", created_at = 3_000L, members = 2))
+        open(mapOf("p-1" to post("One", 5))) { Settings.chatFolderAs(dev.notesapp.core.FolderTab.PERSONAL) }
+        composeRule.runOnIdle {
+            assertEquals("Personal is picked", dev.notesapp.core.FolderTab.PERSONAL, model.pickedFolder.id)
+            model.page = Page.Journal(dev.notesapp.core.StreamFilter(feeds = true))
+        }
+        NotesUiTestEnv.waitUntilUi(composeRule) { shown("One") && (model.page as? Page.Journal)?.filter?.feeds == true }
+        composeRule.runOnIdle { Settings.chatFolderAs(dev.notesapp.core.FolderTab.ALL) }
+    }
+
     @Test
     fun aSaveDoesNotWaitForALikeStillBeingSent() {
         open(mapOf("p-1" to post("One", 5)))

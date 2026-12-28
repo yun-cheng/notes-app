@@ -1058,10 +1058,11 @@ struct EntryPanelView: View {
                                 model: model
                             )
                         }
-                        model.say(
+                        Reminders.saySet(
                             pick.scope == "everyone"
                                 ? "Reminder set for everyone · \(EntryReminders.formatReminderTime(pick.at))"
-                                : "Reminder set · \(EntryReminders.formatReminderTime(pick.at))"
+                                : "Reminder set · \(EntryReminders.formatReminderTime(pick.at))",
+                            model: model
                         )
                         dismiss()
                     },

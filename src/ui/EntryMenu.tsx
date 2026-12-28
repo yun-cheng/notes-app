@@ -36,6 +36,7 @@ import { useFileActions } from './files';
 import { useSaveOriginal } from './photoActions';
 import { usePlacePoints } from './photoPlaces';
 import { cardPath, entryLink, mapFocusPath, sheetState } from './paths';
+import { useSayReminderSet } from './useSayReminderSet';
 import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
@@ -644,6 +645,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const { repo, drafts, index, vaults, chatFolders, locked, accountId } = useCards();
   const author = useAuthor();
   const toast = useToast();
+  const sayReminderSet = useSayReminderSet();
   const [panel, setPanel] = useState<'tags' | 'due' | 'remind' | 'schedule' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
   const phone = useMediaQuery(PHONE_QUERY);
   const scheduleExisting = useScheduleExistingEntry();
@@ -1059,7 +1061,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               title: isEncrypted ? '' : cardLabel,
             });
           }
-          toast(
+          sayReminderSet(
             scope === 'everyone'
               ? `Reminder set for everyone · ${formatReminderTime(remindAt)}`
               : `Reminder set · ${formatReminderTime(remindAt)}`,

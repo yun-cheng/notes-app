@@ -162,6 +162,8 @@ class FakeNotesHttpServer : AutoCloseable {
     @Volatile var failNextFeedFeedback = false
     /** Holds a vote's answer back until it's opened. */
     @Volatile var voteGate: java.util.concurrent.CountDownLatch? = null
+    /** Photos and files by id. */
+    val attachments = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
     val enrichRequests = CopyOnWriteArrayList<JsonObject>()
     val tasteRequests = CopyOnWriteArrayList<JsonObject>()
     val feedbackRequests = CopyOnWriteArrayList<JsonObject>()
@@ -238,7 +240,7 @@ class FakeNotesHttpServer : AutoCloseable {
             val body = bodyBytes.decodeToString()
             val (status, contentType, respBody) = route(method, target, body, bearerToken)
             if ("\"vote_" in body) voteGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
-            val payload = respBody.toByteArray(Charsets.UTF_8)
+            val payload = attachments[target.removePrefix("/api/attachments/")]?.takeIf { status == 200 } ?: respBody.toByteArray(Charsets.UTF_8)
             val header = buildString {
                 append("HTTP/1.1 ").append(status).append(" OK\r\n")
                 append("Content-Type: ").append(contentType).append("\r\n")
@@ -908,6 +910,8 @@ class FakeNotesHttpServer : AutoCloseable {
                     val reads = JsonArray(feedReads.values.map { json.encodeToJsonElement(dev.notesapp.core.FeedReadChange.serializer(), it) })
                     Triple(200, "application/json", jobj("reads" to reads, "at" to j(System.currentTimeMillis())).toString())
                 }
+                purePath.startsWith("/api/attachments/") && method == "GET" ->
+                    Triple(if (attachments.containsKey(purePath.removePrefix("/api/attachments/"))) 200 else 404, "application/octet-stream", "")
                 purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")
                 purePath == "/api/translations" && method == "GET" -> Triple(200, "application/json", """{"translations":[],"next":0,"more":false}""")

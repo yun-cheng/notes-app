@@ -233,6 +233,18 @@ struct BubbleReminderBadge: View {
     @Environment(WindowState.self) private var window
     let card: Card
 
+    private func snooze(_ reminder: EntryReminderItem, minutes: Int64) {
+        let nextAt = max(Int64(Date().timeIntervalSince1970 * 1000), reminder.remindAt) + minutes * 60_000
+        Task { @MainActor in
+            do {
+                _ = try await model.entryReminders.rescheduleReminder(id: reminder.id, remindAt: nextAt, model: model)
+                model.say("Snoozed · \(EntryReminders.formatReminderTime(nextAt))")
+            } catch {
+                model.say(error.localizedDescription)
+            }
+        }
+    }
+
     var body: some View {
         let rems = model.entryReminders.remindersForCard(card.id)
         if let active = rems.first(where: { $0.userId == model.accountId && $0.scope == "me" }) ?? rems.first {
@@ -246,17 +258,8 @@ struct BubbleReminderBadge: View {
                         Text(active.scope == "everyone" ? "Everyone in this space" : "Only for you")
                     }
                     if canEdit {
-                        Button("Snooze 15 min") {
-                            let nextAt = max(Int64(Date().timeIntervalSince1970 * 1000), active.remindAt) + 15 * 60_000
-                            Task { @MainActor in
-                                do {
-                                    _ = try await model.entryReminders.rescheduleReminder(id: active.id, remindAt: nextAt, model: model)
-                                    model.say("Snoozed · \(EntryReminders.formatReminderTime(nextAt))")
-                                } catch {
-                                    model.say(error.localizedDescription)
-                                }
-                            }
-                        }
+                        Button("Snooze 15 min") { snooze(active, minutes: 15) }
+                        Button("Snooze 1 hour") { snooze(active, minutes: 60) }
                         Button("Change time…") {
                             window.panel = .remind(card.id)
                         }
@@ -1142,7 +1145,7 @@ struct RemindersPage: View {
                     onDismiss: { reschedRemId = nil },
                     onPick: { pick in
                         _ = try await model.entryReminders.rescheduleReminder(id: r.id, remindAt: pick.at, scope: pick.scope, model: model)
-                        model.say("Reminder updated · \(EntryReminders.formatReminderTime(pick.at))")
+                        Reminders.saySet("Reminder updated · \(EntryReminders.formatReminderTime(pick.at))", model: model)
                         reschedRemId = nil
                     },
                     onClear: {

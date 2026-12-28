@@ -1504,7 +1504,7 @@ private fun ToastView(modifier: Modifier = Modifier) {
     val copyOffer = model.copyOffer
     LaunchedEffect(toast?.id) {
         if (toast == null) return@LaunchedEffect
-        delay(if (toast.settings) 7000 else 5000)
+        delay(if (toast.settings || toast.action != null) 7000 else 5000)
         if (model.toast?.id == toast.id) model.toast = null
     }
     LaunchedEffect(copyOffer?.id) {

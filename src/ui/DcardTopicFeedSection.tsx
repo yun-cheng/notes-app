@@ -19,7 +19,7 @@ import {
   type DcardTopicPostPreview,
 } from './dcardExtensionBridge';
 import { FeedAvatar } from './FeedAvatar';
-import { normalizeFeedTopic } from './feedQuickFilter';
+import { normalizeFeedTopic } from '../domain/feedFilters';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { useToast } from './Toast';

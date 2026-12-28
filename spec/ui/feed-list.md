@@ -10,6 +10,7 @@ code:
   - src/ui/feedReadState.ts
   - src/ui/feedSpaceSession.ts
   - src/domain/feedDisplay.ts
+  - src/domain/feedFilters.ts
 features:
   - features/feed-ai-summaries
   - features/feed-likes-and-bookmarks

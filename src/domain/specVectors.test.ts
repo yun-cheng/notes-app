@@ -14,20 +14,33 @@ import { effectiveNotify, isMutedNow, isQuietNow, shouldNotifyVault, type Notify
 import { computeAdaptiveReadingPace, learnedSourceScores, type FeedReadingBudget, type FeedSourceStat } from './feedAdaptive';
 import {
   allSourcesOn,
+  computeLabelTrends,
   computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
+  feedTrendBadge,
   noRoomForSources,
   toggleBatchAutoSummarize,
+  type FeedCardAi,
   type FeedTasteProfile,
 } from './feedDigest';
 import { collectFeedEntryPhotoUrls } from './feedDisplay';
+import {
+  feedPlatformChoices,
+  feedSourceChoices,
+  formatFeedCategoryFilterLabel,
+  matchesFeedCategoryFilter,
+  matchesFeedGenderFilter,
+  matchesFeedTopicFilter,
+  type FeedGenderFilter,
+  type FeedSourceChoice,
+} from './feedFilters';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
 import { dcardBoardChoice, formatSyncedAgo } from './feedSourcesCatalog';
 import { formatPttFilterSummary, parsePttBoardUrl } from './pttParser';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
-import type { Card, JSONNode, NoteCard, Repeat, TodoCard, Vault } from './types';
+import type { Card, CardFeedSource, FeedPlatform, JSONNode, NoteCard, Repeat, TodoCard, Vault } from './types';
 import { unlockedPrivateFeedSpaces } from '../ui/feedDigestCache';
 import { mergeRemoteSeen, unreadBySpace, type SeenEntry } from '../ui/vaultSeen';
 
@@ -566,6 +579,55 @@ describe('spec/vectors/feed-check-in.json', () => {
       allow: (s) => !allow || allow.has(`${s.bucket}:${s.key}`),
     });
     expect(found.map((s) => ({ bucket: s.bucket, key: s.key, display: s.display, weight: s.suggestedWeight }))).toEqual(c.expected);
+  });
+});
+
+describe('spec/vectors/feed-filters.json', () => {
+  const v = loadJson<{
+    sources: { name: string; space: string; sensitive: string[]; feeds: CardFeedSource[]; expected: FeedSourceChoice[] }[];
+    platforms: { name: string; present: FeedPlatform[]; expected: string[] }[];
+    categoryLabels: { space: string | null; category: string; sourceKey: string | null; expected: string }[];
+    categoryMatches: {
+      filter: { category: string; sourceKey: string | null };
+      category: string | null;
+      sourceKey: string | null;
+      expected: boolean;
+    }[];
+    tags: { name: string; tag: string; title: string; text: string; topics: string[]; expected: boolean }[];
+    genders: { filter: FeedGenderFilter; platform: FeedPlatform; gender: 'M' | 'F' | 'D' | null; expected: boolean }[];
+    topics: {
+      name: string;
+      now: number;
+      windowMs: number;
+      posts: { id: string; hoursAgo: number; labels: string[] }[];
+      expected: { label: string; badge: string }[];
+    }[];
+  }>('feed-filters.json');
+
+  it.each(requireNonEmpty(v.sources, 'sources'))('sources: $name', (c) => {
+    expect(feedSourceChoices(c.feeds, c.space, { enabled: true, sensitiveSources: c.sensitive })).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(v.platforms, 'platforms'))('platforms: $name', (c) => {
+    expect(feedPlatformChoices(new Set(c.present)).map((p) => p.label)).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(v.categoryLabels, 'categoryLabels'))('$sourceKey in $space says $expected', (c) => {
+    expect(formatFeedCategoryFilterLabel({ category: c.category, sourceKey: c.sourceKey ?? undefined }, c.space)).toBe(c.expected);
+  });
+  it.each(requireNonEmpty(v.categoryMatches, 'categoryMatches'))('$filter with $category of $sourceKey', (c) => {
+    const filter = { category: c.filter.category, sourceKey: c.filter.sourceKey ?? undefined };
+    expect(matchesFeedCategoryFilter(filter, c.category, c.sourceKey)).toBe(c.expected);
+  });
+  it.each(requireNonEmpty(v.tags, 'tags'))('tags: $name', (c) => {
+    const content = { type: 'doc', content: [{ type: 'paragraph', content: c.text ? [{ type: 'text', text: c.text }] : [] }] } as NoteCard['content'];
+    expect(matchesFeedTopicFilter(c.tag, { title: c.title, content, feed: { platform: 'dcard', dcardTopics: c.topics } })).toBe(c.expected);
+  });
+  it.each(requireNonEmpty(v.genders, 'genders'))('$gender of $platform for "$filter"', (c) => {
+    expect(matchesFeedGenderFilter(c.filter, { feed: { platform: c.platform, dcardAuthorGender: c.gender ?? undefined } })).toBe(c.expected);
+  });
+  it.each(requireNonEmpty(v.topics, 'topics'))('topics: $name', (c) => {
+    const cards = c.posts.map((p) => ({ id: p.id, createdAt: c.now - p.hoursAgo * 3_600_000, feed: { platform: 'rss' } }) as NoteCard);
+    const ai = new Map(c.posts.map((p) => [p.id, { labels: p.labels } as FeedCardAi]));
+    expect(computeLabelTrends(cards, ai, c.now, c.windowMs).map((t) => ({ label: t.label, badge: feedTrendBadge(t) }))).toEqual(c.expected);
   });
 });
 

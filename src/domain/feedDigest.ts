@@ -1280,6 +1280,15 @@ export function computeLabelTrends(
   return out;
 }
 
+/** How a topic is doing, beside its name. */
+export function feedTrendBadge(t: FeedLabelTrend): string {
+  if (t.status === 'new') return 'NEW';
+  if (t.status === 'spiking' && t.deltaPct !== null) return `↑ +${t.deltaPct}%`;
+  if (t.status === 'rising' && t.deltaPct !== null) return `↗ +${t.deltaPct}%`;
+  if (t.status === 'cooling' && t.deltaPct !== null) return `↘ ${t.deltaPct}%`;
+  return `${t.recentCount}`;
+}
+
 export const VOTE_WEIGHT = {
   1: 0.45,
   0: 0,

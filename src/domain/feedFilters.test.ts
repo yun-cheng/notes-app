@@ -1,15 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY_DOC } from '../domain/types';
+import { isFeedQuickCategoryActive, isFeedQuickTopicActive } from '../ui/feedQuickFilter';
 import {
   formatFeedCategoryFilterLabel,
-  isFeedQuickCategoryActive,
-  isFeedQuickTopicActive,
   matchesFeedCategoryFilter,
   matchesFeedGenderFilter,
   matchesFeedTopicFilter,
   normalizeFeedGenderFilter,
   normalizeFeedTopic,
-} from './feedQuickFilter';
+} from './feedFilters';
+import { EMPTY_DOC } from './types';
 
 describe('board-scoped feed category filtering', () => {
   it('treats Stock › 新聞 as strictly distinct from Gossiping › 新聞', () => {

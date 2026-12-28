@@ -642,6 +642,56 @@ import Testing
         }
     }
 
+    private struct FeedFiltersFile: Decodable {
+        struct Choice: Decodable, Equatable { let key: String, label: String, count: Int? }
+        struct Sources: Decodable { let name: String, space: String, sensitive: [String], feeds: [JSONValue], expected: [Choice] }
+        struct Platforms: Decodable { let present: [String], expected: [String] }
+        struct CategoryLabel: Decodable { let space: String?, category: String, sourceKey: String?, expected: String }
+        struct Pick: Decodable { let category: String, sourceKey: String? }
+        struct CategoryMatch: Decodable { let filter: Pick, category: String?, sourceKey: String?, expected: Bool }
+        struct Tag: Decodable { let name: String, tag: String, title: String, text: String, topics: [String], expected: Bool }
+        struct Gender: Decodable { let filter: String, platform: String, gender: String?, expected: Bool }
+        struct Post: Decodable { let hoursAgo: Int64, labels: [String] }
+        struct Topic: Decodable, Equatable { let label: String, badge: String }
+        struct Topics: Decodable { let name: String, now: Int64, windowMs: Int64, posts: [Post], expected: [Topic] }
+        let sources: [Sources], platforms: [Platforms], categoryLabels: [CategoryLabel], categoryMatches: [CategoryMatch]
+        let tags: [Tag], genders: [Gender], topics: [Topics]
+    }
+
+    @Test func matchesFeedFilterVectors() throws {
+        let v = try Self.loadVector("feed-filters.json", as: FeedFiltersFile.self)
+        #expect(!v.sources.isEmpty && !v.platforms.isEmpty && !v.categoryLabels.isEmpty && !v.categoryMatches.isEmpty)
+        #expect(!v.tags.isEmpty && !v.genders.isEmpty && !v.topics.isEmpty)
+        for c in v.sources {
+            let settings = Vault.FeedSettings(enabled: true, sensitiveSources: c.sensitive)
+            let found = FeedFilterRules.sources(c.feeds.map { CardFeedSource($0) }, spaceName: c.space, settings: settings)
+            #expect(found.map { .init(key: $0.key, label: $0.label, count: $0.count) } == c.expected, "\(c.name)")
+        }
+        for c in v.platforms {
+            #expect(FeedFilterRules.platforms(present: Set(c.present)).map(\.label) == c.expected)
+        }
+        for c in v.categoryLabels {
+            #expect(FeedFilterRules.label(of: .init(category: c.category, sourceKey: c.sourceKey), spaceName: c.space) == c.expected)
+        }
+        for c in v.categoryMatches {
+            let pick = FeedCategoryPick(category: c.filter.category, sourceKey: c.filter.sourceKey)
+            #expect(FeedFilterRules.matches(pick, category: c.category, sourceKey: c.sourceKey) == c.expected, "\(c)")
+        }
+        for c in v.tags {
+            let feed = CardFeedSource(platform: "dcard", dcardTopics: c.topics)
+            #expect(FeedFilterRules.matchesTag(c.tag, feed: feed) { "\(c.title) \(c.text)" } == c.expected, "\(c.name)")
+        }
+        for c in v.genders {
+            let feed = CardFeedSource(platform: c.platform, dcardAuthorGender: c.gender.flatMap(DcardGender.init(rawValue:)))
+            #expect(FeedFilterRules.matchesGender(try #require(FeedGenderFilter(rawValue: c.filter)), feed: feed) == c.expected, "\(c)")
+        }
+        for c in v.topics {
+            let posts = c.posts.map { (createdAt: c.now - $0.hoursAgo * 3_600_000, labels: $0.labels) }
+            let found = FeedLabelTrend.of(posts, nowMs: c.now, windowMs: c.windowMs)
+            #expect(found.map { .init(label: $0.label, badge: $0.badge) } == c.expected, "\(c.name)")
+        }
+    }
+
     private struct FeedMuteFile: Decodable {
         struct Case: Decodable {
             let name: String

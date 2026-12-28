@@ -247,12 +247,18 @@ data class FeedFetchLogsResponse(
     val logs: List<FeedFetchLogEntry> = emptyList(),
 )
 
-data class FeedLabelTrend(
-    val label: String,
-    val recentCount: Int,
-    val baselineCount: Int,
-    val changePct: Int?, // null => NEW
-)
+/** A topic of the posts' summaries, and how it does against the time before. [deltaPct] is null with none of it before. */
+data class FeedLabelTrend(val key: String, val label: String, val recentCount: Int, val totalCount: Int, val deltaPct: Int?) {
+    /** Beside its name: new, up, down, or how many posts have it. */
+    val badge: String
+        get() = when {
+            deltaPct == null -> if (recentCount >= 2) "NEW" else "$recentCount"
+            deltaPct >= 60 && recentCount >= 2 -> "↑ +$deltaPct%"
+            deltaPct >= 20 -> "↗ +$deltaPct%"
+            deltaPct <= -25 -> "↘ $deltaPct%"
+            else -> "$recentCount"
+        }
+}
 
 data class EffectiveFeedSignals(
     val labels: List<String> = emptyList(),
@@ -1279,62 +1285,27 @@ object FeedDigest {
         return devExplicit ?: fallbackNorm
     }
 
-    /**
-     * Computes local topic label trends (last 24h vs previous 6-day daily average) for the Newsroom Trend Radar.
-     */
-    fun computeLabelTrends(
-        cards: List<Card>,
-        cardAiById: Map<String, FeedCardAi>,
-        nowMs: Long = System.currentTimeMillis(),
-        maxTrends: Int = 8,
-    ): List<FeedLabelTrend> {
-        val recentWindowMs = 24L * 3_600_000L
-        val baselineWindowMs = 7L * 24L * 3_600_000L
-        val recentCounts = LinkedHashMap<String, Int>()
-        val baselineCounts = LinkedHashMap<String, Int>()
-        val displayLabel = LinkedHashMap<String, String>()
+    /** The topics of the posts from the last [windowMs] and the same time before it, the most recent posts first. */
+    fun computeLabelTrends(cards: List<Card>, cardAiById: Map<String, FeedCardAi>, nowMs: Long, windowMs: Long): List<FeedLabelTrend> {
+        class Topic(val label: String, var recent: Int = 0, var prior: Int = 0, var total: Int = 0)
+        val found = HashMap<String, Topic>()
         for (card in cards) {
-            val age = nowMs - card.createdAt
-            if (age < 0L || age > baselineWindowMs) continue
-            val signals = effectiveFeedCardSignals(card, cardAiById[card.id])
-            val seenInCard = HashSet<String>()
-            for (raw in signals.labels) {
-                val key = feedLabelKey(raw)
-                if (key.isEmpty() || !seenInCard.add(key)) continue
-                displayLabel.putIfAbsent(key, raw.trim())
-                if (age <= recentWindowMs) {
-                    recentCounts[key] = (recentCounts[key] ?: 0) + 1
-                } else {
-                    baselineCounts[key] = (baselineCounts[key] ?: 0) + 1
-                }
+            if (card.createdAt > nowMs + 5 * 60_000L) continue
+            val seen = HashSet<String>()
+            for (label in cardAiById[card.id]?.labels.orEmpty()) {
+                val key = feedLabelKey(label)
+                if (key.isEmpty() || !seen.add(key)) continue
+                val topic = found.getOrPut(key) { Topic(label) }
+                topic.total++
+                if (card.createdAt >= nowMs - windowMs) topic.recent++ else if (card.createdAt >= nowMs - 2 * windowMs) topic.prior++
             }
         }
-        val out = ArrayList<FeedLabelTrend>()
-        for ((key, recent) in recentCounts) {
-            if (recent <= 0) continue
-            val baseTotal = baselineCounts[key] ?: 0
-            val dailyBase = baseTotal / 6.0
-            val pct = if (baseTotal == 0) {
-                if (recent >= 2) null else 0
-            } else {
-                (((recent - dailyBase) / dailyBase) * 100.0).roundToInt()
+        return found.entries
+            .filter { (_, topic) -> topic.recent + topic.prior > 0 }
+            .map { (key, t) ->
+                FeedLabelTrend(key, t.label, t.recent, t.total, if (t.prior == 0) null else ((t.recent - t.prior) * 100.0 / t.prior).roundToInt())
             }
-            out.add(
-                FeedLabelTrend(
-                    label = displayLabel[key] ?: key,
-                    recentCount = recent,
-                    baselineCount = baseTotal,
-                    changePct = pct,
-                ),
-            )
-        }
-        out.sortWith(
-            compareByDescending<FeedLabelTrend> { it.changePct == null }
-                .thenByDescending { it.changePct ?: Int.MAX_VALUE }
-                .thenByDescending { it.recentCount }
-                .thenBy { it.label.lowercase() },
-        )
-        return out.take(maxTrends)
+            .sortedWith(compareByDescending<FeedLabelTrend> { it.recentCount }.thenByDescending { it.totalCount }.thenBy { it.label.lowercase() })
     }
 
     /**

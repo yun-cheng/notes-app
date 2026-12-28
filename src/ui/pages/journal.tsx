@@ -3,14 +3,25 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'rea
 import { canWriteIn, diaryVault, quickNotesVault } from '../../domain/access';
 import { resolveSpaceChromeVisibility } from '../../domain/uiVisibility';
 import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedCardSensitive, isFeedSourceKeySensitive, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
-import { computePostVelocity, computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel } from '../../domain/feedAdaptive';
+import { computePostVelocity, computeRawEngagement, feedSourceKey } from '../../domain/feedAdaptive';
 import { feedTimeRangeMs, parseFeedTimeRange, parseFeedTitle, type FeedTimeRange } from '../../domain/feedDisplay';
 import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
 import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
 import { effectiveType, entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
-import { FEED_PLATFORMS, feedPlatformLabel, isFeedPlatform } from '../../domain/feedParser';
+import {
+  feedPlatformChoices,
+  feedSourceChoices,
+  matchesFeedCategoryFilter,
+  matchesFeedGenderFilter,
+  matchesFeedTopicFilter,
+  normalizeFeedGenderFilter,
+  normalizeFeedTopic,
+  type FeedCategoryFilter,
+  type FeedGenderFilter,
+} from '../../domain/feedFilters';
+import { isFeedPlatform } from '../../domain/feedParser';
 import type { FeedPlatform, NoteCard, TodoCard, Vault } from '../../domain/types';
 import { useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
@@ -54,17 +65,7 @@ import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelecti
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
 import { Board, BoardSetup, useBoardKind } from './board';
-import {
-  FeedQuickFilterContext,
-  matchesFeedCategoryFilter,
-  matchesFeedGenderFilter,
-  matchesFeedTopicFilter,
-  normalizeFeedGenderFilter,
-  normalizeFeedTopic,
-  type FeedCategoryFilter,
-  type FeedGenderFilter,
-  type FeedQuickFilterActions,
-} from '../feedQuickFilter';
+import { FeedQuickFilterContext, type FeedQuickFilterActions } from '../feedQuickFilter';
 import { getReadFeedIdsSnapshot, subscribeRemoteFeedReads, useReadFeedIds, useReadFeedTimes } from '../feedReadState';
 import { DcardTopicFeedSection } from '../DcardTopicFeedSection';
 
@@ -761,26 +762,8 @@ function JournalStream() {
   );
   const inNewsroomPanel = showFeedNewsroom && newsroomMode !== 'stream';
   const feedSpaceSources = useMemo(() => {
-    if (!inFeedSpace) return [] as Array<{ key: string; label: string; count: number }>;
-    const counts = new Map<string, number>();
-    for (const item of items) {
-      const k = feedSourceKey(item.card.feed);
-      if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
-    }
-    const vaultNameLow = vault?.name.trim().toLowerCase() ?? '';
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 50)
-      .map(([key, count]) => {
-        let label = formatFeedSourceKeyLabel(key) || key;
-        if (label.toLowerCase().startsWith('ptt ') && vaultNameLow.startsWith('ptt')) {
-          label = label.slice(4);
-        } else if (label.toLowerCase().startsWith('dcard ') && vaultNameLow.startsWith('dcard')) {
-          label = label.slice(6);
-        }
-        if (isFeedSourceKeySensitive(key, vault?.chat?.feed)) label = `${label} · Sensitive`;
-        return { key, label, count };
-      });
+    if (!inFeedSpace) return [];
+    return feedSourceChoices(items.map((it) => it.card.feed), vault?.name, vault?.chat?.feed);
   }, [inFeedSpace, items, vault?.name, vault?.chat?.feed]);
   const hasSensitiveBoards = useMemo(() => {
     if (!showFeedNewsroom) return false;
@@ -1027,8 +1010,8 @@ function JournalStream() {
     !!openReadableVaultId &&
     ((vault!.members ?? 1) > 1 || (isChatSpace(vault!) && !isSavedMessages(vault!)) || spaceHasFeeds);
   const feedPlatformsPresent = useMemo(() => {
-    if (!filter.feeds) return [] as FeedPlatform[];
     const present = new Set<FeedPlatform>();
+    if (!filter.feeds) return present;
     const scopeIds = filter.vaultIds?.length ? new Set(filter.vaultIds) : null;
     for (const card of index.live) {
       if (card.type !== 'tag' && !card.archived && !card.template && card.feed) {
@@ -1043,7 +1026,7 @@ function JournalStream() {
       }
     }
     if (filter.feedPlatform) present.add(filter.feedPlatform);
-    return FEED_PLATFORMS.map((p) => p.id).filter((id) => present.has(id));
+    return present;
   }, [filter.feeds, filter.vaultId, filter.vaultIds, filter.feedPlatform, index.live, sharedInto]);
   // Snapshot unread boundary once upon entering an unfiltered written-order chat/feed space, before `markVaultSeen` advances it.
   const unreadScopeKey =
@@ -1749,7 +1732,7 @@ function JournalStream() {
     !!feedTopicFilter &&
     (isDcardManagedSpace ||
       hasDcardPostsInSpace ||
-      (!!filter.feeds && (!filter.feedPlatform || filter.feedPlatform === 'dcard') && feedPlatformsPresent.includes('dcard')));
+      (!!filter.feeds && (!filter.feedPlatform || filter.feedPlatform === 'dcard') && feedPlatformsPresent.has('dcard')));
   const dcardTopicFooterNode = showDcardTopicFooter ? (
     <DcardTopicFeedSection
       topic={feedTopicFilter}
@@ -1965,7 +1948,7 @@ function JournalStream() {
                   sourceOptions={
                     inFeedSpace
                       ? feedSpaceSources
-                      : feedPlatformsPresent.map((plat) => ({ key: plat, label: feedPlatformLabel(plat) }))
+                      : feedPlatformChoices(feedPlatformsPresent)
                   }
                   sourceFilter={inFeedSpace ? feedSourceFilter : (filter.feedPlatform ?? '')}
                   sourceFilterLabel={inFeedSpace ? 'Source' : 'Platform'}

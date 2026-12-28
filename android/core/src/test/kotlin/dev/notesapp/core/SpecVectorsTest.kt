@@ -488,6 +488,50 @@ class SpecVectorsTest {
     }
 
     @Test
+    fun matchesFeedFilterVectors() {
+        val v = loadVector("feed-filters.json")
+        fun words(e: JsonElement?) = json.decodeFromJsonElement(ListSerializer(String.serializer()), assertNotNull(e))
+        fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.contentOrNull
+
+        for (c in requireArray(v, "sources").map { it.jsonObject }) {
+            val feeds = c.getValue("feeds").jsonArray.map { CardFeedSource.from(it) }
+            val settings = SpaceFeedSettings(enabled = true, sensitiveSources = words(c["sensitive"]))
+            val expected = c.getValue("expected").jsonArray.map { it.jsonObject }.map { FeedSourceChoice(it.text("key")!!, it.text("label")!!, it.text("count")!!.toInt()) }
+            assertEquals(expected, FeedFilterRules.sources(feeds, c.text("space"), settings), c.text("name"))
+        }
+        for (c in requireArray(v, "platforms").map { it.jsonObject }) {
+            assertEquals(words(c["expected"]), FeedFilterRules.platforms(words(c["present"]).toSet()).map { it.label })
+        }
+        for (c in requireArray(v, "categoryLabels").map { it.jsonObject }) {
+            assertEquals(c.text("expected"), FeedFilterRules.categoryLabel(FeedCategoryPick(c.text("category")!!, c.text("sourceKey")), c.text("space")), "$c")
+        }
+        for (c in requireArray(v, "categoryMatches").map { it.jsonObject }) {
+            val pick = c.getValue("filter").jsonObject.let { FeedCategoryPick(it.text("category")!!, it.text("sourceKey")) }
+            assertEquals(c.text("expected").toBoolean(), FeedFilterRules.matches(pick, c.text("category"), c.text("sourceKey")), "$c")
+        }
+        for (c in requireArray(v, "tags").map { it.jsonObject }) {
+            val feed = CardFeedSource(platform = "dcard", dcardTopics = words(c["topics"]))
+            assertEquals(c.text("expected").toBoolean(), FeedFilterRules.matchesTag(c.text("tag"), feed) { "${c.text("title")} ${c.text("text")}" }, c.text("name"))
+        }
+        for (c in requireArray(v, "genders").map { it.jsonObject }) {
+            val filter = FeedGenderFilter.entries.first { it.key == c.text("filter") }
+            val feed = CardFeedSource(platform = c.text("platform")!!, dcardAuthorGender = c.text("gender"))
+            assertEquals(c.text("expected").toBoolean(), FeedFilterRules.matchesGender(filter, feed), "$c")
+        }
+        for (c in requireArray(v, "topics").map { it.jsonObject }) {
+            val now = c.text("now")!!.toLong()
+            val posts = c.getValue("posts").jsonArray.map { it.jsonObject }
+            val cards = posts.map {
+                val at = now - it.text("hoursAgo")!!.toLong() * 3_600_000L
+                Card(it.text("id")!!, "v", at, false, 1, JsonObject(mapOf("type" to j("note"), "createdAt" to j(at))))
+            }
+            val ai = posts.associate { it.text("id")!! to FeedCardAi(it.text("id")!!, labels = words(it["labels"])) }
+            val expected = c.getValue("expected").jsonArray.map { it.jsonObject }.map { it.text("label") to it.text("badge") }
+            assertEquals(expected, FeedDigest.computeLabelTrends(cards, ai, now, c.text("windowMs")!!.toLong()).map { it.label to it.badge }, c.text("name"))
+        }
+    }
+
+    @Test
     fun matchesFeedMuteVectors() {
         for (c in requireArray(loadVector("feed-mute.json"), "cases")) {
             val name = requireStr(c, "name", "feed-mute")

@@ -33,6 +33,8 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
     public var latestMorningBriefing: FeedBriefing?
     /// In memory only: too big to keep on the device, and fetched again with the rest.
     public var embeddings: [String: String]
+    /// In memory only, like the embeddings.
+    public var discoveries: [FeedBoardDiscovery]
 
     public init(
         scopeKey: String,
@@ -48,7 +50,8 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
         seededFromGlobal: Bool,
         persistable: Bool,
         latestMorningBriefing: FeedBriefing? = nil,
-        embeddings: [String: String] = [:]
+        embeddings: [String: String] = [:],
+        discoveries: [FeedBoardDiscovery] = []
     ) {
         self.scopeKey = scopeKey
         self.lang = lang
@@ -64,6 +67,7 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
         self.persistable = persistable
         self.latestMorningBriefing = latestMorningBriefing
         self.embeddings = embeddings
+        self.discoveries = discoveries
     }
 }
 
@@ -317,7 +321,8 @@ public struct FeedDigestCacheEngine: Sendable {
             seededFromGlobal: seededFromGlobal,
             persistable: persistable,
             latestMorningBriefing: response.latestMorningBriefing,
-            embeddings: response.embeddings ?? [:]
+            embeddings: response.embeddings ?? [:],
+            discoveries: response.discoveries ?? []
         )
         state.scopes[key] = entry
         touchLRU(&state, scopeKey: key)
@@ -371,7 +376,8 @@ public struct FeedDigestCacheEngine: Sendable {
             seededFromGlobal: false,
             persistable: !allEnrichments.isEmpty,
             latestMorningBriefing: response.latestMorningBriefing,
-            embeddings: (response.embeddings ?? [:]).filter { eligibleCardIds.contains($0.key) }
+            embeddings: (response.embeddings ?? [:]).filter { eligibleCardIds.contains($0.key) },
+            discoveries: response.discoveries ?? []
         )
         touchLRU(&state, scopeKey: Self.allScopeKey)
 
@@ -563,6 +569,13 @@ public struct FeedDigestCacheEngine: Sendable {
         state.scopes[vaultId] = entry
         accounts[accountId] = state
         return true
+    }
+
+    /// Once a suggested board is followed, it's no longer suggested anywhere.
+    public mutating func forgetDiscovery(accountId: String, board: String) {
+        guard var state = accounts[accountId] else { return }
+        for key in Array(state.scopes.keys) { state.scopes[key]?.discoveries.removeAll { $0.board == board } }
+        accounts[accountId] = state
     }
 
     public mutating func patchVote(

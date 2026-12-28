@@ -202,7 +202,6 @@ fun FeedExploreBanner() {
         },
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Theme.sunken)
             .drawWithContent {

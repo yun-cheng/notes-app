@@ -69,6 +69,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Map
@@ -502,6 +503,7 @@ private val destinations = listOf(
     // First of More, as the web's: open todos due by today, across the spaces in the folder picked.
     Destination("today", "Today", Icons.Outlined.WbSunny, Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today))),
     Destination("reminders", "Reminders", Icons.Outlined.Notifications, Page.Reminders),
+    Destination("feeds", "Feeds", Icons.Outlined.RssFeed, Page.Journal(StreamFilter(feeds = true, sort = StreamFilter.Sort.Newest, across = true))),
     Destination("history", "History", Icons.Outlined.History, Page.History()),
     Destination("calendar", "Calendar", Icons.Outlined.CalendarMonth, Page.Calendar()),
     Destination("timeline", "Timeline", Icons.Outlined.Timeline, Page.Timeline()),
@@ -864,7 +866,7 @@ private fun Sidebar(
                             add("files")
                         }
                         val groups = listOf(
-                            listOf("today", "reminders", "history"),
+                            listOf("today", "reminders", "feeds", "history"),
                             middle,
                             listOf("archive", "trash"),
                         )
@@ -879,7 +881,11 @@ private fun Sidebar(
                                     "trash" -> index.trash.size
                                     else -> null
                                 }
-                                val selected = if (d.key == "archive") filter?.archived == true else model.page == d.page
+                                val selected = when (d.key) {
+                                    "archive" -> filter?.archived == true
+                                    "feeds" -> filter?.feeds == true
+                                    else -> model.page == d.page
+                                }
                                 if (home) {
                                     Row(
                                         Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(10.dp)).clickable { go(d.page) }.padding(horizontal = 12.dp, vertical = 8.dp),

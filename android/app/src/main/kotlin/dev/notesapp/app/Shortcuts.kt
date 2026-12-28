@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.ReportProblem
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Today
@@ -225,6 +226,9 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
             }
             add(PaletteCommand("go-today", "Go to", "Today", icon = Icons.Outlined.Today, keywords = "due tasks todos") {
                 model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true))
+            })
+            add(PaletteCommand("go-feeds", "Go to", "Feeds", icon = Icons.Outlined.RssFeed, keywords = "ptt dcard rss news posts") {
+                model.page = Page.Journal(StreamFilter(feeds = true, sort = StreamFilter.Sort.Newest, across = true))
             })
             add(PaletteCommand("go-history", "Go to", "History", icon = Icons.Outlined.History, keywords = "changes activity log") {
                 model.page = Page.History()

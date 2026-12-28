@@ -120,6 +120,8 @@ object FeedInteractionsStore {
         var configuredSources: List<ConfiguredFeedSource> = emptyList()
         var aiAvailable: Boolean = false
         var latestMorningBriefing: FeedBriefing? = null
+        /** Boards suggested with each scope. Only in memory. */
+        val discoveries = HashMap<String, List<dev.notesapp.core.FeedBoardDiscovery>>()
         val voteSeq = HashMap<String, Long>()
         val saveSeq = HashMap<String, Long>()
         val inflightVotes = HashMap<String, Int>()
@@ -202,6 +204,17 @@ object FeedInteractionsStore {
     fun latestMorningBriefingOf(accountId: String?): FeedBriefing? {
         if (accountId.isNullOrBlank() || accountId == "local") return null
         synchronized(lock) { return states[accountId]?.latestMorningBriefing }
+    }
+
+    fun discoveriesOf(accountId: String?, vaultId: String?): List<dev.notesapp.core.FeedBoardDiscovery> {
+        if (accountId.isNullOrBlank() || accountId == "local") return emptyList()
+        synchronized(lock) { return states[accountId]?.discoveries?.get(vaultId ?: "all").orEmpty() }
+    }
+
+    /** Once a suggested board is followed, it's no longer suggested anywhere. */
+    fun forgetDiscovery(accountId: String, board: String) {
+        synchronized(lock) { states[accountId]?.discoveries?.replaceAll { _, boards -> boards.filter { it.board != board } } }
+        version++
     }
 
     /**
@@ -910,6 +923,7 @@ object FeedInteractionsStore {
                             }
                             st.configuredSources = filteredConfigured
                             st.aiAvailable = res.aiAvailable
+                            st.discoveries[scopeKey] = res.discoveries
                             if (res.latestMorningBriefing != null) {
                                 st.latestMorningBriefing = res.latestMorningBriefing
                             } else if (trimmedVaultId == null || st.latestMorningBriefing?.scopeKey == "vault:$trimmedVaultId") {

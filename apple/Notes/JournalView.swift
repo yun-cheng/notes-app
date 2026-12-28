@@ -63,6 +63,8 @@ struct JournalView: View {
     private struct FeedBriefingTarget: Identifiable {
         /// Nil for all feeds.
         let vaultId: String?
+        /// The last 24 hours', which the morning briefing is of.
+        var morning = false
         var id: String { vaultId ?? "all" }
     }
 
@@ -411,6 +413,7 @@ struct JournalView: View {
         .sheet(item: $feedBriefingTarget, onDismiss: { window.flushPendingOpenEntry() }) { target in
             FeedNewsroomBriefingSheet(
                 vaultId: target.vaultId,
+                window: target.morning ? .hours24 : .days7,
                 onOpenCard: { cid in
                     model.markFeedCardRead(cid)
                     window.openEntryScrollToComments = false
@@ -448,6 +451,7 @@ struct JournalView: View {
                 }
                 return []
             }()
+            if filter.feeds, openReadableVault == nil { await FeedDigestCacheStore.shared.revalidateAllFeeds(model: appModel) }
             for vault in targetVaults {
                 guard !Task.isCancelled, appModel.accountId == accId else { return }
                 guard FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: appModel.lockedVaults) else { continue }
@@ -933,6 +937,9 @@ struct JournalView: View {
                   openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
             if !model.viewOnly {
                 let appModel = model
+                if expectedFeedsFlag, expectedScopeVaultId == nil {
+                    await FeedDigestCacheStore.shared.revalidateAllFeeds(model: appModel, force: true)
+                }
                 for vid in targetVaultIds {
                     guard !Task.isCancelled, feedRefreshToken == token, appModel.accountId == expectedAccount,
                           openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
@@ -1738,7 +1745,16 @@ struct JournalView: View {
                                     .padding(.top, 14)
                                 }
                             }
-                            if isFeedSpaceStream, effectiveFeedViewMode == .explore { FeedExploreBanner() }
+                            if isFeedSpaceStream {
+                                FeedTopCards(
+                                    vaultId: openReadableVault?.id, mode: effectiveFeedViewMode, topic: feedTopicFilter,
+                                    cards: feedBase.map(\.card), ai: resolvedCardAi(for:)
+                                ) {
+                                    feedBriefingTarget = FeedBriefingTarget(vaultId: nil, morning: true)
+                                }
+                                // What was put away comes back when another feed is opened.
+                                .id("feed-top-cards \(feedOrderKey)")
+                            }
                             if isFeedSpaceStream, effectiveFeedViewMode == .visual {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12, alignment: .top)], spacing: 12) {
                                     ForEach(visible, id: \.card.id) { item in

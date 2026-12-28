@@ -99,8 +99,9 @@ fun FeedNewsroomSheet(
     /** What a briefing over all feeds may be about: it's asked for again as this changes. */
     val feedScope = if (vault != null) emptyList() else aiFeeds.map { it.id to it.isOpenToFeedAi }
     val cardById = remember(cards) { cards.associateBy { it.id } }
-    val platforms = remember(cards) {
-        cards.mapNotNull { it.feed?.platform?.trim()?.lowercase()?.takeIf(String::isNotEmpty) }.distinct()
+    // Over all feeds the language is the account's or the phone's, as the morning briefing's is, whatever they're of.
+    val platforms = remember(cards, vault == null) {
+        if (vault == null) emptyList() else cards.mapNotNull { it.feed?.platform?.trim()?.lowercase()?.takeIf(String::isNotEmpty) }.distinct()
     }
     val effectiveLang = remember(vault?.chat?.feed?.summaryLang, profile.lang, platforms) {
         FeedDigest.resolveFeedSpaceDefaultLang(

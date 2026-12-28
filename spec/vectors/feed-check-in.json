@@ -1,0 +1,68 @@
+{
+  "description": "The taste check-in above For You: up to 4 strong learned preferences not yet set by hand, strongest first, none for 7 days after a check-in. While a private Feed Space is locked, only what's in the posts here may be named (allow).",
+  "now": 1790000000000,
+  "labels": { "travel": "Travel", "promos": "Promos" },
+  "cases": [
+    {
+      "name": "strong and not set by hand, strongest first",
+      "profile": {
+        "labelWeights": { "ai": 2 },
+        "learnedLabels": { "ai": 1.4, "travel": 1.1, "promos": -0.9, "mild": 0.4 },
+        "learnedAuthors": { "natgeo": 0.95 },
+        "learnedKinds": { "deep-dive": 0.8 }
+      },
+      "expected": [
+        { "bucket": "labelWeights", "key": "travel", "display": "#Travel", "weight": 2 },
+        { "bucket": "authorWeights", "key": "natgeo", "display": "@natgeo", "weight": 2 },
+        { "bucket": "labelWeights", "key": "promos", "display": "#Promos", "weight": -2 },
+        { "bucket": "kindWeights", "key": "deep-dive", "display": "Deep dive", "weight": 2 }
+      ]
+    },
+    {
+      "name": "none within 7 days of the last one",
+      "profile": { "learnedLabels": { "travel": 1.1 }, "checkinDismissedAt": 1789913600000 },
+      "expected": []
+    },
+    {
+      "name": "again after 7 days",
+      "profile": { "learnedLabels": { "travel": 1.1 }, "checkinDismissedAt": 1789395199999 },
+      "expected": [{ "bucket": "labelWeights", "key": "travel", "display": "#Travel", "weight": 2 }]
+    },
+    {
+      "name": "boards read or skipped often, once there's enough to go by",
+      "profile": {
+        "sourceStats": {
+          "ptt:stock": { "a": 9, "b": 1, "seenAt": 1790000000000 },
+          "ptt:nba": { "a": 1, "b": 9, "seenAt": 1790000000000 },
+          "ptt:movie": { "a": 4, "b": 1, "seenAt": 1790000000000 },
+          "ptt:car": { "a": 5, "b": 5, "seenAt": 1790000000000 }
+        }
+      },
+      "expected": [
+        { "bucket": "sourceWeights", "key": "ptt:nba", "display": "PTT NBA", "weight": -2 },
+        { "bucket": "sourceWeights", "key": "ptt:stock", "display": "PTT Stock", "weight": 2 }
+      ]
+    },
+    {
+      "name": "at most 4, and a name with a space gets no @",
+      "profile": {
+        "learnedAuthors": { "the verge": 1.9, "a": 1.8, "b": 1.7, "c": 1.6, "d": 1.5 }
+      },
+      "expected": [
+        { "bucket": "authorWeights", "key": "the verge", "display": "the verge", "weight": 2 },
+        { "bucket": "authorWeights", "key": "a", "display": "@a", "weight": 2 },
+        { "bucket": "authorWeights", "key": "b", "display": "@b", "weight": 2 },
+        { "bucket": "authorWeights", "key": "c", "display": "@c", "weight": 2 }
+      ]
+    },
+    {
+      "name": "only what may be named, picked before the strongest",
+      "profile": { "learnedAuthors": { "a": 1.9, "b": 1.8 }, "learnedLabels": { "travel": 1.0, "secret": 1.7 } },
+      "allow": ["authorWeights:b", "labelWeights:travel"],
+      "expected": [
+        { "bucket": "authorWeights", "key": "b", "display": "@b", "weight": 2 },
+        { "bucket": "labelWeights", "key": "travel", "display": "#Travel", "weight": 2 }
+      ]
+    }
+  ]
+}

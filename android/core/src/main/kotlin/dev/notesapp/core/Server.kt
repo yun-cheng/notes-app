@@ -1423,6 +1423,7 @@ class ServerApi(
         patch.timeZone?.let { fields["timeZone"] = j(it) }
         patch.morningBriefingPush?.let { fields["morningBriefingPush"] = j(it) }
         if (patch.resetLearned == true) fields["resetLearned"] = j(true)
+        if (patch.dismissCheckIn == true) fields["dismissCheckIn"] = j(true)
         return json(FeedTasteResponse.serializer(), "/feeds/taste", "PUT", JsonObject(fields))
     }
 

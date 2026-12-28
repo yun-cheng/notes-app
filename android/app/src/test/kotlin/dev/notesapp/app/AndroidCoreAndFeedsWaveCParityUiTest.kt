@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -276,16 +277,19 @@ class AndroidCoreAndFeedsWaveCParityUiTest {
                 }
             }
         }
-        NotesUiTestEnv.waitUntil { server.briefingRequests.isNotEmpty() }
-        composeRule.waitForIdle()
+        fun waitForText(text: String) = composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitForText("Weekly AI Engineering Roundup")
+        assertEquals(1, server.briefingRequests.size)
         composeRule.onNodeWithText("Weekly AI Engineering Roundup").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Fast on-device inference").performScrollTo().assertIsDisplayed()
 
         // Submit Ask My Feed question
         composeRule.onNodeWithContentDescription("Ask My Feed question").performScrollTo().performTextInput("What happened with quantization?")
         composeRule.onNodeWithText("Ask").performScrollTo().performClick()
-        NotesUiTestEnv.waitUntil { server.askFeedRequests.isNotEmpty() }
-        composeRule.waitForIdle()
+        waitForText("Answer for: What happened with quantization?")
+        assertEquals(1, server.askFeedRequests.size)
         composeRule.onNodeWithText("Answer for: What happened with quantization?", substring = true).performScrollTo().assertIsDisplayed()
     }
 

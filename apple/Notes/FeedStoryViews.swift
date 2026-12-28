@@ -173,8 +173,6 @@ struct FeedExploreBanner: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(Theme.accent.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             )
-            .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity)
     }
 }
 

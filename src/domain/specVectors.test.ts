@@ -12,7 +12,14 @@ import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplay, type Lock
 import { toMarkdown, toPlainText } from './markdown';
 import { effectiveNotify, isMutedNow, isQuietNow, shouldNotifyVault, type NotifyMode, type QuietSchedule, type VaultNotify } from './notifications';
 import { computeAdaptiveReadingPace, learnedSourceScores, type FeedReadingBudget, type FeedSourceStat } from './feedAdaptive';
-import { allSourcesOn, noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
+import {
+  allSourcesOn,
+  computeTasteCheckInSuggestions,
+  DEFAULT_FEED_TASTE_PROFILE,
+  noRoomForSources,
+  toggleBatchAutoSummarize,
+  type FeedTasteProfile,
+} from './feedDigest';
 import { collectFeedEntryPhotoUrls } from './feedDisplay';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
 import { dcardBoardChoice, formatSyncedAgo } from './feedSourcesCatalog';
@@ -538,6 +545,27 @@ describe('spec/vectors/feed-board-ai.json', () => {
     const after = toggleBatchAutoSummarize(c.enabled, c.sources, c.known, c.targets, c.on);
     expect(after).toEqual({ enabled: c.expectedEnabled, sources: c.expectedSources });
     expect(c.on && noRoomForSources({ enabled: c.enabled, sources: c.sources }, after)).toBe(c.expectedNoRoom);
+  });
+});
+
+describe('spec/vectors/feed-check-in.json', () => {
+  const { now, labels, cases } = loadJson<{
+    now: number;
+    labels: Record<string, string>;
+    cases: {
+      name: string;
+      profile: Partial<FeedTasteProfile>;
+      allow?: string[];
+      expected: { bucket: string; key: string; display: string; weight: number }[];
+    }[];
+  }>('feed-check-in.json');
+
+  it.each(requireNonEmpty(cases, 'cases'))('$name', (c) => {
+    const allow = c.allow && new Set(c.allow);
+    const found = computeTasteCheckInSuggestions({ ...DEFAULT_FEED_TASTE_PROFILE, ...c.profile }, new Map(Object.entries(labels)), now, {
+      allow: (s) => !allow || allow.has(`${s.bucket}:${s.key}`),
+    });
+    expect(found.map((s) => ({ bucket: s.bucket, key: s.key, display: s.display, weight: s.suggestedWeight }))).toEqual(c.expected);
   });
 });
 

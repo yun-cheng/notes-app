@@ -1,0 +1,199 @@
+package dev.notesapp.app
+
+import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import dev.notesapp.core.CardFeedSource
+import dev.notesapp.core.Doc
+import dev.notesapp.core.SpaceFeedSettings
+import dev.notesapp.core.Vault
+import dev.notesapp.core.VaultChatSettings
+import dev.notesapp.core.j
+import dev.notesapp.core.jarr
+import dev.notesapp.core.jobj
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** The feed's list as spec/ui/feed-list.md has it: a post's menu, what it says, its sorts and its empty states. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class, qualifiers = "w412dp-h915dp-xhdpi")
+class FeedListSpecUiTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var server: FakeNotesHttpServer
+    private lateinit var model: AppModel
+    private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    @Before
+    fun setUp() {
+        FeedAutoSummarizeCache.clear()
+        FeedInteractionsStore.clear()
+        server = FakeNotesHttpServer()
+    }
+
+    @After
+    fun tearDown() {
+        NotesUiTestEnv.tearDown(model, server)
+        FeedAutoSummarizeCache.clear()
+        FeedInteractionsStore.clear()
+    }
+
+    private fun post(title: String, minutesAgo: Int, forum: String = "tech_job") = jobj(
+        "type" to j("note"), "title" to j(title), "createdAt" to j(System.currentTimeMillis() - minutesAgo * 60_000L),
+        "tags" to jarr(emptyList()), "content" to Doc.fromText("Body of $title"),
+        "feed" to CardFeedSource(
+            platform = "dcard", dcardForum = forum, dcardAuthorGender = "M", author = "Someone",
+            url = "https://www.dcard.tw/f/$forum/p/${title.hashCode().toUInt()}",
+        ).json,
+    ).toString()
+
+    /** Opens a feed space holding [posts] (id to payload), after [before] has run. */
+    private fun open(
+        posts: Map<String, String>,
+        settings: SpaceFeedSettings = SpaceFeedSettings(enabled = true, defaultMode = "latest"),
+        before: (AppModel) -> Unit = {},
+    ) {
+        val space = Vault(id = "v-list", name = "Feeds", owner_id = "u-demo", created_at = 2_000L, chat = VaultChatSettings(feed = settings))
+        server.vaults.add(space)
+        for ((id, payload) in posts) server.putRecord(id, space.id, payload)
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.waitUntil { posts.keys.all { model.card(it) != null } }
+        before(model)
+        model.page = Page.forSpace(space, locked = false)
+        composeRule.setContent {
+            NotesTheme { CompositionLocalProvider(LocalModel provides model) { Root() } }
+        }
+    }
+
+    private fun shown(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    private fun waitFor(text: String) = NotesUiTestEnv.waitUntilUi(composeRule) { shown(text) }
+    private fun waitForToast(text: String) = NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message == text }
+    private fun top(text: String) = composeRule.onNodeWithText(text).fetchSemanticsNode().positionInRoot.y
+
+    private fun pickFromMenu(item: String) {
+        composeRule.onNodeWithContentDescription("Post actions").performClick()
+        waitFor(item)
+        composeRule.onNodeWithText(item).performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun aPostsMenuMarksItReadAndUnreadAndTheReadPostStaysInPlace() {
+        open(mapOf("a" to post("Alpha", 5)))
+        waitFor("Alpha")
+        pickFromMenu("Mark as read")
+        assertTrue("a" in model.readFeedIds)
+        assertTrue(shown("Alpha"))
+        pickFromMenu("Mark as unread")
+        assertFalse("a" in model.readFeedIds)
+    }
+
+    @Test
+    fun moreAndLessLikeThisSayWhatTheyDidInLatest() {
+        open(mapOf("a" to post("Alpha", 5)))
+        waitFor("Alpha")
+        fun vote() = FeedInteractionsStore.voteOf(model.accountId, "a")
+        pickFromMenu("More like this")
+        waitForToast("Liked · boosts similar topics & author")
+        assertEquals(1, vote())
+        pickFromMenu("More like this")
+        waitForToast("Removed like")
+        assertEquals(0, vote())
+        pickFromMenu("Less like this")
+        waitForToast("Dialed down similar topics & author")
+        assertEquals(-1, vote())
+        pickFromMenu("Less like this")
+        waitForToast("No longer shown less")
+        assertEquals(0, vote())
+    }
+
+    @Test
+    fun forYouSaysNothingWhenALikeIsTakenBack() {
+        open(mapOf("a" to post("Alpha", 5)), SpaceFeedSettings(enabled = true, defaultMode = "for-you"))
+        waitFor("Alpha")
+        pickFromMenu("More like this")
+        waitForToast("Liked · boosts similar topics & author")
+        composeRule.runOnIdle { model.say("Something else") }
+        pickFromMenu("More like this")
+        NotesUiTestEnv.waitUntilUi(composeRule) { server.feedVotesByCard["a"] == null }
+        composeRule.waitForIdle()
+        assertEquals("Something else", model.toast?.message)
+    }
+
+    @Test
+    fun readPostsGoByWhenTheyWereReadOrByRank() {
+        open(mapOf("old" to post("Older post", 90), "new" to post("Newer post", 5))) {
+            it.markFeedCardRead("new")
+            Thread.sleep(5)
+            it.markFeedCardRead("old")
+        }
+        waitFor("You’re all caught up (2 read posts).")
+        assertTrue(composeRule.onAllNodesWithContentDescription("Sort read posts: Read time").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Show read posts").performClick()
+        waitFor("Older post")
+        // Read last, so it's first, though it's the older post.
+        assertTrue(top("Older post") < top("Newer post"))
+        composeRule.onNodeWithContentDescription("Sort read posts: Read time").performClick()
+        waitFor("Rank")
+        composeRule.onNodeWithText("Rank").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithContentDescription("Sort read posts: Rank").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(top("Newer post") < top("Older post"))
+    }
+
+    @Test
+    fun savedPostsGoByWhenTheyWereSaved() {
+        open(mapOf("old" to post("Older post", 90), "new" to post("Newer post", 5)))
+        waitFor("Older post")
+        val saves = composeRule.onAllNodes(hasContentDescription("Bookmark post"))
+        saves[0].performScrollTo().performClick()
+        waitForToast("Saved post")
+        Thread.sleep(5)
+        composeRule.onAllNodes(hasContentDescription("Bookmark post"))[0].performScrollTo().performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { FeedInteractionsStore.savedIds(model.accountId).size == 2 }
+        composeRule.onNodeWithContentDescription("Filter saved posts").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithContentDescription("Sort saved posts: Saved time").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(top("Older post") < top("Newer post"))
+    }
+
+    @Test
+    fun refreshingOfflineSaysWhatsShownIsFromThisDevice() {
+        open(mapOf("a" to post("Alpha", 5)))
+        waitFor("Alpha")
+        server.close()
+        composeRule.onNodeWithContentDescription("Refresh feed").performClick()
+        waitForToast("Couldn't check for new posts. Showing what's on this device.")
+        assertTrue(shown("Alpha"))
+    }
+
+    @Test
+    fun onlySensitivePostsLeftSaysHowMany() {
+        open(
+            mapOf("a" to post("Alpha", 5, forum = "sex")),
+            SpaceFeedSettings(enabled = true, defaultMode = "latest", sensitiveSources = listOf("dcard:sex")),
+        )
+        waitFor("1 post from sensitive boards is hidden.")
+        composeRule.onNodeWithText("Show sensitive").performClick()
+        waitFor("Alpha")
+    }
+}

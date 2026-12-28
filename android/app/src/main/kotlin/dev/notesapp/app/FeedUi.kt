@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -48,13 +49,18 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Male
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tag
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.ui.semantics.Role
@@ -529,10 +535,33 @@ fun FeedAvatar(
 }
 
 enum class FeedGenderFilter(val label: String) {
-    ALL("All"),
-    FEMALE("Female"),
-    MALE("Male"),
-    OTHER("Other"),
+    ALL("All genders"),
+    MALE("Male (藍頭)"),
+    FEMALE("Female (粉頭)"),
+    OTHER("Other / Unspecified"),
+}
+
+/** How read posts and saved ones are sorted: by when they were read or saved, the latest first, or by rank. */
+enum class FeedReadSort { TIME, RANK }
+
+/** Likes a post (1), shows its like less (-1) or takes either back (0), and says so. */
+fun voteOnFeedPost(model: AppModel, card: Card, vault: Vault?, next: Int, sayTakenBack: Boolean) {
+    val accId = model.accountId
+    val api = model.api
+    val viewOnly = model.viewOnly
+    val was = FeedInteractionsStore.voteOf(accId, card.id)
+    model.scope.launch {
+        if (model.accountId != accId) return@launch
+        val res = FeedInteractionsStore.setVote(accId, card, vault, viewOnly, next, api)
+        if (model.accountId != accId) return@launch
+        val error = res.exceptionOrNull()
+        when {
+            error != null -> model.say(PttFeeds.friendlyError(error, "Could not save feedback."))
+            next == 1 -> model.say("Liked · boosts similar topics & author")
+            next == -1 -> model.say("Dialed down similar topics & author")
+            sayTakenBack -> model.say(if (was == -1) "No longer shown less" else "Removed like")
+        }
+    }
 }
 
 data class FeedBoardOption(
@@ -554,7 +583,8 @@ data class FeedTopicOption(
  * - Read status dropdown (`Unread` [default] / `Read` / `All posts`)
  * - Time range dropdown (`All time`, `Last 1h`, `Last 3h`, `Last 6h`, `Last 12h`, `Last 24h`, `Last 3 days`, `Last 7 days`)
  * - Topic dropdown (top trending labels & Dcard `#topics`)
- * - Compact Gender filter icon chip (`All`/`F`/`M` icons, text only for `Other`)
+ * - Compact Gender filter icon chip (`All`/`M`/`F` icons, text only for `Other`)
+ * - `Read time` / `Rank` while showing read posts, `Saved time` / `Rank` while showing saved ones
  * - `Pinned` toggle chip (when pinned posts exist or active)
  * - `Saved` bookmark filter toggle (distinct from Save to Space)
  * - `Sensitive` opt-in filter toggle (plain label without count; hidden when filtering directly into a sensitive board)
@@ -584,6 +614,8 @@ fun FeedSpaceFilterBar(
     showSavedChip: Boolean,
     savedOnly: Boolean,
     onToggleSaved: () -> Unit,
+    readSort: FeedReadSort = FeedReadSort.TIME,
+    onReadSortChange: ((FeedReadSort) -> Unit)? = null,
     showSensitiveChip: Boolean,
     showSensitive: Boolean,
     onToggleSensitive: () -> Unit,
@@ -597,6 +629,7 @@ fun FeedSpaceFilterBar(
     var timeMenuOpen by remember { mutableStateOf(false) }
     var topicMenuOpen by remember { mutableStateOf(false) }
     var genderMenuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
 
     val hasNonDefaultFilter = selectedSourceKey != null ||
         readFilter != FeedReadFilter.UNREAD ||
@@ -1024,6 +1057,50 @@ fun FeedSpaceFilterBar(
             }
         }
 
+        if (onReadSortChange != null && (savedOnly || readFilter == FeedReadFilter.READ)) {
+            fun label(sort: FeedReadSort) = when {
+                sort == FeedReadSort.RANK -> "Rank"
+                savedOnly -> "Saved time"
+                else -> "Read time"
+            }
+            val desc = "${if (savedOnly) "Sort saved posts" else "Sort read posts"}: ${label(readSort)}"
+            Box {
+                Row(
+                    modifier = Modifier
+                        .semantics { contentDescription = desc }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Theme.sunken)
+                        .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                        .clickable { sortMenuOpen = true }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.SwapVert, contentDescription = null, modifier = Modifier.size(13.dp), tint = Theme.muted)
+                    Text(label(readSort), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.text, maxLines = 1)
+                }
+                DropdownMenu(
+                    expanded = sortMenuOpen,
+                    onDismissRequest = { sortMenuOpen = false },
+                    containerColor = Theme.raised,
+                ) {
+                    for (opt in FeedReadSort.entries) {
+                        val selected = opt == readSort
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    label(opt),
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Theme.accent else Theme.text,
+                                )
+                            },
+                            onClick = { sortMenuOpen = false; onReadSortChange(opt) },
+                        )
+                    }
+                }
+            }
+        }
+
         // Interactive Newsroom (On-demand AI Briefing & Ask My Feed)
         if (showNewsroomButton && onOpenNewsroom != null) {
             Row(
@@ -1107,9 +1184,16 @@ fun FeedPostCard(
     onExpandSummary: (() -> Unit)? = null,
     rankScore: Int? = null,
     rankReasons: List<FeedRankReason> = emptyList(),
+    /** Whether taking back a like, or a Less like this, says so: in Latest, where nothing else shows it. */
+    sayTakenBack: Boolean = false,
 ) {
     val feed = card.feed ?: return
     val model = LocalModel.current
+    val interactRev = FeedInteractionsStore.version
+    val canVote = FeedInteractionsStore.canInteractWithFeedCard(card, model.vault(card.vaultId), model.viewOnly)
+    val vote = remember(interactRev, model.accountId, card.id, canVote) {
+        if (canVote) FeedInteractionsStore.voteOf(model.accountId, card.id) else 0
+    }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val header = remember(feed, vault?.name, card.title) {
@@ -1307,11 +1391,25 @@ fun FeedPostCard(
                             )
                             if (safeUrl != null) {
                                 DropdownMenuItem(
-                                    text = { Text("Open original ↗") },
+                                    text = { Text("Open original") },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp)) },
-                                    onClick = { menuOpen = false; runCatching { uriHandler.openUri(safeUrl) } },
+                                    onClick = {
+                                        menuOpen = false
+                                        model.markFeedCardRead(card.id)
+                                        runCatching { uriHandler.openUri(safeUrl) }
+                                    },
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text(if (isRead) "Mark as unread" else "Mark as read") },
+                                leadingIcon = {
+                                    Icon(if (isRead) Icons.Outlined.MarkEmailUnread else Icons.Outlined.MarkEmailRead, null, Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    if (isRead) model.markFeedCardUnread(card.id) else model.markFeedCardRead(card.id)
+                                },
+                            )
                             if (canSaveToSpace) {
                                 DropdownMenuItem(
                                     text = { Text("Save to Space…") },
@@ -1325,6 +1423,16 @@ fun FeedPostCard(
                                     leadingIcon = { Icon(Icons.Outlined.PushPin, null, Modifier.size(18.dp)) },
                                     onClick = { menuOpen = false; model.togglePin(card, card.pinnedAt == null) },
                                 )
+                            }
+                            if (canVote) {
+                                FeedVoteMenuItem("More like this", on = vote == 1, Icons.Outlined.ThumbUp) {
+                                    menuOpen = false
+                                    voteOnFeedPost(model, card, homeVault, if (vote == 1) 0 else 1, sayTakenBack)
+                                }
+                                FeedVoteMenuItem("Less like this", on = vote == -1, Icons.Outlined.ThumbDown) {
+                                    menuOpen = false
+                                    voteOnFeedPost(model, card, homeVault, if (vote == -1) 0 else -1, sayTakenBack)
+                                }
                             }
                             DropdownMenuItem(
                                 text = { Text("Copy text") },
@@ -1534,7 +1642,9 @@ fun FeedPostCard(
                 }
 
                 // Footer stats & interactive Like / Save row (synced across For You, Latest, and Detail)
-                FeedStatsStrip(card = card, commentCount = commentCount, vault = homeVault, interactive = true)
+                FeedStatsStrip(
+                    card = card, commentCount = commentCount, vault = homeVault, interactive = true, sayTakenBack = sayTakenBack,
+                )
             }
         }
     }
@@ -1712,6 +1822,19 @@ private fun FeedCardExpandableAiSummary(
     }
 }
 
+/** More or Less like this in a post's menu, ticked while it's on. */
+@Composable
+fun FeedVoteMenuItem(label: String, on: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(label) },
+        leadingIcon = { Icon(icon, null, Modifier.size(18.dp), tint = if (on) Theme.accent else Theme.text) },
+        trailingIcon = if (on) {
+            { Icon(Icons.Outlined.Check, "On", Modifier.size(18.dp), tint = Theme.accent) }
+        } else null,
+        onClick = onClick,
+    )
+}
+
 /** Shared stats & interactive Like / Save row for Feed cards & Post Detail headers. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1721,6 +1844,7 @@ fun FeedStatsStrip(
     modifier: Modifier = Modifier,
     vault: Vault? = null,
     interactive: Boolean = false,
+    sayTakenBack: Boolean = true,
 ) {
     val feed = card.feed ?: return
     val model = LocalModel.current
@@ -1774,15 +1898,7 @@ fun FeedStatsStrip(
                     .clip(RoundedCornerShape(999.dp))
                     .background(if (liked) Theme.alert.copy(alpha = 0.12f) else Color.Transparent)
                     .clickable(role = Role.Button) {
-                        val nextVote = if (liked) 0 else 1
-                        val accId = model.accountId
-                        val api = model.api
-                        val viewOnly = model.viewOnly
-                        model.scope.launch {
-                            if (model.accountId != accId) return@launch
-                            val res = FeedInteractionsStore.setVote(accId, card, vault, viewOnly, nextVote, api)
-                            if (res.isFailure && model.accountId == accId) model.say("Couldn't update like.")
-                        }
+                        voteOnFeedPost(model, card, vault, if (liked) 0 else 1, sayTakenBack)
                     }
                     .padding(horizontal = 5.dp, vertical = 2.dp),
             ) {
@@ -1846,7 +1962,15 @@ fun FeedStatsStrip(
                         model.scope.launch {
                             if (model.accountId != accId) return@launch
                             val res = FeedInteractionsStore.setSaved(accId, card, vault, viewOnly, nextSaved, api)
-                            if (res.isFailure && model.accountId == accId) model.say("Couldn't update bookmark.")
+                            if (model.accountId != accId) return@launch
+                            val error = res.exceptionOrNull()
+                            model.say(
+                                when {
+                                    error != null -> PttFeeds.friendlyError(error, "Could not save feedback.")
+                                    nextSaved -> "Saved post"
+                                    else -> "Removed from saved"
+                                },
+                            )
                         }
                     }
                     .padding(horizontal = 5.dp, vertical = 2.dp),

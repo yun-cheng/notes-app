@@ -171,6 +171,12 @@ object FeedInteractionsStore {
         synchronized(lock) { return states[accountId]?.saved?.keys?.toSet() ?: emptySet() }
     }
 
+    /** When each saved post was saved. */
+    fun savedTimes(accountId: String?): Map<String, Long> {
+        if (accountId.isNullOrBlank() || accountId == "local") return emptyMap()
+        synchronized(lock) { return states[accountId]?.saved?.toMap() ?: emptyMap() }
+    }
+
     fun votesSnapshot(accountId: String?): Map<String, Int> {
         if (accountId.isNullOrBlank() || accountId == "local") return emptyMap()
         synchronized(lock) { return states[accountId]?.votes?.toMap() ?: emptyMap() }

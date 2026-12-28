@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -446,6 +447,17 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                             leadingIcon = { Icon(Icons.Outlined.Notifications, null, Modifier.size(18.dp)) },
                             onClick = { menuOpen = false; model.panel = EntryPanel.Remind(card.id) },
                         )
+                    }
+                    if (canInteract) {
+                        hasGroup1 = true
+                        // Like is under the post.
+                        val less = remember(FeedInteractionsStore.version, card.id) {
+                            FeedInteractionsStore.voteOf(model.accountId, card.id) == -1
+                        }
+                        FeedVoteMenuItem("Less like this", on = less, Icons.Outlined.ThumbDown) {
+                            menuOpen = false
+                            voteOnFeedPost(model, card, vault, if (less) 0 else -1, sayTakenBack = true)
+                        }
                     }
                     if (hasGroup1) HorizontalDivider(color = Theme.line)
                     DropdownMenuItem(

@@ -1065,7 +1065,9 @@ class AppModel(internal val context: Context, val site: String) {
     /** Per-card read tracking for Feed Spaces (persisted per account in `Settings`, hydrated on account open). */
     private var readFeedIdsAccount by mutableStateOf("")
     private var readFeedIdsCache by mutableStateOf<Set<String>>(emptySet())
-    private var feedReadTimes: Map<String, Long> = emptyMap()
+    /** When each post was read. Not observed: it changes with `readFeedIds`, which is. */
+    var feedReadTimes: Map<String, Long> = emptyMap()
+        private set
     /** What's read or marked unread here and still to be sent to the account's other devices. */
     private var feedReadOutbox = FeedReadOutbox()
     private var feedReadSend: Job? = null

@@ -69,6 +69,7 @@ cpu-clock -f 1000 -g --duration 15"`; the bench build's names are shrunk, so loo
 | Ticking a todo, dev server | 125–213 ms | 88–175 ms | Cards kept in memory and each write put into them, rather than reading all 10,000 back (`DexieStore`) |
 | Ticking a todo, dev server, bubbles drawn only when theirs changes | 93–111 ms | 58–93 ms | Bubbles memoized, reading the cards through `useCardsSelect` and `useServices`; the selection object kept; the rail's days kept when the same |
 | Ticking a todo, production build | 69–107 ms | 19–23 ms (first tick 46 ms; dev 62–77 ms) | Optimistic in-memory update before IndexedDB commit (`DexieStore`); incremental `updateIndex` + pre-sorted `entriesByCreated` + cached `entryDay`; `FilterPanel`, `SortMenu`, and `PageOrNotHere` read via `useCardsSelect`; skip encrypted-vault scans when none are open |
+| Moving 17 entries to the Trash, dev server | 3.6 s, one after another; Undo 3.2 s | 0.2 s, together; Undo 0.1 s | One write for them all (`setDeletedAll`, `updateAll`, `revert`), and the page told once (`subscribeCards`) |
 | Photos tiles moving as they load | moved (laid out as squares) | none of 40 moved | Each photo's size kept in its block (`width`, `height`) |
 | Opening a HEIC photo (900×1200), longest the page stood still | 12 ms | 5 ms | Decoded in a worker (`heic.worker.ts`); a phone's full-size photo, not measured, takes far longer |
 

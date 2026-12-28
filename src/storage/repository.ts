@@ -104,8 +104,14 @@ const extras = ({ color, preview, template, location, liveLocation, silent, expi
   ...(call ? { call } : {}),
 });
 
+/** The longest a change waits to be drawn together with those asked for after it. */
+const HOLD_MS = 250;
+
 export class CardRepository {
   private queue: Promise<unknown> = Promise.resolve();
+  /** Work asked for and not done yet, the one running included. */
+  private unfinished = 0;
+  private whenIdle = new Set<() => void>();
   private vault: Vault | null = null;
   private uncommitted: JournalOp[] = [];
   private pendingReplay: JournalOp[] | null = null;
@@ -136,9 +142,49 @@ export class CardRepository {
   ) {}
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    this.unfinished++;
     const run = this.queue.then(work, work);
-    this.queue = run.catch(() => undefined);
+    this.queue = run.then(
+      () => this.finished(),
+      () => this.finished(),
+    );
     return run;
+  }
+
+  private finished() {
+    if (!--this.unfinished) this.whenIdle.forEach((tell) => tell());
+  }
+
+  /**
+   * Calls back with every record now and after any change, as the store does, but once for changes asked for together:
+   * each told on its own draws the whole page again, and looks for seconds as if only some had changed. A change with
+   * nothing behind it is told at once, and none waits longer than `HOLD_MS`.
+   */
+  subscribeCards(listener: (records: CardRecord[]) => void): () => void {
+    let held: CardRecord[] | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let told = false;
+    const tell = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (!held) return;
+      const records = held;
+      held = null;
+      told = true;
+      listener(records);
+    };
+    const stop = this.store.subscribe((records) => {
+      held = records;
+      // The first are what the app opens with, so they never wait.
+      if (!told || this.unfinished < 2) tell();
+      else timer ??= setTimeout(tell, HOLD_MS);
+    });
+    this.whenIdle.add(tell);
+    return () => {
+      stop();
+      this.whenIdle.delete(tell);
+      clearTimeout(timer);
+    };
   }
 
   private async defaultVault(): Promise<Vault> {
@@ -241,14 +287,14 @@ export class CardRepository {
     this.saveJournal();
   }
 
-  /** Records `op` synchronously before queueing the real write, and forgets it once that write lands. */
-  private journaled<T>(op: JournalOp, work: () => Promise<T>): Promise<T> {
+  /** Records `ops` synchronously before queueing the real write, and forgets them once that write lands. */
+  private journaled<T>(ops: JournalOp[], work: () => Promise<T>): Promise<T> {
     this.ensurePendingReplay();
-    this.uncommitted.push(op);
+    this.uncommitted.push(...ops);
     this.saveJournal();
     return this.enqueue(work).finally(() => {
-      const idx = this.uncommitted.indexOf(op);
-      if (idx >= 0) this.uncommitted.splice(idx, 1);
+      const landed = new Set(ops);
+      this.uncommitted = this.uncommitted.filter((op) => !landed.has(op));
       this.saveJournal();
     });
   }
@@ -406,6 +452,33 @@ export class CardRepository {
     return card;
   }
 
+  /** Saves several cards as one write and one action: all of them or, if it fails, none. */
+  private async writeAll(changes: { before: Card; card: Card }[], action: Action): Promise<void> {
+    if (!changes.length) return;
+    const records = await Promise.all(changes.map(({ card }) => this.encode(card)));
+    const priors = await Promise.all(records.map((r) => this.store.getCard(r.id)));
+    await this.store.putCards(records);
+    try {
+      const entries = changes.flatMap(({ before, card }, i) => {
+        const prior = priors[i];
+        const fields = prior && !isBlank(before) ? changedFields(before, card) : [];
+        return prior && fields.length ? [this.logEntry(action, prior, card.updatedAt, records[i], fields)] : [];
+      });
+      await this.store.putChanges(entries);
+      const trims = Math.floor(this.logged / TRIM_EVERY);
+      this.logged += entries.length;
+      if (Math.floor(this.logged / TRIM_EVERY) > trims) await this.store.trimChanges(LOG_LIMIT);
+    } catch (err) {
+      // The cards are saved; only their place in the history is lost.
+      console.error('Logging changes failed', err);
+    }
+    this.onChange?.();
+  }
+
+  private logEntry(action: Action, prior: CardRecord | null, at: number, after: CardRecord, fields: string[]): ChangeEntry {
+    return { at, until: at, group: action.id, cardId: after.id, before: prior, after, fields, ...(action.auto ? { auto: true } : {}) };
+  }
+
   private async log(action: Action, prior: CardRecord | undefined, before: Card | undefined, card: Card, record: CardRecord): Promise<void> {
     // A card opened and left empty isn't there yet as far as the user can tell, so its first words make it.
     const made = !prior || !before || isBlank(before);
@@ -431,9 +504,8 @@ export class CardRepository {
       return;
     }
 
-    const entry: ChangeEntry = { at, until: at, group: action.id, cardId: card.id, before: made ? null : prior!, after: record, fields };
+    const entry = this.logEntry(action, made ? null : prior!, at, record, fields);
     if (typed) entry.joins = true;
-    if (action.auto) entry.auto = true;
     const moved = entry.before && entry.before.vault_id !== record.vault_id;
     if (moved) {
       entry.beforeVault = prior!.vault_id;
@@ -506,27 +578,43 @@ export class CardRepository {
   revert(ns: number[], direction: 'undo' | 'redo'): Promise<number[]> {
     return this.enqueue(async () => {
       const done: number[] = [];
+      // Saved together once all are worked out, so a card two changes touched is read from here the second time.
+      const cards = new Map<string, Card>();
+      const records = new Map<string, CardRecord>();
+      const entries: ChangeEntry[] = [];
+      const moved = new Map<string, string>();
       let stamp: number | undefined;
       // Newest first to undo, oldest first to redo, so two changes to one card come off in order.
       for (const n of [...new Set(ns)].sort((a, b) => (direction === 'undo' ? b - a : a - b))) {
         const entry = await this.store.getChange(n);
-        const current = entry && (await this.read(entry.cardId));
+        const current = entry && (cards.get(entry.cardId) ?? (await this.read(entry.cardId)));
         if (!entry || !current || isSealed(current)) continue;
         const change = await this.decodeChange(entry);
         if (!(direction === 'undo' ? canUndo(change, current) : canRedo(change, current))) continue;
         const at = this.nextUpdatedAt(current.updatedAt);
         const next = { ...revertCard(current, change, direction), updatedAt: at };
         try {
-          await this.write(next);
+          records.set(next.id, await this.encode(next));
         } catch {
           continue;
         }
+        cards.set(next.id, next);
         stamp ??= at;
         const { undoneAt: _was, ...live } = entry;
-        await this.store.putChanges([direction === 'undo' ? { ...entry, undoneAt: stamp } : { ...live, redoneAt: stamp }]);
-        if (next.vaultId !== current.vaultId) await this.forgetReadable(next.id, next.vaultId);
+        entries.push(direction === 'undo' ? { ...entry, undoneAt: stamp } : { ...live, redoneAt: stamp });
+        if (next.vaultId !== current.vaultId) moved.set(next.id, next.vaultId);
         done.push(n);
       }
+      if (!done.length) return done;
+      try {
+        await this.store.putCards([...records.values()]);
+      } catch (err) {
+        console.error('Putting changes back failed', err);
+        return [];
+      }
+      await this.store.putChanges(entries);
+      for (const [id, vaultId] of moved) await this.forgetReadable(id, vaultId);
+      this.onChange?.();
       return done;
     });
   }
@@ -646,7 +734,7 @@ export class CardRepository {
       const card = await this.read(id);
       return card && this.applyUpdate(card, patch, action);
     };
-    return this.secret(id) ? this.enqueue(work) : this.journaled({ kind: 'update', at: this.now(), id, patch }, work);
+    return this.secret(id) ? this.enqueue(work) : this.journaled([{ kind: 'update', at: this.now(), id, patch }], work);
   }
 
   /**
@@ -678,10 +766,31 @@ export class CardRepository {
       await this.applyUpdate(card, { type }, action);
       return change.undo;
     };
-    return this.secret(id) ? this.enqueue(work) : this.journaled({ kind: 'update', at: this.now(), id, patch: { type } }, work);
+    return this.secret(id) ? this.enqueue(work) : this.journaled([{ kind: 'update', at: this.now(), id, patch: { type } }], work);
   }
 
-  private applyUpdate(card: Card, { type, ...patch }: CardPatch, action: Action): Promise<Card> {
+  /** Changes several cards as one write and one action: an edit to thousands is as quick to save as to one. */
+  updateAll(steps: { id: string; patch: CardPatch }[]): Promise<void> {
+    const action = this.acting();
+    action.explicit = true;
+    const at = this.now();
+    const ops = steps.filter(({ id }) => !this.secret(id)).map(({ id, patch }): JournalOp => ({ kind: 'update', at, id, patch }));
+    return this.journaled(ops, async () => {
+      const changes = await Promise.all(
+        steps.map(async ({ id, patch }) => {
+          const before = await this.read(id);
+          return before ? [{ before, card: this.updated(before, patch) }] : [];
+        }),
+      );
+      await this.writeAll(changes.flat(), action);
+    });
+  }
+
+  private applyUpdate(card: Card, patch: CardPatch, action: Action): Promise<Card> {
+    return this.write(this.updated(card, patch), action, card);
+  }
+
+  private updated(card: Card, { type, ...patch }: CardPatch): Card {
     let base = card;
     if (type && type !== card.type && (card.type === 'note' || card.type === 'todo')) {
       // Words move as `retypePatch` says, unless the patch brings its own (an undo, a restore).
@@ -690,7 +799,7 @@ export class CardRepository {
     }
     const next = { ...base, ...patch, updatedAt: this.nextUpdatedAt(card.updatedAt) } as Card;
     if (next.type === 'todo' && patch.status) next.completedAt = patch.status === 'done' ? this.now() : null;
-    return this.write(next, action, card);
+    return next;
   }
 
   setDeleted(id: string, deleted: boolean): Promise<void> {
@@ -698,6 +807,17 @@ export class CardRepository {
     return this.enqueue(async () => {
       const card = await this.read(id);
       if (card) await this.write({ ...card, deleted, updatedAt: this.nextUpdatedAt(card.updatedAt) }, action, card);
+    });
+  }
+
+  /** Puts several cards in the Trash, or takes them out, as one write and one action. */
+  setDeletedAll(ids: string[], deleted: boolean): Promise<void> {
+    const action = this.acting();
+    action.explicit = true;
+    return this.enqueue(async () => {
+      const cards = await Promise.all(ids.map((id) => this.read(id)));
+      const changes = cards.flatMap((before) => (before ? [{ before, card: { ...before, deleted, updatedAt: this.nextUpdatedAt(before.updatedAt) } }] : []));
+      await this.writeAll(changes, action);
     });
   }
 

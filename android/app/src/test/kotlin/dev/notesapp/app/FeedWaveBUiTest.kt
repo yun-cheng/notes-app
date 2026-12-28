@@ -2,6 +2,9 @@ package dev.notesapp.app
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -284,12 +287,88 @@ class FeedWaveBUiTest {
         assertTrue(composeRule.onAllNodesWithText("PTT Stock").fetchSemanticsNodes().isEmpty())
 
         // Tap batch "Post on open" OFF for "All in this space (2)" -> must preserve Space B's empty "ptt:stock"!
-        composeRule.onNodeWithContentDescription("Auto-summarize post on open for All in this space (2)")
+        composeRule.onNodeWithContentDescription("Auto-summarize post on open for all boards in this space")
             .performScrollTo()
             .performClick()
         NotesUiTestEnv.waitUntil { server.tasteRequests.size == 1 }
         assertTrue(server.feedTasteProfile.autoSummarizePosts)
         assertEquals(listOf("ptt:stock"), server.feedTasteProfile.autoSummarizePostSources)
+    }
+
+    /** Two open Feed Spaces and one with a PIN, locked, each with a board, and what was learned and boosted in all three. */
+    private fun threeFeedSpaces(): AppModel {
+        fun feedSpace(id: String, at: Long) =
+            Vault(id = id, name = id, owner_id = "u-demo", created_at = at, chat = VaultChatSettings(feed = SpaceFeedSettings(enabled = true)))
+        server.vaults.addAll(listOf(feedSpace("v-a", 2_000L), feedSpace("v-b", 3_000L), feedSpace("v-pin", 4_000L).copy(lock = "pin")))
+        server.configuredFeedSources.addAll(
+            listOf(
+                ConfiguredFeedSource("v-a", "ptt:soft_job"),
+                ConfiguredFeedSource("v-b", "rss:example.com"),
+                ConfiguredFeedSource("v-pin", "ptt:secretboard"),
+            ),
+        )
+        server.feedTasteProfile = FeedTasteProfile(
+            autoDigest = true,
+            sourceWeights = mapOf("ptt:soft_job" to 2.0, "ptt:secretboard" to 2.0),
+            labelWeights = mapOf("secret topic" to 2.0),
+            authorWeights = mapOf("secret author" to -2.0),
+            learnedKinds = mapOf("launch" to 0.44),
+        )
+        val m = NotesUiTestEnv.createModel(context, server)
+        model = m
+        NotesUiTestEnv.waitUntil { m.vault("v-a") != null && m.vault("v-b") != null && m.vault("v-pin") != null }
+        return m
+    }
+
+    private fun show(m: AppModel, content: @androidx.compose.runtime.Composable () -> Unit) = composeRule.setContent {
+        NotesTheme {
+            CompositionLocalProvider(LocalModel provides m) {
+                androidx.compose.foundation.layout.Column { FormScrollColumn { content() } }
+            }
+        }
+    }
+
+    @Test
+    fun allFeedsAlgorithmPageHasEveryOpenSpacesBoardsAndNothingOfALockedOne() {
+        val m = threeFeedSpaces()
+        show(m) { FeedAlgorithmSection() }
+        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithText("All boards (2)").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("Default AI summary language (all Feed Spaces)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("auto +0.4").performScrollTo().assertIsDisplayed()
+        for (secret in listOf("SecretBoard", "secret topic", "secret author")) {
+            assertEquals(secret, 0, composeRule.onAllNodesWithText(secret, substring = true, ignoreCase = true).fetchSemanticsNodes().size)
+        }
+
+        // Off for all that show: the locked space's stays on, by name.
+        composeRule.onNodeWithContentDescription("Auto-digest for all boards").performScrollTo().performClick()
+        NotesUiTestEnv.waitUntil { server.tasteRequests.size == 1 }
+        assertTrue(server.feedTasteProfile.autoDigest)
+        assertEquals(listOf("ptt:secretboard"), server.feedTasteProfile.autoDigestSources)
+
+        // Unlocked, its board, topic and author show.
+        kotlinx.coroutines.runBlocking { m.openVault("v-pin") }
+        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithText("All boards (3)").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("#secret topic").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("@secret author").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun onlyTheAllFeedsAlgorithmPageHasAndSavesTheDefaultLanguage() {
+        val m = threeFeedSpaces()
+        var ofSpace by mutableStateOf(true)
+        show(m) { FeedAlgorithmSection(if (ofSpace) m.vault("v-a") else null) }
+        val language = "Default AI summary language (all Feed Spaces)"
+        for (space in listOf(true, false)) {
+            composeRule.runOnIdle { ofSpace = space }
+            NotesUiTestEnv.waitUntilUi(composeRule) {
+                composeRule.onAllNodesWithText(language).fetchSemanticsNodes().isEmpty() == space &&
+                    composeRule.onAllNodesWithText("Save algorithm preferences").fetchSemanticsNodes().isNotEmpty()
+            }
+            val before = server.tasteRequests.size
+            composeRule.onNodeWithText("Save algorithm preferences").performScrollTo().performClick()
+            NotesUiTestEnv.waitUntil { server.tasteRequests.size == before + 1 }
+            assertEquals(!space, "lang" in server.tasteRequests.last())
+        }
     }
 
     @Test

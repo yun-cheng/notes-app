@@ -495,7 +495,7 @@ private object AndroidScreenshotFixtures {
                 }
                 add(
                     CaptureStep("feed-algorithm", if (target.liveDemo) 6 else 2, fullPage = true) {
-                        go(Page.SpaceSettings(feedVaultId, SpaceSettingsSection.Algorithm))
+                        go(Page.Settings, SettingsRoute.Feeds)
                     },
                 )
             }

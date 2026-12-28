@@ -157,7 +157,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             } else {
                 self.dcardAutoSyncMinutes = nil
             }
-            if let hot = dcardHotPrefetchLimit, Self.allowedDcardHotPrefetchLimits.contains(hot), hot != 10 {
+            if let hot = dcardHotPrefetchLimit, Self.allowedDcardHotPrefetchLimits.contains(hot), hot != 0 {
                 self.dcardHotPrefetchLimit = hot
             } else {
                 self.dcardHotPrefetchLimit = nil

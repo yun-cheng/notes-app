@@ -1,10 +1,15 @@
 package dev.notesapp.core
 
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.time.DayOfWeek
 import java.time.Instant
@@ -459,6 +464,55 @@ class SpecVectorsTest {
             val after = FeedDigest.toggleBatchAutoSummarize(enabled, keys("sources"), keys("known"), keys("targets"), on)
             assertEquals(requireBool(c, "expectedEnabled", name) to keys("expectedSources"), after, name)
             assertEquals(requireBool(c, "expectedNoRoom", name), on && FeedDigest.noRoomForSources(enabled, keys("sources"), after), "$name: room")
+        }
+    }
+
+    @Test
+    fun matchesFeedAlgorithmPageVectors() {
+        val v = loadVector("feed-algorithm-page.json")
+        for (c in requireArray(v, "pace")) {
+            val name = requireStr(c, "name", "feed-algorithm-page pace")
+            val budget = json.decodeFromJsonElement(FeedReadingBudget.serializer(), assertNotNull(c["budget"], name))
+            assertEquals(c["dailyReads"].toString(), budget.dailyReads.toString(), name)
+            assertEquals(requireStr(c, "pace", name), budget.pace.label.lowercase(), name)
+        }
+        val learned = assertNotNull(v["learned"]).jsonObject
+        val stats = json.decodeFromJsonElement(MapSerializer(String.serializer(), FeedSourceStat.serializer()), assertNotNull(learned["stats"]))
+        val expected = json.decodeFromJsonElement(MapSerializer(String.serializer(), Double.serializer()), assertNotNull(learned["expected"]))
+        assertEquals(expected, FeedDigest.learnedSourceScores(stats, assertNotNull(learned["now"]).jsonPrimitive.long))
+        for (c in requireArray(v, "allOn")) {
+            val name = requireStr(c, "name", "feed-algorithm-page allOn")
+            fun keys(field: String) = json.decodeFromJsonElement(ListSerializer(String.serializer()), assertNotNull(c[field], "Missing $field in $name"))
+            assertEquals(requireBool(c, "expected", name), FeedDigest.allSourcesOn(requireBool(c, "enabled", name), keys("sources"), keys("keys")), name)
+        }
+    }
+
+    @Test
+    fun matchesFeedSourceSettingsVectors() {
+        val v = loadVector("feed-source-settings.json")
+        for (c in requireArray(v, "synced")) {
+            val name = requireStr(c, "name", "synced")
+            val now = assertNotNull(c["now"], name).jsonPrimitive.long
+            assertEquals(requireStr(c, "expected", name), FeedDisplay.syncedAgo(assertNotNull(c["at"], name).jsonPrimitive.longOrNull, now), name)
+        }
+        fun strings(e: JsonElement?) = json.decodeFromJsonElement(ListSerializer(String.serializer()), assertNotNull(e))
+        for (c in requireArray(v, "dcardBoards")) {
+            val name = requireStr(c, "name", "dcardBoards")
+            val expected = strings(c["boards"]) to optionalStr(c, "invalid", name)
+            assertEquals(expected, DcardParser.boardChoice(strings(c["picked"]), requireStr(c, "typed", name)), name)
+        }
+        for (c in requireArray(v, "dcardSettings")) {
+            val name = requireStr(c, "name", "dcardSettings")
+            val feed = json.decodeFromJsonElement(SpaceFeedSettings.serializer(), assertNotNull(c["feed"], name))
+            assertEquals(c["expected"], json.encodeToJsonElement(SpaceFeedSettings.serializer(), assertNotNull(feed.normalized(), name)), name)
+        }
+        for (c in requireArray(v, "pttFilters")) {
+            val name = requireStr(c, "name", "pttFilters")
+            assertEquals(requireStr(c, "expected", name), FeedDisplay.pttFilterSummary(requireStr(c, "url", name)), name)
+        }
+        for (c in requireArray(v, "dcardNames")) {
+            val alias = requireStr(c, "alias", "dcardNames")
+            assertEquals(requireStr(c, "expected", alias), DcardParser.forumDisplayName(alias, null), alias)
         }
     }
 

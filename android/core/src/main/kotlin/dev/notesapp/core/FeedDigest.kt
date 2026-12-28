@@ -2,6 +2,7 @@ package dev.notesapp.core
 
 import java.net.URI
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
@@ -24,7 +25,23 @@ data class FeedReadingBudget(
     val emaDailyReads: Double = 0.0,
     val todayDay: String = "",
     val todayReads: Int = 0,
-)
+) {
+    /** How many posts are read on a usual day. A busy today counts for a quarter. */
+    val dailyReads: Int get() {
+        val today = todayReads.toDouble()
+        return (if (emaDailyReads > 0) max(emaDailyReads, emaDailyReads * 0.75 + today * 0.25) else today).roundToInt()
+    }
+    val pace: FeedReadingPace get() = when {
+        dailyReads <= 10 -> FeedReadingPace.LIGHT
+        dailyReads <= 30 -> FeedReadingPace.STEADY
+        else -> FeedReadingPace.AVID
+    }
+}
+
+/** How much someone reads, and [serendipity]: how many posts from outside their taste suit that. */
+enum class FeedReadingPace(val label: String, val serendipity: Double) {
+    LIGHT("Light", 0.12), STEADY("Steady", 0.16), AVID("Avid", 0.22)
+}
 
 @Serializable
 data class ConfiguredFeedSource(
@@ -334,7 +351,8 @@ object FeedDigest {
         "good", "high", "signal", "少看", "不要", "避免", "隱藏", "過濾", "多看", "喜歡",
     )
 
-    private val FEED_KIND_LABELS = mapOf(
+    /** What a post can be, as the AI sorts it, in the order Feed algorithm lists them. */
+    val FEED_KIND_LABELS: Map<String, String> = linkedMapOf(
         "news" to "News",
         "deep-dive" to "Deep dive",
         "opinion" to "Opinion",
@@ -626,6 +644,15 @@ object FeedDigest {
     fun noRoomForSources(enabled: Boolean, sources: List<String>?, after: Pair<Boolean, List<String>>): Boolean =
         enabled && after.second.size >= MAX_CHOSEN_SOURCES && after.second == sources.orEmpty()
 
+    /**
+     * Whether the pill for all of [keys] shows as on. With no room to choose the rest by name, some on counts as all on,
+     * so they can be turned off again.
+     */
+    fun allSourcesOn(enabled: Boolean, chosen: List<String>?, keys: List<String>): Boolean {
+        val on = keys.count { isSourceAutoSummarizeEnabled(enabled, chosen, it) }
+        return on > 0 && (on == keys.size || chosen.orEmpty().size >= MAX_CHOSEN_SOURCES)
+    }
+
     // ── Zero-AI Engagement, Velocity, Signals & Ranking (Wave B #127) ───────
 
     /** Canonicalizes a topic label key for case-insensitive lookup (`"  #AI / ML "` -> `"ai / ml"`). */
@@ -915,6 +942,23 @@ object FeedDigest {
         return delta to if (delta > 0) "Matches \"$bestWord\" you read" else "Often skipped \"$bestWord\""
     }
 
+    /** A board's likes and skips as they count now: half as much for each 30 days since it was last read. */
+    private fun decayed(stat: FeedSourceStat, now: Long): Pair<Double, Double> {
+        val elapsedDays = if (stat.seenAt > 0L) max(0.0, (now - stat.seenAt).toDouble() / DAY_MS) else 0.0
+        val decay = if (elapsedDays > 0.0) 0.5.pow(elapsedDays / 30.0) else 1.0
+        return BANDIT_PRIOR_A + (stat.a - BANDIT_PRIOR_A) * decay to BANDIT_PRIOR_B + (stat.b - BANDIT_PRIOR_B) * decay
+    }
+
+    /** What was learned about each board, from -2 to 2, as Feed algorithm's chips show it. Those that say too little are left out. */
+    fun learnedSourceScores(stats: Map<String, FeedSourceStat>, now: Long): Map<String, Double> = buildMap {
+        for ((key, stat) in stats) {
+            val (a, b) = decayed(stat, now)
+            if (a + b <= 4.2) continue
+            val score = floor((a / (a + b) - 0.5) * 400 + 0.5) / 100
+            if (abs(score) >= 0.08) put(key, score)
+        }
+    }
+
     private fun scoreSourceBandit(
         sourceKey: String,
         stats: Map<String, FeedSourceStat>,
@@ -929,10 +973,7 @@ object FeedDigest {
         var banditDelta = 0.0
         var affinity = 0.0
         if (stat != null) {
-            val elapsedDays = if (stat.seenAt > 0L) max(0.0, (now - stat.seenAt).toDouble() / DAY_MS) else 0.0
-            val decay = if (elapsedDays > 0.0) 0.5.pow(elapsedDays / 30.0) else 1.0
-            val a = BANDIT_PRIOR_A + (stat.a - BANDIT_PRIOR_A) * decay
-            val b = BANDIT_PRIOR_B + (stat.b - BANDIT_PRIOR_B) * decay
+            val (a, b) = decayed(stat, now)
             val total = a + b
             val mean = a / total
             affinity = (mean - 0.5) * 26.0

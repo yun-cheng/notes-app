@@ -89,7 +89,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-enum class SettingsRoute { Account, Features, Notifications, Appearance, Writing, Stickers, Privacy, Data, Feedback }
+enum class SettingsRoute { Account, Features, Notifications, Appearance, Writing, Feeds, Stickers, Privacy, Data, Feedback }
 
 /**
  * Settings, grouped as the web app's: the account and the others to switch to, then a row for each group, each to its
@@ -128,6 +128,7 @@ fun SettingsPage(
             SettingsRoute.Notifications -> SettingsNotificationsPage(back = close)
             SettingsRoute.Appearance -> SettingsAppearancePage(back = close)
             SettingsRoute.Writing -> SettingsWritingPage(back = close)
+            SettingsRoute.Feeds -> SettingsFeedsPage(back = close)
             SettingsRoute.Stickers -> SettingsStickersPage(back = close)
             SettingsRoute.Privacy -> SettingsPrivacyPage(back = close)
             SettingsRoute.Data -> SettingsDataPage(back = close)
@@ -155,6 +156,8 @@ fun SettingsPage(
                 OpenRow("Appearance", Icons.Outlined.Image, "Theme, text size, previews, calendar") { route = SettingsRoute.Appearance }
                 FormDivider()
                 OpenRow("Writing", Icons.Outlined.Edit, "Copy as, paste as, location") { route = SettingsRoute.Writing }
+                FormDivider()
+                OpenRow("Feeds", Icons.Outlined.AutoAwesome, "Interest prompt, AI digest automation, morning briefing, source weights") { route = SettingsRoute.Feeds }
                 FormDivider()
                 OpenRow("Stickers", Icons.Outlined.Mood, "Favorite stickers, sticker maker, Telegram stickers") { route = SettingsRoute.Stickers }
             }
@@ -278,6 +281,15 @@ private fun ProfileAvatarSection() {
                 }
             }
         }
+    }
+}
+
+/** Feed algorithm for every Feed Space, also from the gear in all feeds. */
+@Composable
+private fun SettingsFeedsPage(back: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Feeds", null, filters = false, eye = false, back = back)
+        FormScrollColumn(bottomPadding = 32.dp) { FeedAlgorithmSection() }
     }
 }
 

@@ -1,0 +1,33 @@
+{
+  "synced": [
+    { "name": "never", "at": null, "now": 1766000000000, "expected": "Not synced yet" },
+    { "name": "under a minute", "at": 1765999970000, "now": 1766000000000, "expected": "Just now" },
+    { "name": "a clock ahead of the server", "at": 1766000090000, "now": 1766000000000, "expected": "Just now" },
+    { "name": "minutes", "at": 1765999700000, "now": 1766000000000, "expected": "5m ago" },
+    { "name": "hours", "at": 1765992800000, "now": 1766000000000, "expected": "2h ago" },
+    { "name": "days, however many", "at": 1763408000000, "now": 1766000000000, "expected": "30d ago" }
+  ],
+  "dcardBoards": [
+    { "name": "picked only", "picked": ["stock", "tech_job"], "typed": "", "boards": ["stock", "tech_job"], "invalid": null },
+    { "name": "typed alias, label, path and link", "picked": [], "typed": "talk, 科技業，/f/pet https://www.dcard.tw/f/food", "boards": ["talk", "tech_job", "pet", "food"], "invalid": null },
+    { "name": "one already picked", "picked": ["stock"], "typed": "股票, STOCK", "boards": ["stock"], "invalid": null },
+    { "name": "popular", "picked": ["trending"], "typed": "熱門", "boards": ["trending"], "invalid": null },
+    { "name": "not a board", "picked": ["stock"], "typed": "talk, https://example.com/f/talk", "boards": ["stock", "talk"], "invalid": "https://example.com/f/talk" }
+  ],
+  "dcardSettings": [
+    { "name": "the defaults aren't kept", "feed": { "enabled": true, "dcardPostsPerBoard": 20, "dcardAutoSyncMinutes": 0, "dcardHotPrefetchLimit": 0 }, "expected": { "enabled": true } },
+    { "name": "loading 10 ahead is a choice, not the default", "feed": { "enabled": true, "dcardHotPrefetchLimit": 10 }, "expected": { "enabled": true, "dcardHotPrefetchLimit": 10 } },
+    { "name": "the rest", "feed": { "enabled": true, "dcardBoards": ["Stock", "科技業", "stock"], "dcardPostsPerBoard": 30, "dcardAutoSyncMinutes": 180, "dcardHotPrefetchLimit": 30 }, "expected": { "enabled": true, "dcardBoards": ["stock", "tech_job"], "dcardPostsPerBoard": 30, "dcardAutoSyncMinutes": 180, "dcardHotPrefetchLimit": 30 } }
+  ],
+  "pttFilters": [
+    { "name": "none", "url": "https://www.ptt.cc/bbs/Stock/index.html", "expected": "" },
+    { "name": "fewest pushes and tags", "url": "https://www.ptt.cc/bbs/Stock/index.html#minPush=30&tags=%E6%A8%99%E7%9A%84%2C%E6%96%B0%E8%81%9E", "expected": "≥30推 · [標的] [新聞]" },
+    { "name": "everything, with a space in a keyword", "url": "https://www.ptt.cc/bbs/Stock/index.html#minPush=100&skipAnn=0&q=ai+chip%2Ctsmc&authors=abc", "expected": "爆 · 關鍵字: ai chip, tsmc · 作者: abc · 含公告" }
+  ],
+  "dcardNames": [
+    { "alias": "trending", "expected": "熱門" },
+    { "alias": "house", "expected": "購屋" },
+    { "alias": "tech_job", "expected": "科技業" },
+    { "alias": "photography", "expected": "photography" }
+  ]
+}

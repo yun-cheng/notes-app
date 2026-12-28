@@ -272,7 +272,7 @@ class FeedAiParityUiTest {
         }
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Per-board AI summaries").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Per-board AI summaries (this space)").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithContentDescription("Auto-summarize post on open for PTT Stock").performScrollTo().performClick()
 
@@ -416,7 +416,7 @@ class FeedAiParityUiTest {
         }
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Per-board AI summaries").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Per-board AI summaries (this space)").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(composeRule.onAllNodesWithText("PTT SecretBoard", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("PTT NoAiBoard", substring = true).fetchSemanticsNodes().isEmpty())

@@ -3,15 +3,20 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
+import { parseVaultChatSettings, type SpaceFeedSettings } from './chatSettings';
 import { plainText } from './content';
 import { addDays, addMonths, daysBetween, isDateKey, monthGrid, parseTime } from './dates';
+import { dcardForumDisplayName } from './dcardParser';
 import { parseDue, parseEntry } from './entry';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplay, type LockedDisplayStyle } from './lockedDisplay';
 import { toMarkdown, toPlainText } from './markdown';
 import { effectiveNotify, isMutedNow, isQuietNow, shouldNotifyVault, type NotifyMode, type QuietSchedule, type VaultNotify } from './notifications';
-import { noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
+import { computeAdaptiveReadingPace, learnedSourceScores, type FeedReadingBudget, type FeedSourceStat } from './feedAdaptive';
+import { allSourcesOn, noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
 import { collectFeedEntryPhotoUrls } from './feedDisplay';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
+import { dcardBoardChoice, formatSyncedAgo } from './feedSourcesCatalog';
+import { formatPttFilterSummary, parsePttBoardUrl } from './pttParser';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
@@ -533,6 +538,50 @@ describe('spec/vectors/feed-board-ai.json', () => {
     const after = toggleBatchAutoSummarize(c.enabled, c.sources, c.known, c.targets, c.on);
     expect(after).toEqual({ enabled: c.expectedEnabled, sources: c.expectedSources });
     expect(c.on && noRoomForSources({ enabled: c.enabled, sources: c.sources }, after)).toBe(c.expectedNoRoom);
+  });
+});
+
+describe('spec/vectors/feed-algorithm-page.json', () => {
+  const { pace, learned, allOn } = loadJson<{
+    pace: { name: string; budget: FeedReadingBudget; dailyReads: number; pace: string }[];
+    learned: { now: number; stats: Record<string, FeedSourceStat>; expected: Record<string, number> };
+    allOn: { name: string; enabled: boolean; sources: string[]; keys: string[]; expected: boolean }[];
+  }>('feed-algorithm-page.json');
+
+  it.each(requireNonEmpty(pace, 'pace'))('pace: $name', (c) => {
+    expect(computeAdaptiveReadingPace(c.budget)).toMatchObject({ dailyReads: c.dailyReads, pace: c.pace });
+  });
+  it('learned board scores', () => {
+    expect(learnedSourceScores(learned.stats, learned.now)).toEqual(learned.expected);
+  });
+  it.each(requireNonEmpty(allOn, 'allOn'))('all on: $name', (c) => {
+    expect(allSourcesOn(c.enabled, c.sources, c.keys)).toBe(c.expected);
+  });
+});
+
+describe('spec/vectors/feed-source-settings.json', () => {
+  const { synced, dcardBoards, dcardSettings, pttFilters, dcardNames } = loadJson<{
+    synced: { name: string; at: number | null; now: number; expected: string }[];
+    dcardBoards: { name: string; picked: string[]; typed: string; boards: string[]; invalid: string | null }[];
+    dcardSettings: { name: string; feed: SpaceFeedSettings; expected: SpaceFeedSettings }[];
+    pttFilters: { name: string; url: string; expected: string }[];
+    dcardNames: { alias: string; expected: string }[];
+  }>('feed-source-settings.json');
+
+  it.each(requireNonEmpty(synced, 'synced'))('synced: $name', (c) => {
+    expect(formatSyncedAgo(c.at, c.now)).toBe(c.expected);
+  });
+  it.each(requireNonEmpty(dcardBoards, 'dcardBoards'))('Dcard boards: $name', (c) => {
+    expect(dcardBoardChoice(c.picked, c.typed)).toEqual({ boards: c.boards, invalid: c.invalid });
+  });
+  it.each(requireNonEmpty(dcardSettings, 'dcardSettings'))('Dcard settings: $name', (c) => {
+    expect(parseVaultChatSettings({ feed: c.feed })?.feed).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(pttFilters, 'pttFilters'))('PTT filters: $name', (c) => {
+    expect(formatPttFilterSummary(parsePttBoardUrl(c.url)!)).toBe(c.expected);
+  });
+  it.each(requireNonEmpty(dcardNames, 'dcardNames'))('Dcard name: $alias', (c) => {
+    expect(dcardForumDisplayName(c.alias)).toBe(c.expected);
   });
 });
 

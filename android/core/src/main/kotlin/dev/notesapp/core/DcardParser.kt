@@ -25,7 +25,7 @@ object DcardParser {
     const val VIRAL_IMPRESSIONS_THRESHOLD = 1_000_000L
 
     val FORUM_DISPLAY_NAMES: Map<String, String> = mapOf(
-        "trending" to "時事",
+        "trending" to "熱門",
         "mood" to "心情",
         "relationship" to "感情",
         "talk" to "閒聊",
@@ -39,10 +39,11 @@ object DcardParser {
         "job" to "工作",
         "stock" to "股票",
         "money" to "理財",
-        "house" to "居家生活",
+        "house" to "購屋",
         "vehicle" to "汽機車",
         "3c" to "3C",
         "acg" to "動漫",
+        "apple" to "Apple",
         "game" to "遊戲",
         "entertainer" to "追星",
         "movie" to "電影",
@@ -64,6 +65,15 @@ object DcardParser {
         "softwareengineer" to "軟體工程師",
     )
 
+    /** How many Dcard boards one space follows. */
+    const val MAX_BOARDS = 8
+
+    /** The boards offered to pick, in order. Any other can be typed. */
+    val FORUM_PRESETS: List<String> = listOf(
+        "trending", "tech_job", "softwareengineer", "stock", "money", "job", "house", "3c",
+        "apple", "relationship", "mood", "talk", "funny", "food", "travel", "acg",
+    )
+
     private val DCARD_POST_URL_RE = Regex(
         "^https?://(?:www\\.|m\\.)?dcard\\.tw/(?:f/([A-Za-z0-9_.-]{1,64})/)?p/(\\d{5,15})(?:[/?#].*)?$",
         RegexOption.IGNORE_CASE,
@@ -77,8 +87,6 @@ object DcardParser {
     private val NON_FORUM_RSSHUB_SEGMENTS = setOf("section", "topics", "popular", "latest", "all", "posts")
     private val NON_FORUM_TITLE_WORDS = setOf("dcard", "rsshub", "rss", "feed", "bridge", "browser", "push", "popular", "latest")
     private val FORUM_BY_LABEL: Map<String, String> = buildMap {
-        put("熱門", "trending")
-        put("購屋", "house")
         for ((alias, label) in FORUM_DISPLAY_NAMES) {
             put(label.lowercase(), alias)
         }
@@ -128,6 +136,20 @@ object DcardParser {
         DCARD_URL_FORUM_PATH_RE.find(path)?.groupValues?.getOrNull(1)?.let { return it.lowercase() }
         if (path == "/f" || path == "/f/") return "trending"
         return null
+    }
+
+    /** Whether [url] is on dcard.tw itself, which refuses servers: only the browser extension or an RSSHub can read it. */
+    fun isDirectDcardHost(url: String): Boolean {
+        val clean = url.trim().let { if (it.contains("://")) it else "https://$it" }
+        val host = runCatching { URI(clean).host }.getOrNull()?.lowercase()?.trimEnd('.') ?: return false
+        return host == "dcard.tw" || host.endsWith(".dcard.tw")
+    }
+
+    /** The boards picked and typed, and the first typed one that isn't a board. */
+    fun boardChoice(picked: List<String>, typed: String): Pair<List<String>, String?> {
+        val parts = typed.split(Regex("[,，\\s]+")).filter { it.isNotEmpty() }
+        val boards = (picked + parts).mapNotNull(::normalizeDcardForumAlias).distinct().take(12)
+        return boards to parts.firstOrNull { normalizeDcardForumAlias(it) == null }
     }
 
     /** Extracts a Dcard forum alias from an RSSHub Dcard URL (e.g. `/dcard/forum/tech_job/popular`) or feed title (`Dcard 科技業`). */

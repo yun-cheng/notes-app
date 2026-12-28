@@ -648,7 +648,7 @@ public enum DcardFeeds {
     private static let forumNameByAlias: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.alias, $0.name) })
     private static let forumAliasByName: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.name.lowercased(), $0.alias) })
     private static let dcardHosts: Set<String> = ["dcard.tw", "www.dcard.tw", "m.dcard.tw"]
-    private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,47}$")
+    private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9_]{1,40}$")
     private static let personaHandleRe = try! NSRegularExpression(pattern: "^@[a-z0-9_.-]{1,50}$", options: [.caseInsensitive])
     private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
     private static let impressionsSuffixRe = try! NSRegularExpression(pattern: "(?:次(?:曝光|瀏覽|觀看|閱讀)|\\s*(?:views?|impressions?))\\s*$", options: [.caseInsensitive])
@@ -766,6 +766,14 @@ public enum DcardFeeds {
             if out.count >= maxBoards { break }
         }
         return out
+    }
+
+    /// The boards picked and typed, and the first typed one that isn't a board.
+    public static func boardChoice(picked: [String], typed: String) -> (boards: [String], invalid: String?) {
+        let parts = typed.split { $0 == "," || $0 == "，" || $0.isWhitespace }.map(String.init)
+        var seen = Set<String>()
+        let boards = (picked + parts).compactMap(normalizeForumAlias).filter { seen.insert($0).inserted }
+        return (Array(boards.prefix(12)), parts.first { normalizeForumAlias($0) == nil })
     }
 
     public static func isDirectDcardHost(_ raw: String) -> Bool {
@@ -1725,6 +1733,15 @@ public enum FeedDisplay {
         return 0
     }
 
+    /// When a source was last checked, as its row says it.
+    public static func syncedAgo(_ at: Int64?, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String {
+        guard let at, at > 0 else { return "Not synced yet" }
+        let minutes = max(0, nowMs - at) / 60_000
+        if minutes < 1 { return "Just now" }
+        if minutes < 60 { return "\(minutes)m ago" }
+        return minutes < 24 * 60 ? "\(minutes / 60)h ago" : "\(minutes / (24 * 60))d ago"
+    }
+
     public static func formatRelativeTime(ms: Int64, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String {
         guard ms > 0 else { return "" }
         let diff = max(0, nowMs - ms)
@@ -2176,7 +2193,8 @@ public enum FeedDisplay {
             let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
             guard kv.count == 2 else { continue }
             let k = kv[0]
-            let v = kv[1].removingPercentEncoding ?? kv[1]
+            let spaced = kv[1].replacingOccurrences(of: "+", with: " ") // the web writes a space as "+"
+            let v = spaced.removingPercentEncoding ?? spaced
             switch k {
             case "minPush": out.minPush = max(0, min(100, Int(v) ?? 0))
             case "skipAnn": out.skipAnnouncements = (v != "0" && v.lowercased() != "false")
@@ -2192,12 +2210,11 @@ public enum FeedDisplay {
     public static func pttFilterSummary(_ urlString: String?) -> String? {
         let f = parsePttFeedUrlFilters(urlString)
         var parts: [String] = []
-        if f.minPush >= 100 { parts.append("爆 (100+)") }
-        else if f.minPush > 0 { parts.append("≥\(f.minPush) 推") }
-        if !f.skipAnnouncements { parts.append("Includes [公告]") }
+        if f.minPush >= 100 { parts.append("爆") } else if f.minPush > 0 { parts.append("≥\(f.minPush)推") }
         if !f.titleTags.isEmpty { parts.append(f.titleTags.map { "[\($0)]" }.joined(separator: " ")) }
-        if !f.keywords.isEmpty { parts.append("Keywords: \(f.keywords.joined(separator: ", "))") }
-        if !f.authors.isEmpty { parts.append("Authors: \(f.authors.joined(separator: ", "))") }
+        if !f.keywords.isEmpty { parts.append("關鍵字: \(f.keywords.joined(separator: ", "))") }
+        if !f.authors.isEmpty { parts.append("作者: \(f.authors.joined(separator: ", "))") }
+        if !f.skipAnnouncements { parts.append("含公告") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
@@ -2717,6 +2734,13 @@ public enum FeedDigest {
         before.enabled == true && after.sources.count >= maxChosenSources && after.sources == (before.sources ?? [])
     }
 
+    /// Whether the pill for all of `keys` shows as on. With no room to choose the rest by name, some on counts as all
+    /// on, so they can be turned off again.
+    public static func allSourcesOn(enabled: Bool?, chosen: [String]?, keys: [String]) -> Bool {
+        let on = keys.filter { isSourceAutoSummarizeEnabled(enabled: enabled, selectedSources: chosen, sourceKey: $0) }.count
+        return on > 0 && (on == keys.count || (chosen?.count ?? 0) >= maxChosenSources)
+    }
+
     /// Whether a canonical source/board key supports AI comment summaries (PTT & Dcard).
     public static func sourceKeySupportsComments(_ sourceKey: String) -> Bool {
         let norm = normalizeSourceKey(sourceKey)
@@ -3127,6 +3151,9 @@ public enum FeedDigest {
         }
         return canon.isEmpty ? "Auto" : canon
     }
+
+    /// What a post can be, as the AI sorts it, in the order Feed algorithm lists them.
+    public static let contentKinds = ["news", "deep-dive", "opinion", "launch", "visual", "personal", "promo"]
 
     /// Display label for an AI content-kind badge (`FEED_KIND_LABELS` in `src/domain/feedDigest.ts`).
     public static func kindLabel(_ kind: String) -> String? {

@@ -679,6 +679,30 @@ object FeedDisplay {
         return null
     }
 
+    /** When a source was last checked, as its row says it. */
+    fun syncedAgo(at: Long?, nowMs: Long = System.currentTimeMillis()): String {
+        if (at == null || at <= 0L) return "Not synced yet"
+        val minutes = (nowMs - at).coerceAtLeast(0L) / 60_000L
+        return when {
+            minutes < 1 -> "Just now"
+            minutes < 60 -> "${minutes}m ago"
+            minutes < 24 * 60 -> "${minutes / 60}h ago"
+            else -> "${minutes / (24 * 60)}d ago"
+        }
+    }
+
+    /** A PTT source's filters in one line, "" with none. */
+    fun pttFilterSummary(url: String?): String {
+        val f = parsePttBoardUrlFilters(url)
+        return listOfNotNull(
+            if (f.minPush >= 100) "爆" else if (f.minPush > 0) "≥${f.minPush}推" else null,
+            f.titleTags.takeIf { it.isNotEmpty() }?.joinToString(" ") { "[$it]" },
+            f.keywords.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "關鍵字: "),
+            f.authors.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "作者: "),
+            if (f.skipAnnouncements) null else "含公告",
+        ).joinToString(" · ")
+    }
+
     /** Parses PTT board filter params encoded in a `SpaceFeedItem.url` fragment (`#minPush=30&skipAnn=0&tags=...&q=...&authors=...`). */
     fun parsePttBoardUrlFilters(url: String?): PttBoardUrlFilters {
         if (url.isNullOrBlank()) return PttBoardUrlFilters(board = null)

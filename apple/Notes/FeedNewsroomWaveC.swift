@@ -853,12 +853,12 @@ struct FeedFetchLogsSection: View {
                     if loading && logs.isEmpty {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
-                            Text("Loading fetch log…").font(.caption).foregroundStyle(Theme.muted)
+                            Text("Loading fetch history…").font(.caption).foregroundStyle(Theme.muted)
                         }
                     } else if let errorMessage {
                         Text(errorMessage).font(.caption).foregroundStyle(Theme.alert)
                     } else if filteredLogs.isEmpty {
-                        Text("No fetch log entries yet.")
+                        Text("No fetch activity recorded yet. Sync a board, refetch a post, or browse Dcard to see recent fetches here.")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
                     } else {
@@ -939,18 +939,18 @@ struct FeedFetchLogsSection: View {
     }
 
     private func sourceLabel(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "server": "Server"
-        case "refetch": "Refetch"
-        case "push": "Bridge"
+        switch raw {
         case "passive": "Passive"
-        case "click": "SPA click"
-        case "board": "Board sync"
+        case "passive-only": "Passive only"
+        case "spa-passive", "spa-click": "SPA click"
+        case "board-sync": "Board sync"
         case "auto": "Auto"
-        case "extension": "Extension"
+        case "api": "Extension"
         case "dom": "DOM"
-        case "bbs": "BBS"
-        default: raw.isEmpty ? "Server" : raw.capitalized
+        case "push": "Bridge"
+        case "refetch": "Refetch"
+        case "server", "": "Server"
+        default: raw
         }
     }
 
@@ -958,7 +958,7 @@ struct FeedFetchLogsSection: View {
         var parts: [String] = []
         if let imp = item.imported, imp > 0 { parts.append("+\(imp) new") }
         if let upd = item.updated, upd > 0 { parts.append("\(upd) updated") }
-        if let cnt = item.count, cnt > 0 {
+        if parts.isEmpty, let cnt = item.count, cnt > 0 {
             let unit = item.kind.lowercased() == "comments" ? (cnt == 1 ? "comment" : "comments") : (cnt == 1 ? "item" : "items")
             parts.append("\(cnt) \(unit)")
         }

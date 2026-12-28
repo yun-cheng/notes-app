@@ -114,7 +114,7 @@ struct FeedSourcesHubView: View {
         case rss = "RSS / Web"
         case ptt = "PTT Board"
         case dcard = "Dcard"
-        case advanced = "Bridge & OPML"
+        case advanced = "Advanced / Import"
     }
 
     private enum BusyAction: Equatable { case sync, pause, rotate, remove, saveFilters }
@@ -127,10 +127,10 @@ struct FeedSourcesHubView: View {
 
     private static let maxFeedsPerVault = 25
     private static let intervalOptions: [(minutes: Int, label: String)] = [
-        (15, "Every 15m"),
-        (30, "Every 30m"),
-        (60, "Every 1h"),
-        (360, "Every 6h"),
+        (15, "Every 15 min"),
+        (30, "Every 30 min"),
+        (60, "Every hour"),
+        (360, "Every 6 hours"),
     ]
     private static let platformOptions: [(id: String, label: String)] = [
         ("rss", "RSS / Website"),
@@ -346,12 +346,14 @@ struct FeedSourcesHubView: View {
                 if loading {
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text("Loading feed sources…").foregroundStyle(Theme.muted)
+                        Text("Loading feeds…").foregroundStyle(Theme.muted)
                     }
                 } else if let loadError {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(loadError).font(.callout).foregroundStyle(Theme.alert)
                         Button("Retry") { Task { await loadFeeds() } }
+                        // Adding one doesn't need the list.
+                        if !adding { addSourceButton }
                     }
                 } else if feeds.isEmpty && !adding {
                     VStack(alignment: .leading, spacing: 6) {
@@ -359,7 +361,7 @@ struct FeedSourcesHubView: View {
                         Text("Follow RSS feeds, blogs, or boards in this space.")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
-                        Button("Add feed source") { startAdding() }
+                        addSourceButton
                             .prominentOnAccent()
                             .controlSize(.small)
                             .padding(.top, 2)
@@ -370,9 +372,7 @@ struct FeedSourcesHubView: View {
                         feedRow(feed)
                     }
                     if !adding && remainingSlots > 0 {
-                        Button(action: startAdding) {
-                            Label("Add feed source", systemImage: "plus")
-                        }
+                        addSourceButton
                     }
                     if let disabledMsg = cloudAiDisabledMessage {
                         Text(disabledMsg)
@@ -382,7 +382,7 @@ struct FeedSourcesHubView: View {
                 }
             } header: {
                 HStack {
-                    Text("Connected sources")
+                    Text("Feed sources")
                     Spacer()
                     Text("\(feeds.count)/\(Self.maxFeedsPerVault)")
                         .font(.caption.monospacedDigit())
@@ -436,7 +436,7 @@ struct FeedSourcesHubView: View {
             titleVisibility: .visible
         ) {
             if let target = pendingRemove {
-                Button("Remove", role: .destructive) {
+                Button("Confirm remove", role: .destructive) {
                     pendingRemove = nil
                     Task { await removeFeed(target) }
                 }
@@ -451,7 +451,7 @@ struct FeedSourcesHubView: View {
             titleVisibility: .visible
         ) {
             if let target = pendingRotate {
-                Button("Rotate token", role: .destructive) {
+                Button("Replace old token", role: .destructive) {
                     pendingRotate = nil
                     Task { await rotateToken(target) }
                 }
@@ -460,6 +460,10 @@ struct FeedSourcesHubView: View {
         } message: {
             Text("The previous bridge token stops working immediately. You'll get a new one-time token to copy.")
         }
+    }
+
+    private var addSourceButton: some View {
+        Button(action: startAdding) { Label("Add feed source", systemImage: "plus") }
     }
 
     private func hasDcardContext(_ vault: Vault) -> Bool {
@@ -498,7 +502,7 @@ struct FeedSourcesHubView: View {
         dcardBoards = fs?.dcardBoards ?? []
         dcardPrefPerBoard = fs?.dcardPostsPerBoard ?? 20
         dcardPrefAutoSync = fs?.dcardAutoSyncMinutes ?? 0
-        dcardPrefHotLimit = fs?.dcardHotPrefetchLimit ?? 10
+        dcardPrefHotLimit = fs?.dcardHotPrefetchLimit ?? 0
     }
 
     private func startAdding() {
@@ -599,6 +603,11 @@ struct FeedSourcesHubView: View {
                 }
                 Spacer(minLength: 0)
             }
+            if skipDcardBridge, let boards = vault?.chat?.feed?.dcardBoards {
+                Text("Boards: \(boards.map { DcardFeeds.forumDisplayName(alias: $0) }.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(Theme.accent)
+            }
             if isPtt, let summary = FeedDisplay.pttFilterSummary(feed.url) {
                 Text(summary)
                     .font(.caption)
@@ -611,11 +620,8 @@ struct FeedSourcesHubView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            let statusLine: String = {
-                if isPush { return "Push bridge · \(feed.lastItemCount) imported" }
-                let polled = feed.lastPolledAt.map { FeedDisplay.formatRelativeTime(ms: $0) } ?? "Not synced yet"
-                return "Every \(feed.intervalMinutes)m · \(polled) · \(feed.lastItemCount) imported"
-            }()
+            let kind = isPush ? "Push bridge" : "Every \(feed.intervalMinutes)m"
+            let statusLine = "\(kind) · \(FeedDisplay.syncedAgo(feed.lastPolledAt)) · \(feed.lastItemCount) imported"
             Text(statusLine)
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
@@ -648,7 +654,7 @@ struct FeedSourcesHubView: View {
                     .disabled(isBusy || feed.paused)
                 }
                 if isPtt && !isPush {
-                    Button(editingFilterFeedId == feed.id ? "Done" : "Filters") {
+                    Button("Filters") {
                         if editingFilterFeedId == feed.id {
                             editingFilterFeedId = nil
                         } else {
@@ -685,7 +691,7 @@ struct FeedSourcesHubView: View {
     @ViewBuilder
     private func inlinePttFilterEditor(_ feed: SpaceFeedItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Min push", selection: $editMinPush) {
+            Picker("Minimum push count", selection: $editMinPush) {
                 ForEach(PttFeeds.minPushOptions, id: \.value) { opt in
                     Text(opt.label).tag(opt.value)
                 }
@@ -919,10 +925,9 @@ struct FeedSourcesHubView: View {
 
     private var addSubmitTitle: String {
         switch addTab {
-        case .rss: "Add & sync"
-        case .ptt: "Add PTT board"
-        case .dcard: dcardRsshubUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Create Dcard bridge" : "Add Dcard RSSHub"
-        case .advanced: "Create push bridge"
+        case .rss, .ptt: "Add & sync"
+                case .dcard: dcardRsshubUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Create bridge" : "Add & sync"
+        case .advanced: "Create bridge"
         }
     }
 
@@ -971,7 +976,7 @@ struct FeedSourcesHubView: View {
 
     @ViewBuilder
     private func dcardPreferencesSection(_ vault: Vault) -> some View {
-        Section("Dcard boards & sync preferences") {
+        Section("Dcard boards & extension") {
             FlowLayout(spacing: 6) {
                 ForEach(DcardFeeds.forumPresets) { preset in
                     let active = dcardPrefBoards.contains(preset.alias)
@@ -1012,16 +1017,22 @@ struct FeedSourcesHubView: View {
             }
             Picker("Background auto-sync", selection: $dcardPrefAutoSync) {
                 Text("Off (manual)").tag(0)
-                Text("Every 30m").tag(30)
-                Text("Every 1h").tag(60)
-                Text("Every 3h").tag(180)
+                Text("Every 30 min").tag(30)
+                Text("Every hour").tag(60)
+                Text("Every 3 hours").tag(180)
             }
             Picker("Hot-post prefetch", selection: $dcardPrefHotLimit) {
-                Text("Off").tag(0)
-                Text("Top 10").tag(10)
-                Text("Top 30").tag(30)
+                Text("Off · Passive capture only (Recommended)").tag(0)
+                Text("Slow click · Top 10 visible").tag(10)
+                Text("Slow click · Top 30 visible").tag(30)
             }
-            Button(savingDcardPrefs ? "Saving…" : "Save Dcard preferences") {
+            #if os(iOS)
+            .pickerStyle(.navigationLink)
+            #endif
+            Text("Getting posts needs the Notes Social Feed Bridge extension in Chrome on a computer.")
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+            Button(savingDcardPrefs ? "Saving…" : "Save Dcard settings") {
                 Task { await saveDcardPreferences(vault) }
             }
             .disabled(savingDcardPrefs)
@@ -1499,6 +1510,8 @@ struct FeedSourcesHubView: View {
             if !addOnly { list.remove(at: idx) }
         } else if list.count < DcardFeeds.maxBoards {
             list.append(alias)
+        } else {
+            model.say("Choose up to \(DcardFeeds.maxBoards) Dcard boards per space.")
         }
     }
 
@@ -1572,14 +1585,15 @@ struct FeedSourcesHubView: View {
                         platform: "dcard",
                         title: dcardLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Dcard Push Bridge" : dcardLabel
                     )
-                    if !dcardBoards.isEmpty && vault.isFeedSpace {
-                        var chat = vault.chat ?? Vault.ChatSettings()
+                    if let fresh = model.vault(targetId), fresh.isFeedSpace {
+                        var chat = fresh.chat ?? Vault.ChatSettings()
                         var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
                         fs.enabled = true
-                        fs.dcardBoards = dcardBoards
+                        let picked = dcardBoards.isEmpty ? (fs.dcardBoards ?? []) : dcardBoards
+                        fs.dcardBoards = picked.isEmpty ? ["trending", "tech_job", "stock"] : picked
                         chat.feed = fs
-                        try? await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
-                        dcardPrefBoards = dcardBoards
+                        try await VaultEncryption(model: model).save(fresh, VaultChanges(chat: .some(chat.normalized)))
+                        if targetId == vaultId { dcardPrefBoards = fs.dcardBoards ?? [] }
                     }
                 } else {
                     if DcardFeeds.isDirectDcardHost(rsshub) {
@@ -1788,9 +1802,14 @@ struct FeedSourcesHubView: View {
     @MainActor
     private func saveDcardPreferences(_ vault: Vault) async {
         guard vault.isFeedSpace, vault.isAdmin, !model.viewOnly else { return }
+        guard !dcardPrefBoards.isEmpty else {
+            model.say("Pick at least one Dcard board to sync.")
+            return
+        }
         let targetId = vault.id
         savingDcardPrefs = true
         defer { if targetId == vaultId { savingDcardPrefs = false } }
+        let vault = model.vault(targetId) ?? vault // as it is now: its settings are saved whole
         var chat = vault.chat ?? Vault.ChatSettings()
         var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
         fs.enabled = true
@@ -1801,9 +1820,9 @@ struct FeedSourcesHubView: View {
         chat.feed = fs
         do {
             try await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
-            if targetId == vaultId { model.say("Dcard preferences saved") }
+            if targetId == vaultId { model.say("Dcard settings saved") }
         } catch {
-            if targetId == vaultId { model.say(PttFeeds.friendlyError(error, fallback: "Could not save Dcard preferences.")) }
+            if targetId == vaultId { model.say(PttFeeds.friendlyError(error, fallback: "Could not save Dcard settings.")) }
         }
     }
 
@@ -1907,7 +1926,7 @@ struct FeedReaderSettingsView: View {
                         Picker("Default view", selection: Binding(
                             get: { fs.defaultMode == "latest" ? "latest" : "for-you" },
                             set: { next in
-                                updateFeedSettings(vault, done: "Default view updated") { $0.defaultMode = next == "latest" ? "latest" : nil }
+                                updateFeedSettings(vault, done: next == "latest" ? "Default view: Latest" : "Default view: For You") { $0.defaultMode = next == "latest" ? "latest" : nil }
                             }
                         )) {
                             Text("For You (Adaptive)").tag("for-you")
@@ -1920,7 +1939,7 @@ struct FeedReaderSettingsView: View {
                         Picker("Auto-prune old feed posts", selection: Binding(
                             get: { fs.retentionDays ?? 0 },
                             set: { days in
-                                updateFeedSettings(vault, done: days > 0 ? "Auto-prune set to \(days) days" : "Auto-prune off") {
+                                updateFeedSettings(vault, done: days > 0 ? "Feed posts auto-prune after \(days) days" : "Feed posts kept forever") {
                                     $0.retentionDays = days > 0 ? days : nil
                                 }
                             }
@@ -1933,7 +1952,7 @@ struct FeedReaderSettingsView: View {
                         Toggle(isOn: Binding(
                             get: { fs.calmMode == true },
                             set: { on in
-                                updateFeedSettings(vault, done: on ? "Calm mode on" : "Calm mode off") {
+                                updateFeedSettings(vault, done: on ? "Calm mode on (unread badges hidden)" : "Calm mode off") {
                                     $0.calmMode = on ? true : nil
                                 }
                             }
@@ -1966,7 +1985,7 @@ struct FeedReaderSettingsView: View {
                         Button(saving ? "Saving…" : "Save mufflers") {
                             let kw = splitList(keywordsText)
                             let au = splitList(authorsText)
-                            updateFeedSettings(vault, done: "Soft-mute mufflers saved") {
+                            updateFeedSettings(vault, done: "Soft-mute mufflers updated") {
                                 $0.mutedKeywords = kw.isEmpty ? nil : kw
                                 $0.mutedAuthors = au.isEmpty ? nil : au
                             }
@@ -2036,6 +2055,9 @@ struct FeedAlgorithmSettingsView: View {
     }
 
     private enum WeightBucket { case sources, kinds, labels, authors }
+
+    /// How many boards are listed one by one. What's done to all of them goes for the rest too.
+    private static let sourcesShown = 32
 
     private static let langOptions: [(code: String, label: String)] =
         [("", "Auto (follow post / device language)")] + TranslationCore.languages.map { ($0.code, $0.nativeLabel) }
@@ -2203,93 +2225,70 @@ struct FeedAlgorithmSettingsView: View {
                     Button("Retry") { Task { await loadState() } }
                 }
             } else if let profile {
-                if let usage, spaceCloudAiAllowed {
-                    Section {
-                        HStack {
-                            Label("AI daily quota", systemImage: "sparkles")
-                            Spacer()
-                            Text("AI today: \(usage.used)/\(usage.limit)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(Theme.muted)
-                        }
-                        if let budget = profile.readingBudget, budget.emaDailyReads > 0 {
-                            let pace = budget.emaDailyReads < 8 ? "Light" : (budget.emaDailyReads < 25 ? "Steady" : "Avid")
-                            HStack {
-                                Text("Adaptive pace")
-                                Spacer()
-                                Text("\(pace) reader · ~\(Int(round(budget.emaDailyReads))) posts/day")
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                        }
+                Section {
+                    Text(vaultId != nil
+                        ? "Summary language and boards below apply to this space only. Interest prompt and ranking weights apply across your Feed Spaces."
+                        : "Applies across all your Feed Spaces. Individual Feed Spaces can override the AI summary language in Space settings.")
+                        .font(.callout)
+                        .foregroundStyle(Theme.muted)
+                    if let usage {
+                        Text("AI today: \(usage.used)/\(usage.limit)")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(Theme.muted)
                     }
                 }
 
-                Section("Personalization") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("What do you want to read? (plain-English interest prompt)").font(.caption).foregroundStyle(Theme.muted)
-                        TextField("Describe topics, industries, or writing styles you want prioritized…", text: $interestPrompt, axis: .vertical)
-                            .lineLimit(3...6)
-                            .onChange(of: interestPrompt) { _, text in
-                                if text.count > 800 { interestPrompt = String(text.prefix(800)) }
-                            }
-                    }
-                    if let currentVault = vault, currentVault.isAdmin && !model.viewOnly {
-                        Picker(
-                            "AI summary language (this space)",
-                            selection: Binding(
-                                get: { spaceSummaryLang },
-                                set: { nextVal in
-                                    let target = FeedDigest.canonicalFeedLang(nextVal)
-                                    spaceSummaryLang = target
-                                    let stored = FeedDigest.canonicalFeedLang(currentVault.chat?.feed?.summaryLang)
-                                    guard target != stored else { return }
-                                    Task { await saveSpaceSummaryLang(target, for: currentVault) }
-                                }
-                            )
-                        ) {
-                            ForEach(spaceLangOptions, id: \.code) { opt in
-                                Text(opt.label).tag(opt.code)
-                            }
-                        }
-                        .disabled(savingSpaceLang || model.viewOnly)
-                        .onChange(of: vault?.chat?.feed?.summaryLang) { _, synced in
-                            guard !savingSpaceLang else { return }
-                            spaceSummaryLang = FeedDigest.canonicalFeedLang(synced)
-                        }
-                    }
-                    Picker("Default AI summary language (all Feed Spaces)", selection: $aiLang) {
-                        ForEach(accountLangOptions, id: \.code) { opt in
-                            Text(opt.label).tag(opt.code)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Serendipity / Exploration")
-                            Spacer()
-                            Text("\(Int(round(serendipity * 100)))%")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(Theme.muted)
-                        }
-                        Slider(value: $serendipity, in: 0.0...0.5, step: 0.05)
-                    }
-                }
-
-                if let disabledMsg = cloudAiDisabledMessage {
-                    Section("Per-board AI summaries") {
+                if let disabledMsg = cloudAiDisabledMessage, aiAvailable {
+                    Section("Per-board AI summaries (this space)") {
                         Text(disabledMsg)
                             .font(.callout)
                             .foregroundStyle(Theme.muted)
                     }
-                } else if aiAvailable {
+                } else if aiAvailable, spaceCloudAiAllowed {
+                    if let vault, vault.isFeedSpace {
+                        Section { spaceLanguageRow(vault) }
+                    }
                     perBoardAiSummariesSection(profile: profile)
+                }
 
+                Section("What do you want to read? (plain-English interest prompt)") {
+                    TextField(
+                        "e.g. More deep engineering breakdowns, camera/ISP tech, and close friends' updates; less crypto hype and promos",
+                        text: $interestPrompt, axis: .vertical
+                    )
+                    .labelsHidden()
+                    .lineLimit(3...6)
+                    .accessibilityLabel("Interest prompt")
+                    .onChange(of: interestPrompt) { _, text in
+                        if text.count > 800 { interestPrompt = String(text.prefix(800)) }
+                    }
+                }
+
+                Section {
+                    if vaultId == nil {
+                        Picker("Default AI summary language (all Feed Spaces)", selection: $aiLang) {
+                            ForEach(accountLangOptions, id: \.code) { opt in
+                                Text(opt.label).tag(opt.code)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Serendipity / Exploration (\(Int(round(serendipity * 100)))%)")
+                        Slider(value: $serendipity, in: 0.0...0.5, step: 0.05)
+                            .accessibilityLabel("Serendipity")
+                    }
+                }
+
+                if aiAvailable, spaceCloudAiAllowed {
                     Section("Scheduled Morning Briefing (local time)") {
-                        Picker("Daily briefing time", selection: $morningHour) {
+                        Picker("Time", selection: $morningHour) {
                             Text("Off").tag(-1)
                             ForEach(0..<24, id: \.self) { h in
-                                Text(formatHour(h)).tag(h)
+                                Text("Daily at \(formatHour(h))").tag(h)
                             }
+                        }
+                        .onChange(of: morningHour) { _, hour in
+                            if hour < 0 { morningPush = false }
                         }
                         Toggle("Send push notification when ready", isOn: $morningPush)
                             .disabled(morningHour < 0)
@@ -2303,33 +2302,84 @@ struct FeedAlgorithmSettingsView: View {
                     .prominentOnAccent()
                     .disabled(saving || resetting)
 
-                    Button(resetting ? "Resetting…" : "Reset learned signals", role: .destructive) {
+                    Button("Reset learned signals", role: .destructive) {
                         enqueueResetLearned()
                     }
                     .disabled(saving || resetting)
                 }
 
-                let scopedSrc = scopedSpaceSourceKeys()
-                let scopedSourceSet = Set(scopedSrc)
-                let scopedExplicitSources = normalizedSourceMap(profile.sourceWeights ?? [:], allowed: scopedSourceSet)
-                let scopedLearnedSources = normalizedSourceMap(derivedSourceLearned(profile), allowed: scopedSourceSet)
-                weightSection(title: "Boards & sources", prefix: "", bucket: .sources, explicit: scopedExplicitSources, learned: scopedLearnedSources, forceKeys: scopedSrc)
+                if let budget = profile.readingBudget, budget.dailyReads > 0 {
+                    Section {
+                        Text("Adaptive pace: \(budget.pace.label) reader (~\(budget.dailyReads) \(budget.dailyReads == 1 ? "post" : "posts")/day) · auto-tuning board priority, keywords & poll freshness")
+                            .font(.callout)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
 
-                weightSection(title: "Content kinds", prefix: "", bucket: .kinds, explicit: profile.kindWeights, learned: profile.learnedKinds)
-
-                let allowedLabels = scopedSpaceLabelKeys()
-                let scopedExplicitLabels = profile.labelWeights.filter { allowedLabels.contains(FeedDigest.feedLabelKey($0.key)) }
-                let scopedLearnedLabels = profile.learnedLabels.filter { allowedLabels.contains(FeedDigest.feedLabelKey($0.key)) }
-                weightSection(title: "Topic labels", prefix: "#", bucket: .labels, explicit: scopedExplicitLabels, learned: scopedLearnedLabels)
-
-                let allowedAuthors = scopedSpaceAuthorKeys()
-                let scopedExplicitAuthors = profile.authorWeights.filter { allowedAuthors.contains($0.key.lowercased()) }
-                let scopedLearnedAuthors = profile.learnedAuthors.filter { allowedAuthors.contains($0.key.lowercased()) }
-                weightSection(title: "Authors & sources", prefix: "@", bucket: .authors, explicit: scopedExplicitAuthors, learned: scopedLearnedAuthors)
+                let boards = scopedSpaceSourceKeys().prefix(Self.sourcesShown).map { (key: $0, label: boardLabel($0)) }
+                let shownBoards = Set(boards.map(\.key))
+                weightSection(
+                    title: vaultId != nil ? "Boards in this space (tap to cycle Boost / Normal / Less)" : "Boards & sources (tap to cycle Boost / Normal / Less)",
+                    bucket: .sources, items: boards,
+                    explicit: normalizedSourceMap(profile.sourceWeights ?? [:], allowed: shownBoards),
+                    learned: normalizedSourceMap(
+                        FeedRanking.learnedSourceScores(profile.sourceStats ?? [:], nowMs: Int64(Date.now.timeIntervalSince1970 * 1000)),
+                        allowed: shownBoards
+                    )
+                )
+                weightSection(
+                    title: "Content kinds (tap to cycle Boost / Normal / Less)", bucket: .kinds,
+                    items: FeedDigest.contentKinds.map { (key: $0, label: FeedDigest.kindLabel($0) ?? $0) },
+                    explicit: profile.kindWeights, learned: profile.learnedKinds
+                )
+                weightSection(
+                    title: "Topic labels (tap to cycle Boost / Normal / Less)", bucket: .labels, items: shownLabels(profile),
+                    explicit: profile.labelWeights, learned: profile.learnedLabels
+                )
+                weightSection(
+                    title: "Authors & sources (explicit + learned)", bucket: .authors, items: shownAuthors(profile),
+                    explicit: profile.authorWeights, learned: profile.learnedAuthors
+                )
             }
         }
         .themedForm()
         .task(id: "\(model.accountId):\(vaultId ?? "__global__\(model.unlockedPrivateFeeds.joined(separator: ","))")") { await loadState() }
+    }
+
+    /// The language a Feed Space's summaries are in, for everyone in it: its admins choose, and it's saved at once.
+    @ViewBuilder
+    private func spaceLanguageRow(_ vault: Vault) -> some View {
+        Picker(
+            "AI summary language (this space)",
+            selection: Binding(
+                get: { spaceSummaryLang },
+                set: { nextVal in
+                    let target = FeedDigest.canonicalFeedLang(nextVal)
+                    spaceSummaryLang = target
+                    guard target != FeedDigest.canonicalFeedLang(vault.chat?.feed?.summaryLang) else { return }
+                    Task { await saveSpaceSummaryLang(target, for: vault) }
+                }
+            )
+        ) {
+            ForEach(spaceLangOptions, id: \.code) { opt in
+                Text(opt.label).tag(opt.code)
+            }
+        }
+        .disabled(savingSpaceLang || !vault.isAdmin)
+        .onChange(of: vault.chat?.feed?.summaryLang) { _, synced in
+            guard !savingSpaceLang else { return }
+            spaceSummaryLang = FeedDigest.canonicalFeedLang(synced)
+        }
+        if !vault.isAdmin {
+            Text("Only space admins can change this space’s AI summary language.")
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func boardLabel(_ key: String) -> String {
+        let label = FeedDigest.formatSourceKeyLabel(key)
+        return label.isEmpty ? key : label
     }
 
     private func normalizedSourceMap(_ raw: [String: Double], allowed: Set<String>) -> [String: Double] {
@@ -2374,7 +2424,7 @@ struct FeedAlgorithmSettingsView: View {
             for c in model.index.live where openIds.contains(c.vaultId) && c.type != .tag && !c.deleted && !c.archived && !c.template {
                 if let feed = c.feed { add(FeedDigest.feedSourceKey(feed)) }
             }
-            return Array(ordered.prefix(48))
+            return ordered
         }
         guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
         let hasDcardBoards = !(v.chat?.feed?.dcardBoards ?? []).isEmpty
@@ -2392,7 +2442,7 @@ struct FeedAlgorithmSettingsView: View {
             guard let feed = c.feed else { continue }
             add(FeedDigest.feedSourceKey(feed))
         }
-        return Array(ordered.prefix(32))
+        return ordered
     }
 
     /// Account-wide open-space source keys used ONLY as `allKnownKeys` when expanding wildcards so empty boards in other Spaces are never dropped.
@@ -2427,80 +2477,63 @@ struct FeedAlgorithmSettingsView: View {
         return Array(set)
     }
 
-    private func scopedSpaceLabelKeys() -> Set<String> {
-        var out = Set<String>()
-        if let targetVaultId = vaultId {
-            guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
-            for e in enrichments where e.vaultId == targetVaultId {
-                for label in e.labels {
-                    let k = FeedDigest.feedLabelKey(label)
-                    if !k.isEmpty { out.insert(k) }
-                }
-            }
-            for c in model.index.live where c.vaultId == targetVaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
-                for label in FeedDigest.inferDeterministicFeedLabels(c) {
-                    let k = FeedDigest.feedLabelKey(label)
-                    if !k.isEmpty { out.insert(k) }
-                }
-            }
-            return out
-        }
-        let openIds = Set(openGlobalCloudAiFeedVaults().map(\.id))
-        for e in enrichments where openIds.contains(e.vaultId) {
-            for label in e.labels {
-                let k = FeedDigest.feedLabelKey(label)
-                if !k.isEmpty { out.insert(k) }
-            }
-        }
-        for c in model.index.live where openIds.contains(c.vaultId) && c.type != .tag && !c.deleted && !c.archived && !c.template {
-            for label in FeedDigest.inferDeterministicFeedLabels(c) {
-                let k = FeedDigest.feedLabelKey(label)
-                if !k.isEmpty { out.insert(k) }
-            }
-        }
-        return out
+    /// The spaces what's shown may be from: this one, or every one with feed AI that isn't locked.
+    private var shownVaultIds: Set<String> {
+        guard let vaultId else { return Set(openGlobalCloudAiFeedVaults().map(\.id)) }
+        guard let vault, !vault.isEncrypted, !vault.isWithheld else { return [] }
+        return [vaultId]
     }
 
-    private func scopedSpaceAuthorKeys() -> Set<String> {
-        var out = Set<String>()
-        if let targetVaultId = vaultId {
-            guard let v = vault, !v.isEncrypted, !v.isWithheld else { return [] }
-            for c in model.index.live where c.vaultId == targetVaultId && c.type != .tag && !c.deleted && !c.archived && !c.template {
-                if let author = c.feed?.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
-                    out.insert(author.lowercased())
-                }
-            }
-            return out
+    /// With a space locked, what's boosted or learned may be from it: only what an open one also has is shown.
+    private var showsOnlyWhatCardsHave: Bool {
+        vaultId != nil || model.vaults.contains { $0.isFeedSpace && model.lockedVaults.contains($0.id) }
+    }
+
+    private func shownLabels(_ profile: FeedTasteProfile) -> [(key: String, label: String)] {
+        var seen = Set<String>()
+        var out: [(key: String, label: String)] = []
+        func add(_ label: String) {
+            let key = FeedDigest.feedLabelKey(label)
+            if !key.isEmpty, seen.insert(key).inserted { out.append((key, "#\(label)")) }
         }
-        let openIds = Set(openGlobalCloudAiFeedVaults().map(\.id))
-        for c in model.index.live where openIds.contains(c.vaultId) && c.type != .tag && !c.deleted && !c.archived && !c.template {
-            if let author = c.feed?.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
-                out.insert(author.lowercased())
-            }
+        let shown = shownVaultIds
+        for e in enrichments where shown.contains(e.vaultId) { e.labels.forEach(add) }
+        if !showsOnlyWhatCardsHave { Set(profile.labelWeights.keys).union(profile.learnedLabels.keys).sorted().forEach(add) }
+        return Array(out.prefix(24))
+    }
+
+    private func shownAuthors(_ profile: FeedTasteProfile) -> [(key: String, label: String)] {
+        var keys = Set(profile.authorWeights.keys).union(profile.learnedAuthors.keys)
+        if showsOnlyWhatCardsHave {
+            let shown = shownVaultIds
+            keys.formIntersection(model.index.live.lazy
+                .filter { shown.contains($0.vaultId) && $0.type != .tag && !$0.deleted && !$0.archived && !$0.template }
+                .map { FeedRanking.authorKey($0.feed?.author) })
         }
-        return out
+        return keys.sorted().prefix(16).map { ($0, "@\($0)") }
     }
 
     @ViewBuilder
     private func perBoardAiSummariesSection(profile: FeedTasteProfile) -> some View {
         let items = scopedSpaceSourceKeys()
         let commentItems = items.filter { FeedDigest.sourceKeySupportsComments($0) }
+        let listed = Array(items.prefix(Self.sourcesShown))
+        let everyBoard = vaultId != nil ? "all boards in this space" : "all boards"
+        let batchBusy = aiSavingCounts.keys.contains { $0.hasPrefix("__batch__") }
         Section {
             if items.isEmpty {
-                Text("Add a feed source or Dcard board in Sources & sync to configure per-board AI summaries.")
+                Text(vaultId != nil
+                    ? "Add boards in Sources & sync to configure per-board AI summaries for this space."
+                    : "Add boards in a Feed Space’s Sources & sync settings to configure per-board AI summaries.")
                     .font(.callout)
                     .foregroundStyle(Theme.muted)
             } else {
                 if items.count >= 2 {
-                    let allDigestOn = items.allSatisfy {
-                        FeedDigest.isSourceAutoSummarizeEnabled(enabled: profile.autoDigest, selectedSources: profile.autoDigestSources, sourceKey: $0)
-                    }
-                    let allPostOn = items.allSatisfy {
-                        FeedDigest.isSourceAutoSummarizeEnabled(enabled: profile.autoSummarizePosts, selectedSources: profile.autoSummarizePostSources, sourceKey: $0)
-                    }
-                    let allCommentsOn = !commentItems.isEmpty && commentItems.allSatisfy {
-                        FeedDigest.isSourceAutoSummarizeEnabled(enabled: profile.autoSummarizeComments, selectedSources: profile.autoSummarizeSources, sourceKey: $0)
-                    }
+                    let allDigestOn = FeedDigest.allSourcesOn(enabled: profile.autoDigest, chosen: profile.autoDigestSources, keys: listed)
+                    let allPostOn = FeedDigest.allSourcesOn(enabled: profile.autoSummarizePosts, chosen: profile.autoSummarizePostSources, keys: listed)
+                    let allCommentsOn = FeedDigest.allSourcesOn(
+                        enabled: profile.autoSummarizeComments, chosen: profile.autoSummarizeSources, keys: Array(commentItems.prefix(Self.sourcesShown))
+                    )
                     VStack(alignment: .leading, spacing: 6) {
                         Text(vaultId == nil ? "All boards (\(items.count))" : "All in this space (\(items.count))")
                             .font(.subheadline.weight(.semibold))
@@ -2508,16 +2541,16 @@ struct FeedAlgorithmSettingsView: View {
                             aiTogglePill(
                                 title: "Auto-digest",
                                 active: allDigestOn,
-                                busy: (aiSavingCounts["__batch__:digest"] ?? 0) > 0,
-                                accessibilityLabel: "Auto-digest all boards in this space"
+                                busy: batchBusy,
+                                accessibilityLabel: "Auto-digest for \(everyBoard)"
                             ) {
                                 toggleBatchAiSetting(targets: items, kind: .digest, nextOn: !allDigestOn)
                             }
                             aiTogglePill(
                                 title: "Post on open",
                                 active: allPostOn,
-                                busy: (aiSavingCounts["__batch__:post"] ?? 0) > 0,
-                                accessibilityLabel: "Auto-summarize post on open for all boards in this space"
+                                busy: batchBusy,
+                                accessibilityLabel: "Auto-summarize post on open for \(everyBoard)"
                             ) {
                                 toggleBatchAiSetting(targets: items, kind: .post, nextOn: !allPostOn)
                             }
@@ -2525,8 +2558,8 @@ struct FeedAlgorithmSettingsView: View {
                                 aiTogglePill(
                                     title: "Comments on open",
                                     active: allCommentsOn,
-                                    busy: (aiSavingCounts["__batch__:comments"] ?? 0) > 0,
-                                    accessibilityLabel: "Auto-summarize comments on open for all boards in this space"
+                                    busy: batchBusy,
+                                    accessibilityLabel: "Auto-summarize comments on open for \(everyBoard)"
                                 ) {
                                     toggleBatchAiSetting(targets: commentItems, kind: .comments, nextOn: !allCommentsOn)
                                 }
@@ -2536,9 +2569,8 @@ struct FeedAlgorithmSettingsView: View {
                     .padding(.vertical, 3)
                 }
 
-                ForEach(items, id: \.self) { key in
-                    let label = FeedDigest.formatSourceKeyLabel(key)
-                    let displayLabel = label.isEmpty ? key : label
+                ForEach(listed, id: \.self) { key in
+                    let displayLabel = boardLabel(key)
                     let digestOn = FeedDigest.isSourceAutoSummarizeEnabled(enabled: profile.autoDigest, selectedSources: profile.autoDigestSources, sourceKey: key)
                     let postOn = FeedDigest.isSourceAutoSummarizeEnabled(enabled: profile.autoSummarizePosts, selectedSources: profile.autoSummarizePostSources, sourceKey: key)
                     let commentsOn = FeedDigest.isSourceAutoSummarizeEnabled(enabled: profile.autoSummarizeComments, selectedSources: profile.autoSummarizeSources, sourceKey: key)
@@ -2551,7 +2583,7 @@ struct FeedAlgorithmSettingsView: View {
                             aiTogglePill(
                                 title: "Auto-digest",
                                 active: digestOn,
-                                busy: (aiSavingCounts["\(key):digest"] ?? 0) > 0,
+                                busy: batchBusy || (aiSavingCounts["\(key):digest"] ?? 0) > 0,
                                 accessibilityLabel: "Auto-digest for \(displayLabel)"
                             ) {
                                 toggleSingleBoardAiSetting(sourceKey: key, boardLabel: displayLabel, kind: .digest, nextOn: !digestOn)
@@ -2559,7 +2591,7 @@ struct FeedAlgorithmSettingsView: View {
                             aiTogglePill(
                                 title: "Post on open",
                                 active: postOn,
-                                busy: (aiSavingCounts["\(key):post"] ?? 0) > 0,
+                                busy: batchBusy || (aiSavingCounts["\(key):post"] ?? 0) > 0,
                                 accessibilityLabel: "Auto-summarize post on open for \(displayLabel)"
                             ) {
                                 toggleSingleBoardAiSetting(sourceKey: key, boardLabel: displayLabel, kind: .post, nextOn: !postOn)
@@ -2568,7 +2600,7 @@ struct FeedAlgorithmSettingsView: View {
                                 aiTogglePill(
                                     title: "Comments on open",
                                     active: commentsOn,
-                                    busy: (aiSavingCounts["\(key):comments"] ?? 0) > 0,
+                                    busy: batchBusy || (aiSavingCounts["\(key):comments"] ?? 0) > 0,
                                     accessibilityLabel: "Auto-summarize comments on open for \(displayLabel)"
                                 ) {
                                     toggleSingleBoardAiSetting(sourceKey: key, boardLabel: displayLabel, kind: .comments, nextOn: !commentsOn)
@@ -2580,7 +2612,7 @@ struct FeedAlgorithmSettingsView: View {
                 }
             }
         } header: {
-            Text("Per-board AI summaries")
+            Text(vaultId != nil ? "Per-board AI summaries (this space)" : "Per-board AI summaries")
         } footer: {
             Text("Auto-digest runs in the background (pauses at 20 calls left) · Post on open (120+ chars) · Comments on open (5+ comments) · Shared cache uses 0 quota.")
         }
@@ -2609,66 +2641,41 @@ struct FeedAlgorithmSettingsView: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func derivedSourceLearned(_ profile: FeedTasteProfile) -> [String: Double] {
-        var out: [String: Double] = [:]
-        for (k, st) in profile.sourceStats ?? [:] {
-            let total = st.a + st.b
-            guard total > 0 else { continue }
-            out[k] = (st.a / total - 0.5) * 4.0
-        }
-        return out
-    }
-
+    /// Chips for what to see more or less of. Each press goes Normal, +2, −2, Normal; without one, what was learned shows.
     @ViewBuilder
     private func weightSection(
-        title: String,
-        prefix: String,
-        bucket: WeightBucket,
-        explicit: [String: Double],
-        learned: [String: Double],
-        forceKeys: [String] = []
+        title: String, bucket: WeightBucket, items: [(key: String, label: String)], explicit: [String: Double], learned: [String: Double]
     ) -> some View {
-        let keys = Array(Set(explicit.keys).union(learned.keys).union(forceKeys)).sorted { a, b in
-            let wa = abs(explicit[a] ?? 0) + abs(learned[a] ?? 0)
-            let wb = abs(explicit[b] ?? 0) + abs(learned[b] ?? 0)
-            return wa != wb ? wa > wb : a < b
-        }
-        if !keys.isEmpty {
-            Section {
-                FlowLayout(spacing: 6) {
-                    ForEach(keys.prefix(24), id: \.self) { key in
-                        let exp = explicit[key] ?? 0
-                        let lrn = learned[key] ?? 0
-                        let badge: String = {
-                            if exp > 0 { return "+\(Int(exp))" }
-                            if exp < 0 { return "\(Int(exp))" }
-                            if abs(lrn) >= 0.05 { return String(format: "auto %+.1f", lrn) }
-                            return "0"
-                        }()
-                        let fg: Color = exp > 0 ? Color.green : (exp < 0 ? Theme.alert : Theme.text)
-                        let bg: Color = exp > 0 ? Color.green.opacity(0.14) : (exp < 0 ? Theme.alert.opacity(0.14) : Theme.sunken)
-                        let displayKey = bucket == .sources
-                            ? (FeedDigest.formatSourceKeyLabel(key).isEmpty ? key : FeedDigest.formatSourceKeyLabel(key))
-                            : "\(prefix)\(key)"
+        if !items.isEmpty {
+            Section(title) {
+                FlowLayout(spacing: 6, fits: true) {
+                    ForEach(items, id: \.key) { key, label in
+                        let chosen = explicit[key] ?? 0
+                        let auto = learned[key] ?? 0
+                        let badge: String? = chosen != 0
+                            ? (chosen > 0 ? "+" : "") + chosen.formatted(.number.locale(Locale(identifier: "en_US")))
+                            : auto != 0 ? String(format: auto > 0 ? "auto +%.1f" : "auto %.1f", auto) : nil
+                        let tint = chosen > 0 ? Theme.accent : chosen < 0 ? Theme.alert : Theme.muted
+                        let fill = chosen > 0 ? Theme.accentSoft : chosen < 0 ? Theme.alert.opacity(0.12) : Theme.sunken
                         Button {
-                            cycleWeight(bucket: bucket, key: key)
+                            cycleWeight(bucket: bucket, key: key, label: label)
                         } label: {
                             HStack(spacing: 4) {
-                                Text(displayKey)
-                                Text(badge).font(.caption2.monospacedDigit()).foregroundStyle(fg)
+                                Text(label)
+                                if let badge { Text(badge).font(.caption2.monospacedDigit()).foregroundStyle(tint) }
                             }
-                            .font(.caption.weight(exp != 0 ? .semibold : .regular))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(bg, in: Capsule())
+                            .font(.caption.weight(chosen != 0 ? .semibold : .regular))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(fill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(chosen != 0 ? tint.opacity(0.4) : Theme.line, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                        .disabled(saving || resetting)
+                        .accessibilityValue(chosen > 0 ? "boosted" : chosen < 0 ? "dialed down" : "normal")
+                        .accessibilityHint(chosen > 0 ? "Dials down" : chosen < 0 ? "Resets" : "Boosts")
                     }
                 }
-            } header: {
-                Text(title)
-            } footer: {
-                Text("Tap a chip to cycle Normal → Boost (+2) → Less (-2) → Normal.")
             }
         }
     }
@@ -2709,11 +2716,11 @@ struct FeedAlgorithmSettingsView: View {
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             FeedDigestCacheStore.shared.clearForVault(accountId: expectedAccount, vaultId: targetVaultId)
             FeedAutoSummarizeStore.shared.clearForVault(accountId: expectedAccount, vaultId: targetVaultId)
-            model.say(nextLang.isEmpty ? "Space summary language set to account default" : "Space summary language updated")
+            model.say("Summary language set to \(spaceLangOptions.first { $0.code == nextLang }?.label ?? nextLang)")
         } catch {
             guard model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             spaceSummaryLang = FeedDigest.canonicalFeedLang(vault?.chat?.feed?.summaryLang)
-            model.say(PttFeeds.friendlyError(error, fallback: "Could not save space summary language."))
+            model.say(PttFeeds.friendlyError(error, fallback: "Could not save summary language."))
         }
     }
 
@@ -2733,7 +2740,9 @@ struct FeedAlgorithmSettingsView: View {
         let targetVaultId = vaultId
         let api = model.api
         let canLoadFeeds = !model.viewOnly && targetVaultId != nil && (vault?.isEncrypted == false) && (vault?.isAdmin == true)
-        loading = true
+        // Loaded again as a space is unlocked or locked: what's typed and not saved yet stays.
+        let first = lastConfirmedProfile == nil
+        loading = first
         loadError = nil
         async let feedsResult = Self.fetchSpaceFeedsForScope(api: api, vaultId: targetVaultId, allowed: canLoadFeeds)
         do {
@@ -2747,18 +2756,23 @@ struct FeedAlgorithmSettingsView: View {
             usage = res.usage
             aiAvailable = res.aiAvailable
             spaceFeeds = loadedFeeds
-            syncFields(from: res.profile)
+            if first { syncFields(from: res.profile) }
             FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: res.profile)
             FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: res.profile)
             FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: res.profile)
         } catch {
             _ = await feedsResult
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
-            loadError = PttFeeds.friendlyError(error, fallback: "Could not load algorithm preferences.")
+            if first { loadError = PttFeeds.friendlyError(error, fallback: "Could not load algorithm preferences.") }
         }
         if model.accountId == expectedAccount && vaultId == targetVaultId {
             loading = false
         }
+    }
+
+    /// Says what was done to a board, topic or author, unless a space was locked since: it may be one of that space's.
+    private func sayUnlessLockedSince(_ before: Set<String>, _ words: String) {
+        if model.lockedVaults.isSubset(of: before) { model.say(words) }
     }
 
     @MainActor
@@ -2786,7 +2800,7 @@ struct FeedAlgorithmSettingsView: View {
             return
         }
         let kindText: String = switch kind {
-        case .digest: "auto-digest"
+        case .digest: "background auto-digest"
         case .post: "post summary on open"
         case .comments: "comments summary on open"
         }
@@ -2822,20 +2836,21 @@ struct FeedAlgorithmSettingsView: View {
             return
         }
         let kindText: String = switch kind {
-        case .digest: "auto-digest"
+        case .digest: "background auto-digest"
         case .post: "post summary on open"
         case .comments: "comments summary on open"
         }
         persistAiBoardPatch(
             optimistic: optimistic,
             savingTag: "__batch__:\(kind.rawValue)",
-            successToast: "\(nextOn ? "Enabled" : "Disabled") \(kindText) for \(targets.count) boards"
+            successToast: "\(nextOn ? "Enabled" : "Disabled") \(kindText) for \(vaultId != nil ? "all boards in this space" : "all boards")"
         )
     }
 
     @MainActor
     private func persistAiBoardPatch(optimistic: FeedTasteProfile, savingTag: String, successToast: String) {
         let expectedAccount = model.accountId
+        let lockedBefore = model.lockedVaults
         let targetVaultId = vaultId
         profileSeq &+= 1
         let seq = profileSeq
@@ -2880,7 +2895,7 @@ struct FeedAlgorithmSettingsView: View {
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
                     FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)
-                    model.say(successToast)
+                    sayUnlessLockedSince(lockedBefore, successToast)
                 }
             } catch {
                 guard model.accountId == expectedAccount, vaultId == targetVaultId else { return }
@@ -2889,7 +2904,7 @@ struct FeedAlgorithmSettingsView: View {
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: confirmed)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: confirmed)
                 }
-                model.say(PttFeeds.friendlyError(error, fallback: "Could not update AI summary setting."))
+                model.say(PttFeeds.friendlyError(error, fallback: "Could not update AI board setting."))
             }
         }
     }
@@ -2916,7 +2931,7 @@ struct FeedAlgorithmSettingsView: View {
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
             let includeBriefing = spaceCloudAiAllowed && aiAvailable
             let patch = FeedTasteProfilePatch(
-                lang: langCopy,
+                lang: targetVaultId == nil ? langCopy : nil,
                 interestPrompt: promptCopy,
                 serendipity: serendipityCopy,
                 morningBriefingHour: includeBriefing ? (morningHourCopy >= 0 ? .some(morningHourCopy) : .some(nil)) : nil,
@@ -2967,18 +2982,19 @@ struct FeedAlgorithmSettingsView: View {
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
                     FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)
-                    model.say("Learned signals reset")
+                    model.say("Cleared learned reading signals")
                 }
             } catch {
                 guard model.accountId == expectedAccount, vaultId == targetVaultId else { return }
-                model.say(PttFeeds.friendlyError(error, fallback: "Could not reset learned signals."))
+                model.say(PttFeeds.friendlyError(error, fallback: "Could not reset signals."))
             }
         }
     }
 
     @MainActor
-    private func cycleWeight(bucket: WeightBucket, key: String) {
+    private func cycleWeight(bucket: WeightBucket, key: String, label: String) {
         let expectedAccount = model.accountId
+        let lockedBefore = model.lockedVaults
         let targetVaultId = vaultId
         profileSeq &+= 1
         let seq = profileSeq
@@ -3031,6 +3047,7 @@ struct FeedAlgorithmSettingsView: View {
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: updated)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: updated)
                     FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: updated, rerankAll: true)
+                    sayUnlessLockedSince(lockedBefore, "\(nextVal > 0 ? "Boosted" : nextVal < 0 ? "Dialed down" : "Reset") \(label)")
                 }
             } catch {
                 guard model.accountId == expectedAccount, vaultId == targetVaultId else { return }

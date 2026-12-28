@@ -260,17 +260,8 @@ object FeedStories {
     }
 
     /** More from outside for someone who reads a lot. Null when nothing has been read yet. */
-    private fun pacedSerendipity(budget: FeedReadingBudget): Double? {
-        val ema = budget.emaDailyReads
-        val today = budget.todayReads.toDouble()
-        val daily = (if (ema > 0) max(ema, ema * 0.75 + today * 0.25) else today).roundToInt()
-        return when {
-            daily <= 0 -> null
-            daily <= 10 -> 0.12
-            daily <= 30 -> 0.16
-            else -> 0.22
-        }
-    }
+    private fun pacedSerendipity(budget: FeedReadingBudget): Double? =
+        if (budget.dailyReads > 0) budget.pace.serendipity else null
 
     /** The stories in the order they were first shown in, whatever they'd score now, with new ones after them. */
     fun keepingOrder(stories: List<FeedStory>, shown: List<String>): List<FeedStory> {

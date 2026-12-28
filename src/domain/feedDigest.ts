@@ -421,6 +421,15 @@ export function noRoomForSources(
   return !!before.enabled && after.sources.length >= MAX_CHOSEN_SOURCES && after.sources.join() === (before.sources ?? []).join();
 }
 
+/**
+ * Whether the pill for all of `keys` shows as on. With no room to choose the rest by name, some on counts as all on, so
+ * they can be turned off again.
+ */
+export function allSourcesOn(enabled: boolean | undefined, chosen: readonly string[] | undefined, keys: readonly string[]): boolean {
+  const on = keys.filter((key) => isSourceAutoSummarizeEnabled(enabled, chosen, key)).length;
+  return on > 0 && (on === keys.length || (chosen?.length ?? 0) >= MAX_CHOSEN_SOURCES);
+}
+
 /** Returns true when a normalized board/source key belongs to a platform with an in-app comment thread (PTT / Dcard). */
 export function sourceKeySupportsComments(sourceKey: string): boolean {
   const norm = normalizeSourceKey(sourceKey);

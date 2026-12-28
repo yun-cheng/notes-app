@@ -3,13 +3,14 @@ import { isFeedSpace, isVaultAdmin, parseVaultChatSettings, type SpaceFeedSettin
 import { vaultAllowsFeedAi } from '../domain/privacyTiers';
 import {
   computeAdaptiveReadingPace,
-  decayedSourceStat,
   DEFAULT_FEED_READING_BUDGET,
   feedSourceKey,
   formatFeedSourceKeyLabel,
+  learnedSourceScores,
   normalizeSourceKey,
 } from '../domain/feedAdaptive';
 import {
+  allSourcesOn,
   canonicalFeedLang,
   DEFAULT_FEED_TASTE_PROFILE,
   FEED_CONTENT_KINDS,
@@ -19,7 +20,6 @@ import {
   feedLabelKey,
   isSourceAutoSummarizeEnabled,
   boardAi,
-  MAX_CHOSEN_SOURCES,
   NO_MORE_SOURCES,
   noRoomForSources,
   resolveFeedSpaceDefaultLang,
@@ -146,14 +146,10 @@ function PerBoardAiList({
 
   const shown = items.slice(0, SOURCES_SHOWN);
   const commentItems = items.filter((item) => sourceKeySupportsComments(item.key)).slice(0, SOURCES_SHOWN);
-  // Only so many can be chosen by name. With no room for the rest, some on counts as all on, so they can be turned off again.
-  const allOn = (list: typeof items, enabled: boolean | undefined, chosen: readonly string[] | undefined) => {
-    const on = list.filter((item) => isSourceAutoSummarizeEnabled(enabled, chosen, item.key)).length;
-    return on > 0 && (on === list.length || (chosen?.length ?? 0) >= MAX_CHOSEN_SOURCES);
-  };
-  const allDigestOn = allOn(shown, profile.autoDigest, profile.autoDigestSources);
-  const allPostOn = allOn(shown, profile.autoSummarizePosts, profile.autoSummarizePostSources);
-  const allCommentsOn = allOn(commentItems, profile.autoSummarizeComments, profile.autoSummarizeSources);
+  const shownKeys = shown.map((item) => item.key);
+  const allDigestOn = allSourcesOn(profile.autoDigest, profile.autoDigestSources, shownKeys);
+  const allPostOn = allSourcesOn(profile.autoSummarizePosts, profile.autoSummarizePostSources, shownKeys);
+  const allCommentsOn = allSourcesOn(profile.autoSummarizeComments, profile.autoSummarizeSources, commentItems.map((item) => item.key));
   const batchBusy = !!savingKeys['__all__:digest'] || !!savingKeys['__all__:post'] || !!savingKeys['__all__:comments'];
 
   return (
@@ -529,8 +525,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
   // Visible boards/sources: strictly THIS Space when `vaultId` is set (zero cross-space Dcard/PTT bleed),
   // or all open Feed Spaces on global `/settings/feeds`.
-  const { knownSources, learnedSourceScores } = useMemo(() => {
-    const now = Date.now();
+  const { knownSources, learnedScores } = useMemo(() => {
     const keys = new Set<string>();
     if (vaultId) {
       for (const sf of spaceFeeds) {
@@ -561,16 +556,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       for (const k of openSpaceSourceKeys) keys.add(k);
     }
 
-    const scores: Record<string, number> = {};
-    for (const [k, stat] of Object.entries(profile.sourceStats ?? {})) {
-      const { a, b } = decayedSourceStat(stat, now);
-      if (a + b > 4.2) {
-        const s = Math.round((a / (a + b) - 0.5) * 4 * 100) / 100;
-        if (Math.abs(s) >= 0.08) scores[k] = s;
-      }
-    }
     const items = [...keys].map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
-    return { knownSources: items, learnedSourceScores: scores };
+    return { knownSources: items, learnedScores: learnedSourceScores(profile.sourceStats ?? {}, Date.now()) };
   }, [vaultId, spaceFeeds, configuredSources, currentVault, scopedVaultIds, scopedFeedCards, openSpaceSourceKeys, profile.sourceStats]);
 
   const readingPace = useMemo(
@@ -1085,7 +1072,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           title={vaultId ? 'Boards in this space (click to cycle Boost / Normal / Less)' : 'Boards & sources (click to cycle Boost / Normal / Less)'}
           items={knownSources.slice(0, SOURCES_SHOWN)}
           explicit={profile.sourceWeights ?? {}}
-          learned={learnedSourceScores}
+          learned={learnedScores}
           disabled={!canMutate || saving}
           onCycle={(key, label, nextVal) =>
             void adjustWeight(

@@ -95,10 +95,10 @@ struct SettingsPage: View {
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
             }
             Section("Experience") {
-                OpenRow(title: "Feeds", icon: "newspaper", detail: "Algorithm, interest prompt, AI summary language and per-board summaries") { route = .feeds }
                 OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
                 OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
                 OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as, location") { route = .writing }
+                OpenRow(title: "Feeds", icon: "newspaper", detail: "Interest prompt, AI digest automation, morning briefing, source weights") { route = .feeds }
                 OpenRow(title: "Stickers", icon: "face.smiling", detail: "Favorites, collections, photo cutouts and Telegram packs") { route = .stickers }
             }
             Section("Trust & data") {

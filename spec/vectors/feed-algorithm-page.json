@@ -1,0 +1,32 @@
+{
+  "pace": [
+    {"name": "nothing read yet", "budget": {"emaDailyReads": 0, "todayDay": "", "todayReads": 0}, "dailyReads": 0, "pace": "light"},
+    {"name": "only today is known", "budget": {"emaDailyReads": 0, "todayDay": "2026-12-21", "todayReads": 12}, "dailyReads": 12, "pace": "steady"},
+    {"name": "ten a day is light", "budget": {"emaDailyReads": 10, "todayDay": "2026-12-21", "todayReads": 0}, "dailyReads": 10, "pace": "light"},
+    {"name": "eleven is steady", "budget": {"emaDailyReads": 10.5, "todayDay": "2026-12-21", "todayReads": 3}, "dailyReads": 11, "pace": "steady"},
+    {"name": "thirty is steady", "budget": {"emaDailyReads": 30, "todayDay": "2026-12-21", "todayReads": 9}, "dailyReads": 30, "pace": "steady"},
+    {"name": "a busy day counts for a quarter", "budget": {"emaDailyReads": 28, "todayDay": "2026-12-21", "todayReads": 48}, "dailyReads": 33, "pace": "avid"}
+  ],
+  "learned": {
+    "now": 1766318400000,
+    "stats": {
+      "ptt:read": {"a": 10, "b": 4, "seenAt": 1766318400000},
+      "ptt:month-old": {"a": 10, "b": 4, "seenAt": 1763726400000},
+      "ptt:never-dated": {"a": 10, "b": 4, "seenAt": 0},
+      "ptt:skipped": {"a": 2, "b": 12, "seenAt": 1766318400000},
+      "ptt:hardly-seen": {"a": 2.1, "b": 2.05, "seenAt": 1766318400000},
+      "ptt:even": {"a": 5.1, "b": 5, "seenAt": 1766318400000}
+    },
+    "expected": {"ptt:read": 0.86, "ptt:month-old": 0.67, "ptt:never-dated": 0.86, "ptt:skipped": -1.43}
+  },
+  "allOn": [
+    {"name": "off", "enabled": false, "sources": ["ptt:b000", "ptt:b001"], "keys": ["ptt:b000", "ptt:b001"], "expected": false},
+    {"name": "all boards", "enabled": true, "sources": [], "keys": ["ptt:b000", "ptt:b001", "ptt:b002"], "expected": true},
+    {"name": "each chosen", "enabled": true, "sources": ["ptt:b000", "ptt:b001", "ptt:b002"], "keys": ["ptt:b000", "ptt:b001", "ptt:b002"], "expected": true},
+    {"name": "one not chosen", "enabled": true, "sources": ["ptt:b000", "ptt:b001"], "keys": ["ptt:b000", "ptt:b001", "ptt:b002"], "expected": false},
+    {"name": "a whole platform", "enabled": true, "sources": ["ptt"], "keys": ["ptt:b000", "ptt:b001", "ptt:b002"], "expected": true},
+    {"name": "no boards", "enabled": true, "sources": [], "keys": [], "expected": false},
+    {"name": "no room for the rest counts as all", "enabled": true, "sources": ["ptt:b000", "ptt:b001", "ptt:b002", "ptt:b003", "ptt:b004", "ptt:b005", "ptt:b006", "ptt:b007", "ptt:b008", "ptt:b009", "ptt:b010", "ptt:b011", "ptt:b012", "ptt:b013", "ptt:b014", "ptt:b015", "ptt:b016", "ptt:b017", "ptt:b018", "ptt:b019", "ptt:b020", "ptt:b021", "ptt:b022", "ptt:b023", "ptt:b024", "ptt:b025", "ptt:b026", "ptt:b027", "ptt:b028", "ptt:b029", "ptt:b030", "ptt:b031", "ptt:b032", "ptt:b033", "ptt:b034", "ptt:b035", "ptt:b036", "ptt:b037", "ptt:b038", "ptt:b039"], "keys": ["ptt:b010", "ptt:b011", "ptt:b012", "ptt:b013", "ptt:b014", "ptt:b015", "ptt:b016", "ptt:b017", "ptt:b018", "ptt:b019", "ptt:b020", "ptt:b021", "ptt:b022", "ptt:b023", "ptt:b024", "ptt:b025", "ptt:b026", "ptt:b027", "ptt:b028", "ptt:b029", "ptt:b030", "ptt:b031", "ptt:b032", "ptt:b033", "ptt:b034", "ptt:b035", "ptt:b036", "ptt:b037", "ptt:b038", "ptt:b039", "ptt:b040", "ptt:b041"], "expected": true},
+    {"name": "no room, but none of these are on", "enabled": true, "sources": ["ptt:b000", "ptt:b001", "ptt:b002", "ptt:b003", "ptt:b004", "ptt:b005", "ptt:b006", "ptt:b007", "ptt:b008", "ptt:b009", "ptt:b010", "ptt:b011", "ptt:b012", "ptt:b013", "ptt:b014", "ptt:b015", "ptt:b016", "ptt:b017", "ptt:b018", "ptt:b019", "ptt:b020", "ptt:b021", "ptt:b022", "ptt:b023", "ptt:b024", "ptt:b025", "ptt:b026", "ptt:b027", "ptt:b028", "ptt:b029", "ptt:b030", "ptt:b031", "ptt:b032", "ptt:b033", "ptt:b034", "ptt:b035", "ptt:b036", "ptt:b037", "ptt:b038", "ptt:b039"], "keys": ["ptt:b040", "ptt:b041", "ptt:b042", "ptt:b043", "ptt:b044"], "expected": false}
+  ]
+}

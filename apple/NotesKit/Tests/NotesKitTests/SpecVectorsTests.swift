@@ -630,6 +630,39 @@ import Testing
         }
     }
 
+    private struct FeedPostMediaFile: Decodable {
+        struct Case: Decodable {
+            struct Saved: Decodable { let content: JSONValue; let feed: JSONValue }
+            let name: String
+            let card: [String: JSONValue]
+            let lines: [String]
+            let savedUrls: [String]
+            let expectedLinks: [String]
+            let expectedCarded: [Bool]
+            let expectedPhotos: [String]
+            let expectedSaved: Saved
+        }
+        let posts: [Case]
+    }
+
+    @Test func matchesFeedPostMediaVectors() throws {
+        let v = try Self.loadVector("feed-post-media.json", as: FeedPostMediaFile.self)
+        #expect(!v.posts.isEmpty)
+        for c in v.posts {
+            let content = try #require(c.card["content"]), raw = try #require(c.card["feed"])
+            let feed = try #require(CardFeedSource(raw), "\(c.name): feed")
+            let links = FeedPostMedia.linksToCard(title: c.card["title"]?.stringValue ?? "", content: content, feed: feed)
+            #expect(links == c.expectedLinks, "\(c.name): links")
+            let keys = Set(links.prefix(FeedPostMedia.maxLinkCards).map(FeedPostMedia.linkCardKey))
+            #expect(c.lines.map { FeedPostMedia.isOnlyCardedLinks($0, keys: keys) } == c.expectedCarded, "\(c.name): lines")
+            #expect(FeedPostMedia.photoUrls(content: content, feed: feed) == c.expectedPhotos, "\(c.name): photos")
+            let nodes = c.savedUrls.indices.map { JSONValue.object(["type": "photo", "attrs": ["id": .string("p\($0)")]]) }
+            let saved = FeedPostMedia.withSavedPhotos(content: content, feed: raw, nodes: nodes, savedUrls: c.savedUrls)
+            #expect(saved.content == c.expectedSaved.content, "\(c.name): saved text")
+            #expect(saved.feed == c.expectedSaved.feed, "\(c.name): saved source")
+        }
+    }
+
     @Test func matchesTodosAndRepeatVectors() throws {
         let v = try Self.loadVector("todos-and-repeat.json", as: TodosAndRepeatFile.self)
         #expect(!v.isOverdue.isEmpty)

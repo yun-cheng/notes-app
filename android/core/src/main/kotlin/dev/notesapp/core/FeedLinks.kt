@@ -89,22 +89,6 @@ object FeedLinks {
         return key.takeUnless { toItself }
     }
 
-    /** A web address in text. It stops before trailing punctuation or CJK punctuation. */
-    private val urlInText = Regex("""\bhttps?://[^\s<>"'，。、；：！？（）【】「」『』《》]*[^\s<>"'.,;:!?)\]｝}，。、；：！？（）【】「」『』《》]""")
-
-    /** Text cut into plain runs and web addresses (the second of a pair). */
-    fun split(text: String): List<Pair<String, String?>> {
-        val parts = mutableListOf<Pair<String, String?>>()
-        var at = 0
-        for (m in urlInText.findAll(text)) {
-            if (m.range.first > at) parts.add(text.substring(at, m.range.first) to null)
-            parts.add(m.value to m.value)
-            at = m.range.last + 1
-        }
-        if (at < text.length || parts.isEmpty()) parts.add(text.substring(at) to null)
-        return parts
-    }
-
     /** A paragraph's lines, cut at line breaks of both kinds. */
     fun lines(children: List<JsonElement>): List<List<JsonElement>> {
         val out = mutableListOf(mutableListOf<JsonElement>())
@@ -169,7 +153,7 @@ object FeedLinks {
     private fun hasWords(line: List<JsonElement>) = line.any { n ->
         val text = textIn(n) ?: return@any true
         val href = hrefOf(n)
-        if (href != null) !isWrittenAddress(text, href) else split(text).any { it.second == null && !marksOnly.matches(it.first) }
+        if (href != null) !isWrittenAddress(text, href) else Doc.splitLinks(text).any { it.second == null && !marksOnly.matches(it.first) }
     }
 
     /**
@@ -201,7 +185,7 @@ object FeedLinks {
                     at = before
                     continue
                 }
-                url = split(until).last().second ?: break
+                url = Doc.splitLinks(until).last().second ?: break
                 val head = until.dropLast(url.length)
                 if (head.isNotEmpty()) before = before + withText(last, head)
                 alone = withText(last, url)

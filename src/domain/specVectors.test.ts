@@ -10,10 +10,12 @@ import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplay, type Lock
 import { toMarkdown, toPlainText } from './markdown';
 import { effectiveNotify, isMutedNow, isQuietNow, shouldNotifyVault, type NotifyMode, type QuietSchedule, type VaultNotify } from './notifications';
 import { noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
+import { collectFeedEntryPhotoUrls } from './feedDisplay';
+import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
-import type { Card, JSONNode, Repeat, TodoCard, Vault } from './types';
+import type { Card, JSONNode, NoteCard, Repeat, TodoCard, Vault } from './types';
 import { unlockedPrivateFeedSpaces } from '../ui/feedDigestCache';
 import { mergeRemoteSeen, unreadBySpace, type SeenEntry } from '../ui/vaultSeen';
 
@@ -531,5 +533,29 @@ describe('spec/vectors/feed-board-ai.json', () => {
     const after = toggleBatchAutoSummarize(c.enabled, c.sources, c.known, c.targets, c.on);
     expect(after).toEqual({ enabled: c.expectedEnabled, sources: c.expectedSources });
     expect(c.on && noRoomForSources({ enabled: c.enabled, sources: c.sources }, after)).toBe(c.expectedNoRoom);
+  });
+});
+
+describe('spec/vectors/feed-post-media.json', () => {
+  interface PostCase {
+    name: string;
+    card: Pick<NoteCard, 'title' | 'content' | 'feed'>;
+    lines: string[];
+    savedUrls: string[];
+    expectedLinks: string[];
+    expectedCarded: boolean[];
+    expectedPhotos: string[];
+    expectedSaved: Pick<NoteCard, 'content' | 'feed'>;
+  }
+  const { posts } = loadJson<{ posts: PostCase[] }>('feed-post-media.json');
+
+  it.each(requireNonEmpty(posts, 'posts'))('$name', (c) => {
+    const links = linksToCard(c.card);
+    expect(links).toEqual(c.expectedLinks);
+    const carded = new Set(links.slice(0, MAX_LINK_CARDS).map(linkCardKey));
+    expect(c.lines.map((line) => isOnlyCardedLinks(line, carded))).toEqual(c.expectedCarded);
+    expect(collectFeedEntryPhotoUrls(c.card)).toEqual(c.expectedPhotos);
+    const nodes = c.savedUrls.map((_, i) => ({ type: 'photo', attrs: { id: `p${i}` } }));
+    expect(withSavedPhotos(c.card, nodes, new Set(c.savedUrls))).toEqual(c.expectedSaved);
   });
 });

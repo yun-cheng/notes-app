@@ -1048,7 +1048,7 @@ fun FeedReaderBody(
                             if (linkHref != null) {
                                 handleUrl(linkHref, txt, marks)
                             } else if (txt.contains("http://", ignoreCase = true) || txt.contains("https://", ignoreCase = true)) {
-                                for ((part, href) in FeedLinks.split(txt)) {
+                                for ((part, href) in Doc.splitLinks(txt)) {
                                     if (href != null) handleUrl(href, null, marks) else appendStyledText(current, part, marks)
                                 }
                             } else {

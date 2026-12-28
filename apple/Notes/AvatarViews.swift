@@ -193,6 +193,7 @@ struct SpaceAvatar: View {
                 PersonAvatar(id: id, name: name, size: size, online: false)
             }
         }
+        .accessibilityHidden(true)
         .onlineDot(online, size: size)
     }
 
@@ -259,6 +260,8 @@ private struct AvatarGraphic: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+        // The name is beside it: VoiceOver would say its letter first.
+        .accessibilityHidden(true)
     }
 
     private var initialBadge: some View {

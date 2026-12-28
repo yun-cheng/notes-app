@@ -269,7 +269,7 @@ private struct SettingsFeaturesPage: View {
             Section {
                 ForEach(userFeatures) { meta in
                     let adminDisabled = !state.isServerAllowed(meta.key)
-                    VStack(alignment: .leading, spacing: 4) {
+                    Explained(meta.description + (adminDisabled ? " (Currently turned off by the app administrator.)" : "")) {
                         Toggle(meta.title, isOn: Binding(
                             get: { state.isEnabled(meta.key) },
                             set: { next in
@@ -278,11 +278,7 @@ private struct SettingsFeaturesPage: View {
                             }
                         ))
                         .disabled(adminDisabled)
-                        Text(meta.description + (adminDisabled ? " (Currently turned off by the app administrator.)" : ""))
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
                     }
-                    .padding(.vertical, 2)
                 }
             } header: {
                 Text("Specialized features")
@@ -498,14 +494,14 @@ private struct SettingsNotificationsPage: View {
             Group {
             RemindersSettings()
             Section {
-                Picker("Notify me of", selection: Binding(
-                    get: { model.notifyDefault },
-                    set: { mode in Task { await model.setNotifyDefault(mode) } }
-                )) {
-                    ForEach(NotifyMode.allCases, id: \.self) { m in Text(m.label).tag(m) }
+                Explained("The default for every shared space. A space can have its own instead, from its settings.") {
+                    Picker("Notify me of", selection: Binding(
+                        get: { model.notifyDefault },
+                        set: { mode in Task { await model.setNotifyDefault(mode) } }
+                    )) {
+                        ForEach(NotifyMode.allCases, id: \.self) { m in Text(m.label).tag(m) }
+                    }
                 }
-                Text("The default for every shared space. A space can have its own instead, from its settings.")
-                    .font(.caption).foregroundStyle(Theme.muted)
                 if shared.isEmpty {
                     Text("No shared spaces yet. Their messages and replies notify you here once you have some.").foregroundStyle(Theme.muted)
                 } else {
@@ -796,6 +792,25 @@ private struct ActiveAiSessions: View {
     }
 }
 
+/// A setting with what it does under it, in one row: a line of text of its own would be cut off from it by the list's divider.
+private struct Explained<Setting: View>: View {
+    let what: String
+    let setting: Setting
+
+    init(_ what: String, @ViewBuilder setting: () -> Setting) {
+        self.what = what
+        self.setting = setting()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            setting
+            Text(what).font(.caption).foregroundStyle(Theme.muted)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 private struct SettingsPrivacyPage: View {
     @Environment(AppModel.self) private var model
     @State private var openHidden = false
@@ -810,33 +825,33 @@ private struct SettingsPrivacyPage: View {
         Form {
             Group {
             Section {
-                Toggle("Share online status", isOn: Binding(
-                    get: { shareOnline ?? model.presence.privacy?.shareOnline ?? true },
-                    set: { on in Task { await togglePresencePrivacy(shareOnline: on) } }
-                ))
-                .disabled(savingPresencePrivacy || (shareOnline == nil && model.presence.privacy == nil))
-                Text("When off, others can't see when you're online or last seen, and you won't see theirs.")
-                    .font(.caption).foregroundStyle(Theme.muted)
-                Toggle("Share read status", isOn: Binding(
-                    get: { shareRead ?? model.presence.privacy?.shareRead ?? true },
-                    set: { on in Task { await togglePresencePrivacy(shareRead: on) } }
-                ))
-                .disabled(savingPresencePrivacy || (shareRead == nil && model.presence.privacy == nil))
-                Text("When off, others won't see when you've read their messages, and you won't see theirs.")
-                    .font(.caption).foregroundStyle(Theme.muted)
+                Explained("When off, others can't see when you're online or last seen, and you won't see theirs.") {
+                    Toggle("Share online status", isOn: Binding(
+                        get: { shareOnline ?? model.presence.privacy?.shareOnline ?? true },
+                        set: { on in Task { await togglePresencePrivacy(shareOnline: on) } }
+                    ))
+                    .disabled(savingPresencePrivacy || (shareOnline == nil && model.presence.privacy == nil))
+                }
+                Explained("When off, others won't see when you've read their messages, and you won't see theirs.") {
+                    Toggle("Share read status", isOn: Binding(
+                        get: { shareRead ?? model.presence.privacy?.shareRead ?? true },
+                        set: { on in Task { await togglePresencePrivacy(shareRead: on) } }
+                    ))
+                    .disabled(savingPresencePrivacy || (shareRead == nil && model.presence.privacy == nil))
+                }
             } header: {
                 Text("Shared spaces activity")
             }
             Section {
-                Toggle("Share anonymous diagnostics", isOn: Binding(
-                    get: { prefs.telemetryEnabled },
-                    set: { next in
-                        prefs.telemetryEnabled = next
-                        if !next { model.clearPendingTelemetry() }
-                    }
-                ))
-                Text("Helps improve reliability with anonymous screen views, feature counts, and scrubbed crash reports. Never includes note text, titles, search queries, or personal details.")
-                    .font(.caption).foregroundStyle(Theme.muted)
+                Explained("Helps improve reliability with anonymous screen views, feature counts, and scrubbed crash reports. Never includes note text, titles, search queries, or personal details.") {
+                    Toggle("Share anonymous diagnostics", isOn: Binding(
+                        get: { prefs.telemetryEnabled },
+                        set: { next in
+                            prefs.telemetryEnabled = next
+                            if !next { model.clearPendingTelemetry() }
+                        }
+                    ))
+                }
             } header: {
                 Text("Anonymous usage and crash reports")
             }
@@ -965,20 +980,20 @@ private struct SettingsAiAppsPage: View {
             }
 
             Section("Access") {
-                Picker("Default for open spaces", selection: Binding(get: { shownDefault }, set: { next in Task { await changeAiDefault(next) } })) {
-                    ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
+                Explained("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-Locked spaces default to off; end-to-end encrypted spaces are always off.") {
+                    Picker("Default for open spaces", selection: Binding(get: { shownDefault }, set: { next in Task { await changeAiDefault(next) } })) {
+                        ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
+                    }
+                    .disabled(savingAiDefault)
                 }
-                .disabled(savingAiDefault)
-                Text("Applies to every unlocked space you own, including new ones, unless you choose otherwise below. Screen-Locked spaces default to off; end-to-end encrypted spaces are always off.")
-                    .font(.caption).foregroundStyle(Theme.muted)
                 ActiveAiSessions()
-                Toggle("Let AI apps change settings", isOn: Binding(
-                    get: { settingsAllowed == true },
-                    set: { on in Task { await toggleAiSettings(on) } }
-                ))
-                .disabled(settingsAllowed == nil)
-                Text("In spaces they may read and write: a space's name, description, rules and archiving (where you're its owner or an admin), your notifications for it, and pinning it; and your default for shared spaces' notifications. Never AI access, PINs, encryption, hidden spaces or people.")
-                    .font(.caption).foregroundStyle(Theme.muted)
+                Explained("In spaces they may read and write: a space's name, description, rules and archiving (where you're its owner or an admin), your notifications for it, and pinning it; and your default for shared spaces' notifications. Never AI access, PINs, encryption, hidden spaces or people.") {
+                    Toggle("Let AI apps change settings", isOn: Binding(
+                        get: { settingsAllowed == true },
+                        set: { on in Task { await toggleAiSettings(on) } }
+                    ))
+                    .disabled(settingsAllowed == nil)
+                }
             }
 
             Section("Per-space access") {

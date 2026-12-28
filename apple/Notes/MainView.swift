@@ -680,6 +680,7 @@ struct Sidebar: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Theme.accent))
+                        .accessibilityLabel("\(badge) unread")
                 } else if count > 0 {
                     Text("\(count)").foregroundStyle(Theme.muted).monospacedDigit()
                 }
@@ -1081,6 +1082,9 @@ struct Sidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(badge > 0 ? "\(badge) unread" : dot ? "Something new" : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func folderPill(_ id: String, _ label: String, active: Bool) -> some View {
@@ -1094,6 +1098,7 @@ struct Sidebar: View {
                 .overlay(Capsule().stroke(active ? Color.clear : Theme.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func chatVaultRow(_ vault: Vault, preview: AppModel.VaultPreview?, selected: Bool, go action: @escaping () -> Void) -> some View {
@@ -1141,11 +1146,13 @@ struct Sidebar: View {
                             Image(systemName: "bell.slash")
                                 .scaledFont(10)
                                 .foregroundStyle(Theme.muted)
+                                .accessibilityLabel("Muted")
                         }
                         if pinned {
                             Image(systemName: "pin.fill")
                                 .scaledFont(10)
                                 .foregroundStyle(Theme.accent)
+                                .accessibilityLabel("Pinned")
                         }
                         Spacer(minLength: 4)
                         if let t = preview?.timeLabel, !t.isEmpty {
@@ -1169,6 +1176,7 @@ struct Sidebar: View {
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(Theme.accent))
+                                .accessibilityLabel("\(badge) unread")
                         }
                     }
                 }
@@ -1176,6 +1184,7 @@ struct Sidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             #if os(macOS)
             let target = Page.forSpace(vault, locked: isLocked)

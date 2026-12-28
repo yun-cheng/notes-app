@@ -92,6 +92,7 @@ import dev.notesapp.core.AI_SESSION_EXTENSIONS
 import dev.notesapp.core.AiSession
 import dev.notesapp.core.ENCRYPTED_SHARED_LOSS
 import dev.notesapp.core.ApiError
+import dev.notesapp.core.DcardParser
 import dev.notesapp.core.Doc
 import dev.notesapp.core.HIDDEN_SPACE_LOSES
 import dev.notesapp.core.PrivacyTier
@@ -1679,7 +1680,7 @@ fun VaultDetail(
                     val feedCfg = chat.feed
                     val dcardBoards = feedCfg?.dcardBoards.orEmpty()
                     val sourcesSubtitle = if (dcardBoards.isNotEmpty()) {
-                        val shownBoards = dcardBoards.take(3).joinToString(", ")
+                        val shownBoards = dcardBoards.take(3).joinToString(", ") { DcardParser.forumDisplayName(it, null) ?: it }
                         val extra = if (dcardBoards.size > 3) " +${dcardBoards.size - 3}" else ""
                         "Dcard: $shownBoards$extra · sources, refetch & clear"
                     } else {

@@ -19,6 +19,11 @@
     { "name": "loading 10 ahead is a choice, not the default", "feed": { "enabled": true, "dcardHotPrefetchLimit": 10 }, "expected": { "enabled": true, "dcardHotPrefetchLimit": 10 } },
     { "name": "the rest", "feed": { "enabled": true, "dcardBoards": ["Stock", "科技業", "stock"], "dcardPostsPerBoard": 30, "dcardAutoSyncMinutes": 180, "dcardHotPrefetchLimit": 30 }, "expected": { "enabled": true, "dcardBoards": ["stock", "tech_job"], "dcardPostsPerBoard": 30, "dcardAutoSyncMinutes": 180, "dcardHotPrefetchLimit": 30 } }
   ],
+  "pttFilters": [
+    { "name": "none", "url": "https://www.ptt.cc/bbs/Stock/index.html", "expected": "" },
+    { "name": "fewest pushes and tags", "url": "https://www.ptt.cc/bbs/Stock/index.html#minPush=30&tags=%E6%A8%99%E7%9A%84%2C%E6%96%B0%E8%81%9E", "expected": "≥30推 · [標的] [新聞]" },
+    { "name": "everything, with a space in a keyword", "url": "https://www.ptt.cc/bbs/Stock/index.html#minPush=100&skipAnn=0&q=ai+chip%2Ctsmc&authors=abc", "expected": "爆 · 關鍵字: ai chip, tsmc · 作者: abc · 含公告" }
+  ],
   "dcardNames": [
     { "alias": "trending", "expected": "熱門" },
     { "alias": "house", "expected": "購屋" },

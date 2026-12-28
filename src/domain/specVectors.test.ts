@@ -16,6 +16,7 @@ import { allSourcesOn, noRoomForSources, toggleBatchAutoSummarize } from './feed
 import { collectFeedEntryPhotoUrls } from './feedDisplay';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
 import { dcardBoardChoice, formatSyncedAgo } from './feedSourcesCatalog';
+import { formatPttFilterSummary, parsePttBoardUrl } from './pttParser';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
@@ -559,10 +560,11 @@ describe('spec/vectors/feed-algorithm-page.json', () => {
 });
 
 describe('spec/vectors/feed-source-settings.json', () => {
-  const { synced, dcardBoards, dcardSettings, dcardNames } = loadJson<{
+  const { synced, dcardBoards, dcardSettings, pttFilters, dcardNames } = loadJson<{
     synced: { name: string; at: number | null; now: number; expected: string }[];
     dcardBoards: { name: string; picked: string[]; typed: string; boards: string[]; invalid: string | null }[];
     dcardSettings: { name: string; feed: SpaceFeedSettings; expected: SpaceFeedSettings }[];
+    pttFilters: { name: string; url: string; expected: string }[];
     dcardNames: { alias: string; expected: string }[];
   }>('feed-source-settings.json');
 
@@ -574,6 +576,9 @@ describe('spec/vectors/feed-source-settings.json', () => {
   });
   it.each(requireNonEmpty(dcardSettings, 'dcardSettings'))('Dcard settings: $name', (c) => {
     expect(parseVaultChatSettings({ feed: c.feed })?.feed).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(pttFilters, 'pttFilters'))('PTT filters: $name', (c) => {
+    expect(formatPttFilterSummary(parsePttBoardUrl(c.url)!)).toBe(c.expected);
   });
   it.each(requireNonEmpty(dcardNames, 'dcardNames'))('Dcard name: $alias', (c) => {
     expect(dcardForumDisplayName(c.alias)).toBe(c.expected);

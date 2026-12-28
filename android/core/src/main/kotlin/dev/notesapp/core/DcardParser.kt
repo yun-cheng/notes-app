@@ -138,6 +138,13 @@ object DcardParser {
         return null
     }
 
+    /** Whether [url] is on dcard.tw itself, which refuses servers: only the browser extension or an RSSHub can read it. */
+    fun isDirectDcardHost(url: String): Boolean {
+        val clean = url.trim().let { if (it.contains("://")) it else "https://$it" }
+        val host = runCatching { URI(clean).host }.getOrNull()?.lowercase()?.trimEnd('.') ?: return false
+        return host == "dcard.tw" || host.endsWith(".dcard.tw")
+    }
+
     /** The boards picked and typed, and the first typed one that isn't a board. */
     fun boardChoice(picked: List<String>, typed: String): Pair<List<String>, String?> {
         val parts = typed.split(Regex("[,，\\s]+")).filter { it.isNotEmpty() }

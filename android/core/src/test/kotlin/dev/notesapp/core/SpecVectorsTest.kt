@@ -506,6 +506,10 @@ class SpecVectorsTest {
             val feed = json.decodeFromJsonElement(SpaceFeedSettings.serializer(), assertNotNull(c["feed"], name))
             assertEquals(c["expected"], json.encodeToJsonElement(SpaceFeedSettings.serializer(), assertNotNull(feed.normalized(), name)), name)
         }
+        for (c in requireArray(v, "pttFilters")) {
+            val name = requireStr(c, "name", "pttFilters")
+            assertEquals(requireStr(c, "expected", name), FeedDisplay.pttFilterSummary(requireStr(c, "url", name)), name)
+        }
         for (c in requireArray(v, "dcardNames")) {
             val alias = requireStr(c, "alias", "dcardNames")
             assertEquals(requireStr(c, "expected", alias), DcardParser.forumDisplayName(alias, null), alias)

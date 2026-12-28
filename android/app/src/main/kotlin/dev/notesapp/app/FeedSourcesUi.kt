@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -95,10 +96,10 @@ import kotlinx.coroutines.withContext
 private const val MAX_FEEDS_PER_SPACE = 25
 
 private val POLL_INTERVAL_OPTIONS = listOf(
-    15 to "Every 15m",
-    30 to "Every 30m",
-    60 to "Every 1h",
-    360 to "Every 6h",
+    15 to "Every 15 min",
+    30 to "Every 30 min",
+    60 to "Every hour",
+    360 to "Every 6 hours",
 )
 
 private val PUSH_PLATFORMS = listOf(
@@ -114,8 +115,8 @@ private val PUSH_PLATFORMS = listOf(
 private enum class FeedAddTab(val label: String) {
     RSS("RSS / Web"),
     PTT("PTT Board"),
-    PUSH("Push bridge"),
-    OPML("OPML"),
+    DCARD("Dcard"),
+    ADVANCED("Advanced / Import"),
 }
 
 private enum class FeedItemBusyAction { SYNC, PAUSE, ROTATE, SAVE_FILTERS, REMOVE }
@@ -133,13 +134,11 @@ private data class PttEditDraft(
     val titleTags: List<String>,
     val keywordsInput: String,
     val authorsInput: String,
-    val intervalMinutes: Int,
 )
 
 /**
- * Full Feed Sources management section (matching Web's `FeedSourcesSection.tsx`):
- * add RSS/Atom/JSON/YouTube/Reddit/PTT/Push bridge, edit PTT filters & interval,
- * pause/resume, rotate bridge token, refetch/clear all posts, and client-side OPML 2.0 import/export.
+ * Sources & sync (`spec/ui/feed-settings.md`): where a Feed Space's posts come from, Dcard's boards, fetching or clearing
+ * its posts, and the fetch log.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -197,6 +196,14 @@ fun FeedSourcesSection(vault: Vault) {
     var pttKeywords by remember(vault.id) { mutableStateOf("") }
     var pttAuthors by remember(vault.id) { mutableStateOf("") }
     var pttInterval by remember(vault.id) { mutableIntStateOf(30) }
+
+    // Dcard form
+    val savedDcardBoards = (model.vault(vault.id) ?: vault).chat?.feed?.dcardBoards.orEmpty()
+    var dcardPicked by remember(vault.id) { mutableStateOf(savedDcardBoards) }
+    var dcardTyped by remember(vault.id) { mutableStateOf("") }
+    var dcardRsshub by remember(vault.id) { mutableStateOf("") }
+    var dcardTitle by remember(vault.id) { mutableStateOf("") }
+    var dcardInterval by remember(vault.id) { mutableIntStateOf(30) }
 
     // Push bridge form
     var pushPlatform by remember(vault.id) { mutableStateOf("dcard") }
@@ -462,6 +469,10 @@ fun FeedSourcesSection(vault: Vault) {
     fun submitRss() {
         if (submitting) return
         val raw = rssUrl.trim()
+        if (DcardParser.isDirectDcardHost(raw)) {
+            formError = "Dcard doesn’t let the server read its pages. Use the Dcard tab instead."
+            return
+        }
         val redditSub = PttFeeds.normalizeRedditSubreddit(raw)
         val resolvedUrl = if (redditSub != null && !raw.contains("://") && !raw.contains('.')) {
             "https://www.reddit.com/r/$redditSub/.rss"
@@ -554,6 +565,63 @@ fun FeedSourcesSection(vault: Vault) {
         }
     }
 
+    fun submitDcard() {
+        if (submitting) return
+        val (boards, invalid) = DcardParser.boardChoice(dcardPicked, dcardTyped)
+        val rsshub = dcardRsshub.trim()
+        val rsshubUrl = if (rsshub.isEmpty()) null else PttFeeds.normalizeFeedUrl(rsshub, "rss")
+        formError = when {
+            invalid != null -> notADcardBoard(invalid)
+            boards.size > DcardParser.MAX_BOARDS -> TOO_MANY_DCARD_BOARDS
+            DcardParser.isDirectDcardHost(rsshub) -> "Dcard doesn’t let the server read its pages. Leave this empty for a bridge, or enter your own RSSHub’s address."
+            rsshub.isNotEmpty() && rsshubUrl == null -> "Enter a valid public http(s) RSSHub URL."
+            else -> null
+        }
+        if (formError != null) return
+        val targetVaultId = vault.id
+        val follow = boards.ifEmpty { savedDcardBoards }.ifEmpty { listOf("trending", "tech_job", "stock") }
+        val rsshubBoard = rsshubUrl?.let { DcardParser.parseDcardRssHubForum(it, null) }
+        val title = dcardTitle.trim().ifEmpty {
+            val only = rsshubBoard ?: boards.singleOrNull()
+            when {
+                only != null -> "Dcard ${DcardParser.forumDisplayName(only, null)}"
+                rsshubUrl == null -> "Dcard Browser Bridge"
+                else -> "Dcard RSSHub"
+            }
+        }
+        submitting = true
+        scope.launch {
+            try {
+                val res = if (rsshubUrl == null) model.api.createPushBridge(targetVaultId, "dcard", title)
+                else model.api.createRssFeed(targetVaultId, url = rsshubUrl, platform = "dcard", title = title, intervalMinutes = dcardInterval)
+                if (rsshubUrl == null) saveDcard(model, targetVaultId) { it.copy(dcardBoards = follow) }
+                if (targetVaultId != currentVaultId) return@launch
+                feeds = listOf(res.feed) + feeds
+                dcardTyped = ""
+                dcardRsshub = ""
+                dcardTitle = ""
+                adding = false
+                val token = res.token
+                val pushUrl = res.pushUrl
+                val count = res.imported ?: 0
+                if (count > 0) model.sync?.sync()
+                if (!token.isNullOrBlank() && !pushUrl.isNullOrBlank()) {
+                    revealedSecret = RevealedBridgeSecret(res.feed.title, token, pushUrl)
+                    model.say("Push bridge created — copy your token now")
+                } else {
+                    model.say(if (count > 0) "Added ${res.feed.title} · imported $count posts" else "Added ${res.feed.title}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (targetVaultId != currentVaultId) return@launch
+                formError = PttFeeds.friendlyError(e, "Could not add feed.")
+            } finally {
+                if (targetVaultId == currentVaultId) submitting = false
+            }
+        }
+    }
+
     fun submitPushBridge() {
         if (submitting) return
         submitting = true
@@ -574,7 +642,7 @@ fun FeedSourcesSection(vault: Vault) {
                 if (!newTok.isNullOrBlank() && !newUrl.isNullOrBlank()) {
                     revealedSecret = RevealedBridgeSecret(res.feed.title, newTok, newUrl)
                 }
-                model.say("Push bridge created")
+                model.say("Push bridge created — copy your token now")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -753,7 +821,7 @@ fun FeedSourcesSection(vault: Vault) {
                             if (targetVaultId == currentVaultId) busyById = busyById - target.id
                         }
                     }
-                }) { Text("Remove", color = Theme.alert) }
+                }) { Text("Confirm remove", color = Theme.alert) }
             },
             dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
         )
@@ -790,7 +858,7 @@ fun FeedSourcesSection(vault: Vault) {
                             if (targetVaultId == currentVaultId) busyById = busyById - target.id
                         }
                     }
-                }) { Text("Rotate token", color = Theme.alert) }
+                }) { Text("Replace old token", color = Theme.alert) }
             },
             dismissButton = { TextButton(onClick = { confirmRotate = null }) { Text("Cancel") } },
         )
@@ -828,40 +896,69 @@ fun FeedSourcesSection(vault: Vault) {
         )
     }
 
-    // One-time revealed bridge secret banner
+    // A new bridge's token, shown once
     revealedSecret?.let { sec ->
-        FormSection("Bridge credentials · ${sec.title}", "Shown once. Save this bearer token in your browser extension or Python bridge.") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Push URL", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(sec.pushUrl, Modifier.weight(1f), fontSize = 12.sp, fontFamily = Theme.mono, color = Theme.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { copyText("Push URL", sec.pushUrl) }) {
-                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Copy")
-                    }
-                }
-                Text("Bearer token", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(sec.token, Modifier.weight(1f), fontSize = 12.sp, fontFamily = Theme.mono, color = Theme.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { copyText("Bridge token", sec.token) }) {
-                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Copy")
-                    }
-                }
-                TextButton(onClick = { revealedSecret = null }) { Text("Done — hide credentials") }
+        FormSection("${sec.title} — save this token now (shown once)", "Put both in your browser extension or bridge script.") {
+            Text(sec.token, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 12.sp, fontFamily = Theme.mono, color = Theme.text)
+            FormDivider()
+            Text(sec.pushUrl, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 12.sp, fontFamily = Theme.mono, color = Theme.muted)
+            FlowRow(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { copyText("Token", sec.token) }) { Text("Copy token") }
+                TextButton(onClick = { copyText("Push URL", sec.pushUrl) }) { Text("Copy URL") }
+                TextButton(onClick = { revealedSecret = null }) { Text("Done") }
             }
+        }
+    }
+
+    // A board's pills: Mark sensitive, then what AI does there
+    @Composable
+    fun BoardPills(sourceKey: String, boardLabel: String, siblings: List<String>, enabled: Boolean = true) {
+        val sensitive = SpaceFeedSettings.isFeedSourceKeySensitive(sourceKey, (model.vault(vault.id) ?: vault).chat?.feed)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            FeedAiTogglePill(
+                label = if (sensitive) "Sensitive" else "Mark sensitive",
+                active = sensitive,
+                busy = !enabled || sourceKey in sensitiveSavingKeys,
+                contentDesc = "Toggle sensitive for $boardLabel",
+                tint = Theme.alert,
+                onClick = { toggleSensitiveBoard(sourceKey, boardLabel, siblings) },
+            )
+            val profile = aiProfile?.takeIf { cloudAiEnabled && aiAvailable } ?: return@FlowRow
+            val digestOn = FeedDigest.isSourceAutoSummarizeEnabled(profile.autoDigest, profile.autoDigestSources, sourceKey)
+            val postOn = FeedDigest.isSourceAutoSummarizeEnabled(profile.autoSummarizePosts, profile.autoSummarizePostSources, sourceKey)
+            val commentsOn = FeedDigest.isSourceAutoSummarizeEnabled(profile.autoSummarizeComments, profile.autoSummarizeSources, sourceKey)
+            PerBoardAiPills(
+                boardLabel = boardLabel,
+                digestOn = digestOn,
+                digestBusy = "$sourceKey:digest" in aiSavingKeys,
+                onToggleDigest = { toggleBoardAiSummary(sourceKey, boardLabel, "digest", !digestOn) },
+                postOn = postOn,
+                postBusy = "$sourceKey:post" in aiSavingKeys,
+                onTogglePost = { toggleBoardAiSummary(sourceKey, boardLabel, "post", !postOn) },
+                supportsComments = FeedDigest.sourceKeySupportsComments(sourceKey),
+                commentsOn = commentsOn,
+                commentsBusy = "$sourceKey:comments" in aiSavingKeys,
+                onToggleComments = { toggleBoardAiSummary(sourceKey, boardLabel, "comments", !commentsOn) },
+            )
         }
     }
 
     // Connected feeds list + add form
     FormSection(
-        title = "Connected sources (${feeds.size}/$MAX_FEEDS_PER_SPACE)",
-        footer = "Follow RSS, Atom, JSON Feed, YouTube, Reddit, PTT boards, or push bridges (Dcard, Instagram, Threads, X, Facebook).",
+        title = "Feed sources (${feeds.size}/$MAX_FEEDS_PER_SPACE)",
+        footer = when {
+            !cloudAiEnabled -> "Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries."
+            aiAvailable && aiProfile != null && feeds.isNotEmpty() ->
+                "Auto-digest runs in the background (pauses at 20 calls left) · Post on open (120+ chars) · Comments on open (5+ comments) · Shared cache uses 0 quota."
+            else -> null
+        },
     ) {
         if (loading) {
-            FormText("Loading feed sources…")
+            FormText("Loading feeds…")
         } else if (loadError != null) {
             Text(loadError!!, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Theme.alert, fontSize = 13.sp)
             FormButton("Retry") {
@@ -870,7 +967,7 @@ fun FeedSourcesSection(vault: Vault) {
             }
         } else if (feeds.isEmpty() && !adding) {
             FormRow("None connected", "Follow RSS feeds, blogs, or boards in this space.") {
-                TextButton(onClick = { adding = true; formError = null }) { Text("Add source") }
+                TextButton(onClick = { adding = true; formError = null }) { Text("+ Add feed source") }
             }
         } else {
             feeds.forEachIndexed { idx, feed ->
@@ -920,25 +1017,25 @@ fun FeedSourcesSection(vault: Vault) {
                             )
                         }
                     }
-                    val meta = buildString {
-                        append("${feed.lastItemCount} imported")
-                        if (feed.kind == "rss") append(" · every ${feed.intervalMinutes}m")
-                        else append(" · push bridge")
+                    val dcardBoards = if (feed.kind == "push" && feed.platform.equals("dcard", ignoreCase = true)) savedDcardBoards else emptyList()
+                    val follows = if (isPtt) FeedDisplay.pttFilterSummary(feed.url)
+                    else dcardBoards.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "Boards: ") { DcardParser.forumDisplayName(it, null) ?: it }.orEmpty()
+                    if (follows.isNotEmpty()) Text(follows, fontSize = 12.sp, color = Theme.accent)
+                    feed.url?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, fontSize = 11.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     }
-                    Text(meta, fontSize = 12.sp, color = Theme.muted)
+                    val kind = if (feed.kind == "push") "Push bridge" else "Every ${feed.intervalMinutes}m"
+                    Text("$kind · ${FeedDisplay.syncedAgo(feed.lastPolledAt)} · ${feed.lastItemCount} imported", fontSize = 12.sp, color = Theme.muted)
                     feed.lastError?.takeIf { it.isNotBlank() }?.let {
                         Text(it, fontSize = 12.sp, color = Theme.alert)
                     }
-                    val activeProfile = aiProfile
                     val sourceKey = remember(feed.id, feed.kind, feed.platform, feed.title, feed.url) {
                         FeedDigest.spaceFeedSourceKey(feed)
                     }
                     val liveVault = model.vault(vault.id) ?: vault
-                    val hideDcardPushToggle = feed.kind == "push" &&
-                        feed.platform.equals("dcard", ignoreCase = true) &&
-                        !liveVault.chat?.feed?.dcardBoards.isNullOrEmpty()
-                    val isSensitive = sourceKey.isNotEmpty() &&
-                        SpaceFeedSettings.isFeedSourceKeySensitive(sourceKey, liveVault.chat?.feed)
+                    // Once Dcard's boards are chosen, each has its own pills below.
+                    val hasPills = sourceKey.isNotEmpty() && dcardBoards.isEmpty()
+                    val isSensitive = hasPills && SpaceFeedSettings.isFeedSourceKeySensitive(sourceKey, liveVault.chat?.feed)
                     val boardLabel = feed.title.ifBlank { FeedDigest.formatSourceKeyLabel(sourceKey) }
                     val knownSpaceSourceKeys = remember(feeds, liveVault.chat?.feed?.dcardBoards) {
                         buildList {
@@ -951,7 +1048,7 @@ fun FeedSourcesSection(vault: Vault) {
                             }
                         }.distinct()
                     }
-                    if (isSensitive && (!hideDcardPushToggle || SpaceFeedSettings.isFeedSourceKeyExactSensitive(sourceKey, liveVault.chat?.feed))) {
+                    if (isSensitive) {
                         Text(
                             "Sensitive",
                             fontSize = 10.5.sp,
@@ -963,66 +1060,18 @@ fun FeedSourcesSection(vault: Vault) {
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                         )
                     }
-                    if (cloudAiEnabled && aiAvailable && activeProfile != null && sourceKey.isNotEmpty() && !hideDcardPushToggle) {
-                        val supportsComments = FeedDigest.sourceKeySupportsComments(sourceKey)
-                        val digestOn = FeedDigest.isSourceAutoSummarizeEnabled(
-                            activeProfile.autoDigest,
-                            activeProfile.autoDigestSources,
-                            sourceKey,
-                        )
-                        val postOn = FeedDigest.isSourceAutoSummarizeEnabled(
-                            activeProfile.autoSummarizePosts,
-                            activeProfile.autoSummarizePostSources,
-                            sourceKey,
-                        )
-                        val commentsOn = FeedDigest.isSourceAutoSummarizeEnabled(
-                            activeProfile.autoSummarizeComments,
-                            activeProfile.autoSummarizeSources,
-                            sourceKey,
-                        )
-                        PerBoardAiRow(
-                            boardLabel = boardLabel,
-                            digestOn = digestOn,
-                            digestBusy = "$sourceKey:digest" in aiSavingKeys,
-                            onToggleDigest = { toggleBoardAiSummary(sourceKey, boardLabel, "digest", !digestOn) },
-                            postOn = postOn,
-                            postBusy = "$sourceKey:post" in aiSavingKeys,
-                            onTogglePost = { toggleBoardAiSummary(sourceKey, boardLabel, "post", !postOn) },
-                            supportsComments = supportsComments,
-                            commentsOn = commentsOn,
-                            commentsBusy = "$sourceKey:comments" in aiSavingKeys,
-                            onToggleComments = { toggleBoardAiSummary(sourceKey, boardLabel, "comments", !commentsOn) },
-                        )
-                    }
+                    if (hasPills) BoardPills(sourceKey, boardLabel, knownSpaceSourceKeys, enabled = !isBusy)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (sourceKey.isNotEmpty() && (!hideDcardPushToggle || SpaceFeedSettings.isFeedSourceKeyExactSensitive(sourceKey, liveVault.chat?.feed))) {
-                            val sensBusy = sourceKey in sensitiveSavingKeys
-                            Text(
-                                text = if (isSensitive) "Unmark sensitive" else "Mark sensitive",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = when {
-                                    sensBusy -> Theme.muted
-                                    isSensitive -> Theme.alert
-                                    else -> Theme.text
-                                },
-                                modifier = Modifier
-                                    .semantics { contentDescription = "Toggle sensitive for $boardLabel" }
-                                    .clickable(enabled = !isBusy && !sensBusy) {
-                                        toggleSensitiveBoard(sourceKey, boardLabel, knownSpaceSourceKeys)
-                                    },
-                            )
-                        }
-                        if (feed.kind == "rss" && !feed.paused) {
+                        if (feed.kind == "rss") {
                             Text(
                                 text = if (busyAction == FeedItemBusyAction.SYNC) "Syncing…" else "Sync",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (isBusy) Theme.muted else Theme.accent,
-                                modifier = Modifier.clickable(enabled = !isBusy) {
+                                color = if (isBusy || feed.paused) Theme.muted else Theme.accent,
+                                modifier = Modifier.clickable(enabled = !isBusy && !feed.paused) {
                                     busyById = busyById + (feed.id to FeedItemBusyAction.SYNC)
                                     val targetVaultId = vault.id
                                     scope.launch {
@@ -1044,10 +1093,10 @@ fun FeedSourcesSection(vault: Vault) {
                                 },
                             )
                         }
-                        if (feed.kind == "rss") {
+                        if (isPtt) {
                             val isEditingThis = editingFilters?.feedId == feed.id
                             Text(
-                                text = if (isEditingThis) "Close filters" else "Filters",
+                                text = "Filters",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (isBusy) Theme.muted else Theme.text,
@@ -1063,7 +1112,6 @@ fun FeedSourcesSection(vault: Vault) {
                                             titleTags = parsed.titleTags,
                                             keywordsInput = parsed.keywords.joinToString(", "),
                                             authorsInput = parsed.authors.joinToString(", "),
-                                            intervalMinutes = feed.intervalMinutes,
                                         )
                                     }
                                 },
@@ -1117,7 +1165,7 @@ fun FeedSourcesSection(vault: Vault) {
                         )
                     }
 
-                    // Inline filter & poll interval editor
+                    // A PTT board's filters
                     val editDraft = editingFilters?.takeIf { it.feedId == feed.id }
                     if (editDraft != null) {
                         Column(
@@ -1130,62 +1178,50 @@ fun FeedSourcesSection(vault: Vault) {
                                 .padding(vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            val intervalLabel = POLL_INTERVAL_OPTIONS.firstOrNull { it.first == editDraft.intervalMinutes }?.second
-                                ?: "Every ${editDraft.intervalMinutes}m"
-                            ChoiceRow("Poll interval", intervalLabel, inset = 12.dp) { close ->
-                                for ((mins, lbl) in POLL_INTERVAL_OPTIONS) {
-                                    MenuCheck(lbl, editDraft.intervalMinutes == mins) {
-                                        editingFilters = editDraft.copy(intervalMinutes = mins)
+                            val minPushLbl = PttFeeds.MIN_PUSH_OPTIONS.firstOrNull { it.first == editDraft.minPush }?.second ?: "All posts"
+                            ChoiceRow("Minimum push count", minPushLbl, inset = 12.dp) { close ->
+                                for ((v, lbl) in PttFeeds.MIN_PUSH_OPTIONS) {
+                                    MenuCheck(lbl, editDraft.minPush == v) {
+                                        editingFilters = editDraft.copy(minPush = v)
                                         close()
                                     }
                                 }
                             }
-                            if (isPtt) {
-                                val minPushLbl = PttFeeds.MIN_PUSH_OPTIONS.firstOrNull { it.first == editDraft.minPush }?.second ?: "All posts"
-                                ChoiceRow("Minimum push count", minPushLbl, inset = 12.dp) { close ->
-                                    for ((v, lbl) in PttFeeds.MIN_PUSH_OPTIONS) {
-                                        MenuCheck(lbl, editDraft.minPush == v) {
-                                            editingFilters = editDraft.copy(minPush = v)
-                                            close()
-                                        }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .toggleable(editDraft.skipAnnouncements, role = Role.Checkbox) {
+                                        editingFilters = editDraft.copy(skipAnnouncements = it)
                                     }
-                                }
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .toggleable(editDraft.skipAnnouncements, role = Role.Checkbox) {
-                                            editingFilters = editDraft.copy(skipAnnouncements = it)
-                                        }
-                                        .padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Checkbox(checked = editDraft.skipAnnouncements, onCheckedChange = null)
-                                    Text("Skip pinned announcements", fontSize = 13.5.sp, color = Theme.text)
-                                }
-                                FlowRow(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    for (tag in PttFeeds.COMMON_TAGS) {
-                                        val active = tag in editDraft.titleTags
-                                        FeedSmallChip("[$tag]", active) {
-                                            val nextTags = if (active) editDraft.titleTags - tag else (editDraft.titleTags + tag).take(8)
-                                            editingFilters = editDraft.copy(titleTags = nextTags)
-                                        }
-                                    }
-                                }
-                                FormField(
-                                    value = editDraft.keywordsInput,
-                                    set = { editingFilters = editDraft.copy(keywordsInput = it.take(160)) },
-                                    placeholder = "Keywords (comma-separated)",
-                                )
-                                FormField(
-                                    value = editDraft.authorsInput,
-                                    set = { editingFilters = editDraft.copy(authorsInput = it.take(160)) },
-                                    placeholder = "Authors (comma-separated)",
-                                )
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = editDraft.skipAnnouncements, onCheckedChange = null)
+                                Text("Skip pinned [公告]", fontSize = 13.5.sp, color = Theme.text)
                             }
+                            FlowRow(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                for (tag in PttFeeds.COMMON_TAGS) {
+                                    val active = tag in editDraft.titleTags
+                                    FeedSmallChip("[$tag]", active) {
+                                        val nextTags = if (active) editDraft.titleTags - tag else (editDraft.titleTags + tag).take(8)
+                                        editingFilters = editDraft.copy(titleTags = nextTags)
+                                    }
+                                }
+                            }
+                            FormField(
+                                value = editDraft.keywordsInput,
+                                set = { editingFilters = editDraft.copy(keywordsInput = it.take(160)) },
+                                placeholder = "Keywords (comma-separated)",
+                            )
+                            FormField(
+                                value = editDraft.authorsInput,
+                                set = { editingFilters = editDraft.copy(authorsInput = it.take(160)) },
+                                placeholder = "Authors (comma-separated)",
+                            )
                             FormActions(
                                 confirm = if (busyAction == FeedItemBusyAction.SAVE_FILTERS) "Saving…" else "Save filters",
                                 enabled = !isBusy,
@@ -1199,12 +1235,11 @@ fun FeedSourcesSection(vault: Vault) {
                                             val res = model.api.updateSpaceFeed(
                                                 vaultId = targetVaultId,
                                                 feedId = feed.id,
-                                                intervalMinutes = draftSnap.intervalMinutes,
-                                                minPush = if (isPtt) draftSnap.minPush else null,
-                                                skipAnnouncements = if (isPtt) draftSnap.skipAnnouncements else null,
-                                                titleTags = if (isPtt) draftSnap.titleTags else null,
-                                                keywords = if (isPtt) draftSnap.keywordsInput.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8) else null,
-                                                authors = if (isPtt) draftSnap.authorsInput.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(12) else null,
+                                                minPush = draftSnap.minPush,
+                                                skipAnnouncements = draftSnap.skipAnnouncements,
+                                                titleTags = draftSnap.titleTags,
+                                                keywords = draftSnap.keywordsInput.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8),
+                                                authors = draftSnap.authorsInput.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(12),
                                             )
                                             if (targetVaultId != currentVaultId) return@launch
                                             feeds = feeds.map { if (it.id == feed.id) res.feed else it }
@@ -1229,7 +1264,7 @@ fun FeedSourcesSection(vault: Vault) {
 
         if (!loading && !adding && feeds.size < MAX_FEEDS_PER_SPACE && (loadError != null || feeds.isNotEmpty())) {
             FormDivider()
-            FormButton("Add feed source") { adding = true; formError = null }
+            FormButton("+ Add feed source") { adding = true; formError = null }
         }
 
         if (adding) {
@@ -1252,7 +1287,7 @@ fun FeedSourcesSection(vault: Vault) {
                     FormField(rssUrl, { rssUrl = it.take(400); formError = null }, "RSS, Atom, JSON Feed, website, YouTube, or r/sub", onDone = ::submitRss)
                     FormField(rssTitle, { rssTitle = it.take(80) }, "Display title (optional)")
                     val ivLbl = POLL_INTERVAL_OPTIONS.firstOrNull { it.first == rssInterval }?.second ?: "Every ${rssInterval}m"
-                    ChoiceRow("Poll interval", ivLbl) { close ->
+                    ChoiceRow("Check frequency", ivLbl) { close ->
                         for ((m, l) in POLL_INTERVAL_OPTIONS) MenuCheck(l, rssInterval == m) { rssInterval = m; close() }
                     }
                     formError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp) }
@@ -1278,7 +1313,7 @@ fun FeedSourcesSection(vault: Vault) {
                         for ((v, l) in PttFeeds.MIN_PUSH_OPTIONS) MenuCheck(l, pttMinPush == v) { pttMinPush = v; close() }
                     }
                     val ivLbl = POLL_INTERVAL_OPTIONS.firstOrNull { it.first == pttInterval }?.second ?: "Every ${pttInterval}m"
-                    ChoiceRow("Poll interval", ivLbl) { close ->
+                    ChoiceRow("Check frequency", ivLbl) { close ->
                         for ((m, l) in POLL_INTERVAL_OPTIONS) MenuCheck(l, pttInterval == m) { pttInterval = m; close() }
                     }
                     Row(
@@ -1286,7 +1321,7 @@ fun FeedSourcesSection(vault: Vault) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(checked = pttSkipAnn, onCheckedChange = null)
-                        Text("Skip pinned announcements", fontSize = 14.sp, color = Theme.text)
+                        Text("Skip pinned [公告]", fontSize = 14.sp, color = Theme.text)
                     }
                     FlowRow(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1305,23 +1340,36 @@ fun FeedSourcesSection(vault: Vault) {
                     formError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp) }
                     FormActions(if (submitting) "Adding…" else "Add & sync", onCancel = { adding = false; formError = null }, onConfirm = ::submitPtt, enabled = !submitting)
                 }
-                FeedAddTab.PUSH -> {
+                FeedAddTab.DCARD -> {
+                    DcardBoardPicker(dcardPicked, dcardTyped, { dcardPicked = it; formError = null }, { dcardTyped = it; formError = null })
+                    FormField(dcardRsshub, { dcardRsshub = it.take(400); formError = null }, "Your own RSSHub address (optional)")
+                    if (dcardRsshub.isNotBlank()) {
+                        ChoiceRow("Check frequency", POLL_INTERVAL_OPTIONS.first { it.first == dcardInterval }.second) { close ->
+                            for ((m, l) in POLL_INTERVAL_OPTIONS) MenuCheck(l, dcardInterval == m) { dcardInterval = m; close() }
+                        }
+                    }
+                    FormField(dcardTitle, { dcardTitle = it.take(80) }, "Label (optional)")
+                    FormText(DCARD_NEEDS_EXTENSION)
+                    formError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp) }
+                    val confirm = if (submitting) "Adding…" else if (dcardRsshub.isBlank()) "Create bridge" else "Add & sync"
+                    FormActions(confirm, onCancel = { adding = false; formError = null }, onConfirm = ::submitDcard, enabled = !submitting)
+                }
+                FeedAddTab.ADVANCED -> {
                     val platLbl = PUSH_PLATFORMS.firstOrNull { it.first == pushPlatform }?.second ?: pushPlatform
                     ChoiceRow("Platform", platLbl) { close ->
                         for ((id, lbl) in PUSH_PLATFORMS) MenuCheck(lbl, pushPlatform == id) { pushPlatform = id; close() }
                     }
-                    FormField(pushTitle, { pushTitle = it.take(80) }, "Bridge title (optional)")
+                    FormField(pushTitle, { pushTitle = it.take(80) }, "Bridge name (optional)")
                     FormText("Creates a secret bearer token + webhook URL for the Chrome extension (Dcard / Instagram / Threads / X) or Python bridges.")
                     formError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp) }
                     FormActions(if (submitting) "Creating…" else "Create bridge", onCancel = { adding = false; formError = null }, onConfirm = ::submitPushBridge, enabled = !submitting)
-                }
-                FeedAddTab.OPML -> {
+                    FormDivider()
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { openOpmlFile.launch(arrayOf("text/xml", "application/xml", "text/x-opml", "*/*")) }) {
                                 Icon(Icons.Outlined.FileUpload, null, Modifier.size(16.dp))
                                 Spacer(Modifier.size(4.dp))
-                                Text("Choose .opml file")
+                                Text("Import OPML…")
                             }
                             if (feeds.any { it.kind == "rss" && !it.url.isNullOrBlank() }) {
                                 OutlinedButton(onClick = { opmlExportDialog = FeedDisplay.buildOpml(vault.name, feeds) }) {
@@ -1389,20 +1437,15 @@ fun FeedSourcesSection(vault: Vault) {
                                 }
                             }
                         }
-                        formError?.let { Text(it, color = Theme.alert, fontSize = 13.sp) }
                     }
-                    FormActions(
+                    if (opmlParsed.isNotEmpty()) FormActions(
                         confirm = if (opmlImporting) "Importing…" else "Import selected (${opmlSelected.size})",
-                        onCancel = { adding = false; formError = null; opmlRawXml = ""; opmlParsed = emptyList(); opmlSelected = emptySet() },
+                        onCancel = { formError = null; opmlRawXml = ""; opmlParsed = emptyList(); opmlSelected = emptySet() },
                         onConfirm = ::submitOpmlImport,
                         enabled = !opmlImporting && opmlSelected.isNotEmpty(),
                     )
                 }
             }
-        }
-        if (!cloudAiEnabled) {
-            FormDivider()
-            FormText("Enable Cloud AI in Privacy & AI to turn on per-board auto-summaries when opening posts.")
         }
     }
 
@@ -1426,14 +1469,17 @@ fun FeedSourcesSection(vault: Vault) {
         }
         set.toList().sorted()
     }
-    val dcardProfile = aiProfile
-    if (dcardBoardKeys.isNotEmpty()) {
-        FormSection("Dcard boards · Sensitive & AI summaries") {
+    val dcardSetUp = savedDcardBoards.isNotEmpty() || feeds.any { it.kind == "push" && it.platform.equals("dcard", ignoreCase = true) }
+    if (dcardSetUp || dcardBoardKeys.isNotEmpty()) {
+        FormSection("Dcard boards & extension", if (dcardSetUp) DCARD_NEEDS_EXTENSION else null) {
+            if (dcardSetUp) {
+                DcardSettings(liveVaultForDcard)
+                if (dcardBoardKeys.isNotEmpty()) FormDivider()
+            }
             dcardBoardKeys.forEachIndexed { idx, sourceKey ->
                 if (idx > 0) FormDivider()
                 val boardLabel = FeedDigest.formatSourceKeyLabel(sourceKey).ifBlank { sourceKey }
                 val isSensitive = SpaceFeedSettings.isFeedSourceKeySensitive(sourceKey, liveVaultForDcard.chat?.feed)
-                val sensBusy = sourceKey in sensitiveSavingKeys
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -1462,71 +1508,19 @@ fun FeedSourcesSection(vault: Vault) {
                                 )
                             }
                         }
-                        Text(
-                            text = if (isSensitive) "Unmark sensitive" else "Mark sensitive",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = when {
-                                sensBusy -> Theme.muted
-                                isSensitive -> Theme.alert
-                                else -> Theme.accent
-                            },
-                            modifier = Modifier
-                                .semantics { contentDescription = "Toggle sensitive for $boardLabel" }
-                                .clickable(enabled = !sensBusy) { toggleSensitiveBoard(sourceKey, boardLabel, dcardBoardKeys) },
-                        )
                     }
-                    if (cloudAiEnabled && aiAvailable && dcardProfile != null) {
-                        val digestOn = FeedDigest.isSourceAutoSummarizeEnabled(
-                            dcardProfile.autoDigest,
-                            dcardProfile.autoDigestSources,
-                            sourceKey,
-                        )
-                        val postOn = FeedDigest.isSourceAutoSummarizeEnabled(
-                            dcardProfile.autoSummarizePosts,
-                            dcardProfile.autoSummarizePostSources,
-                            sourceKey,
-                        )
-                        val commentsOn = FeedDigest.isSourceAutoSummarizeEnabled(
-                            dcardProfile.autoSummarizeComments,
-                            dcardProfile.autoSummarizeSources,
-                            sourceKey,
-                        )
-                        PerBoardAiRow(
-                            boardLabel = boardLabel,
-                            digestOn = digestOn,
-                            digestBusy = "$sourceKey:digest" in aiSavingKeys,
-                            onToggleDigest = { toggleBoardAiSummary(sourceKey, boardLabel, "digest", !digestOn) },
-                            postOn = postOn,
-                            postBusy = "$sourceKey:post" in aiSavingKeys,
-                            onTogglePost = { toggleBoardAiSummary(sourceKey, boardLabel, "post", !postOn) },
-                            supportsComments = true,
-                            commentsOn = commentsOn,
-                            commentsBusy = "$sourceKey:comments" in aiSavingKeys,
-                            onToggleComments = { toggleBoardAiSummary(sourceKey, boardLabel, "comments", !commentsOn) },
-                        )
-                    }
+                    BoardPills(sourceKey, boardLabel, dcardBoardKeys)
                 }
             }
         }
     }
 
-    // Feed Fetch Logs viewer (admin-only on non-encrypted Feed Spaces)
-    if (vault.isAdmin && !vault.isEncrypted && !vault.isWithheld && (feeds.isNotEmpty() || vault.isFeedSpace)) {
-        FeedFetchLogsSection(vault = vault)
-    }
-
-    // OPML export shortcut & Refetch / Clear section
-    FormSection("Refetch & maintenance") {
+    FormSection("Refetch & clear") {
         val rssCount = feeds.count { it.kind == "rss" && !it.url.isNullOrBlank() }
         if (rssCount > 0) {
             FormButton(if (refetchingAll) "Refetching feeds…" else "Refetch & update posts", enabled = !refetchingAll && !clearing) {
                 val targetVaultId = vault.id
                 scope.launch { refetchAllActive(targetVaultId) }
-            }
-            FormDivider()
-            FormButton("Export OPML ($rssCount feeds)", enabled = !clearing) {
-                opmlExportDialog = FeedDisplay.buildOpml(vault.name, feeds)
             }
             FormDivider()
         }
@@ -1559,6 +1553,10 @@ fun FeedSourcesSection(vault: Vault) {
             }
         }
     }
+
+    if (vault.isAdmin && !vault.isEncrypted && !vault.isWithheld && (feeds.isNotEmpty() || vault.isFeedSpace)) {
+        FeedFetchLogsSection(vault = vault)
+    }
 }
 
 /** The boards a kind of AI summary can be on for: only PTT's and Dcard's have comments. */
@@ -1572,8 +1570,102 @@ private fun noRoomForBoards(kind: String, before: FeedTasteProfile, after: FeedT
     else -> FeedDigest.noRoomForSources(before.autoSummarizeComments, before.autoSummarizeSources, after.autoSummarizeComments to after.autoSummarizeSources)
 }
 
-/** Reader preferences sub-page (`Default view`, `Auto-prune`, `Calm mode`, `Soft-mute keywords`, `Soft-mute authors`). */
+private const val TOO_MANY_DCARD_BOARDS = "Choose up to ${DcardParser.MAX_BOARDS} Dcard boards per space."
+private const val DCARD_NEEDS_EXTENSION = "Getting posts needs the Notes Social Feed Bridge extension in Chrome on a computer."
+private fun notADcardBoard(typed: String) = "“$typed” isn’t a valid Dcard board name or URL (e.g. tech_job, stock, 科技業)."
+
+/** Changes [vaultId]'s Dcard settings and nothing else, from the space as it is now: its settings are saved whole. */
+private suspend fun saveDcard(model: AppModel, vaultId: String, change: (SpaceFeedSettings) -> SpaceFeedSettings) {
+    val vault = model.vault(vaultId) ?: return
+    val chat = vault.chat ?: VaultChatSettings()
+    val feed = change(chat.feed ?: SpaceFeedSettings()).copy(enabled = true)
+    VaultEncryption(model).save(vault, VaultChanges(chat = chat.copy(feed = feed).normalized()))
+}
+
+/** Dcard's boards to pick, and a field for any other. */
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DcardBoardPicker(picked: List<String>, typed: String, onPick: (List<String>) -> Unit, onType: (String) -> Unit) {
+    val model = LocalModel.current
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (alias in (DcardParser.FORUM_PRESETS + picked).distinct()) {
+            val on = alias in picked
+            FeedSmallChip(DcardParser.forumDisplayName(alias, null) ?: alias, on) {
+                if (!on && picked.size >= DcardParser.MAX_BOARDS) model.say(TOO_MANY_DCARD_BOARDS)
+                else onPick(if (on) picked - alias else picked + alias)
+            }
+        }
+    }
+    FormField(typed, { onType(it.take(120)) }, "Another board’s name or URL (e.g. photography)")
+}
+
+/** Which Dcard boards the space follows and how the extension fetches them. Its own button saves them. */
+@Composable
+private fun DcardSettings(vault: Vault) {
+    val model = LocalModel.current
+    val scope = rememberCoroutineScope()
+    val saved = vault.chat?.feed ?: SpaceFeedSettings()
+    val savedBoards = saved.dcardBoards.orEmpty()
+    var picked by remember(vault.id, savedBoards) { mutableStateOf(savedBoards) }
+    var typed by remember(vault.id) { mutableStateOf("") }
+    var perBoard by remember(vault.id, saved.dcardPostsPerBoard) { mutableIntStateOf(saved.dcardPostsPerBoard ?: 20) }
+    var autoSync by remember(vault.id, saved.dcardAutoSyncMinutes) { mutableIntStateOf(saved.dcardAutoSyncMinutes ?: 0) }
+    var ahead by remember(vault.id, saved.dcardHotPrefetchLimit) { mutableIntStateOf(saved.dcardHotPrefetchLimit ?: 0) }
+    var error by remember(vault.id) { mutableStateOf<String?>(null) }
+    var saving by remember(vault.id) { mutableStateOf(false) }
+
+    @Composable
+    fun Choice(label: String, value: Int, options: List<Pair<Int, String>>, below: Boolean = false, set: (Int) -> Unit) {
+        ChoiceRow(label, options.firstOrNull { it.first == value }?.second ?: "$value", below = below) { close ->
+            for ((option, name) in options) MenuCheck(name, option == value) { set(option); close() }
+        }
+    }
+
+    DcardBoardPicker(picked, typed, { picked = it; error = null }, { typed = it; error = null })
+    FormDivider()
+    Choice("Posts per board", perBoard, listOf(10 to "10 posts", 20 to "20 posts", 30 to "30 posts")) { perBoard = it }
+    FormDivider()
+    Choice("Background auto-sync", autoSync, listOf(0 to "Off (manual)", 30 to "Every 30 min", 60 to "Every hour", 180 to "Every 3 hours")) { autoSync = it }
+    FormDivider()
+    val aheadOptions = listOf(0 to "Off · Passive capture only (Recommended)", 10 to "Slow click · Top 10 visible", 30 to "Slow click · Top 30 visible")
+    Choice("Hot-post prefetch", ahead, aheadOptions, below = true) { ahead = it }
+    FormDivider()
+    error?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Theme.alert, fontSize = 13.sp) }
+    FormButton(if (saving) "Saving…" else "Save Dcard settings", enabled = !saving) {
+        val (boards, invalid) = DcardParser.boardChoice(picked, typed)
+        error = when {
+            invalid != null -> notADcardBoard(invalid)
+            boards.isEmpty() -> "Pick at least one Dcard board to sync."
+            boards.size > DcardParser.MAX_BOARDS -> TOO_MANY_DCARD_BOARDS
+            else -> null
+        }
+        if (error == null) {
+            saving = true
+            scope.launch {
+                try {
+                    saveDcard(model, vault.id) {
+                        it.copy(dcardBoards = boards, dcardPostsPerBoard = perBoard, dcardAutoSyncMinutes = autoSync, dcardHotPrefetchLimit = ahead)
+                    }
+                    picked = boards
+                    typed = ""
+                    model.say("Dcard settings saved")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = PttFeeds.friendlyError(e, "Could not save Dcard settings.")
+                } finally {
+                    saving = false
+                }
+            }
+        }
+    }
+}
+
+/** Reader (`spec/ui/feed-settings.md`): how a Feed Space opens, what it keeps, and what it folds away, for everyone in it. */
 @Composable
 fun FeedReaderPrefsSection(
     vault: Vault,
@@ -1590,123 +1682,58 @@ fun FeedReaderPrefsSection(
         return
     }
     val chat = vault.chat ?: VaultChatSettings()
-    val feedCfg = chat.feed ?: SpaceFeedSettings(enabled = true)
-    var keywordInput by remember(vault.id) { mutableStateOf("") }
-    var authorInput by remember(vault.id) { mutableStateOf("") }
+    val feed = chat.feed ?: SpaceFeedSettings(enabled = true)
+    val savedWords = feed.mutedKeywords.orEmpty().joinToString(", ")
+    val savedAuthors = feed.mutedAuthors.orEmpty().joinToString(", ")
+    var words by remember(vault.id, savedWords) { mutableStateOf(savedWords) }
+    var authors by remember(vault.id, savedAuthors) { mutableStateOf(savedAuthors) }
 
-    fun saveFeed(nextFeed: SpaceFeedSettings, done: String) {
-        onSaveChat(chat.copy(feed = nextFeed.copy(enabled = true)), done)
-    }
+    fun save(next: SpaceFeedSettings, done: String) = onSaveChat(chat.copy(feed = next.copy(enabled = true)), done)
 
-    FormSection("View", "How this feed space opens by default.") {
-        val currentMode = if (feedCfg.defaultMode == "latest") "latest" else "for-you"
-        val modeLabel = if (currentMode == "latest") "Latest" else "For You (Adaptive)"
-        ChoiceRow("Default feed view", modeLabel) { close ->
-            MenuCheck("For You (Adaptive)", currentMode == "for-you") {
-                close()
-                saveFeed(feedCfg.copy(defaultMode = null), "Default view: For You")
-            }
-            MenuCheck("Latest", currentMode == "latest") {
-                close()
-                saveFeed(feedCfg.copy(defaultMode = "latest"), "Default view: Latest")
-            }
+    FormSection(footer = "Which tab opens first in this Feed Space.") {
+        val latest = feed.defaultMode == "latest"
+        ChoiceRow("Default view", if (latest) "Latest" else "For You (Adaptive)") { close ->
+            MenuCheck("For You (Adaptive)", !latest) { close(); save(feed.copy(defaultMode = null), "Default view: For You") }
+            MenuCheck("Latest", latest) { close(); save(feed.copy(defaultMode = "latest"), "Default view: Latest") }
         }
     }
 
-    FormSection("Retention & calm mode") {
-        val retDays = feedCfg.retentionDays ?: 0
-        val retLabel = SpaceFeedSettings.RETENTION_OPTIONS.firstOrNull { it.first == retDays }?.second ?: "$retDays days"
-        ChoiceRow("Auto-prune old feed posts", retLabel) { close ->
-            for ((days, lbl) in SpaceFeedSettings.RETENTION_OPTIONS) {
-                MenuCheck(lbl, retDays == days) {
-                    close()
-                    saveFeed(
-                        feedCfg.copy(retentionDays = days.takeIf { it > 0 }),
-                        if (days > 0) "Auto-prune after $lbl" else "Auto-prune turned off",
-                    )
-                }
+    FormSection(
+        "Reader preferences",
+        "Auto-prune always keeps saved, pinned, commented, reacted, reminded, tagged, archived, shared, todo and Drive-saved posts.",
+    ) {
+        val days = feed.retentionDays ?: 0
+        val current = SpaceFeedSettings.RETENTION_OPTIONS.firstOrNull { it.first == days }?.second ?: "After $days days"
+        ChoiceRow("Auto-prune old feed posts", current) { close ->
+            for ((option, label) in SpaceFeedSettings.RETENTION_OPTIONS) MenuCheck(label, days == option) {
+                close()
+                save(
+                    feed.copy(retentionDays = option.takeIf { it > 0 }),
+                    if (option > 0) "Feed posts auto-prune after $option days" else "Feed posts kept forever",
+                )
             }
         }
         FormDivider()
-        SwitchRow("Calm mode", feedCfg.calmMode == true) { on ->
-            saveFeed(feedCfg.copy(calmMode = if (on) true else null), if (on) "Calm mode on" else "Calm mode off")
+        SwitchRow("Calm mode", feed.calmMode == true) { on ->
+            save(feed.copy(calmMode = on.takeIf { it }), if (on) "Calm mode on (unread badges hidden)" else "Calm mode off")
         }
-        FormText("Hide unread counts and unread dividers on this space")
+        Text(
+            "Hide unread counts and unread dividers on this space",
+            Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp), color = Theme.muted, fontSize = 13.sp,
+        )
     }
 
-    FormSection("Soft-mute keywords", "Posts containing these keywords collapse to a quiet 1-line bar you can still peek open.") {
-        val keywords = feedCfg.mutedKeywords.orEmpty()
-        if (keywords.isNotEmpty()) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (kw in keywords) {
-                    RemovableMuteChip(kw) {
-                        saveFeed(feedCfg.copy(mutedKeywords = (keywords - kw).ifEmpty { null }), "Unmuted “$kw”")
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FormField(keywordInput, { keywordInput = it.take(SpaceFeedSettings.MAX_MUTE_LEN) }, "Add keyword to mute…", Modifier.weight(1f)) {
-                val clean = keywordInput.trim()
-                if (clean.isNotEmpty()) {
-                    val next = SpaceFeedSettings.normalizeMuteList(keywords + clean, stripLeadingAt = false)
-                    keywordInput = ""
-                    saveFeed(feedCfg.copy(mutedKeywords = next), "Muted “$clean”")
-                }
-            }
-            TextButton(
-                enabled = keywordInput.isNotBlank(),
-                onClick = {
-                    val clean = keywordInput.trim()
-                    if (clean.isNotEmpty()) {
-                        val next = SpaceFeedSettings.normalizeMuteList(keywords + clean, stripLeadingAt = false)
-                        keywordInput = ""
-                        saveFeed(feedCfg.copy(mutedKeywords = next), "Muted “$clean”")
-                    }
-                },
-            ) { Text("Add") }
-        }
-    }
-
-    FormSection("Soft-mute authors", "Posts and comments by these authors collapse to a quiet blocked bar.") {
-        val authors = feedCfg.mutedAuthors.orEmpty()
-        if (authors.isNotEmpty()) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (au in authors) {
-                    RemovableMuteChip(au) {
-                        saveFeed(feedCfg.copy(mutedAuthors = (authors - au).ifEmpty { null }), "Unmuted $au")
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FormField(authorInput, { authorInput = it.take(SpaceFeedSettings.MAX_MUTE_LEN) }, "Add author / ID to mute…", Modifier.weight(1f)) {
-                val clean = authorInput.trim().trimStart('@')
-                if (clean.isNotEmpty()) {
-                    val next = SpaceFeedSettings.normalizeMuteList(authors + clean, stripLeadingAt = true)
-                    authorInput = ""
-                    saveFeed(feedCfg.copy(mutedAuthors = next), "Muted $clean")
-                }
-            }
-            TextButton(
-                enabled = authorInput.isNotBlank(),
-                onClick = {
-                    val clean = authorInput.trim().trimStart('@')
-                    if (clean.isNotEmpty()) {
-                        val next = SpaceFeedSettings.normalizeMuteList(authors + clean, stripLeadingAt = true)
-                        authorInput = ""
-                        saveFeed(feedCfg.copy(mutedAuthors = next), "Muted $clean")
-                    }
-                },
-            ) { Text("Add") }
+    FormSection(footer = "Matching posts collapse into a 1-line stub you can still peek at.") {
+        val label = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
+        Text("Soft-mute keywords (comma-separated)", label, color = Theme.muted, fontSize = 13.sp)
+        FormField(words, { words = it }, "spoilers, giveaway, promo", lines = 2)
+        Text("Soft-mute authors (comma-separated)", label, color = Theme.muted, fontSize = 13.sp)
+        FormField(authors, { authors = it }, "@noisyaccount, BrandName", lines = 2)
+        FormDivider()
+        FormButton("Save mufflers") {
+            fun list(text: String, authors: Boolean) =
+                SpaceFeedSettings.normalizeMuteList(text.split(',', '，', '\n'), stripLeadingAt = authors).ifEmpty { null }
+            save(feed.copy(mutedKeywords = list(words, false), mutedAuthors = list(authors, true)), "Soft-mute mufflers updated")
         }
     }
 }
@@ -1769,11 +1796,13 @@ fun FeedFetchLogsSection(vault: Vault) {
         "rate_limited" -> "Rate limited"
         "verify" -> "Verify"
         "error" -> "Error"
+        "skipped" -> "Skipped"
         else -> status.ifBlank { "OK" }
     }
 
     fun sourceLabel(source: String): String = when (source.lowercase()) {
         "passive" -> "Passive"
+        "passive-only" -> "Passive only"
         "spa-passive", "spa-click" -> "SPA click"
         "board-sync" -> "Board sync"
         "auto" -> "Auto"
@@ -1870,7 +1899,9 @@ fun FeedFetchLogsSection(vault: Vault) {
         error?.let {
             Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.5.sp, color = Theme.alert)
         }
-        if (!loading && logs.isEmpty() && error == null) {
+        if (loading && logs.isEmpty()) {
+            FormText("Loading fetch history…")
+        } else if (logs.isEmpty() && error == null) {
             val kindHint = if (kindFilter == "all") "" else "${kindFilter} "
             FormText("No ${kindHint}fetch activity recorded yet. Sync a board, refetch a post, or browse Dcard to see recent fetches here.")
         } else {
@@ -2270,19 +2301,21 @@ fun FeedAlgorithmSection(vault: Vault? = null) {
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(label, fontSize = 14.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium, color = Theme.text)
-                    PerBoardAiRow(
-                        boardLabel = whose,
-                        digestOn = digestOn,
-                        digestBusy = busy || rowBusy("digest"),
-                        onToggleDigest = { toggleAutoSummary("digest", keys, !digestOn, "$busyKey:digest", whose) },
-                        postOn = postOn,
-                        postBusy = busy || rowBusy("post"),
-                        onTogglePost = { toggleAutoSummary("post", keys, !postOn, "$busyKey:post", whose) },
-                        supportsComments = commentKeys.isNotEmpty(),
-                        commentsOn = commentsOn,
-                        commentsBusy = busy || rowBusy("comments"),
-                        onToggleComments = { toggleAutoSummary("comments", commentKeys, !commentsOn, "$busyKey:comments", whose) },
-                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        PerBoardAiPills(
+                            boardLabel = whose,
+                            digestOn = digestOn,
+                            digestBusy = busy || rowBusy("digest"),
+                            onToggleDigest = { toggleAutoSummary("digest", keys, !digestOn, "$busyKey:digest", whose) },
+                            postOn = postOn,
+                            postBusy = busy || rowBusy("post"),
+                            onTogglePost = { toggleAutoSummary("post", keys, !postOn, "$busyKey:post", whose) },
+                            supportsComments = commentKeys.isNotEmpty(),
+                            commentsOn = commentsOn,
+                            commentsBusy = busy || rowBusy("comments"),
+                            onToggleComments = { toggleAutoSummary("comments", commentKeys, !commentsOn, "$busyKey:comments", whose) },
+                        )
+                    }
                 }
             }
             if (shownBoards.size >= 2) {
@@ -2529,7 +2562,7 @@ private fun allBoardSourceKeys(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PerBoardAiRow(
+private fun PerBoardAiPills(
     boardLabel: String,
     digestOn: Boolean,
     digestBusy: Boolean,
@@ -2542,34 +2575,28 @@ private fun PerBoardAiRow(
     commentsBusy: Boolean,
     onToggleComments: () -> Unit,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
+    FeedAiTogglePill(
+        label = "Auto-digest",
+        active = digestOn,
+        busy = digestBusy,
+        contentDesc = "Auto-digest for $boardLabel",
+        onClick = onToggleDigest,
+    )
+    FeedAiTogglePill(
+        label = "Post on open",
+        active = postOn,
+        busy = postBusy,
+        contentDesc = "Auto-summarize post on open for $boardLabel",
+        onClick = onTogglePost,
+    )
+    if (supportsComments) {
         FeedAiTogglePill(
-            label = "Auto-digest",
-            active = digestOn,
-            busy = digestBusy,
-            contentDesc = "Auto-digest for $boardLabel",
-            onClick = onToggleDigest,
+            label = "Comments on open",
+            active = commentsOn,
+            busy = commentsBusy,
+            contentDesc = "Auto-summarize comments on open for $boardLabel",
+            onClick = onToggleComments,
         )
-        FeedAiTogglePill(
-            label = "Post on open",
-            active = postOn,
-            busy = postBusy,
-            contentDesc = "Auto-summarize post on open for $boardLabel",
-            onClick = onTogglePost,
-        )
-        if (supportsComments) {
-            FeedAiTogglePill(
-                label = "Comments on open",
-                active = commentsOn,
-                busy = commentsBusy,
-                contentDesc = "Auto-summarize comments on open for $boardLabel",
-                onClick = onToggleComments,
-            )
-        }
     }
 }
 
@@ -2579,6 +2606,7 @@ private fun FeedAiTogglePill(
     active: Boolean,
     busy: Boolean,
     contentDesc: String,
+    tint: Color? = null,
     onClick: () -> Unit,
 ) {
     Text(
@@ -2587,14 +2615,14 @@ private fun FeedAiTogglePill(
         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
         color = when {
             busy -> Theme.muted
-            active -> Theme.accent
+            active -> tint ?: Theme.accent
             else -> Theme.text
         },
         modifier = Modifier
             .semantics { contentDescription = contentDesc; selected = active }
             .clip(RoundedCornerShape(999.dp))
-            .background(if (active) Theme.accentSoft else Theme.sunken)
-            .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+            .background(if (active) tint?.copy(alpha = 0.12f) ?: Theme.accentSoft else Theme.sunken)
+            .border(1.dp, if (active) tint ?: Theme.accent else Theme.line, RoundedCornerShape(999.dp))
             .clickable(enabled = !busy, onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 4.dp),
     )
@@ -2650,23 +2678,6 @@ private fun AlgorithmWeightSection(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun RemovableMuteChip(label: String, onRemove: () -> Unit) {
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(Theme.sunken)
-            .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
-            .clickable(onClick = onRemove)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(label, fontSize = 12.5.sp, color = Theme.text)
-        Icon(Icons.Outlined.Close, "Remove $label", Modifier.size(13.dp), tint = Theme.muted)
     }
 }
 

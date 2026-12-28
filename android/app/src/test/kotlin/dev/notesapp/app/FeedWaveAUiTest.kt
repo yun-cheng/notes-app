@@ -1,7 +1,12 @@
 package dev.notesapp.app
 
 import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -11,7 +16,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.CardFeedSource
 import dev.notesapp.core.DcardComment
@@ -137,15 +144,15 @@ class FeedWaveAUiTest {
         // Open Sources & sync -> add Push bridge -> reveals token -> rotate token -> pause
         composeRule.onNodeWithText("Sources & sync").performScrollTo().performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Add source").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("+ Add feed source").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Add source").performClick()
-        composeRule.onNodeWithText("Push bridge").performClick()
+        composeRule.onNodeWithText("+ Add feed source").performClick()
+        composeRule.onNodeWithText("Advanced / Import").performClick()
         composeRule.onNodeWithText("Create bridge").performScrollTo().performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Bearer token").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Copy token").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Done — hide credentials").performScrollTo().performClick()
+        composeRule.onNodeWithText("Done").performScrollTo().performClick()
         composeRule.onNodeWithText("Pause").performScrollTo().performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Resume").fetchSemanticsNodes().isNotEmpty()
@@ -169,6 +176,56 @@ class FeedWaveAUiTest {
             server.vaults.firstOrNull { it.id == feedVault.id }?.chat?.feed?.calmMode == true
         }
         assertTrue(server.vaults.first { it.id == feedVault.id }.chat?.feed?.calmMode == true)
+        composeRule.onNodeWithText("Soft-mute keywords (comma-separated)").performScrollTo()
+        composeRule.onNodeWithText("spoilers, giveaway, promo").performScrollTo().performTextInput("spoiler, Giveaway，spoiler")
+        // Pressed by its action: the last message still covers it, as time stands still here.
+        composeRule.onNodeWithText("Save mufflers").performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) { savedFeed(feedVault.id)?.mutedKeywords == listOf("spoiler", "Giveaway") }
+        assertTrue(savedFeed(feedVault.id)?.calmMode == true)
+    }
+
+    private fun savedFeed(id: String) = model.vault(id)?.chat?.feed
+
+    @Test
+    fun followsDcardBoardsAndKeepsTheSpacesOtherSettings() {
+        val space = Vault(
+            id = "v-dc", name = "Dcard", owner_id = server.account.id, created_at = 2_000L,
+            chat = VaultChatSettings(feed = SpaceFeedSettings(enabled = true, mutedKeywords = listOf("spoiler"), dcardHotPrefetchLimit = 10)),
+        )
+        server.vaults.add(space)
+        model = NotesUiTestEnv.createModel(context, server)
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) { model.vault(space.id)?.let { FeedSourcesSection(it) } }
+                }
+            }
+        }
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("+ Add feed source").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("+ Add feed source").performClick()
+        composeRule.onNodeWithText("Dcard").performClick()
+        composeRule.onNodeWithText("股票").performScrollTo().performClick()
+        val typed = "Another board’s name or URL (e.g. photography)"
+        composeRule.onNodeWithText(typed).performScrollTo().performTextInput("not a board!")
+        composeRule.onNodeWithText("Create bridge").performScrollTo().performClick()
+        composeRule.onNodeWithText("“board!” isn’t a valid", substring = true).assertExists()
+        assertTrue(savedFeed(space.id)?.dcardBoards.isNullOrEmpty())
+
+        composeRule.onNodeWithText("not a board!").performTextReplacement("photography")
+        composeRule.onNodeWithText("Create bridge").performScrollTo().performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { savedFeed(space.id)?.dcardBoards == listOf("stock", "photography") }
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Save Dcard settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Slow click · Top 10 visible").assertExists()
+        composeRule.onNodeWithText("科技業").performScrollTo().performClick()
+        composeRule.onNodeWithText("Save Dcard settings").performScrollTo().performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { savedFeed(space.id)?.dcardBoards == listOf("stock", "photography", "tech_job") }
+        val kept = savedFeed(space.id)
+        assertEquals(10, kept?.dcardHotPrefetchLimit)
+        assertEquals(listOf("spoiler"), kept?.mutedKeywords)
     }
 
     @Test

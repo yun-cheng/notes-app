@@ -167,10 +167,10 @@ data class SpaceFeedSettings(
 
         val RETENTION_OPTIONS: List<Pair<Int, String>> = listOf(
             0 to "Keep forever",
-            7 to "7 days",
-            14 to "14 days",
-            30 to "30 days",
-            90 to "90 days",
+            7 to "After 7 days",
+            14 to "After 14 days",
+            30 to "After 30 days",
+            90 to "After 90 days",
         )
 
         fun normalizeMuteList(rawList: List<String>, stripLeadingAt: Boolean = false): List<String> {

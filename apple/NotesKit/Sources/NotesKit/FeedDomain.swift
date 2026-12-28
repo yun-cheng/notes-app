@@ -2193,7 +2193,8 @@ public enum FeedDisplay {
             let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
             guard kv.count == 2 else { continue }
             let k = kv[0]
-            let v = kv[1].removingPercentEncoding ?? kv[1]
+            let spaced = kv[1].replacingOccurrences(of: "+", with: " ") // the web writes a space as "+"
+            let v = spaced.removingPercentEncoding ?? spaced
             switch k {
             case "minPush": out.minPush = max(0, min(100, Int(v) ?? 0))
             case "skipAnn": out.skipAnnouncements = (v != "0" && v.lowercased() != "false")
@@ -2209,12 +2210,11 @@ public enum FeedDisplay {
     public static func pttFilterSummary(_ urlString: String?) -> String? {
         let f = parsePttFeedUrlFilters(urlString)
         var parts: [String] = []
-        if f.minPush >= 100 { parts.append("爆 (100+)") }
-        else if f.minPush > 0 { parts.append("≥\(f.minPush) 推") }
-        if !f.skipAnnouncements { parts.append("Includes [公告]") }
+        if f.minPush >= 100 { parts.append("爆") } else if f.minPush > 0 { parts.append("≥\(f.minPush)推") }
         if !f.titleTags.isEmpty { parts.append(f.titleTags.map { "[\($0)]" }.joined(separator: " ")) }
-        if !f.keywords.isEmpty { parts.append("Keywords: \(f.keywords.joined(separator: ", "))") }
-        if !f.authors.isEmpty { parts.append("Authors: \(f.authors.joined(separator: ", "))") }
+        if !f.keywords.isEmpty { parts.append("關鍵字: \(f.keywords.joined(separator: ", "))") }
+        if !f.authors.isEmpty { parts.append("作者: \(f.authors.joined(separator: ", "))") }
+        if !f.skipAnnouncements { parts.append("含公告") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

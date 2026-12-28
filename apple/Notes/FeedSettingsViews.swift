@@ -114,7 +114,7 @@ struct FeedSourcesHubView: View {
         case rss = "RSS / Web"
         case ptt = "PTT Board"
         case dcard = "Dcard"
-        case advanced = "Bridge & OPML"
+        case advanced = "Advanced / Import"
     }
 
     private enum BusyAction: Equatable { case sync, pause, rotate, remove, saveFilters }
@@ -127,10 +127,10 @@ struct FeedSourcesHubView: View {
 
     private static let maxFeedsPerVault = 25
     private static let intervalOptions: [(minutes: Int, label: String)] = [
-        (15, "Every 15m"),
-        (30, "Every 30m"),
-        (60, "Every 1h"),
-        (360, "Every 6h"),
+        (15, "Every 15 min"),
+        (30, "Every 30 min"),
+        (60, "Every hour"),
+        (360, "Every 6 hours"),
     ]
     private static let platformOptions: [(id: String, label: String)] = [
         ("rss", "RSS / Website"),
@@ -346,12 +346,14 @@ struct FeedSourcesHubView: View {
                 if loading {
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text("Loading feed sources…").foregroundStyle(Theme.muted)
+                        Text("Loading feeds…").foregroundStyle(Theme.muted)
                     }
                 } else if let loadError {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(loadError).font(.callout).foregroundStyle(Theme.alert)
                         Button("Retry") { Task { await loadFeeds() } }
+                        // Adding one doesn't need the list.
+                        if !adding { addSourceButton }
                     }
                 } else if feeds.isEmpty && !adding {
                     VStack(alignment: .leading, spacing: 6) {
@@ -359,7 +361,7 @@ struct FeedSourcesHubView: View {
                         Text("Follow RSS feeds, blogs, or boards in this space.")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
-                        Button("Add feed source") { startAdding() }
+                        addSourceButton
                             .prominentOnAccent()
                             .controlSize(.small)
                             .padding(.top, 2)
@@ -370,9 +372,7 @@ struct FeedSourcesHubView: View {
                         feedRow(feed)
                     }
                     if !adding && remainingSlots > 0 {
-                        Button(action: startAdding) {
-                            Label("Add feed source", systemImage: "plus")
-                        }
+                        addSourceButton
                     }
                     if let disabledMsg = cloudAiDisabledMessage {
                         Text(disabledMsg)
@@ -382,7 +382,7 @@ struct FeedSourcesHubView: View {
                 }
             } header: {
                 HStack {
-                    Text("Connected sources")
+                    Text("Feed sources")
                     Spacer()
                     Text("\(feeds.count)/\(Self.maxFeedsPerVault)")
                         .font(.caption.monospacedDigit())
@@ -436,7 +436,7 @@ struct FeedSourcesHubView: View {
             titleVisibility: .visible
         ) {
             if let target = pendingRemove {
-                Button("Remove", role: .destructive) {
+                Button("Confirm remove", role: .destructive) {
                     pendingRemove = nil
                     Task { await removeFeed(target) }
                 }
@@ -451,7 +451,7 @@ struct FeedSourcesHubView: View {
             titleVisibility: .visible
         ) {
             if let target = pendingRotate {
-                Button("Rotate token", role: .destructive) {
+                Button("Replace old token", role: .destructive) {
                     pendingRotate = nil
                     Task { await rotateToken(target) }
                 }
@@ -460,6 +460,10 @@ struct FeedSourcesHubView: View {
         } message: {
             Text("The previous bridge token stops working immediately. You'll get a new one-time token to copy.")
         }
+    }
+
+    private var addSourceButton: some View {
+        Button(action: startAdding) { Label("Add feed source", systemImage: "plus") }
     }
 
     private func hasDcardContext(_ vault: Vault) -> Bool {
@@ -498,7 +502,7 @@ struct FeedSourcesHubView: View {
         dcardBoards = fs?.dcardBoards ?? []
         dcardPrefPerBoard = fs?.dcardPostsPerBoard ?? 20
         dcardPrefAutoSync = fs?.dcardAutoSyncMinutes ?? 0
-        dcardPrefHotLimit = fs?.dcardHotPrefetchLimit ?? 10
+        dcardPrefHotLimit = fs?.dcardHotPrefetchLimit ?? 0
     }
 
     private func startAdding() {
@@ -599,6 +603,11 @@ struct FeedSourcesHubView: View {
                 }
                 Spacer(minLength: 0)
             }
+            if skipDcardBridge, let boards = vault?.chat?.feed?.dcardBoards {
+                Text("Boards: \(boards.map { DcardFeeds.forumDisplayName(alias: $0) }.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(Theme.accent)
+            }
             if isPtt, let summary = FeedDisplay.pttFilterSummary(feed.url) {
                 Text(summary)
                     .font(.caption)
@@ -611,11 +620,8 @@ struct FeedSourcesHubView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            let statusLine: String = {
-                if isPush { return "Push bridge · \(feed.lastItemCount) imported" }
-                let polled = feed.lastPolledAt.map { FeedDisplay.formatRelativeTime(ms: $0) } ?? "Not synced yet"
-                return "Every \(feed.intervalMinutes)m · \(polled) · \(feed.lastItemCount) imported"
-            }()
+            let kind = isPush ? "Push bridge" : "Every \(feed.intervalMinutes)m"
+            let statusLine = "\(kind) · \(FeedDisplay.syncedAgo(feed.lastPolledAt)) · \(feed.lastItemCount) imported"
             Text(statusLine)
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
@@ -648,7 +654,7 @@ struct FeedSourcesHubView: View {
                     .disabled(isBusy || feed.paused)
                 }
                 if isPtt && !isPush {
-                    Button(editingFilterFeedId == feed.id ? "Done" : "Filters") {
+                    Button("Filters") {
                         if editingFilterFeedId == feed.id {
                             editingFilterFeedId = nil
                         } else {
@@ -685,7 +691,7 @@ struct FeedSourcesHubView: View {
     @ViewBuilder
     private func inlinePttFilterEditor(_ feed: SpaceFeedItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Min push", selection: $editMinPush) {
+            Picker("Minimum push count", selection: $editMinPush) {
                 ForEach(PttFeeds.minPushOptions, id: \.value) { opt in
                     Text(opt.label).tag(opt.value)
                 }
@@ -919,10 +925,9 @@ struct FeedSourcesHubView: View {
 
     private var addSubmitTitle: String {
         switch addTab {
-        case .rss: "Add & sync"
-        case .ptt: "Add PTT board"
-        case .dcard: dcardRsshubUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Create Dcard bridge" : "Add Dcard RSSHub"
-        case .advanced: "Create push bridge"
+        case .rss, .ptt: "Add & sync"
+                case .dcard: dcardRsshubUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Create bridge" : "Add & sync"
+        case .advanced: "Create bridge"
         }
     }
 
@@ -971,7 +976,7 @@ struct FeedSourcesHubView: View {
 
     @ViewBuilder
     private func dcardPreferencesSection(_ vault: Vault) -> some View {
-        Section("Dcard boards & sync preferences") {
+        Section("Dcard boards & extension") {
             FlowLayout(spacing: 6) {
                 ForEach(DcardFeeds.forumPresets) { preset in
                     let active = dcardPrefBoards.contains(preset.alias)
@@ -1012,16 +1017,22 @@ struct FeedSourcesHubView: View {
             }
             Picker("Background auto-sync", selection: $dcardPrefAutoSync) {
                 Text("Off (manual)").tag(0)
-                Text("Every 30m").tag(30)
-                Text("Every 1h").tag(60)
-                Text("Every 3h").tag(180)
+                Text("Every 30 min").tag(30)
+                Text("Every hour").tag(60)
+                Text("Every 3 hours").tag(180)
             }
             Picker("Hot-post prefetch", selection: $dcardPrefHotLimit) {
-                Text("Off").tag(0)
-                Text("Top 10").tag(10)
-                Text("Top 30").tag(30)
+                Text("Off · Passive capture only (Recommended)").tag(0)
+                Text("Slow click · Top 10 visible").tag(10)
+                Text("Slow click · Top 30 visible").tag(30)
             }
-            Button(savingDcardPrefs ? "Saving…" : "Save Dcard preferences") {
+            #if os(iOS)
+            .pickerStyle(.navigationLink)
+            #endif
+            Text("Getting posts needs the Notes Social Feed Bridge extension in Chrome on a computer.")
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+            Button(savingDcardPrefs ? "Saving…" : "Save Dcard settings") {
                 Task { await saveDcardPreferences(vault) }
             }
             .disabled(savingDcardPrefs)
@@ -1499,6 +1510,8 @@ struct FeedSourcesHubView: View {
             if !addOnly { list.remove(at: idx) }
         } else if list.count < DcardFeeds.maxBoards {
             list.append(alias)
+        } else {
+            model.say("Choose up to \(DcardFeeds.maxBoards) Dcard boards per space.")
         }
     }
 
@@ -1572,14 +1585,15 @@ struct FeedSourcesHubView: View {
                         platform: "dcard",
                         title: dcardLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Dcard Push Bridge" : dcardLabel
                     )
-                    if !dcardBoards.isEmpty && vault.isFeedSpace {
-                        var chat = vault.chat ?? Vault.ChatSettings()
+                    if let fresh = model.vault(targetId), fresh.isFeedSpace {
+                        var chat = fresh.chat ?? Vault.ChatSettings()
                         var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
                         fs.enabled = true
-                        fs.dcardBoards = dcardBoards
+                        let picked = dcardBoards.isEmpty ? (fs.dcardBoards ?? []) : dcardBoards
+                        fs.dcardBoards = picked.isEmpty ? ["trending", "tech_job", "stock"] : picked
                         chat.feed = fs
-                        try? await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
-                        dcardPrefBoards = dcardBoards
+                        try await VaultEncryption(model: model).save(fresh, VaultChanges(chat: .some(chat.normalized)))
+                        if targetId == vaultId { dcardPrefBoards = fs.dcardBoards ?? [] }
                     }
                 } else {
                     if DcardFeeds.isDirectDcardHost(rsshub) {
@@ -1788,9 +1802,14 @@ struct FeedSourcesHubView: View {
     @MainActor
     private func saveDcardPreferences(_ vault: Vault) async {
         guard vault.isFeedSpace, vault.isAdmin, !model.viewOnly else { return }
+        guard !dcardPrefBoards.isEmpty else {
+            model.say("Pick at least one Dcard board to sync.")
+            return
+        }
         let targetId = vault.id
         savingDcardPrefs = true
         defer { if targetId == vaultId { savingDcardPrefs = false } }
+        let vault = model.vault(targetId) ?? vault // as it is now: its settings are saved whole
         var chat = vault.chat ?? Vault.ChatSettings()
         var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
         fs.enabled = true
@@ -1801,9 +1820,9 @@ struct FeedSourcesHubView: View {
         chat.feed = fs
         do {
             try await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
-            if targetId == vaultId { model.say("Dcard preferences saved") }
+            if targetId == vaultId { model.say("Dcard settings saved") }
         } catch {
-            if targetId == vaultId { model.say(PttFeeds.friendlyError(error, fallback: "Could not save Dcard preferences.")) }
+            if targetId == vaultId { model.say(PttFeeds.friendlyError(error, fallback: "Could not save Dcard settings.")) }
         }
     }
 
@@ -1907,7 +1926,7 @@ struct FeedReaderSettingsView: View {
                         Picker("Default view", selection: Binding(
                             get: { fs.defaultMode == "latest" ? "latest" : "for-you" },
                             set: { next in
-                                updateFeedSettings(vault, done: "Default view updated") { $0.defaultMode = next == "latest" ? "latest" : nil }
+                                updateFeedSettings(vault, done: next == "latest" ? "Default view: Latest" : "Default view: For You") { $0.defaultMode = next == "latest" ? "latest" : nil }
                             }
                         )) {
                             Text("For You (Adaptive)").tag("for-you")
@@ -1920,7 +1939,7 @@ struct FeedReaderSettingsView: View {
                         Picker("Auto-prune old feed posts", selection: Binding(
                             get: { fs.retentionDays ?? 0 },
                             set: { days in
-                                updateFeedSettings(vault, done: days > 0 ? "Auto-prune set to \(days) days" : "Auto-prune off") {
+                                updateFeedSettings(vault, done: days > 0 ? "Feed posts auto-prune after \(days) days" : "Feed posts kept forever") {
                                     $0.retentionDays = days > 0 ? days : nil
                                 }
                             }
@@ -1933,7 +1952,7 @@ struct FeedReaderSettingsView: View {
                         Toggle(isOn: Binding(
                             get: { fs.calmMode == true },
                             set: { on in
-                                updateFeedSettings(vault, done: on ? "Calm mode on" : "Calm mode off") {
+                                updateFeedSettings(vault, done: on ? "Calm mode on (unread badges hidden)" : "Calm mode off") {
                                     $0.calmMode = on ? true : nil
                                 }
                             }
@@ -1966,7 +1985,7 @@ struct FeedReaderSettingsView: View {
                         Button(saving ? "Saving…" : "Save mufflers") {
                             let kw = splitList(keywordsText)
                             let au = splitList(authorsText)
-                            updateFeedSettings(vault, done: "Soft-mute mufflers saved") {
+                            updateFeedSettings(vault, done: "Soft-mute mufflers updated") {
                                 $0.mutedKeywords = kw.isEmpty ? nil : kw
                                 $0.mutedAuthors = au.isEmpty ? nil : au
                             }

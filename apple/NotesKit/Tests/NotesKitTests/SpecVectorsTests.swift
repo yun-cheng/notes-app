@@ -704,10 +704,12 @@ import Testing
         struct Synced: Decodable { let name: String; let at: Int64?; let now: Int64; let expected: String }
         struct Boards: Decodable { let name: String; let picked: [String]; let typed: String; let boards: [String]; let invalid: String? }
         struct Settings: Decodable { let name: String; let feed: Vault.FeedSettings; let expected: JSONValue }
+        struct Filters: Decodable { let name: String; let url: String; let expected: String }
         struct Name: Decodable { let alias: String; let expected: String }
         let synced: [Synced]
         let dcardBoards: [Boards]
         let dcardSettings: [Settings]
+        let pttFilters: [Filters]
         let dcardNames: [Name]
     }
 
@@ -724,6 +726,9 @@ import Testing
         for c in v.dcardSettings {
             let kept = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(c.feed))
             #expect(kept == c.expected, "\(c.name)")
+        }
+        for c in v.pttFilters {
+            #expect((FeedDisplay.pttFilterSummary(c.url) ?? "") == c.expected, "\(c.name)")
         }
         for c in v.dcardNames {
             #expect(DcardFeeds.forumDisplayName(alias: c.alias) == c.expected, "\(c.alias)")

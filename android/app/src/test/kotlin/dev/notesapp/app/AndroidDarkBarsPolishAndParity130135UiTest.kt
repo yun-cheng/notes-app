@@ -194,7 +194,6 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                         card = card,
                         vault = feedVault,
                         isRead = false,
-                        calmMode = false,
                         liveCommentCount = 0,
                         onOpen = { opened++ },
                         onFilterSource = {},

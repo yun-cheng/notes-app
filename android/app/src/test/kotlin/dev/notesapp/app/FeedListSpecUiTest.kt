@@ -439,6 +439,20 @@ class FeedListSpecUiTest {
     }
 
     @Test
+    fun forYouHasTheSummaryAboveTheTitleAndPostsFromEdgeToEdge() {
+        server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-list", summary = "Short of it")
+        open(mapOf("a" to post("Alpha", 5), "b" to post("Beta", 10)), forYou)
+        waitFor("Short of it")
+        fun bounds(text: String) = composeRule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
+        assertTrue(bounds("Short of it").bottom <= bounds("Alpha").top)
+        // Icons alone, with a number only where Dcard has one.
+        assertTrue(says("Like post") && says("Bookmark post"))
+        assertFalse(shown("Like") || shown("Save") || shown("Comments"))
+        // Its words start 58 dp from the edge of the screen: 16, the 32 dp face and 10.
+        assertEquals(58f, bounds("Alpha").left / context.resources.displayMetrics.density, 0.5f)
+    }
+
+    @Test
     fun postsOnOneStoryShareACardThatOpensAndCloses() {
         open(mapOf("a" to ptt("[新聞] 台積電法說會", 30), "b" to ptt("Re: [新聞] 台積電法說會", 5)), SpaceFeedSettings(enabled = true))
         waitFor("Story cluster · 2 posts (PTT)")

@@ -4,19 +4,23 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -32,12 +36,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -100,19 +107,18 @@ object FeedOrders {
 @Composable
 fun FeedStoryCard(story: FeedStory, open: Boolean, onToggle: () -> Unit, post: @Composable (RankedFeedItem, FeedCardPlace) -> Unit) {
     val mark = Theme.accent.copy(alpha = 0.45f)
+    val narrow = feedEdgeToEdge()
+    val side = if (narrow) 16.dp else 18.dp
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Theme.surface)
             .drawWithContent {
                 drawContent()
                 if (story.exploratory) drawRect(mark, size = Size(3.dp.toPx(), size.height))
-            }
-            .border(1.dp, Theme.line, RoundedCornerShape(14.dp)),
+            },
     ) {
         FlowRow(
-            Modifier.fillMaxWidth().background(Theme.sunken.copy(alpha = 0.65f)).padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().background(Theme.sunken.copy(alpha = 0.65f)).padding(horizontal = side, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             story.ribbon?.let { Text(it, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Theme.accent) }
@@ -124,7 +130,7 @@ fun FeedStoryCard(story: FeedStory, open: Boolean, onToggle: () -> Unit, post: @
         post(story.primary, FeedCardPlace.STORY)
         if (story.related.isNotEmpty()) {
             // Under the words of the post above, past its avatar.
-            Column(Modifier.fillMaxWidth().padding(start = 56.dp, end = 12.dp, bottom = 6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = if (narrow) 58.dp else 66.dp, end = side, bottom = 6.dp)) {
                 Text(
                     story.toggleLabel(open),
                     Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 8.dp),
@@ -137,6 +143,70 @@ fun FeedStoryCard(story: FeedStory, open: Boolean, onToggle: () -> Unit, post: @
                     post(item, FeedCardPlace.RELATED)
                 }
             }
+        }
+    }
+}
+
+/** Under 640 dp the ranked views' posts run from edge to edge, as the web's. */
+@Composable
+fun feedEdgeToEdge(): Boolean = LocalConfiguration.current.screenWidthDp < 640
+
+/**
+ * One post's part of the surface that the ranked views' posts share: rounded where it starts and ends, with a line under
+ * each. [edgeToEdge], it reaches past the list's padding and has only the lines.
+ */
+@Composable
+fun Modifier.feedSurface(first: Boolean, last: Boolean, edgeToEdge: Boolean): Modifier {
+    val line = Theme.line
+    if (edgeToEdge) return this
+        .padding(top = if (first) 8.dp else 0.dp)
+        .layout { measurable, constraints ->
+            val bleed = 16.dp.roundToPx()
+            val placed = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + 2 * bleed, maxWidth = constraints.maxWidth + 2 * bleed))
+            layout(constraints.maxWidth, placed.height) { placed.place(-bleed, 0) }
+        }
+        .drawWithContent {
+            drawContent()
+            val thick = 1.dp.toPx()
+            if (first) drawRect(line, size = Size(size.width, thick))
+            drawRect(line, Offset(0f, size.height - thick), Size(size.width, thick))
+        }
+    val shape = RoundedCornerShape(
+        topStart = if (first) 20.dp else 0.dp, topEnd = if (first) 20.dp else 0.dp,
+        bottomStart = if (last) 20.dp else 0.dp, bottomEnd = if (last) 20.dp else 0.dp,
+    )
+    return this
+        .padding(top = if (first) 8.dp else 0.dp)
+        .wrapContentWidth(Alignment.CenterHorizontally)
+        .widthIn(max = 640.dp)
+        .fillMaxWidth()
+        .clip(shape)
+        .background(Theme.surface)
+        .drawWithContent {
+            drawContent()
+            // The whole outline, with an open end left outside so that only the sides and the line below show.
+            val thick = 1.dp.toPx()
+            val round = 20.dp.toPx()
+            val above = if (first) 0f else 2 * round
+            clipRect {
+                drawRoundRect(
+                    line, Offset(thick / 2, thick / 2 - above),
+                    Size(size.width - thick, size.height - thick + above + if (last) 0f else 2 * round),
+                    CornerRadius(round), Stroke(thick),
+                )
+                if (!last) drawRect(line, Offset(0f, size.height - thick), Size(size.width, thick))
+            }
+        }
+}
+
+/** Two side by side, or from 120 dp each when there are more, each 4 by 3. */
+@Composable
+fun FeedPhotoGrid(urls: List<String>, photo: @Composable (String, Modifier) -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val columns = if (urls.size == 2) 2 else ((maxWidth + 6.dp) / 126.dp).toInt().coerceAtLeast(2)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (row in urls.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (url in row) photo(url, Modifier.weight(1f).aspectRatio(4f / 3f))
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
@@ -327,8 +397,8 @@ private fun WeightButton(label: String, enabled: Boolean, onClick: () -> Unit) {
 
 /** A post while picking: it keeps its look, and anywhere on it picks it. */
 @Composable
-fun FeedPickableCard(picked: Boolean, onPick: () -> Unit, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
+fun FeedPickableCard(picked: Boolean, onSurface: Boolean, onPick: () -> Unit, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(if (onSurface) 0.dp else 14.dp)
     Box {
         content()
         Box(

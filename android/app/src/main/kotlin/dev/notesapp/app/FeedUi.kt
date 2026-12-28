@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
@@ -31,8 +31,8 @@ import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
@@ -48,14 +48,10 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -71,12 +67,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -88,13 +90,13 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.EntryReminders
 import dev.notesapp.core.FeedCardAi
 import dev.notesapp.core.FeedCategoryPick
-import dev.notesapp.core.FeedDisplay
 import dev.notesapp.core.FeedDigest
-import dev.notesapp.core.RankedFeedItem
+import dev.notesapp.core.FeedDisplay
 import dev.notesapp.core.FeedPostMedia
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.PttFeeds
 import dev.notesapp.core.PttPushTone
+import dev.notesapp.core.RankedFeedItem
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.ShortMediaLink
 import dev.notesapp.core.SpaceFeedSettings
@@ -103,18 +105,18 @@ import dev.notesapp.core.VaultChanges
 import dev.notesapp.core.VaultChatSettings
 import dev.notesapp.core.get
 import dev.notesapp.core.str
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
 import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /** What was picked in an open post, for the list of [vaultId]'s feed it goes back to. */
 sealed interface FeedQuickFilter {
@@ -559,15 +561,17 @@ fun voteOnFeedPost(model: AppModel, card: Card, vault: Vault?, next: Int, sayTak
 fun FeedMuffledRow(
     reason: String,
     author: String?,
+    onSurface: Boolean = false,
     onPeek: () -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Theme.sunken)
-            .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .then(
+                if (onSurface) Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                else Modifier.clip(RoundedCornerShape(10.dp)).background(Theme.sunken).border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -595,7 +599,6 @@ fun FeedPostCard(
     card: Card,
     vault: Vault?,
     isRead: Boolean,
-    calmMode: Boolean,
     liveCommentCount: Int?,
     onOpen: () -> Unit,
     onFilterSource: () -> Unit,
@@ -657,7 +660,7 @@ fun FeedPostCard(
             val resolved = FeedDisplay.resolveInlineImageUrl(raw) ?: return@mapNotNull null
             val k = FeedDisplay.feedImageDedupeKey(resolved) ?: resolved
             if (k in archivedSet || !seen.add(k)) null else resolved
-        }.take(3)
+        }
     }
 
     var menuOpen by remember(card.id) { mutableStateOf(false) }
@@ -682,8 +685,9 @@ fun FeedPostCard(
         safeUrl?.let { runCatching { uriHandler.openUri(it) } }
     }
 
-    val ownCard = place == FeedCardPlace.ALONE || wall || latest
-    val cardBg = if (isRead) Theme.surface.copy(alpha = 0.72f) else Theme.surface
+    val ownCard = wall || latest
+    val narrow = feedEdgeToEdge()
+    val cardBg = if (isRead) Theme.sunken.copy(alpha = 0.48f).compositeOver(Theme.surface) else if (ownCard) Theme.surface else Color.Transparent
     val titleColor = if (isRead) Theme.muted else Theme.text
 
     Column(
@@ -696,34 +700,22 @@ fun FeedPostCard(
     ) {
         if (wall) FeedWallMedia(card, previewImages, allowImageProxy, onOpen)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = if (related) 0.dp else 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(
+                horizontal = if (related) 0.dp else if (ownCard) 12.dp else if (narrow) 16.dp else 18.dp,
+                vertical = if (ownCard) 10.dp else if (related) 12.dp else 14.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else 12.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            // Left column: Avatar + unread dot
-            if (!related && !wall && !latest) Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(top = 2.dp),
-            ) {
-                FeedAvatar(
-                    name = header.primary,
-                    gender = feed.dcardAuthorGender,
-                    avatarUrl = feed.dcardAuthorAvatar,
-                    seed = feed.author ?: header.sourceLabel,
-                    size = 34.dp,
-                    allowProxy = allowAvatarProxy,
-                    proxyOnError = allowAvatarProxy,
-                )
-                if (!isRead && !calmMode) {
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Theme.accent),
-                    )
-                }
-            }
+            if (!related && !wall && !latest) FeedAvatar(
+                name = header.primary,
+                gender = feed.dcardAuthorGender,
+                avatarUrl = feed.dcardAuthorAvatar,
+                seed = feed.author ?: header.sourceLabel,
+                size = if (narrow) 32.dp else 36.dp,
+                allowProxy = allowAvatarProxy,
+                proxyOnError = allowAvatarProxy,
+            )
 
             val kind = aiSummary?.kind?.takeIf { allowAiExpand && !latest }?.let { FeedDigest.FEED_KIND_LABELS[it] }
             // Right column: Breadcrumb header + content + footer stats
@@ -752,32 +744,19 @@ fun FeedPostCard(
                                 Modifier.clickable { onFilterSource() }
                             } else Modifier,
                         )
-                        header.destination?.let { dest ->
+                        for ((crumb, onPick) in listOfNotNull(
+                            header.destination?.let { it to onFilterSource },
+                            header.category?.let { cat -> cat to { onFilterCategory(cat) } },
+                        )) {
                             Text("›", fontSize = 12.sp, color = Theme.muted)
                             Text(
-                                text = dest,
+                                text = crumb,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Theme.accent,
+                                color = Theme.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { onFilterSource() },
-                            )
-                        }
-                        header.category?.let { cat ->
-                            Text("›", fontSize = 12.sp, color = Theme.muted)
-                            Text(
-                                text = cat,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Theme.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Theme.accentSoft)
-                                    .clickable { onFilterCategory(cat) }
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                modifier = Modifier.clickable(onClick = onPick),
                             )
                         }
                         if (relTime.label.isNotEmpty() && !latest) {
@@ -826,12 +805,12 @@ fun FeedPostCard(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Outlined.StarOutline, null, Modifier.size(11.dp), tint = Theme.accent)
+                            Icon(Icons.Filled.Star, null, Modifier.size(11.dp), tint = Theme.muted)
                             Text(
                                 text = "${ranked.score}",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Theme.accent,
+                                color = Theme.muted,
                             )
                         }
                     }
@@ -992,6 +971,18 @@ fun FeedPostCard(
                     }
                 }
 
+                // Expandable 2-tier AI summary (unclamped summary -> inline fuller detailSummary, steady typography, expand_summary signal)
+                if (!wall && !latest && allowAiExpand && aiSummary != null && aiSummary.summary.isNotBlank()) {
+                    FeedCardExpandableAiSummary(
+                        card = card,
+                        ai = aiSummary,
+                        spaceSummaryLang = homeVault?.chat?.feed?.summaryLang,
+                        hasComments = feed.isPttArticle || (feed.isDcardArticle && (commentCount ?: 0) > 0),
+                        onOpenComments = onOpenComments,
+                        onExpand = onExpandSummary,
+                    )
+                }
+
                 // Title
                 if (wall) {
                     val caption = aiSummary?.summary?.trim().takeIf { allowAiExpand }.orEmpty().ifEmpty { displayTitle.ifBlank { excerpt } }
@@ -1008,59 +999,35 @@ fun FeedPostCard(
                     )
                 }
 
-                // Expandable 2-tier AI summary (unclamped summary -> inline fuller detailSummary, steady typography, expand_summary signal)
-                if (!wall && !latest && allowAiExpand && aiSummary != null && aiSummary.summary.isNotBlank()) {
-                    FeedCardExpandableAiSummary(
-                        card = card,
-                        ai = aiSummary,
-                        spaceSummaryLang = homeVault?.chat?.feed?.summaryLang,
-                        hasComments = feed.isPttArticle || (feed.isDcardArticle && (commentCount ?: 0) > 0),
-                        onOpenComments = onOpenComments,
-                        onExpand = onExpandSummary,
-                    )
-                }
-
                 // Multi-line excerpt
                 if (!wall && excerpt.isNotBlank() && excerpt != displayTitle && (latest || !excerpt.equals(aiSummary?.summary?.trim(), ignoreCase = true))) {
                     Text(
                         text = excerpt,
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp,
-                        color = Theme.muted,
+                        color = if (isRead) Theme.muted else Theme.text.copy(alpha = 0.78f).compositeOver(Theme.muted),
                         maxLines = if (related) 3 else 5,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                // Compact preview thumbnails (Dcard stickers render compact, borderless, max 140dp)
                 if (previewImages.isNotEmpty() && !related && !wall) {
-                    val allStickers = previewImages.all { FeedDisplay.isDcardStickerUrl(it) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        for (imgUrl in previewImages) {
-                            val isSticker = FeedDisplay.isDcardStickerUrl(imgUrl)
-                            FeedRemoteImage(
-                                url = imgUrl,
-                                contentDescription = if (isSticker) "View sticker" else "Post image",
-                                modifier = if (isSticker || allStickers) {
-                                    Modifier.widthIn(max = 140.dp).heightIn(max = 140.dp)
-                                } else {
-                                    Modifier
-                                        .weight(1f)
-                                        .height(if (previewImages.size == 1) 150.dp else 96.dp)
-                                },
-                                contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
-                                allowProxy = allowImageProxy,
-                                maxDim = 480,
-                                showBrokenLink = false,
-                                isSticker = isSticker,
-                                onClick = onOpen,
-                            )
-                        }
+                    val photo: @Composable (String, Modifier) -> Unit = { url, tile ->
+                        val sticker = FeedDisplay.isDcardStickerUrl(url)
+                        FeedRemoteImage(
+                            url = url,
+                            contentDescription = if (sticker) "View sticker" else "Post image",
+                            modifier = if (sticker) Modifier.widthIn(max = 140.dp).heightIn(max = 140.dp) else tile,
+                            contentScale = if (sticker) ContentScale.Fit else ContentScale.Crop,
+                            allowProxy = allowImageProxy,
+                            maxDim = if (previewImages.size == 1) 1080 else 480,
+                            showBrokenLink = false,
+                            isSticker = sticker,
+                            onClick = onOpen,
+                        )
                     }
+                    previewImages.singleOrNull()?.let { photo(it, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 360.dp)) }
+                        ?: FeedPhotoGrid(previewImages, photo)
                 }
 
                 // Those saved to Drive, which are the entry's own.
@@ -1072,7 +1039,7 @@ fun FeedPostCard(
                 val tags = remember(feed.dcardTopics) { feed.dcardTopics.take(3) }
                 val topics = remember(tags, aiSummary, allowAiExpand, latest) {
                     val known = tags.mapTo(HashSet()) { FeedDigest.feedLabelKey(it) }
-                    aiSummary?.labels.orEmpty().takeIf { allowAiExpand && !latest }.orEmpty().filter { known.add(FeedDigest.feedLabelKey(it)) }.take(3)
+                    aiSummary?.labels.orEmpty().takeIf { allowAiExpand && !latest }.orEmpty().filter { known.add(FeedDigest.feedLabelKey(it)) }
                 }
                 if (tags.isNotEmpty() || topics.isNotEmpty()) {
                     FlowRow(
@@ -1083,12 +1050,13 @@ fun FeedPostCard(
                             Text(
                                 text = "#$topic",
                                 fontSize = 11.5.sp,
-                                color = Theme.accent,
+                                color = Theme.muted,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(Theme.accentSoft)
+                                    .background(Theme.sunken)
+                                    .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
                                     .clickable { onPick(topic) }
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    .padding(horizontal = 9.dp, vertical = 2.dp),
                             )
                         }
                     }
@@ -1108,7 +1076,7 @@ fun FeedPostCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         FeedStatsStrip(
-                            card = card, commentCount = commentCount, vault = homeVault, interactive = true, sayTakenBack = sayTakenBack,
+                            card = card, commentCount = commentCount, vault = homeVault, interactive = true, sayTakenBack = sayTakenBack, showPushes = latest,
                             onOpenComments = onOpenComments,
                         )
                     }
@@ -1151,17 +1119,17 @@ private fun FeedCardExpandableAiSummary(
     var detailError by remember(card.id) { mutableStateOf<String?>(null) }
     val detailText = ai.detailSummary.trim()
     val stopPropInteraction = remember { MutableInteractionSource() }
+    val bar = Theme.accent
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (expanded) Theme.accentSoft.copy(alpha = 0.55f) else Theme.sunken)
-            .border(
-                1.dp,
-                if (expanded) Theme.accent.copy(alpha = 0.45f) else Theme.line,
-                RoundedCornerShape(10.dp),
-            ),
+            .clip(RoundedCornerShape(9.dp))
+            .background(bar.copy(alpha = 0.07f).compositeOver(Theme.sunken))
+            .drawWithContent {
+                drawContent()
+                drawRect(bar, size = Size(3.dp.toPx(), size.height))
+            },
     ) {
         Row(
             modifier = Modifier
@@ -1179,15 +1147,14 @@ private fun FeedCardExpandableAiSummary(
                         onExpand?.invoke()
                     }
                 }
-                .padding(horizontal = 9.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(start = 13.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Icon(Icons.Outlined.AutoAwesome, null, Modifier.padding(top = 2.dp).size(13.5.dp), tint = Theme.accent)
             Text(
                 text = ai.summary,
-                fontSize = 12.5.sp,
-                lineHeight = 17.5.sp,
+                fontSize = 13.5.sp,
+                lineHeight = 19.5.sp,
                 fontWeight = FontWeight.Normal,
                 color = Theme.text,
                 modifier = Modifier.weight(1f),
@@ -1321,6 +1288,8 @@ fun FeedStatsStrip(
     vault: Vault? = null,
     interactive: Boolean = false,
     sayTakenBack: Boolean = true,
+    /** PTT's score, which the ranked views leave out. */
+    showPushes: Boolean = true,
     onOpenComments: (() -> Unit)? = null,
 ) {
     val feed = card.feed ?: return
@@ -1334,14 +1303,17 @@ fun FeedStatsStrip(
     val isSaved = remember(interactRev, model.accountId, card.id, canInteract) {
         if (canInteract) FeedInteractionsStore.isSaved(model.accountId, card.id) else false
     }
-    val isPtt = feed.platform.equals("ptt", ignoreCase = true)
+    val pushes = showPushes && feed.platform.equals("ptt", ignoreCase = true) && (!feed.pttPushLabel.isNullOrBlank() || (feed.pttPushScore ?: 0) != 0)
     val isDcard = feed.isDcardArticle
     val impressions = remember(feed.dcardImpressions, feed.dcardImpressionLabel) {
         DcardParser.formatImpressionsDisplay(feed.dcardImpressions, feed.dcardImpressionLabel)
     }
+    val comments = commentCount ?: 0
+    // PTT's open from here even before any are known of.
+    val saysComments = interactive && feed.isPttArticle
     val hasAny = canInteract ||
-        (isPtt && (!feed.pttPushLabel.isNullOrBlank() || (feed.pttPushScore ?: 0) != 0)) ||
-        (commentCount != null && commentCount > 0) ||
+        pushes ||
+        comments > 0 || saysComments ||
         (isDcard && ((feed.dcardLikeCount ?: 0) > 0 || (feed.dcardCollectionCount ?: 0) > 0 || impressions != null))
     if (!hasAny) return
 
@@ -1351,9 +1323,6 @@ fun FeedStatsStrip(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isPtt) {
-            PttPushBadge(feed.pttPushLabel, feed.pttPushScore)
-        }
         if (canInteract) {
             val baseLikeColor = if (isDcard && (feed.dcardLikeCount ?: 0) > 0) {
                 when (DcardParser.likeTone(feed.dcardLikeCount)) {
@@ -1364,9 +1333,7 @@ fun FeedStatsStrip(
                 }
             } else Theme.muted
             val likeTint = if (liked) Theme.alert else baseLikeColor
-            val likeLabel = if (isDcard && (feed.dcardLikeCount ?: 0) > 0) {
-                DcardParser.formatCountLabel(feed.dcardLikeCount)
-            } else if (liked) "Liked" else "Like"
+            val likeLabel = if (isDcard && (feed.dcardLikeCount ?: 0) > 0) DcardParser.formatCountLabel(feed.dcardLikeCount) else null
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1385,7 +1352,7 @@ fun FeedStatsStrip(
                     modifier = Modifier.size(14.5.dp),
                     tint = likeTint,
                 )
-                Text(
+                if (likeLabel != null) Text(
                     likeLabel,
                     fontSize = 12.sp,
                     fontWeight = if (liked || (isDcard && (feed.dcardLikeCount ?: 0) > 0)) FontWeight.SemiBold else FontWeight.Medium,
@@ -1409,7 +1376,8 @@ fun FeedStatsStrip(
                 )
             }
         }
-        if (commentCount != null && commentCount > 0) {
+        if (pushes) PttPushBadge(feed.pttPushLabel, feed.pttPushScore)
+        if (comments > 0 || saysComments) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1422,7 +1390,7 @@ fun FeedStatsStrip(
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Comment, "Comments", Modifier.size(13.5.dp), tint = Theme.muted)
                 Text(
-                    if (isDcard) DcardParser.formatCountLabel(commentCount) else commentCount.toString(),
+                    if (comments == 0) "Comments" else if (isDcard) DcardParser.formatCountLabel(comments) else comments.toString(),
                     fontSize = 12.sp,
                     color = Theme.muted,
                 )
@@ -1430,9 +1398,7 @@ fun FeedStatsStrip(
         }
         if (canInteract) {
             val saveTint = if (isSaved) Theme.accent else Theme.muted
-            val saveLabel = if (isDcard && (feed.dcardCollectionCount ?: 0) > 0) {
-                DcardParser.formatCountLabel(feed.dcardCollectionCount)
-            } else if (isSaved) "Saved" else "Save"
+            val saveLabel = if (isDcard && (feed.dcardCollectionCount ?: 0) > 0) DcardParser.formatCountLabel(feed.dcardCollectionCount) else null
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1451,7 +1417,7 @@ fun FeedStatsStrip(
                     modifier = Modifier.size(14.5.dp),
                     tint = saveTint,
                 )
-                Text(
+                if (saveLabel != null) Text(
                     saveLabel,
                     fontSize = 12.sp,
                     fontWeight = if (isSaved) FontWeight.SemiBold else FontWeight.Medium,

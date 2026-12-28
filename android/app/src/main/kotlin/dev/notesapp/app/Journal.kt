@@ -1684,7 +1684,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         card = card,
                         vault = cardVault,
                         isRead = card.id in model.readFeedIds,
-                        calmMode = cardVault?.chat?.feed?.calmMode == true,
                         liveCommentCount = model.liveFeedCommentCounts[card.id],
                         onOpen = {
                             FeedSignalCollector.markEngaged(model.accountId, card.id)
@@ -1811,10 +1810,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     LocalTelegramPresence provides tgPresence,
                                     LocalSpaceMembers provides mentionMap,
                                 ) {
+                                    // The ranked views' posts are one surface, with lines between.
+                                    val onSurface = inFeedView && feedMode != FeedNewsroomMode.STREAM && wallColumns == 0
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
-                                            .padding(top = if (grouped) 1.5.dp else 4.dp, bottom = if (groupedNext) 1.5.dp else 4.dp),
+                                            .then(
+                                                if (onSurface) Modifier.feedSurface(first = lead === visible.first(), last = tail === visible.last(), feedEdgeToEdge())
+                                                else Modifier.padding(top = if (grouped) 1.5.dp else 4.dp, bottom = if (groupedNext) 1.5.dp else 4.dp),
+                                            ),
                                         horizontalAlignment = if (service) Alignment.CenterHorizontally else if (mine) Alignment.End else Alignment.Start,
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -1839,7 +1843,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     val muteReason = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, cardVault?.chat?.feed)
                                                     val story = storyByPrimary[item.card.id]
                                                     if (muteReason != null && item.card.id !in peekedMuffled) {
-                                                        FeedMuffledRow(muteReason, item.card.feed?.author) { peekedMuffled = peekedMuffled + item.card.id }
+                                                        FeedMuffledRow(muteReason, item.card.feed?.author, onSurface) { peekedMuffled = peekedMuffled + item.card.id }
                                                     } else if (story != null && (story.ribbon != null || story.exploratory)) {
                                                         FeedStoryCard(
                                                             story = story,
@@ -1852,8 +1856,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                 } else if (inFeedView && item.card.feed != null) {
                                                     val id = item.card.id
                                                     val hidden = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, (openReadableVault ?: vaultById[item.card.vaultId])?.chat?.feed)
-                                                    FeedPickableCard(id in picked, onPick = { picked = if (id in picked) picked - id else picked + id }) {
-                                                        if (hidden != null && id !in peekedMuffled) FeedMuffledRow(hidden, item.card.feed?.author) {}
+                                                    FeedPickableCard(id in picked, onSurface, onPick = { picked = if (id in picked) picked - id else picked + id }) {
+                                                        if (hidden != null && id !in peekedMuffled) FeedMuffledRow(hidden, item.card.feed?.author, onSurface) {}
                                                         else feedCard(item.card, null, if (feedMode == FeedNewsroomMode.STREAM) FeedCardPlace.LATEST else FeedCardPlace.ALONE)
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {

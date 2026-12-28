@@ -4426,14 +4426,22 @@ test('Feed text selection right-click menu works across Newsroom cards, feed bub
     await expect(page.locator('.context-menu')).toHaveCount(0);
 
     // 3. Narrow viewports with TextMenu open pass layout invariants cleanly.
-    await page.setViewportSize({ width: 768, height: 900 });
+    const resizeTo = async (width: number, height: number) => {
+      const resized = page.evaluate(
+        () => new Promise<void>((done) => addEventListener('resize', () => requestAnimationFrame(() => done()), { once: true })),
+      );
+      await page.setViewportSize({ width, height });
+      // A menu closes on resize, so one arriving after it opened would take it away.
+      await resized;
+    };
+    await resizeTo(768, 900);
     await selectTextIn(prose, bodyHighlight);
     await rightClickSelection();
     await expect(textMenu).toBeVisible();
     await assertLayoutInvariants(page, 'Feed Post TextMenu 768px Light');
     await page.keyboard.press('Escape');
 
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeTo(390, 844);
     await selectTextIn(prose, bodyHighlight);
     await rightClickSelection();
     await expect(textMenu).toBeVisible();

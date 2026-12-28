@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -247,9 +248,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val feedInteractRev = FeedInteractionsStore.version
 
     // Feed Space Wave B + visibility contract state: view, board, read status (`Unread` default), time, topic, gender, pinned, saved, sensitive.
-    var feedMode by remember(openReadableId, isAllFeedsView, model.accountId, feedSettings?.defaultMode) {
-        mutableStateOf(if (isFeedSpace && feedSettings?.defaultMode == "latest") FeedNewsroomMode.STREAM else FeedNewsroomMode.FOR_YOU)
-    }
+    val defaultFeedMode = if (isFeedSpace && feedSettings?.defaultMode == "latest") FeedNewsroomMode.STREAM else FeedNewsroomMode.FOR_YOU
+    val feedScopeKey = if (isAllFeedsView) "all-feeds" else (openReadableId ?: "none")
+    // What this feed was narrowed to when it was last on screen.
+    val keptFilters = remember(openReadableId, isAllFeedsView, model.accountId) { model.feedFilters.of(feedScopeKey) }
+    var feedMode by remember(openReadableId, isAllFeedsView, model.accountId, defaultFeedMode) { mutableStateOf(keptFilters.mode ?: defaultFeedMode) }
     val hasArchivedInFeedSpace = remember(openReadableId, openReadableVault?.isFeedSpace, model.shown) {
         openReadableVault?.isFeedSpace == true && openReadableId != null && model.shown.live.any { it.isEntry && it.archived && it.vaultId == openReadableId }
     }
@@ -320,21 +323,20 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val now = System.currentTimeMillis()
         rawBaseAll.filterNot { it.card.isExpired(vaultById[it.card.vaultId]?.chat, now) }
     }
-    val feedScopeKey = if (isAllFeedsView) "all-feeds" else (openReadableId ?: "none")
-    var selectedSourceKey by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<String?>(null) }
-    var readFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(chrome.defaultFeedReadFilter) }
+    var selectedSourceKey by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.source) }
+    var readFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.read ?: chrome.defaultFeedReadFilter) }
     val sessionReadSnapshot = remember(feedScopeKey, model.accountId, model.feedSessionReadVersion, inFeedView) {
         if (inFeedView) model.feedSessionReadSnapshot(feedScopeKey) else emptySet()
     }
-    var timeRange by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedTimeRange.ALL) }
+    var timeRange by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.time) }
     var timeTick by remember(openReadableId, isAllFeedsView, model.accountId) { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
     var selectedTopic by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<String?>(null) }
-    var genderFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedGenderFilter.ALL) }
-    var pinnedOnly by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
-    var savedOnly by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    var genderFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.gender) }
+    var pinnedOnly by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.pinnedOnly) }
+    var savedOnly by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.savedOnly) }
     var showSensitive by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
-    var readSort by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedReadSort.TIME) }
-    var latestSort by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedLatestSort.NEWEST) }
+    var readSort by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.readSort) }
+    var latestSort by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.latestSort) }
     // All feeds, across spaces, are always newest first.
     val sortsLatest = isFeedSpace && !isAllFeedsView && feedMode == FeedNewsroomMode.STREAM
     // Read posts go by when they were read and saved ones by when they were saved, or by rank: in Latest too.
@@ -344,7 +346,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var syncingFeeds by remember(openReadableId, model.accountId) { mutableStateOf(false) }
     var feedRefreshSeq by remember(openReadableId, isAllFeedsView, model.accountId) { mutableIntStateOf(0) }
     // Feed Space quick filter (clickable breadcrumbs & category chips) + soft-mute peek set.
-    var activeFeedQuickFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<FeedQuickFilter?>(null) }
+    var activeFeedQuickFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.quick) }
+    if (inFeedView) {
+        val now = FeedFilters(
+            mode = feedMode.takeIf { it != defaultFeedMode },
+            read = readFilter.takeIf { it != chrome.defaultFeedReadFilter },
+            source = selectedSourceKey, quick = activeFeedQuickFilter, time = timeRange, gender = genderFilter,
+            pinnedOnly = pinnedOnly, savedOnly = savedOnly, readSort = readSort, latestSort = latestSort,
+        )
+        LaunchedEffect(feedScopeKey, model.accountId, now) { model.feedFilters.keep(feedScopeKey, now) }
+    }
     var peekedMuffled by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<Set<String>>(emptySet()) }
     val feedActionScope = rememberCoroutineScope()
 
@@ -1403,6 +1414,18 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 if (inFeedView) {
                     LaunchedEffect(list) { snapshotFlow { !list.canScrollBackward }.collect { model.feedAtTop = it } }
                     DisposableEffect(list) { onDispose { model.feedAtTop = true } }
+                }
+                if (inFeedView) {
+                    // A new filter or sort starts at the top: the list would otherwise stay on the post it was at, with what the filter let in above it.
+                    val narrowedBy = listOf(
+                        feedMode, readFilter, readSort, latestSort, savedOnly, pinnedOnly, timeRange, selectedSourceKey, selectedTopic,
+                        genderFilter, activeFeedQuickFilter, showSensitive,
+                    )
+                    val lastNarrowedBy = remember(list, feedScopeKey, model.accountId) { arrayOf(narrowedBy) }
+                    SideEffect {
+                        if (lastNarrowedBy[0] != narrowedBy) list.requestScrollToItem(0)
+                        lastNarrowedBy[0] = narrowedBy
+                    }
                 }
                 val listScope = rememberCoroutineScope()
                 val scrollGate = rememberLazyListScrollGate(list)

@@ -6250,6 +6250,22 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   .page__title-stack .page__presence--online,
   .page__title-stack .page__presence--online:hover { background: none; color: var(--accent); }
 }
+/* Beside a sidebar the title can be as narrow as a phone's: who's online then goes under the name, where on one line
+   it would be cut to a bare "…". */
+@media (min-width: 640px) {
+  .page__head h1:has(.page__title-stack > .page__members) { container: page-title / inline-size; }
+  @container page-title (max-width: 400px) {
+    .page__title-stack { display: inline-flex; flex-direction: column; gap: 1px; max-width: calc(100% - 38px); vertical-align: middle; }
+    .page__title-stack .page__title-name { overflow: hidden; text-overflow: ellipsis; font-size: 22px; line-height: 1.15; }
+    .page__title-stack .page__members,
+    .page__title-stack .page__members:hover {
+      align-self: flex-start; max-width: 100%; margin-left: 0; padding: 0; overflow: hidden; text-overflow: ellipsis;
+      border-radius: 0; background: none; color: var(--muted); font: 500 12px/1.2 var(--sans); letter-spacing: 0;
+    }
+    .page__title-stack .page__presence--online,
+    .page__title-stack .page__presence--online:hover { color: var(--accent); }
+  }
+}
 /* At `PHONE` (FilterPanel.tsx) widths the space's ⋯ menu opens as a sheet that lists Notifications itself, so the
    header bell would repeat it; the component stays mounted for the dialog it controls. */
 @media (max-width: 859px) {

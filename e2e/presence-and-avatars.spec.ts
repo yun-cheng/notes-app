@@ -110,6 +110,12 @@ test('chat avatars, space icons, online status, typing indicator, read receipts,
 
     // Demo's header falls back from "Online" to "2 members" and Demo's bubble drops "Seen by Sam".
     await expect(demoPage.locator('.page__presence', { hasText: '2 members' })).toBeVisible({ timeout: 10_000 });
+    // Beside the sidebar the title is narrow: the line goes under the name rather than being cut to "…".
+    const before = demoPage.viewportSize()!;
+    await demoPage.setViewportSize({ width: 900, height: before.height });
+    const past = await demoPage.locator('.page__presence').evaluate((el) => el.getBoundingClientRect().right - el.closest('h1')!.getBoundingClientRect().right);
+    expect(past).toBeLessThanOrEqual(0);
+    await demoPage.setViewportSize(before);
     await expect(demoBubble.locator('.read-mark--seen')).toHaveCount(0, { timeout: 10_000 });
 
     demoGuard.assertClean();

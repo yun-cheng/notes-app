@@ -514,6 +514,21 @@ function MuffledGate({ card, mine, children }: { card: NoteCard | TodoCard; mine
   return <>{children}</>;
 }
 
+/** When an entry was written. With one other person nobody's name is shown, as the side says who wrote it, so a screen
+    reader is told here. */
+function SentTime({ card, at }: { card: NoteCard | TodoCard; at: number }) {
+  const { accountId } = useServices();
+  const oneOnOne = useContext(OneOnOneContext);
+  const myAliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
+  const own = isOwnAuthor(card.author?.id, accountId, myAliasId ? { my_alias_id: myAliasId } : undefined);
+  const sender = !oneOnOne ? undefined : own ? 'You' : card.author?.name;
+  return (
+    <time className="bubble__time" dateTime={new Date(at).toISOString()} aria-label={sender && `${sender}, ${formatClock(at)}`}>
+      {formatClock(at)}
+    </time>
+  );
+}
+
 /** Top strip of a bubble (sender header + feed source + quoted reply), omitted when none is shown. */
 function BubbleTop({ card, mine, grouped }: { card: NoteCard | TodoCard; mine?: boolean; grouped?: boolean }) {
   const { accountId } = useServices();
@@ -714,7 +729,7 @@ function BubbleMeta({ card, at, fold, pager, lead, translateBadge, hideWaiting }
           )}
           <DisappearingMark card={card} />
           {translateBadge}
-          <time className="bubble__time" dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
+          <SentTime card={card} at={at} />
           <ReadReceiptMark card={card} />
         </span>
       </span>

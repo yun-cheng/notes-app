@@ -1524,7 +1524,9 @@ struct JournalView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
+                        // The ranked views' posts are one surface, with lines between.
+                        let onSurface = isFeedSpaceStream && effectiveFeedViewMode != .stream && effectiveFeedViewMode != .visual
+                        LazyVStack(alignment: .leading, spacing: onSurface ? 0 : 8) {
                             earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
                             let scheduledOnTop = filter.reminder && !visibleScheduled.isEmpty && filter.sort == .newest
                             if scheduledOnTop {
@@ -1576,12 +1578,20 @@ struct JournalView: View {
                                             UnreadDividerView(label: divider.label)
                                                 .id(Self.unreadDividerID)
                                         }
-                                        streamUnitRow(
+                                        let row = streamUnitRow(
                                             unit,
                                             after: prev,
                                             hideSender: hideSender,
                                             pickableVisibleIds: pickableVisibleIds
                                         )
+                                        if onSurface {
+                                            row.modifier(FeedSurface(
+                                                first: unitContains(unit, cardId: visible.first?.card.id ?? ""),
+                                                last: unitContains(unit, cardId: visible.last?.card.id ?? "")
+                                            ))
+                                        } else {
+                                            row
+                                        }
                                     }
                                 } header: {
                                     if chrome.showDayBadges {
@@ -2414,7 +2424,7 @@ struct JournalView: View {
             feedPostCard(card, place: effectiveFeedViewMode == .stream ? .latest : .alone)
                 .allowsHitTesting(false)
                 .overlay {
-                    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    let shape = RoundedRectangle(cornerRadius: effectiveFeedViewMode == .stream ? 12 : 0, style: .continuous)
                     if isPicked { shape.fill(Theme.accent.opacity(0.12)).overlay(shape.strokeBorder(Theme.accent, lineWidth: 2)) }
                 }
                 .contentShape(Rectangle())

@@ -71,6 +71,7 @@ struct FeedTopCards: View {
             }
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
+            .padding(.bottom, 8)
         }
     }
 

@@ -1414,6 +1414,7 @@ struct JournalView: View {
         .padding(.vertical, 4)
     }
 
+    // In parts: whole, the release machine's compiler gives up on it.
     var body: some View {
         let all = items
         let chrome = chromeVisibility
@@ -1424,8 +1425,6 @@ struct JournalView: View {
         let pickableAllIds = all.filter { !SpaceEvents.isEventLine($0.card.id) }.map(\.card.id)
         let visibleGroups = groups(visible)
         let batchInfo = batchMaps(for: visibleGroups)
-        let batchLead = batchInfo.leadByCard
-        let batchMembers = batchInfo.membersByLead
         #if os(macOS)
         let macCount = macCountText(all: all, pickableCount: pickableAllIds.count)
         #else
@@ -1442,27 +1441,7 @@ struct JournalView: View {
         }()
         let spaceBackVaultId: String? = (picked.isEmpty && locked == nil && filter.archived && !filter.across) ? filter.vaultId : nil
         let feedBase = isFeedSpaceStream ? baseFeedSpaceItems : []
-        let publishableTopFeedId: String? = {
-            guard isFeedSpaceStream,
-                  let vault = openReadableVault,
-                  vault.chat?.feed?.defaultMode != "latest",
-                  effectiveFeedViewMode == .forYou,
-                  !effectiveFeedShowSensitive,
-                  !feedSavedOnly,
-                  !feedPinnedOnly,
-                  feedTimeRange == .all,
-                  feedSourceFilter == nil,
-                  feedCategoryFilter == nil,
-                  feedTopicFilter == nil,
-                  feedLabelFilter == nil,
-                  feedGenderFilter == .all,
-                  (feedReadFilter == .all || feedReadFilter == .unread),
-                  !(searching && !query.trimmingCharacters(in: .whitespaces).isEmpty) else {
-                return nil
-            }
-            return all.first(where: { !model.isFeedCardRead($0.card.id) })?.card.id ?? all.first?.card.id
-        }()
-        VStack(spacing: 0) {
+        let page = VStack(spacing: 0) {
             if chrome.showFeedFilterBar {
                 feedFilterBar(baseItems: feedBase)
             } else if chrome.showGenericFilterBar {
@@ -1534,413 +1513,10 @@ struct JournalView: View {
                     onNewTemplate: createTemplate
                 )
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        // The ranked views' posts are one surface, with lines between.
-                        let onSurface = isFeedSpaceStream && effectiveFeedViewMode != .stream && effectiveFeedViewMode != .visual
-                        LazyVStack(alignment: .leading, spacing: onSurface ? 0 : 8) {
-                            earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
-                            let scheduledOnTop = filter.reminder && !visibleScheduled.isEmpty && filter.sort == .newest
-                            if scheduledOnTop {
-                                Section {
-                                    ForEach(visibleScheduled) { schedItem in
-                                        ScheduledBubbleItem(
-                                            item: schedItem,
-                                            mine: chatRoom,
-                                            showSpace: filter.vaultId == nil
-                                        )
-                                    }
-                                } header: {
-                                    HStack {
-                                        Spacer()
-                                        Text("Scheduled")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(Theme.muted)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Theme.sunken))
-                                        Spacer()
-                                    }
-                                    .padding(.top, 14)
-                                }
-                            }
-                            if isFeedSpaceStream, effectiveFeedViewMode != .stream, !model.viewOnly,
-                               let reason = FeedDigestCacheStore.shared.loadFailure(accountId: model.accountId, vaultId: openReadableVault?.id) {
-                                FeedLoadFailure(reason: reason) { feedSummaryRetries += 1 }
-                            }
-                            if isFeedSpaceStream {
-                                FeedTopCards(
-                                    vaultId: openReadableVault?.id, mode: effectiveFeedViewMode, topic: feedTopicFilter,
-                                    cards: feedBase.map(\.card), ai: resolvedCardAi(for:)
-                                ) {
-                                    feedBriefingTarget = FeedBriefingTarget(vaultId: nil, morning: true)
-                                }
-                                // What was put away comes back when another feed is opened.
-                                .id("feed-top-cards \(feedOrderKey)")
-                            }
-                            if isFeedSpaceStream, effectiveFeedViewMode == .visual {
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12, alignment: .top)], spacing: 12) {
-                                    ForEach(visible, id: \.card.id) { item in
-                                        feedPostCard(item.card, place: .wall).streamPlace(item.card.id).id(item.card.id)
-                                    }
-                                }
-                            }
-                            ForEach(isFeedSpaceStream && effectiveFeedViewMode == .visual ? [] : visibleGroups, id: \.id) { group in
-                                let units = group.units
-                                Section {
-                                    ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
-                                        let prev = idx > 0 ? trailingItem(of: units[idx - 1]) : nil
-                                        if let divider = activeUnreadDivider, unitContains(unit, cardId: divider.beforeId) {
-                                            UnreadDividerView(label: divider.label)
-                                                .id(Self.unreadDividerID)
-                                        }
-                                        let row = streamUnitRow(
-                                            unit,
-                                            after: prev,
-                                            hideSender: hideSender,
-                                            pickableVisibleIds: pickableVisibleIds
-                                        )
-                                        if onSurface {
-                                            row.modifier(FeedSurface(
-                                                first: unitContains(unit, cardId: visible.first?.card.id ?? ""),
-                                                last: unitContains(unit, cardId: visible.last?.card.id ?? "")
-                                            ))
-                                        } else {
-                                            row
-                                        }
-                                    }
-                                } header: {
-                                    if chrome.showDayBadges {
-                                        DayBadge(day: group.day, sort: filter.sort) { day in
-                                            // Opens the date picker at that day, as on the web: Show picks it, another press makes a range.
-                                            datesFrom = day
-                                        }
-                                    }
-                                }
-                            }
-                            if filter.reminder && !visibleScheduled.isEmpty && filter.sort != .newest {
-                                Section {
-                                    ForEach(visibleScheduled) { schedItem in
-                                        ScheduledBubbleItem(
-                                            item: schedItem,
-                                            mine: chatRoom,
-                                            showSpace: filter.vaultId == nil
-                                        )
-                                    }
-                                } header: {
-                                    HStack {
-                                        Spacer()
-                                        Text("Scheduled")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(Theme.muted)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Theme.sunken))
-                                        Spacer()
-                                    }
-                                    .padding(.top, 14)
-                                }
-                            }
-                            if !chat && all.count > visible.count {
-                                Button("Show more entries") { shown += Self.pageSize }.buttonStyle(.borderless).frame(maxWidth: .infinity)
-                                    .onAppear { if settled { shown += Self.pageSize } }
-                            }
-                            if all.isEmpty && visibleScheduled.isEmpty && model.loaded {
-                                if searching && !query.trimmingCharacters(in: .whitespaces).isEmpty && model.readySearch == nil {
-                                    Text("Searching…").foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.vertical, 60)
-                                } else if isFeedSpaceStream {
-                                    let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
-                                    let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
-                                    let cutoffMs: Int64? = feedTimeRange == .all ? nil : (Repository.milliseconds() - feedTimeRange.durationMs)
-                                    let searchHitIds: Set<String>? = activeSearch ? Set(model.searchHits(query, includeSensitive: true).map(\.card.id)) : nil
-                                    let hiddenSens: Int = (!effectiveFeedShowSensitive && !feedSavedOnly) ? feedBase.filter { item in
-                                        guard isCardSensitiveInCurrentSpace(item.card) else { return false }
-                                        if let searchHitIds, !searchHitIds.contains(item.card.id) { return false }
-                                        return matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreSensitiveFilter: true)
-                                    }.count : 0
-                                    let readUnderCurrentFilters: Int = {
-                                        guard feedReadFilter == .unread, !activeSearch, !feedSavedOnly, !feedPinnedOnly else { return 0 }
-                                        return feedBase.count { item in
-                                            matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreReadFilter: true)
-                                        }
-                                    }()
-                                    // The view itself found nothing among posts there are.
-                                    let nothingInView = effectiveFeedViewMode != .stream && feedStories.hasPosts
-                                    if nothingInView, let why = effectiveFeedViewMode.nothingFound {
-                                        Text(why)
-                                            .font(.subheadline)
-                                            .foregroundStyle(Theme.muted)
-                                            .multilineTextAlignment(.center)
-                                            .frame(maxWidth: 480)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 48)
-                                    } else if hiddenSens > 0 {
-                                        VStack(spacing: 10) {
-                                            Text("\(hiddenSens) \(hiddenSens == 1 ? "post" : "posts") from sensitive boards \(hiddenSens == 1 ? "is" : "are") hidden.")
-                                                .font(.subheadline)
-                                                .foregroundStyle(Theme.muted)
-                                            Button("Show sensitive") {
-                                                feedShowSensitive = true
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.small)
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 48)
-                                    } else if readUnderCurrentFilters > 0 {
-                                        VStack(spacing: 10) {
-                                            Text("You’re all caught up (\(readUnderCurrentFilters) read \(readUnderCurrentFilters == 1 ? "post" : "posts")).")
-                                                .font(.subheadline)
-                                                .foregroundStyle(Theme.muted)
-                                            Button("Show read posts") {
-                                                feedReadFilter = .read
-                                                startFeedAgain()
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.small)
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 48)
-                                    } else {
-                                        EmptyJournal(
-                                            filter: filter,
-                                            searching: searching,
-                                            isFeedSpace: currentSpaceVault?.isFeedSpace == true,
-                                            isAllFeeds: filter.feeds,
-                                            isFeedNarrowed: hasActiveFeedFilters,
-                                            feedSays: nothingFeedSays(savedMap: savedMap, cutoffMs: cutoffMs)
-                                        )
-                                    }
-                                } else {
-                                    EmptyJournal(
-                                        filter: filter,
-                                        searching: searching,
-                                        isFeedSpace: currentSpaceVault?.isFeedSpace == true,
-                                        isAllFeeds: filter.feeds,
-                                        isFeedNarrowed: false
-                                    )
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        // Clear of the filter bar above the first post.
-                        .padding(.top, isFeedSpaceStream ? 8 : 0)
-                        .padding(.bottom, 10)
-                        .frame(maxWidth: 720)
-                        .frame(maxWidth: .infinity)
-                        // Where each entry is: for picking with a box on a Mac, and everywhere for the place kept as
-                        // the page is left (`KeptPlaces`).
-                        .coordinateSpace(.named(StreamPlaces.space))
-                        .environment(\.streamPlaces, places)
-                        #if os(macOS)
-                        .overlay(alignment: .topLeading) {
-                            if let box, box.rect.width + box.rect.height > 6 { PickBoxShape(rect: box.rect) }
-                        }
-                        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named("journalViewport")).origin } action: { origin in
-                            scrollState.streamOrigin = origin
-                            // Scrolling under a box moves its far corner with the stream, as the web's.
-                            if let at = boxPointer { dragBox(to: at, ids: pickableVisibleIds, batchMembers: batchMembers) }
-                        }
-                        #endif
-                        // The stream as a whole, for the scroll bar to go part of the way down it.
-                        .id(StreamPlaces.space)
-                    }
-                    .defaultScrollAnchor(chat ? .bottom : .top)
-                    // Made again once there's something in it: a list laid out empty, before the cards are read, keeps
-                    // an offset that the anchor doesn't move, past the end of what then arrives.
-                    .id(!keepsList && all.isEmpty && visibleScheduled.isEmpty)
-                    .focusable()
-                    .focused($streamFocused)
-                    .focusEffectDisabled()
-                    .onKeyPress { press in keys(press, pickableVisibleIds, all: pickableAllIds, proxy: proxy) }
-                    #if os(macOS)
-                    // A click in a bubble's words takes the keys; they give them back.
-                    .environment(\.refocusJournal, { streamFocused = true })
-                    .coordinateSpace(.named("journalViewport"))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scrollState.viewportHeight = $0 }
-                    // A drag from empty space picks with a box, and a click there stops picking, as the web's.
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 6, coordinateSpace: .named("journalViewport"))
-                            .onChanged { drag in startOrDragBox(drag, ids: pickableVisibleIds, batchMembers: batchMembers) }
-                            // The last stretch of a quick drag comes only with the release.
-                            .onEnded { drag in dragBox(to: drag.location, ids: pickableVisibleIds, batchMembers: batchMembers); endBox() }
-                    )
-                    .onTapGesture { clickEmpty() }
-                    #endif
-                    .overlay(alignment: .trailing) {
-                        if chrome.showDayBadges {
-                            PageRail(keys: all.map(\.day), name: { DayBadge.label($0, sort: filter.sort, model: model) }, place: railPlace) { to, x in
-                                railGo(to, index: min(all.count - 1, Int(x)), all: all, visible: visible, proxy: proxy)
-                            } slide: { to in
-                                withAnimation(nil) { proxy.scrollTo(StreamPlaces.space, anchor: UnitPoint(x: 0, y: to)) }
-                            }
-                            .padding(.vertical, 8)
-                            #if os(iOS)
-                            // Clear of where the button back to the newest entries comes and goes, kept always so the
-                            // rail doesn't shrink and every mark move as it shows, as the web's on a phone.
-                            .padding(.bottom, 52)
-                            #endif
-                            .zIndex(10)
-                        }
-                    }
-                    // Where the page is: on a Mac by the entry at its reading line, as the web's; elsewhere by how far
-                    // it's scrolled.
-                    .onScrollGeometryChange(for: RailPlace.Geometry.self) { RailPlace.Geometry($0) } action: { _, g in
-                        let ids = visible.map(\.card.id)
-                        #if os(macOS)
-                        railPlace.update(g, ids: ids, first: chat ? all.count - visible.count : 0, count: all.count, rows: places.rows)
-                        #else
-                        railPlace.update(g, ids: ids, first: chat ? all.count - visible.count : 0, count: all.count, rows: [:])
-                        #endif
-                        // Once it's opened where it was, where it is now, for coming back to.
-                        if settled { KeptPlaces.keep(placeKey, ids: ids, rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat) }
-                        #if os(macOS)
-                        holdPlace(g.height, visible: visible, batchLead: batchLead, proxy: proxy)
-                        #endif
-                    }
-                    // Again once it comes to rest, when the rows that came in while it scrolled have said where they are.
-                    .onScrollPhaseChange { _, phase, context in
-                        scrollState.isScrolling = (phase != .idle)
-                        guard settled, phase == .idle else { return }
-                        let g = RailPlace.Geometry(context.geometry)
-                        KeptPlaces.keep(placeKey, ids: visible.map(\.card.id), rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat, atRest: true)
-                    }
-                    .railInsteadOfBar()
-                    .scrollDismissesKeyboard(.interactively)
-                    // A round button back to the newest entries, as the web's `ScrollJump`: once the list is more than
-                    // 400 points from the end it opens at (the foot in a chat, the top otherwise), just above the box.
-                    .onScrollGeometryChange(for: Bool.self) { g in
-                        (chat ? g.contentSize.height - g.visibleRect.maxY : g.visibleRect.minY) > 400
-                    } action: { _, away in awayFromEnd = away }
-                    .onScrollGeometryChange(for: BottomPinMetrics.self) { BottomPinMetrics($0) } action: { _, metrics in
-                        updateBottomPin(metrics, visible: visible, batchLead: batchLead, proxy: proxy)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        // A feed only being read has neither button.
-                        if !isFeedSpaceStream || (!model.viewOnly && picked.isEmpty) {
-                            VStack(spacing: 8) {
-                                if isFeedSpaceStream {
-                                    let reads = feedReadsToClear
-                                    if awayFromEnd || reads > 0 || refreshingFeed {
-                                        FeedRefreshButton(reads: reads, refreshing: refreshingFeed) { refreshFeedView() }
-                                    }
-                                }
-                                if awayFromEnd, let end = chat ? visible.last : visible.first {
-                                    let target = scrollTarget(for: end.card.id, batchLead: batchLead)
-                                    ScrollJump(down: chat) { withAnimation(nil) { proxy.scrollTo(target, anchor: chat ? .bottom : .top) } }
-                                }
-                            }
-                            // On a Mac, beside the rail rather than over it, as the web's sits in the page's column.
-                            #if os(macOS)
-                            .padding(.trailing, 46)
-                            #else
-                            .padding(.trailing, 14)
-                            #endif
-                            .padding(.bottom, 10)
-                            .zIndex(11)
-                        }
-                    }
-                    // The anchor places the end by estimated heights; once the entries are drawn, go to the newest for
-                    // real, or a list opened at the bottom can sit past its end, blank.
-                    .task(id: "\(all.isEmpty && visibleScheduled.isEmpty)|\(filter.sort)") {
-                        settled = false
-                        if let divider = activeUnreadDivider,
-                           let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) {
-                            drawThrough(at, of: all)
-                            for wait in [60, 150] {
-                                try? await Task.sleep(for: .milliseconds(wait))
-                                guard !Task.isCancelled else { return }
-                                withAnimation(nil) { proxy.scrollTo(Self.unreadDividerID, anchor: .center) }
-                            }
-                        } else if let kept = KeptPlaces.place(placeKey), let at = all.firstIndex(where: { $0.card.id == kept.id }) {
-                            // Where it was left: drawn far enough to reach it, put back as far down the screen, and
-                            // again once the entries around it are measured.
-                            drawThrough(at, of: all)
-                            for wait in [60, 150] {
-                                try? await Task.sleep(for: .milliseconds(wait))
-                                guard !Task.isCancelled else { return }
-                                withAnimation(nil) { proxy.scrollTo(kept.id, anchor: KeptPlaces.anchor(kept, height: railPlace.height)) }
-                            }
-                        } else if chat, let last = visible.last.map({ scrollTarget(for: $0.card.id, batchLead: batchLead) }) {
-                            try? await Task.sleep(for: .milliseconds(60))
-                            guard !Task.isCancelled else { return }
-                            withAnimation(nil) { proxy.scrollTo(last, anchor: .bottom) }
-                        }
-                        // Not while it opens: a list drawn from its top for a moment would draw hundreds more.
-                        try? await Task.sleep(for: .milliseconds(400))
-                        guard !Task.isCancelled else { return }
-                        settled = true
-                    }
-                    .onChange(of: publishableTopFeedId, initial: true) { _, topId in
-            if let vid = openReadableVault?.id, isFeedSpaceStream, let topId {
-                FeedInteractionsStore.shared.rememberTopFeedCard(accountId: model.accountId, vaultId: vid, cardId: topId)
-            }
-        }
-        .onChange(of: unreadSnapshot?.visit) { _, _ in
-                        guard let divider = activeUnreadDivider,
-                              let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) else { return }
-                        drawThrough(at, of: all)
-                        scrollSoon(proxy, to: Self.unreadDividerID, anchor: .center)
-                    }
-                    // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
-                    .onChange(of: all.first?.card.id) { prev, next in
-                        if chat, settled, !pin.pinnedToBottom, let anchor = prev, let next, anchor != next {
-                            scrollSoon(proxy, to: scrollTarget(for: anchor, batchLead: batchLead), anchor: .top)
-                        }
-                    }
-                    .onChange(of: window.lastSaved) { _, id in
-                        if let id {
-                            let target = scrollTarget(for: id, batchLead: batchLead)
-                            withAnimation(nil) { proxy.scrollTo(target, anchor: .bottom) }
-                        }
-                    }
-                    .onChange(of: window.jumpToEntry?.n) { _, _ in
-                        guard let id = window.jumpToEntry?.id else { return }
-                        if let at = all.firstIndex(where: { $0.card.id == id }) {
-                            let need = chat ? all.count - at : at + 1
-                            if need > shown { shown = min(all.count, need + 20) }
-                            let target = scrollTarget(for: id, batchLead: batchLead)
-                            DispatchQueue.main.async {
-                                withAnimation(nil) { proxy.scrollTo(target, anchor: .center) }
-                            }
-                            highlightedEntry = id
-                            Task {
-                                try? await Task.sleep(for: .seconds(2))
-                                if highlightedEntry == id { highlightedEntry = nil }
-                            }
-                        } else if model.card(id) != nil {
-                            window.openEntry = id
-                        }
-                    }
-                    .onChange(of: filter) { _, next in
-                        earlierScrollTask?.cancel()
-                        earlierScrollTask = nil
-                        deferredScrollTask?.cancel()
-                        deferredScrollTask = nil
-                        window.replyingTo = nil
-                        if next.reminder { model.entryReminders.refresh(model: model) }
-                    }
-                    .task(id: filter.reminder) {
-                        if filter.reminder { model.entryReminders.refresh(model: model) }
-                    }
-                    .onDisappear {
-                        earlierScrollTask?.cancel()
-                        earlierScrollTask = nil
-                        deferredScrollTask?.cancel()
-                        deferredScrollTask = nil
-                        feedRefreshTask?.cancel()
-                        feedRefreshTask = nil
-                        feedSyncTask?.cancel()
-                        feedSyncTask = nil
-                        refreshingFeed = false
-                        syncingFeeds = false
-                    }
-                    #if os(iOS)
-                    // While picking, the back arrow and its swipe give way to the batch bar's Done, as Mail's editing
-                    // does: back never leaves a page with entries picked.
-                    .navigationBarBackButtonHidden(!picked.isEmpty)
-                    #endif
-                }
+                stream(
+                    all: all, visible: visible, groups: visibleGroups, batches: batchInfo,
+                    pickableVisibleIds: pickableVisibleIds, pickableAllIds: pickableAllIds, feedBase: feedBase
+                )
                 if let typingText = activeTypingLabel {
                     TypingIndicatorBar(label: typingText)
                 }
@@ -1998,147 +1574,599 @@ struct JournalView: View {
         .preference(key: PlacesPhoneHeader.self, value: phoneHeader != nil)
         .preference(key: PlacesPageStatus.self, value: phoneHeader != nil)
         #endif
-        .sheet(isPresented: $pickDates) { DatesDialog(filter: $filter) }
-        .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
-        .sheet(isPresented: $showNotify) {
-            if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
-        }
-        #if os(iOS)
-        .sheet(isPresented: $showRoomInfo, onDismiss: {
-            if let action = pendingRoomInfoAction {
-                pendingRoomInfoAction = nil
-                switch action {
-                case .notify: showNotify = true
-                case .settings: showRoomSettings = true
-                }
-            }
-        }) {
-            if let vault = liveSharedVault {
-                NavigationStack {
-                    RoomInfoPopoverView(
-                        vault: vault,
-                        presence: model.presence.presence(for: vault.id),
-                        members: model.spaceMembersByVault[vault.id] ?? [],
-                        onDismiss: { showRoomInfo = false },
-                        onOpenNotify: { pendingRoomInfoAction = .notify },
-                        onOpenSettings: { pendingRoomInfoAction = .settings }
-                    )
-                    .navigationTitle(vault.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomInfo = false } }
+        keepingUp(withSheets(page, hideSender: hideSender), all: all, locked: locked)
+    }
+
+    /// The entries, scrolling, with how the place in them is kept.
+    private func stream(
+        all: [StreamItem], visible: [StreamItem], groups: [DayGroup],
+        batches: (leadByCard: [String: String], membersByLead: [String: [String]]),
+        pickableVisibleIds: [String], pickableAllIds: [String], feedBase: [StreamItem]
+    ) -> some View {
+        let chrome = chromeVisibility
+        let hideSender = oneOnOne
+        let batchLead = batches.leadByCard
+        let batchMembers = batches.membersByLead
+        let publishableTopFeedId = topFeedId(of: all)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                // The ranked views' posts are one surface, with lines between.
+                let onSurface = isFeedSpaceStream && effectiveFeedViewMode != .stream && effectiveFeedViewMode != .visual
+                LazyVStack(alignment: .leading, spacing: onSurface ? 0 : 8) {
+                    earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
+                    let scheduledOnTop = filter.reminder && !visibleScheduled.isEmpty && filter.sort == .newest
+                    if scheduledOnTop {
+                        Section {
+                            ForEach(visibleScheduled) { schedItem in
+                                ScheduledBubbleItem(
+                                    item: schedItem,
+                                    mine: chatRoom,
+                                    showSpace: filter.vaultId == nil
+                                )
+                            }
+                        } header: {
+                            HStack {
+                                Spacer()
+                                Text("Scheduled")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Theme.sunken))
+                                Spacer()
+                            }
+                            .padding(.top, 14)
+                        }
+                    }
+                    if isFeedSpaceStream, effectiveFeedViewMode != .stream, !model.viewOnly,
+                       let reason = FeedDigestCacheStore.shared.loadFailure(accountId: model.accountId, vaultId: openReadableVault?.id) {
+                        FeedLoadFailure(reason: reason) { feedSummaryRetries += 1 }
+                    }
+                    if isFeedSpaceStream {
+                        FeedTopCards(
+                            vaultId: openReadableVault?.id, mode: effectiveFeedViewMode, topic: feedTopicFilter,
+                            cards: feedBase.map(\.card), ai: resolvedCardAi(for:)
+                        ) {
+                            feedBriefingTarget = FeedBriefingTarget(vaultId: nil, morning: true)
+                        }
+                        // What was put away comes back when another feed is opened.
+                        .id("feed-top-cards \(feedOrderKey)")
+                    }
+                    if isFeedSpaceStream, effectiveFeedViewMode == .visual {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12, alignment: .top)], spacing: 12) {
+                            ForEach(visible, id: \.card.id) { item in
+                                feedPostCard(item.card, place: .wall).streamPlace(item.card.id).id(item.card.id)
+                            }
+                        }
+                    }
+                    ForEach(isFeedSpaceStream && effectiveFeedViewMode == .visual ? [] : groups, id: \.id) { group in
+                        let units = group.units
+                        Section {
+                            ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
+                                let prev = idx > 0 ? trailingItem(of: units[idx - 1]) : nil
+                                if let divider = activeUnreadDivider, unitContains(unit, cardId: divider.beforeId) {
+                                    UnreadDividerView(label: divider.label)
+                                        .id(Self.unreadDividerID)
+                                }
+                                let row = streamUnitRow(
+                                    unit,
+                                    after: prev,
+                                    hideSender: hideSender,
+                                    pickableVisibleIds: pickableVisibleIds
+                                )
+                                if onSurface {
+                                    row.modifier(FeedSurface(
+                                        first: unitContains(unit, cardId: visible.first?.card.id ?? ""),
+                                        last: unitContains(unit, cardId: visible.last?.card.id ?? "")
+                                    ))
+                                } else {
+                                    row
+                                }
+                            }
+                        } header: {
+                            if chrome.showDayBadges {
+                                DayBadge(day: group.day, sort: filter.sort) { day in
+                                    // Opens the date picker at that day, as on the web: Show picks it, another press makes a range.
+                                    datesFrom = day
+                                }
+                            }
+                        }
+                    }
+                    if filter.reminder && !visibleScheduled.isEmpty && filter.sort != .newest {
+                        Section {
+                            ForEach(visibleScheduled) { schedItem in
+                                ScheduledBubbleItem(
+                                    item: schedItem,
+                                    mine: chatRoom,
+                                    showSpace: filter.vaultId == nil
+                                )
+                            }
+                        } header: {
+                            HStack {
+                                Spacer()
+                                Text("Scheduled")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Theme.sunken))
+                                Spacer()
+                            }
+                            .padding(.top, 14)
+                        }
+                    }
+                    if !chat && all.count > visible.count {
+                        Button("Show more entries") { shown += Self.pageSize }.buttonStyle(.borderless).frame(maxWidth: .infinity)
+                            .onAppear { if settled { shown += Self.pageSize } }
+                    }
+                    if all.isEmpty && visibleScheduled.isEmpty && model.loaded {
+                        if searching && !query.trimmingCharacters(in: .whitespaces).isEmpty && model.readySearch == nil {
+                            Text("Searching…").foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.vertical, 60)
+                        } else if isFeedSpaceStream {
+                            let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
+                            let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
+                            let cutoffMs: Int64? = feedTimeRange == .all ? nil : (Repository.milliseconds() - feedTimeRange.durationMs)
+                            let searchHitIds: Set<String>? = activeSearch ? Set(model.searchHits(query, includeSensitive: true).map(\.card.id)) : nil
+                            let hiddenSens: Int = (!effectiveFeedShowSensitive && !feedSavedOnly) ? feedBase.filter { item in
+                                guard isCardSensitiveInCurrentSpace(item.card) else { return false }
+                                if let searchHitIds, !searchHitIds.contains(item.card.id) { return false }
+                                return matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreSensitiveFilter: true)
+                            }.count : 0
+                            let readUnderCurrentFilters: Int = {
+                                guard feedReadFilter == .unread, !activeSearch, !feedSavedOnly, !feedPinnedOnly else { return 0 }
+                                return feedBase.count { item in
+                                    matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreReadFilter: true)
+                                }
+                            }()
+                            // The view itself found nothing among posts there are.
+                            let nothingInView = effectiveFeedViewMode != .stream && feedStories.hasPosts
+                            if nothingInView, let why = effectiveFeedViewMode.nothingFound {
+                                Text(why)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.muted)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 480)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 48)
+                            } else if hiddenSens > 0 {
+                                VStack(spacing: 10) {
+                                    Text("\(hiddenSens) \(hiddenSens == 1 ? "post" : "posts") from sensitive boards \(hiddenSens == 1 ? "is" : "are") hidden.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.muted)
+                                    Button("Show sensitive") {
+                                        feedShowSensitive = true
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                            } else if readUnderCurrentFilters > 0 {
+                                VStack(spacing: 10) {
+                                    Text("You’re all caught up (\(readUnderCurrentFilters) read \(readUnderCurrentFilters == 1 ? "post" : "posts")).")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.muted)
+                                    Button("Show read posts") {
+                                        feedReadFilter = .read
+                                        startFeedAgain()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                            } else {
+                                EmptyJournal(
+                                    filter: filter,
+                                    searching: searching,
+                                    isFeedSpace: currentSpaceVault?.isFeedSpace == true,
+                                    isAllFeeds: filter.feeds,
+                                    isFeedNarrowed: hasActiveFeedFilters,
+                                    feedSays: nothingFeedSays(savedMap: savedMap, cutoffMs: cutoffMs)
+                                )
+                            }
+                        } else {
+                            EmptyJournal(
+                                filter: filter,
+                                searching: searching,
+                                isFeedSpace: currentSpaceVault?.isFeedSpace == true,
+                                isAllFeeds: filter.feeds,
+                                isFeedNarrowed: false
+                            )
+                        }
                     }
                 }
-                .presentationDetents([.medium, .large])
-            }
-        }
-        #endif
-        .sheet(isPresented: $showRoomSettings) {
-            if let vault = liveSharedVault {
-                NavigationStack {
-                    VaultDetail(id: vault.id)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomSettings = false } }
-                        }
-                }
+                .padding(.horizontal, 16)
+                // Clear of the filter bar above the first post.
+                .padding(.top, isFeedSpaceStream ? 8 : 0)
+                .padding(.bottom, 10)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+                // Where each entry is: for picking with a box on a Mac, and everywhere for the place kept as
+                // the page is left (`KeptPlaces`).
+                .coordinateSpace(.named(StreamPlaces.space))
+                .environment(\.streamPlaces, places)
                 #if os(macOS)
-                .frame(minWidth: 480, minHeight: 480)
+                .overlay(alignment: .topLeading) {
+                    if let box, box.rect.width + box.rect.height > 6 { PickBoxShape(rect: box.rect) }
+                }
+                .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named("journalViewport")).origin } action: { origin in
+                    scrollState.streamOrigin = origin
+                    // Scrolling under a box moves its far corner with the stream, as the web's.
+                    if let at = boxPointer { dragBox(to: at, ids: pickableVisibleIds, batchMembers: batchMembers) }
+                }
+                #endif
+                // The stream as a whole, for the scroll bar to go part of the way down it.
+                .id(StreamPlaces.space)
+            }
+            .defaultScrollAnchor(chat ? .bottom : .top)
+            // Made again once there's something in it: a list laid out empty, before the cards are read, keeps
+            // an offset that the anchor doesn't move, past the end of what then arrives.
+            .id(!keepsList && all.isEmpty && visibleScheduled.isEmpty)
+            .focusable()
+            .focused($streamFocused)
+            .focusEffectDisabled()
+            .onKeyPress { press in keys(press, pickableVisibleIds, all: pickableAllIds, proxy: proxy) }
+            #if os(macOS)
+            // A click in a bubble's words takes the keys; they give them back.
+            .environment(\.refocusJournal, { streamFocused = true })
+            .coordinateSpace(.named("journalViewport"))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scrollState.viewportHeight = $0 }
+            // A drag from empty space picks with a box, and a click there stops picking, as the web's.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .named("journalViewport"))
+                    .onChanged { drag in startOrDragBox(drag, ids: pickableVisibleIds, batchMembers: batchMembers) }
+                    // The last stretch of a quick drag comes only with the release.
+                    .onEnded { drag in dragBox(to: drag.location, ids: pickableVisibleIds, batchMembers: batchMembers); endBox() }
+            )
+            .onTapGesture { clickEmpty() }
+            #endif
+            .overlay(alignment: .trailing) {
+                if chrome.showDayBadges {
+                    PageRail(keys: all.map(\.day), name: { DayBadge.label($0, sort: filter.sort, model: model) }, place: railPlace) { to, x in
+                        railGo(to, index: min(all.count - 1, Int(x)), all: all, visible: visible, proxy: proxy)
+                    } slide: { to in
+                        withAnimation(nil) { proxy.scrollTo(StreamPlaces.space, anchor: UnitPoint(x: 0, y: to)) }
+                    }
+                    .padding(.vertical, 8)
+                    #if os(iOS)
+                    // Clear of where the button back to the newest entries comes and goes, kept always so the
+                    // rail doesn't shrink and every mark move as it shows, as the web's on a phone.
+                    .padding(.bottom, 52)
+                    #endif
+                    .zIndex(10)
+                }
+            }
+            // Where the page is: on a Mac by the entry at its reading line, as the web's; elsewhere by how far
+            // it's scrolled.
+            .onScrollGeometryChange(for: RailPlace.Geometry.self) { RailPlace.Geometry($0) } action: { _, g in
+                let ids = visible.map(\.card.id)
+                #if os(macOS)
+                railPlace.update(g, ids: ids, first: chat ? all.count - visible.count : 0, count: all.count, rows: places.rows)
+                #else
+                railPlace.update(g, ids: ids, first: chat ? all.count - visible.count : 0, count: all.count, rows: [:])
+                #endif
+                // Once it's opened where it was, where it is now, for coming back to.
+                if settled { KeptPlaces.keep(placeKey, ids: ids, rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat) }
+                #if os(macOS)
+                holdPlace(g.height, visible: visible, batchLead: batchLead, proxy: proxy)
                 #endif
             }
-        }
-        .sheet(isPresented: $showAllPinned) {
-            NavigationStack {
-                List {
-                    ForEach(pinnedEntries) { entry in
-                        HStack {
-                            Button {
-                                showAllPinned = false
-                                window.jumpToEntry = (entry.id, (window.jumpToEntry?.n ?? 0) + 1)
-                            } label: {
-                                Text((!hideSender ? entry.author.map { "\($0.name): \(entry.displayTitle)" } : nil) ?? entry.displayTitle)
-                                    .lineLimit(2)
-                                    .foregroundStyle(Theme.text)
+            // Again once it comes to rest, when the rows that came in while it scrolled have said where they are.
+            .onScrollPhaseChange { _, phase, context in
+                scrollState.isScrolling = (phase != .idle)
+                guard settled, phase == .idle else { return }
+                let g = RailPlace.Geometry(context.geometry)
+                KeptPlaces.keep(placeKey, ids: visible.map(\.card.id), rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat, atRest: true)
+            }
+            .railInsteadOfBar()
+            .scrollDismissesKeyboard(.interactively)
+            // A round button back to the newest entries, as the web's `ScrollJump`: once the list is more than
+            // 400 points from the end it opens at (the foot in a chat, the top otherwise), just above the box.
+            .onScrollGeometryChange(for: Bool.self) { g in
+                (chat ? g.contentSize.height - g.visibleRect.maxY : g.visibleRect.minY) > 400
+            } action: { _, away in awayFromEnd = away }
+            .onScrollGeometryChange(for: BottomPinMetrics.self) { BottomPinMetrics($0) } action: { _, metrics in
+                updateBottomPin(metrics, visible: visible, batchLead: batchLead, proxy: proxy)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                // A feed only being read has neither button.
+                if !isFeedSpaceStream || (!model.viewOnly && picked.isEmpty) {
+                    VStack(spacing: 8) {
+                        if isFeedSpaceStream {
+                            let reads = feedReadsToClear
+                            if awayFromEnd || reads > 0 || refreshingFeed {
+                                FeedRefreshButton(reads: reads, refreshing: refreshingFeed) { refreshFeedView() }
                             }
-                            .buttonStyle(.plain)
-                            Spacer()
-                            if model.canPin(entry) {
-                                Button("Unpin") {
-                                    model.pin([entry], false)
+                        }
+                        if awayFromEnd, let end = chat ? visible.last : visible.first {
+                            let target = scrollTarget(for: end.card.id, batchLead: batchLead)
+                            ScrollJump(down: chat) { withAnimation(nil) { proxy.scrollTo(target, anchor: chat ? .bottom : .top) } }
+                        }
+                    }
+                    // On a Mac, beside the rail rather than over it, as the web's sits in the page's column.
+                    #if os(macOS)
+                    .padding(.trailing, 46)
+                    #else
+                    .padding(.trailing, 14)
+                    #endif
+                    .padding(.bottom, 10)
+                    .zIndex(11)
+                }
+            }
+            // The anchor places the end by estimated heights; once the entries are drawn, go to the newest for
+            // real, or a list opened at the bottom can sit past its end, blank.
+            .task(id: "\(all.isEmpty && visibleScheduled.isEmpty)|\(filter.sort)") {
+                settled = false
+                if let divider = activeUnreadDivider,
+                   let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) {
+                    drawThrough(at, of: all)
+                    for wait in [60, 150] {
+                        try? await Task.sleep(for: .milliseconds(wait))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(nil) { proxy.scrollTo(Self.unreadDividerID, anchor: .center) }
+                    }
+                } else if let kept = KeptPlaces.place(placeKey), let at = all.firstIndex(where: { $0.card.id == kept.id }) {
+                    // Where it was left: drawn far enough to reach it, put back as far down the screen, and
+                    // again once the entries around it are measured.
+                    drawThrough(at, of: all)
+                    for wait in [60, 150] {
+                        try? await Task.sleep(for: .milliseconds(wait))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(nil) { proxy.scrollTo(kept.id, anchor: KeptPlaces.anchor(kept, height: railPlace.height)) }
+                    }
+                } else if chat, let last = visible.last.map({ scrollTarget(for: $0.card.id, batchLead: batchLead) }) {
+                    try? await Task.sleep(for: .milliseconds(60))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(nil) { proxy.scrollTo(last, anchor: .bottom) }
+                }
+                // Not while it opens: a list drawn from its top for a moment would draw hundreds more.
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                settled = true
+            }
+            .onChange(of: publishableTopFeedId, initial: true) { _, topId in
+    if let vid = openReadableVault?.id, isFeedSpaceStream, let topId {
+        FeedInteractionsStore.shared.rememberTopFeedCard(accountId: model.accountId, vaultId: vid, cardId: topId)
+    }
+}
+.onChange(of: unreadSnapshot?.visit) { _, _ in
+                guard let divider = activeUnreadDivider,
+                      let at = all.firstIndex(where: { $0.card.id == divider.beforeId }) else { return }
+                drawThrough(at, of: all)
+                scrollSoon(proxy, to: Self.unreadDividerID, anchor: .center)
+            }
+            // Keep reading position stable when older entries (e.g. Telegram backfill) prepend above.
+            .onChange(of: all.first?.card.id) { prev, next in
+                if chat, settled, !pin.pinnedToBottom, let anchor = prev, let next, anchor != next {
+                    scrollSoon(proxy, to: scrollTarget(for: anchor, batchLead: batchLead), anchor: .top)
+                }
+            }
+            .onChange(of: window.lastSaved) { _, id in
+                if let id {
+                    let target = scrollTarget(for: id, batchLead: batchLead)
+                    withAnimation(nil) { proxy.scrollTo(target, anchor: .bottom) }
+                }
+            }
+            .onChange(of: window.jumpToEntry?.n) { _, _ in
+                guard let id = window.jumpToEntry?.id else { return }
+                if let at = all.firstIndex(where: { $0.card.id == id }) {
+                    let need = chat ? all.count - at : at + 1
+                    if need > shown { shown = min(all.count, need + 20) }
+                    let target = scrollTarget(for: id, batchLead: batchLead)
+                    DispatchQueue.main.async {
+                        withAnimation(nil) { proxy.scrollTo(target, anchor: .center) }
+                    }
+                    highlightedEntry = id
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if highlightedEntry == id { highlightedEntry = nil }
+                    }
+                } else if model.card(id) != nil {
+                    window.openEntry = id
+                }
+            }
+            .onChange(of: filter) { _, next in
+                earlierScrollTask?.cancel()
+                earlierScrollTask = nil
+                deferredScrollTask?.cancel()
+                deferredScrollTask = nil
+                window.replyingTo = nil
+                if next.reminder { model.entryReminders.refresh(model: model) }
+            }
+            .task(id: filter.reminder) {
+                if filter.reminder { model.entryReminders.refresh(model: model) }
+            }
+            .onDisappear {
+                earlierScrollTask?.cancel()
+                earlierScrollTask = nil
+                deferredScrollTask?.cancel()
+                deferredScrollTask = nil
+                feedRefreshTask?.cancel()
+                feedRefreshTask = nil
+                feedSyncTask?.cancel()
+                feedSyncTask = nil
+                refreshingFeed = false
+                syncingFeeds = false
+            }
+            #if os(iOS)
+            // While picking, the back arrow and its swipe give way to the batch bar's Done, as Mail's editing
+            // does: back never leaves a page with entries picked.
+            .navigationBarBackButtonHidden(!picked.isEmpty)
+            #endif
+        }
+    }
+
+    /// The post the space's list shows as this feed's best: the first unread of For You, unless it's narrowed.
+    private func topFeedId(of all: [StreamItem]) -> String? {
+        guard isFeedSpaceStream,
+              let vault = openReadableVault,
+              vault.chat?.feed?.defaultMode != "latest",
+              effectiveFeedViewMode == .forYou,
+              !effectiveFeedShowSensitive,
+              !feedSavedOnly,
+              !feedPinnedOnly,
+              feedTimeRange == .all,
+              feedSourceFilter == nil,
+              feedCategoryFilter == nil,
+              feedTopicFilter == nil,
+              feedLabelFilter == nil,
+              feedGenderFilter == .all,
+              (feedReadFilter == .all || feedReadFilter == .unread),
+              !(searching && !query.trimmingCharacters(in: .whitespaces).isEmpty) else {
+            return nil
+        }
+        return all.first(where: { !model.isFeedCardRead($0.card.id) })?.card.id ?? all.first?.card.id
+    }
+
+    private func withSheets(_ page: some View, hideSender: Bool) -> some View {
+        page
+            .sheet(isPresented: $pickDates) { DatesDialog(filter: $filter) }
+            .sheet(id: $datesFrom) { day in DatesDialog(filter: $filter, startDay: day) }
+            .sheet(isPresented: $showNotify) {
+                if let vault = liveSharedVault { VaultNotifySheet(vaultId: vault.id) }
+            }
+            #if os(iOS)
+            .sheet(isPresented: $showRoomInfo, onDismiss: {
+                if let action = pendingRoomInfoAction {
+                    pendingRoomInfoAction = nil
+                    switch action {
+                    case .notify: showNotify = true
+                    case .settings: showRoomSettings = true
+                    }
+                }
+            }) {
+                if let vault = liveSharedVault {
+                    NavigationStack {
+                        RoomInfoPopoverView(
+                            vault: vault,
+                            presence: model.presence.presence(for: vault.id),
+                            members: model.spaceMembersByVault[vault.id] ?? [],
+                            onDismiss: { showRoomInfo = false },
+                            onOpenNotify: { pendingRoomInfoAction = .notify },
+                            onOpenSettings: { pendingRoomInfoAction = .settings }
+                        )
+                        .navigationTitle(vault.name)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomInfo = false } }
+                        }
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+            }
+            #endif
+            .sheet(isPresented: $showRoomSettings) {
+                if let vault = liveSharedVault {
+                    NavigationStack {
+                        VaultDetail(id: vault.id)
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) { Button("Done") { showRoomSettings = false } }
+                            }
+                    }
+                #if os(macOS)
+                    .frame(minWidth: 480, minHeight: 480)
+                #endif
+                }
+            }
+            .sheet(isPresented: $showAllPinned) {
+                NavigationStack {
+                    List {
+                        ForEach(pinnedEntries) { entry in
+                            HStack {
+                                Button {
+                                    showAllPinned = false
+                                    window.jumpToEntry = (entry.id, (window.jumpToEntry?.n ?? 0) + 1)
+                                } label: {
+                                    Text((!hideSender ? entry.author.map { "\($0.name): \(entry.displayTitle)" } : nil) ?? entry.displayTitle)
+                                        .lineLimit(2)
+                                        .foregroundStyle(Theme.text)
                                 }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(Theme.muted)
+                                .buttonStyle(.plain)
+                                Spacer()
+                                if model.canPin(entry) {
+                                    Button("Unpin") {
+                                        model.pin([entry], false)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(Theme.muted)
+                                }
                             }
                         }
                     }
+                    .navigationTitle("Pinned messages (\(pinnedEntries.count))")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showAllPinned = false } }
+                    }
                 }
-                .navigationTitle("Pinned messages (\(pinnedEntries.count))")
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { showAllPinned = false } }
-                }
-            }
             #if os(macOS)
-            .frame(minWidth: 380, minHeight: 300)
+                .frame(minWidth: 380, minHeight: 300)
             #endif
-        }
-        .onChange(of: filter) { _, f in
-            shown = Self.pageSize
-            if f.template || f.board != nil { picked = [] }
-            window.page = .journal(f)
-        }
-        .task(id: "\(liveSharedVault?.id ?? "")|\(liveSharedVault?.members ?? 0)|\(liveSharedVault?.name ?? "")") {
-            guard let vault = liveSharedVault else { return }
-            await model.loadSpaceEvents(vault.id)
-            await model.loadSpaceMembers(vault.id)
-        }
-        .task(id: liveSharedVault?.id ?? "") {
-            guard let vault = liveSharedVault else { return }
-            model.presence.retainSpace(vault.id, model: model)
-            defer { model.presence.releaseSpace(vault.id) }
-            // Holds the presence subscription until SwiftUI cancels this task (space change or view gone).
-            try? await Task.sleep(for: Self.holdUntilCancelled)
-        }
-        .task(id: readStateTaskID(all: all)) { updateReadState(all: all) }
-        .onAppear {
-            guard feedReadBefore == nil else { return }
-            leaveOutReadPosts()
-            bringBackFeedFilters()
-        }
-        .onChange(of: feedFilters) { _, filters in
-            if let key = feedFiltersKey { KeptFeedFilters.shared.keep(key, filters) }
-        }
-        .onChange(of: model.remoteFeedReads) { _, change in takeRemoteReads(change) }
-        .onChange(of: model.accountId) { _, _ in
-            resetFeedTransientState()
-            syncFeedSpaceModeIfNeeded(force: true)
-        }
-        .onChange(of: filter.vaultId) { _, _ in
-            resetFeedTransientState()
-            syncFeedSpaceModeIfNeeded(force: true)
-            bringBackFeedFilters()
-        }
-        .onChange(of: filter.feeds) { _, _ in
-            resetFeedTransientState()
-            syncFeedSpaceModeIfNeeded(force: true)
-            bringBackFeedFilters()
-        }
-        .onChange(of: openReadableVault?.chat?.feed?.defaultMode) { _, _ in
-            syncFeedSpaceModeIfNeeded(force: true)
-        }
-        .onChange(of: locked != nil) { _, isLocked in
-            if isLocked {
-                searching = false
-                query = ""
-                resetFeedTransientState()
             }
-        }
-        .onChange(of: currentSpaceVault?.isWithheld == true) { _, isWithheld in
-            if isWithheld {
-                picked = []
-                searching = false
-                query = ""
-                resetFeedTransientState()
+    }
+
+    /// What the page does as its space, filter or read state changes.
+    private func keepingUp(_ page: some View, all: [StreamItem], locked: Vault?) -> some View {
+        page
+            .onChange(of: filter) { _, f in
+                shown = Self.pageSize
+                if f.template || f.board != nil { picked = [] }
+                window.page = .journal(f)
             }
-        }
+            .task(id: "\(liveSharedVault?.id ?? "")|\(liveSharedVault?.members ?? 0)|\(liveSharedVault?.name ?? "")") {
+                guard let vault = liveSharedVault else { return }
+                await model.loadSpaceEvents(vault.id)
+                await model.loadSpaceMembers(vault.id)
+            }
+            .task(id: liveSharedVault?.id ?? "") {
+                guard let vault = liveSharedVault else { return }
+                model.presence.retainSpace(vault.id, model: model)
+                defer { model.presence.releaseSpace(vault.id) }
+                // Holds the presence subscription until SwiftUI cancels this task (space change or view gone).
+                try? await Task.sleep(for: Self.holdUntilCancelled)
+            }
+            .task(id: readStateTaskID(all: all)) { updateReadState(all: all) }
+            .onAppear {
+                guard feedReadBefore == nil else { return }
+                leaveOutReadPosts()
+                bringBackFeedFilters()
+            }
+            .onChange(of: feedFilters) { _, filters in
+                if let key = feedFiltersKey { KeptFeedFilters.shared.keep(key, filters) }
+            }
+            .onChange(of: model.remoteFeedReads) { _, change in takeRemoteReads(change) }
+            .onChange(of: model.accountId) { _, _ in
+                resetFeedTransientState()
+                syncFeedSpaceModeIfNeeded(force: true)
+            }
+            .onChange(of: filter.vaultId) { _, _ in
+                resetFeedTransientState()
+                syncFeedSpaceModeIfNeeded(force: true)
+                bringBackFeedFilters()
+            }
+            .onChange(of: filter.feeds) { _, _ in
+                resetFeedTransientState()
+                syncFeedSpaceModeIfNeeded(force: true)
+                bringBackFeedFilters()
+            }
+            .onChange(of: openReadableVault?.chat?.feed?.defaultMode) { _, _ in
+                syncFeedSpaceModeIfNeeded(force: true)
+            }
+            .onChange(of: locked != nil) { _, isLocked in
+                if isLocked {
+                    searching = false
+                    query = ""
+                    resetFeedTransientState()
+                }
+            }
+            .onChange(of: currentSpaceVault?.isWithheld == true) { _, isWithheld in
+                if isWithheld {
+                    picked = []
+                    searching = false
+                    query = ""
+                    resetFeedTransientState()
+                }
+            }
     }
 
     /// Which feed's filters are kept, nil where there are none to keep.

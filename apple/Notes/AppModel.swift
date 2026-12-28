@@ -1667,11 +1667,15 @@ final class AppModel {
         repo = try! Repository(path: ":memory:")
         refreshes += 1
         // Its photos and files on this device: what its cards hold (including companion originals/motion/edited), read before they go.
-        let held = Set(cards.flatMap { c in
-            ([c.content] + c.morePages).flatMap { p in
-                Doc.photoIds(p) + Doc.photoOriginalIds(p) + Doc.files(p).flatMap { [$0.id] + ($0.poster.map { [$0] } ?? []) }
+        var held = Set<String>()
+        for page in cards.flatMap({ [$0.content] + $0.morePages }) {
+            held.formUnion(Doc.photoIds(page))
+            held.formUnion(Doc.photoOriginalIds(page))
+            for file in Doc.files(page) {
+                held.insert(file.id)
+                if let poster = file.poster { held.insert(poster) }
             }
-        })
+        }
         let oldLive = live
         let oldSync = sync
         oldSync?.cancel()

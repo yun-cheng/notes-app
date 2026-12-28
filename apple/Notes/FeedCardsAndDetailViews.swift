@@ -3975,7 +3975,7 @@ struct FeedReaderBodyView: View {
                     if !mediaHits.embeds.isEmpty || !cards.isEmpty {
                         flushText()
                         items.append(contentsOf: mediaHits.embeds)
-                        items.append(contentsOf: cards.map { .link(id: nextId("link"), url: $0) })
+                        for url in cards { items.append(.link(id: nextId("link"), url: url)) }
                     }
                 }
                 flushText()

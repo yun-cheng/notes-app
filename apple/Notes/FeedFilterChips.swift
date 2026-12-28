@@ -1,7 +1,8 @@
 import NotesKit
 import SwiftUI
 
-/// A chip in the feed's filter row that opens a menu.
+/// A chip in the feed's filter row that opens a menu. As a plain button: the Mac's own menu button drops the capsule and
+/// adds an arrow of its own.
 struct FeedMenuChip<Name: View, Choices: View>: View {
     let set: Bool
     let says: String
@@ -18,7 +19,10 @@ struct FeedMenuChip<Name: View, Choices: View>: View {
             }
             .feedChip(set: set)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .accessibilityLabel(says)
     }
 }

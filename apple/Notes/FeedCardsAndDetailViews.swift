@@ -3088,7 +3088,9 @@ struct FeedStreamCardView: View {
                 .frame(width: 26, height: 24)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
     }
 

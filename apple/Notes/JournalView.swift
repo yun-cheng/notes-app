@@ -562,7 +562,10 @@ struct JournalView: View {
                 .background(Theme.sunken, in: Capsule())
                 .foregroundStyle(Theme.text)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .accessibilityLabel(feedSavedOnly ? "Sort saved posts" : "Sort read posts")
     }
 
@@ -587,7 +590,10 @@ struct JournalView: View {
                 .background(Theme.sunken, in: Capsule())
                 .foregroundStyle(Theme.text)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 
     @ViewBuilder

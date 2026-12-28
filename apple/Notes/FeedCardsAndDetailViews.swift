@@ -1869,12 +1869,6 @@ struct FeedAvatarView: View {
 
 // MARK: - Remote Feed Image with Proxy & Megapx Fallback + Lightbox
 
-struct FeedLightboxItem: Identifiable {
-    let id = UUID()
-    let url: String
-    let cgImage: CGImage?
-}
-
 struct FeedRemoteImageView: View {
     @Environment(AppModel.self) private var model
     let urlString: String
@@ -1886,11 +1880,12 @@ struct FeedRemoteImageView: View {
     /// An opened post's photo: whole, across the column, and no bigger than it is.
     var inPost: Bool = false
     var stickerMaxEdge: CGFloat = 160
-    var onTapImage: ((FeedLightboxItem) -> Void)? = nil
+    /// Those it's paged with in the viewer, or nil for all of its post's.
+    var among: [String]? = nil
+    var onTapImage: ((FeedPhotoPress) -> Void)? = nil
 
     @State private var cgImage: CGImage?
     @State private var failed = false
-    @State private var resolvedUrl: String = ""
 
     private var isSticker: Bool {
         FeedDisplay.isDcardStickerUrl(urlString)
@@ -1907,14 +1902,14 @@ struct FeedRemoteImageView: View {
                         .frame(maxWidth: stickerMaxEdge, maxHeight: stickerMaxEdge, alignment: .leading)
                         .contentShape(Rectangle())
                         .accessibilityLabel("View sticker")
-                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                        .onTapGesture { onTapImage?(FeedPhotoPress(url: urlString, among: among)) }
                 } else if fillsTile {
                     Color.clear
                         .aspectRatio(4 / 3, contentMode: .fit)
                         .overlay { img.resizable().aspectRatio(contentMode: .fill) }
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contentShape(Rectangle())
-                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                        .onTapGesture { onTapImage?(FeedPhotoPress(url: urlString, among: among)) }
                 } else if compactThumb {
                     img
                         .resizable()
@@ -1924,7 +1919,7 @@ struct FeedRemoteImageView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
                         .contentShape(Rectangle())
-                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                        .onTapGesture { onTapImage?(FeedPhotoPress(url: urlString, among: among)) }
                 } else if inPost {
                     img
                         .resizable()
@@ -1935,7 +1930,7 @@ struct FeedRemoteImageView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
                         .contentShape(Rectangle())
-                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                        .onTapGesture { onTapImage?(FeedPhotoPress(url: urlString, among: among)) }
                 } else {
                     img
                         .resizable()
@@ -1944,7 +1939,7 @@ struct FeedRemoteImageView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
                         .contentShape(Rectangle())
-                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                        .onTapGesture { onTapImage?(FeedPhotoPress(url: urlString, among: among)) }
                 }
             } else if failed, let safe = PttFeeds.safeHttpURL(urlString) {
                 Link(destination: safe) {
@@ -1975,63 +1970,17 @@ struct FeedRemoteImageView: View {
         .task(id: urlString) {
             cgImage = nil
             failed = false
-            resolvedUrl = urlString
-            guard !ShortMediaLink.isDestructiveURL(urlString),
-                  let clean = FeedDisplay.cleanPublicHttpUrl(urlString) else {
-                failed = true
-                return
-            }
-            let api = allowProxy && !model.viewOnly ? model.api : nil
-            let candidates = [clean] + FeedDisplay.dcardMegapxFallbackUrls(clean)
-            for candidate in candidates {
-                guard !Task.isCancelled, let u = URL(string: candidate) else { break }
-                if let loaded = await PttCommentThumbLoader.shared.load(url: u, proxyAPI: api) {
-                    guard !Task.isCancelled else { return }
-                    cgImage = loaded
-                    resolvedUrl = candidate
-                    return
-                }
-            }
+            let loaded = await FeedPhotos.image(urlString, pixels: pixels, proxy: allowProxy, model: model)
             guard !Task.isCancelled else { return }
-            failed = true
+            cgImage = loaded
+            failed = loaded == nil
         }
     }
-}
 
-struct FeedImageLightboxSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let item: FeedLightboxItem
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let cg = item.cgImage {
-                    Image(decorative: cg, scale: 1.0)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(12)
-                } else {
-                    Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-                if let url = PttFeeds.safeHttpURL(item.url) {
-                    ToolbarItem(placement: .primaryAction) {
-                        Link(destination: url) {
-                            Label("Open original", systemImage: "arrow.up.right.square")
-                        }
-                    }
-                }
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 600, minHeight: 460)
-        #endif
+    /// Enough for how big it's shown.
+    private var pixels: Int {
+        if inPost { return PttCommentThumbLoader.postPixels }
+        return compactThumb || fillsTile || isSticker ? PttCommentThumbLoader.thumbPixels : 1200
     }
 }
 
@@ -2097,7 +2046,7 @@ struct ShortMediaLinkCardView: View {
     var compact: Bool = false
     var autoLoad: Bool = true
     var group: ShortMediaGroupCoordinator? = nil
-    var onTapImage: ((FeedLightboxItem) -> Void)? = nil
+    var onTapImage: ((FeedPhotoPress) -> Void)? = nil
 
     @State private var loading = false
     @State private var result: ShortMediaResolveResponse?
@@ -2328,6 +2277,7 @@ struct ShortMediaLinkCardView: View {
                                 allowProxy: allowServerPreview,
                                 compactThumb: compact,
                                 inPost: !compact,
+                                among: safeImages,
                                 onTapImage: onTapImage
                             )
                         }
@@ -2543,7 +2493,7 @@ struct FeedStreamCardView: View {
 
     @State private var peeking = false
     @State private var whyOpen = false
-    @State private var lightbox: FeedLightboxItem?
+    @State private var pressedPhoto: FeedPhotoPress?
 
     private var feed: CardFeedSource {
         card.feed ?? CardFeedSource(platform: "rss")
@@ -2581,9 +2531,7 @@ struct FeedStreamCardView: View {
         }
         .frame(maxWidth: 640, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
-        .sheet(item: $lightbox) { item in
-            FeedImageLightboxSheet(item: item)
-        }
+        .feedPhotoViewer($pressedPhoto, card: card, proxy: allowProxy)
     }
 
     private func mutedStub(reason: String, author: String) -> some View {
@@ -2701,7 +2649,7 @@ struct FeedStreamCardView: View {
     @ViewBuilder
     private func photoGrid(_ urls: [String]) -> some View {
         let photo = { (url: String) in
-            FeedRemoteImageView(urlString: url, allowProxy: allowProxy, fillsTile: urls.count > 1, stickerMaxEdge: 140, onTapImage: { lightbox = $0 })
+            FeedRemoteImageView(urlString: url, allowProxy: allowProxy, fillsTile: urls.count > 1, stickerMaxEdge: 140, onTapImage: { pressedPhoto = $0 })
         }
         if urls.count == 1 {
             photo(urls[0])
@@ -2726,7 +2674,7 @@ struct FeedStreamCardView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if let first = images.first {
                 FeedRemoteImageView(
-                    urlString: first, allowProxy: allowProxy, maxHeight: 280, stickerMaxEdge: 160, onTapImage: { lightbox = $0 }
+                    urlString: first, allowProxy: allowProxy, maxHeight: 280, stickerMaxEdge: 160, onTapImage: { pressedPhoto = $0 }
                 )
                 .frame(maxWidth: .infinity)
                 .background(Theme.sunken)
@@ -3254,7 +3202,7 @@ struct FeedPostDetailView: View {
     var onSelectTopic: ((String) -> Void)? = nil
 
     @State private var originalLineBreaks = false
-    @State private var lightbox: FeedLightboxItem?
+    @State private var pressedPhoto: FeedPhotoPress?
     @State private var shortMediaGroup = ShortMediaGroupCoordinator()
     @State private var postSummaryTrigger: ManualPostSummaryTrigger?
     @State private var postSummaryStatus = FeedPostAiSummaryStatus()
@@ -3308,9 +3256,7 @@ struct FeedPostDetailView: View {
             }
         }
         .background(Theme.bg)
-        .sheet(item: $lightbox) { item in
-            FeedImageLightboxSheet(item: item)
-        }
+        .feedPhotoViewer($pressedPhoto, card: card, proxy: allowServerPreview)
         #if os(iOS)
         .sheet(item: Binding(get: { window.panel }, set: { window.panel = $0 })) { panel in
             EntryPanelView(panel: panel)
@@ -3690,7 +3636,7 @@ struct FeedPostDetailView: View {
                             allowServerPreview: allowServerPreview,
                             allowAvatarProxy: allowAvatarProxy,
                             shortMediaGroup: shortMediaGroup,
-                            onTapImage: { lightbox = $0 }
+                            onTapImage: { pressedPhoto = $0 }
                         )
 
                         // Clickable Dcard #topic chips
@@ -3800,7 +3746,7 @@ struct FeedPostDetailView: View {
                                     allowServerPreview: allowServerPreview,
                                     allowAvatarProxy: allowAvatarProxy,
                                     shortMediaGroup: shortMediaGroup,
-                                    onTapImage: { lightbox = $0 }
+                                    onTapImage: { pressedPhoto = $0 }
                                 )
                                 .id("\(model.accountId):\(card.id)")
                             }
@@ -3833,7 +3779,7 @@ struct FeedReaderBodyView: View {
     let allowServerPreview: Bool
     var allowAvatarProxy: Bool = false
     let shortMediaGroup: ShortMediaGroupCoordinator
-    var onTapImage: ((FeedLightboxItem) -> Void)? = nil
+    var onTapImage: ((FeedPhotoPress) -> Void)? = nil
 
     // Drawn again when the device's setting changes; an entry's own comes first (`BubbleLinks.style`).
     @AppStorage("linkStyle") private var deviceLinkStyle = LinkStyle.card.rawValue
@@ -4190,7 +4136,7 @@ struct CommentMediaTextView: View {
     let allowServerPreview: Bool
     var postCreatedAt: Int64? = nil
     var shortMediaGroup: ShortMediaGroupCoordinator? = nil
-    var onTapImage: ((FeedLightboxItem) -> Void)? = nil
+    var onTapImage: ((FeedPhotoPress) -> Void)? = nil
 
     private var parsed: (attr: AttributedString, images: [String], youtubes: [YouTubeEmbedInfo], shortLinks: [ParsedShortMediaLink]) {
         var images: [String] = []
@@ -4252,6 +4198,7 @@ struct CommentMediaTextView: View {
                             allowProxy: allowServerPreview,
                             compactThumb: true,
                             stickerMaxEdge: 120,
+                            among: data.images,
                             onTapImage: onTapImage
                         )
                     }

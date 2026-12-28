@@ -807,6 +807,7 @@ struct PhotoThumb: View {
     let media: Doc.Media
     let vaultId: String
     var size: CGFloat? = nil
+    var proxy = false
     @State private var image: PlatformImage?
 
     var body: some View {
@@ -830,6 +831,10 @@ struct PhotoThumb: View {
                     case .photo(let id): id
                     case .video(let file): file.poster ?? Doc.posterId(file.id)
                     }
+                if FeedPhotos.isWeb(id) {
+                    image = await FeedPhotos.image(id, proxy: proxy, model: model).map(PlatformImage.init(whole:))
+                    return
+                }
                 // Three pixels a point, for the size it's shown at; a grid cell when it fills its space.
                 image = await Attachments.shared.thumbnail(id, pixels: Int((size ?? 200) * 3), model: model)
             }
@@ -1221,6 +1226,10 @@ struct ViewerRequest: Identifiable {
     var entries: [String: (card: String, day: String)] = [:]
     /// Non-nil when opened from a collapsed Photo Stack tile on Photos.
     var stackKey: String? = nil
+    /// The feed post whose photos these are, still on their site: their addresses are their IDs.
+    var feedPost: String? = nil
+    /// Whether the server may fetch those that can't be fetched from here.
+    var proxy = false
     /// When non-nil, forces the Details panel open or closed (on appear and whenever it changes).
     var infoOpenOverride: Bool? = nil
 }
@@ -1232,6 +1241,10 @@ struct ViewerRequest: Identifiable {
 struct MediaViewer: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
+    @Environment(\.openURL) private var openURL
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let request: ViewerRequest
     let close: () -> Void
     @State private var current: String = ""
@@ -1249,6 +1262,7 @@ struct MediaViewer: View {
     }
 
     private func cardFor(_ mediaId: String) -> Card? {
+        if FeedPhotos.isWeb(mediaId) { return nil }
         if let entry = request.entries[mediaId], let c = model.card(entry.card), !c.deleted { return c }
         return model.index.live.first { c in
             ( [c.content] + c.morePages ).contains { Doc.media($0).contains { $0.id == mediaId } }
@@ -1272,9 +1286,9 @@ struct MediaViewer: View {
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
                 if let m = currentMedia {
-                    MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, scale: $scale, liveReplayToken: liveReplayToken, livePlaying: $livePlaying)
+                    MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, proxy: request.proxy, scale: $scale, liveReplayToken: liveReplayToken, livePlaying: $livePlaying)
                         .id(m.id)
-                        .padding(.horizontal, media.count > 1 ? 56 : 16)
+                        .padding(.horizontal, narrow ? 0 : media.count > 1 ? 56 : 16)
                         .padding(.top, 52)
                         .padding(.bottom, media.count > 1 ? (currentCaption.isEmpty ? 104 : 138) : (currentCaption.isEmpty ? 24 : 64))
                         // A swipe pages, as on a phone's photo viewer, while the photo isn't zoomed.
@@ -1282,6 +1296,8 @@ struct MediaViewer: View {
                             guard scale <= 1, abs(v.translation.width) > abs(v.translation.height), abs(v.translation.width) > 60 else { return }
                             step(v.translation.width < 0 ? 1 : -1)
                         })
+                        .accessibilityAction(named: "Next") { step(1) }
+                        .accessibilityAction(named: "Previous") { step(-1) }
                         .contextMenu {
                             if case .photo(let id) = m, let entry = currentCard {
                                 PhotoMenu(id: id, card: entry)
@@ -1289,7 +1305,7 @@ struct MediaViewer: View {
                         }
                 }
                 VStack {
-                    HStack(alignment: .top, spacing: 8) {
+                    HStack(spacing: 8) {
                         if let entry = request.entries[current], let card = model.card(entry.card) {
                             let label: String = {
                                 if !card.displayTitle.isEmpty { return card.displayTitle }
@@ -1367,6 +1383,22 @@ struct MediaViewer: View {
                             }
                             .help("Details (I)")
                         }
+                        if let m = currentMedia, FeedPhotos.isWeb(m.id) {
+                            if let post = request.feedPost.flatMap({ model.card($0) }) {
+                                let saving = FeedPhotoSaves.shared.running[post.id] != nil
+                                if saving || model.feedPhotosToSave(post).contains(m.id) {
+                                    viewerIcon("square.and.arrow.down", saving ? "Saving to Drive…" : "Save to Drive", tint: .white.opacity(saving ? 0.5 : 1)) {
+                                        Task { await model.saveFeedPhotos(post, only: m.id) }
+                                    }
+                                    .disabled(saving)
+                                    .help("Save to Drive")
+                                }
+                            }
+                            if let url = PttFeeds.safeHttpURL(m.id) {
+                                viewerIcon("arrow.up.right", "Open original") { openURL(url) }
+                                    .help("Open original")
+                            }
+                        }
                         viewerIcon("xmark", "Close", action: close)
                     }
                     .padding(12)
@@ -1435,7 +1467,7 @@ struct MediaViewer: View {
                                 LazyHStack(spacing: 6) {
                                     ForEach(media) { m in
                                         Button { current = m.id; scale = 1 } label: {
-                                            PhotoThumb(media: m, vaultId: request.vaultId, size: 48)
+                                            PhotoThumb(media: m, vaultId: request.vaultId, size: 48, proxy: request.proxy)
                                                 .frame(width: 48, height: 48)
                                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: m.id == current ? 2 : 0))
@@ -1455,7 +1487,7 @@ struct MediaViewer: View {
                         .accessibilityLabel("All of them")
                     }
                 }
-                if media.count > 1 {
+                if media.count > 1, !narrow {
                     HStack {
                         side("chevron.left", "Previous") { step(-1) }
                         Spacer()
@@ -1625,6 +1657,15 @@ struct MediaViewer: View {
         }
         .buttonStyle(.plain).foregroundStyle(.white)
         .accessibilityLabel(label)
+    }
+
+    /// On an iPhone photos take the whole width and are swiped through, without the arrows at their sides.
+    private var narrow: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
     }
 
     /// The previous or next photo, round from the last to the first.
@@ -2151,10 +2192,13 @@ struct MediaPage: View {
     let media: Doc.Media
     var facts: PhotoFacts? = nil
     let vaultId: String
+    var proxy = false
     @Binding var scale: CGFloat
     var liveReplayToken: Int = 0
     @Binding var livePlaying: Bool
     @State private var image: PlatformImage?
+    @State private var missing = false
+    @State private var zoom = PhotoZoom()
     @State private var loadedOriginal = false
     @State private var player: AVPlayer?
     @State private var motionPlayer: AVPlayer?
@@ -2173,9 +2217,23 @@ struct MediaPage: View {
                         .onTapGesture { stopMotion() }
                 } else if let image {
                     Image(platform: image).resizable().scaledToFit()
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { zoom.photo = $0 }
                         .scaleEffect(scale)
-                        .gesture(MagnifyGesture().onChanged { scale = max(1, $0.magnification) }.onEnded { _ in withAnimation { if scale < 1.1 { scale = 1 } } })
-                        .onTapGesture(count: 2) { withAnimation { scale = scale > 1 ? 1 : 2.5 } }
+                        .offset(zoom.offset)
+                        .gesture(
+                            MagnifyGesture()
+                                .onChanged { scale = zoom.pinch($0.magnification, at: $0.startLocation) }
+                                .onEnded { _ in withAnimation { scale = zoom.settle() } }
+                        )
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 4)
+                                .onChanged { if scale > 1 { zoom.drag($0.translation) } }
+                                .onEnded { _ in _ = zoom.settle() }
+                        )
+                        .onTapGesture(count: 2) { at in withAnimation { scale = zoom.toggle(at: at) } }
+                        .accessibilityLabel("Photo")
+                } else if missing {
+                    Text("This photo can’t be loaded now.").foregroundStyle(.white.opacity(0.8)).font(.callout)
                 } else {
                     ProgressView().tint(.white)
                 }
@@ -2184,16 +2242,25 @@ struct MediaPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { zoom.room = $0 }
         .task(id: "\(media.id):\(facts?.edited ?? "")") {
             loadedOriginal = false
+            missing = false
             stopMotion()
             switch media {
             case .photo(let id):
-                let displayId = Doc.displayPhotoId(id, facts: facts)
-                if let data = await Attachments.shared.data(displayId, model: model), !Task.isCancelled {
-                    image = PlatformImage(data: data)
+                if FeedPhotos.isWeb(id) {
+                    let loaded = await FeedPhotos.image(id, pixels: PttCommentThumbLoader.viewerPixels, proxy: proxy, model: model)
+                    guard !Task.isCancelled else { return }
+                    image = loaded.map(PlatformImage.init(whole:))
+                    missing = image == nil
+                    return
                 }
+                let displayId = Doc.displayPhotoId(id, facts: facts)
+                let data = await Attachments.shared.data(displayId, model: model)
                 guard !Task.isCancelled else { return }
+                image = data.flatMap { PlatformImage(data: $0) }
+                missing = image == nil
                 if let motion = facts?.livePhotoMotion, facts?.edited == nil, scale <= 1 {
                     startMotion(motion)
                 }
@@ -2212,6 +2279,7 @@ struct MediaPage: View {
         }
         // Zoom-to-original: zooming into an unedited photo swaps in the full-resolution original when available.
         .onChange(of: scale) { _, s in
+            zoom.scaled(to: s)
             if s > 1 { stopMotion() }
             guard s > 1.2, !loadedOriginal, case .photo = media, facts?.edited == nil, let origId = facts?.original?.id else { return }
             loadedOriginal = true

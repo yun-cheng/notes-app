@@ -254,7 +254,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
     var preserveLineBreaks by remember(card.id) { mutableStateOf(false) }
     var menuOpen by remember(card.id) { mutableStateOf(false) }
     var showSaveToSpace by remember(card.id) { mutableStateOf(false) }
-    var lightboxUrl by remember(card.id) { mutableStateOf<String?>(null) }
+    var pressedPhoto by remember(card.id) { mutableStateOf<FeedPhotoPress?>(null) }
     val saveDestinations = remember(model.vaults, model.lockedVaults) {
         ForwardEntry.destinations(model.vaults, model.lockedVaults)
     }
@@ -685,7 +685,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     card = card,
                     preserveLineBreaks = preserveLineBreaks,
                     allowShortMediaPreview = allowShortMediaPreview,
-                    onOpenImage = { lightboxUrl = it },
+                    onOpenPhoto = { pressedPhoto = it },
                     onOpenQuotedCard = { quotedId -> model.page = Page.FeedPost(quotedId, card.vaultId) },
                 )
 
@@ -729,7 +729,6 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                             card = card,
                             vault = vault,
                             allowShortMediaPreview = allowShortMediaPreview,
-                            onOpenImage = { lightboxUrl = it },
                         )
                     } else {
                         PttCommentsSection(
@@ -737,7 +736,6 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                             compact = false,
                             allowShortMediaPreview = allowShortMediaPreview,
                             refreshSeq = pttCommentsRefreshSeq,
-                            onOpenImage = { lightboxUrl = it },
                         )
                     }
                 }
@@ -757,40 +755,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
         }
     }
 
-    lightboxUrl?.let { imgUrl ->
-        Dialog(
-            onDismissRequest = { lightboxUrl = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.92f))
-                    .clickable { lightboxUrl = null },
-                contentAlignment = Alignment.Center,
-            ) {
-                FeedRemoteImage(
-                    url = imgUrl,
-                    contentDescription = "Full size image",
-                    contentScale = ContentScale.Fit,
-                    proxyOnError = true,
-                    allowProxy = allowShortMediaPreview,
-                    maxDim = 2048,
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                )
-                IconButton(
-                    onClick = { lightboxUrl = null },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = statusBarTop() + 8.dp, end = 12.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f)),
-                ) {
-                    Icon(Icons.Outlined.Close, "Close", tint = Color.White)
-                }
-            }
-        }
-    }
+    pressedPhoto?.let { FeedPhotoViewer(card, it, allowShortMediaPreview) { pressedPhoto = null } }
 }
 
 private sealed class ReaderSegment {
@@ -833,7 +798,7 @@ fun FeedReaderBody(
     card: Card,
     preserveLineBreaks: Boolean,
     allowShortMediaPreview: Boolean,
-    onOpenImage: (String) -> Unit,
+    onOpenPhoto: (FeedPhotoPress) -> Unit,
     onOpenQuotedCard: (String) -> Unit,
 ) {
     val feed = card.feed
@@ -1175,12 +1140,12 @@ fun FeedReaderBody(
                         contentDescription = "Inline post image",
                         allowProxy = allowShortMediaPreview,
                         inPost = true,
-                        onClick = { onOpenImage(seg.url) },
+                        onClick = { onOpenPhoto(FeedPhotoPress(seg.url)) },
                     )
                 }
                 is ReaderSegment.YouTube -> FeedYouTubeCard(seg.info)
                 is ReaderSegment.QuotedPost -> DcardQuotedPostCardView(seg.post, card.vaultId, onOpenQuotedCard)
-                is ReaderSegment.ShortMedia -> ShortMediaLinkCard(seg.match, card.createdAt, allowShortMediaPreview, onOpenImage = onOpenImage)
+                is ReaderSegment.ShortMedia -> ShortMediaLinkCard(seg.match, card.createdAt, allowShortMediaPreview, onOpenPhoto = onOpenPhoto)
                 is ReaderSegment.Link -> LinkCard(seg.url, compact = linkStyle == "compact", preview = allowShortMediaPreview, inPost = true)
             }
         }
@@ -1247,10 +1212,10 @@ fun FeedReaderBody(
                     isSticker = isSticker,
                     inPost = true,
                     modifier = if (isSticker) Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp) else Modifier,
-                    onClick = { onOpenImage(block.url) },
+                    onClick = { onOpenPhoto(FeedPhotoPress(block.url)) },
                 )
             }
-            is ReaderBlockModel.StandaloneShortMedia -> ShortMediaLinkCard(block.match, card.createdAt, allowShortMediaPreview, onOpenImage = onOpenImage)
+            is ReaderBlockModel.StandaloneShortMedia -> ShortMediaLinkCard(block.match, card.createdAt, allowShortMediaPreview, onOpenPhoto = onOpenPhoto)
         }
     }
 
@@ -1274,7 +1239,7 @@ fun FeedReaderBody(
                         isSticker = isSticker,
                         inPost = true,
                         modifier = if (isSticker) Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp) else Modifier,
-                        onClick = { onOpenImage(imgUrl) },
+                        onClick = { onOpenPhoto(FeedPhotoPress(imgUrl)) },
                     )
                 }
             }
@@ -1431,7 +1396,7 @@ fun ShortMediaLinkCard(
     allowServerPreview: Boolean,
     /** Whether it loads by itself, or once asked to. */
     autoLoad: Boolean = true,
-    onOpenImage: (String) -> Unit,
+    onOpenPhoto: (FeedPhotoPress) -> Unit,
 ) {
     val model = LocalModel.current
     val uriHandler = LocalUriHandler.current
@@ -1713,7 +1678,7 @@ fun ShortMediaLinkCard(
                             proxyOnError = true,
                             allowProxy = allowServerPreview,
                             inPost = true,
-                            onClick = { onOpenImage(img) },
+                            onClick = { onOpenPhoto(FeedPhotoPress(img, res.images)) },
                         )
                     }
                 }
@@ -1735,7 +1700,7 @@ internal fun CommentBodyWithMedia(
     content: String,
     postCreatedAt: Long?,
     allowShortMediaPreview: Boolean,
-    onOpenImage: (String) -> Unit,
+    onOpenPhoto: (FeedPhotoPress) -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
     val accent = Theme.accent
@@ -1797,7 +1762,7 @@ internal fun CommentBodyWithMedia(
                         Modifier.widthIn(max = 220.dp).heightIn(max = 180.dp)
                     },
                     maxDim = 480,
-                    onClick = { onOpenImage(img) },
+                    onClick = { onOpenPhoto(FeedPhotoPress(img, media.images)) },
                 )
             }
             for (yt in media.videos) FeedYouTubeCard(yt, compact = true)
@@ -1808,7 +1773,7 @@ internal fun CommentBodyWithMedia(
             match = sm,
             postCreatedAt = postCreatedAt,
             allowServerPreview = allowShortMediaPreview,
-            onOpenImage = onOpenImage,
+            onOpenPhoto = onOpenPhoto,
         )
     }
 }

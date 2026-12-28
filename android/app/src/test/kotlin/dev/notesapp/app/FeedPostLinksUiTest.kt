@@ -3,6 +3,11 @@ package dev.notesapp.app
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -124,6 +129,41 @@ class FeedPostLinksUiTest {
         shown.zip(sizes.values).forEach { (seen, real) -> assertEquals(real.first.toFloat() / real.second, seen.first / seen.second, 0.02f) }
         assertTrue("Portrait fills the column: ${shown[1]}", shown[1].first > 340f)
         assertEquals(120f, shown[2].first, 1f)
+    }
+
+    @Test
+    fun aPhotoOpensTheViewerOverAllOfThePosts() {
+        val urls = (1..3).map { "https://img.example.com/$it.jpg" }
+        open(paragraph("The end."), images = urls) {
+            for (url in urls) for (edge in listOf(POST_PHOTO_PIXELS, 2048)) FeedRemoteImages.keep(url, Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).asImageBitmap(), edge)
+        }
+        composeRule.onAllNodesWithContentDescription("image", substring = true)[1].performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) { count("2 / 3") == 1 }
+        val photo = { composeRule.onAllNodesWithContentDescription("Photo", useUnmergedTree = true) }
+        NotesUiTestEnv.waitUntilUi(composeRule) { photo().fetchSemanticsNodes().isNotEmpty() }
+        photo()[0].performTouchInput { doubleClick() }
+        composeRule.waitForIdle()
+        photo()[0].performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        assertEquals("Zoomed, a swipe moves the photo", 1, count("2 / 3"))
+        photo()[0].performTouchInput { doubleClick() }
+        composeRule.waitForIdle()
+        photo()[0].performTouchInput { swipeLeft() }
+        NotesUiTestEnv.waitUntilUi(composeRule) { count("3 / 3") == 1 }
+        composeRule.onAllNodesWithContentDescription("Close")[0].performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) { count(" / 3") == 0 }
+    }
+
+    @Test
+    fun aPostOpensOnItsPageWhereverItsOpenedFrom() {
+        open(paragraph("The end."))
+        val home = Page.Journal(dev.notesapp.core.StreamFilter())
+        composeRule.runOnIdle { model.page = home }
+        NotesUiTestEnv.waitUntilUi(composeRule) { count("The end.") == 0 }
+        composeRule.runOnIdle { model.openEntry = "p" }
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.page == Page.FeedPost("p", "v-links") && model.openEntry == null }
+        composeRule.runOnIdle { model.back() }
+        assertEquals(home, model.page)
     }
 
     @Test

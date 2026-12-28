@@ -132,16 +132,16 @@ fun PttCommentsSection(
     compact: Boolean = false,
     allowShortMediaPreview: Boolean = false,
     refreshSeq: Int = 0,
-    onOpenImage: ((String) -> Unit)? = null,
 ) {
     val feed = card.feed ?: return
     if (!feed.isPttArticle || card.deleted || card.seq <= 0L) return
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
-    val uriHandler = LocalUriHandler.current
     // Nothing about an encrypted or withheld space's posts is asked of the server.
     val vault = model.vault(card.vaultId)?.takeIf { !it.isEncrypted && !it.isWithheld } ?: return
 
+    var pressedPhoto by remember(card.id) { mutableStateOf<FeedPhotoPress?>(null) }
+    pressedPhoto?.let { FeedPhotoViewer(card, it, allowShortMediaPreview) { pressedPhoto = null } }
     var data by remember(card.id) { mutableStateOf(model.pttComments.of(card.id)?.data) }
     var loading by remember(card.id) { mutableStateOf(data == null) }
     var refreshing by remember(card.id) { mutableStateOf(false) }
@@ -269,7 +269,7 @@ fun PttCommentsSection(
                                     content = comment.content,
                                     postCreatedAt = card.createdAt,
                                     allowShortMediaPreview = allowShortMediaPreview,
-                                    onOpenImage = { url -> onOpenImage?.invoke(url) ?: runCatching { uriHandler.openUri(url) } },
+                                    onOpenPhoto = { pressedPhoto = it },
                                 )
                             }
                         }
@@ -283,7 +283,9 @@ fun PttCommentsSection(
 
 /** A Dcard post's comments, which came with the post. */
 @Composable
-fun DcardCommentsSection(card: Card, vault: Vault?, allowShortMediaPreview: Boolean, onOpenImage: (String) -> Unit) {
+fun DcardCommentsSection(card: Card, vault: Vault?, allowShortMediaPreview: Boolean) {
+    var pressedPhoto by remember(card.id) { mutableStateOf<FeedPhotoPress?>(null) }
+    pressedPhoto?.let { FeedPhotoViewer(card, it, allowShortMediaPreview) { pressedPhoto = null } }
     val feed = card.feed ?: return
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
@@ -379,7 +381,7 @@ fun DcardCommentsSection(card: Card, vault: Vault?, allowShortMediaPreview: Bool
                                 likes = comment.likeCount ?: 0,
                                 thread = maxOf(comment.subCommentCount ?: 0, comment.subComments.size) > 0,
                             ) {
-                                CommentBodyWithMedia(comment.content, comment.createdAt ?: card.createdAt, allowShortMediaPreview, onOpenImage = onOpenImage)
+                                CommentBodyWithMedia(comment.content, comment.createdAt ?: card.createdAt, allowShortMediaPreview, onOpenPhoto = { pressedPhoto = it })
                                 DcardReplies(
                                     comment = comment,
                                     all = showsReplies || comment.floor in opened,
@@ -401,7 +403,7 @@ fun DcardCommentsSection(card: Card, vault: Vault?, allowShortMediaPreview: Bool
                                             reply.content,
                                             reply.createdAt ?: comment.createdAt ?: card.createdAt,
                                             allowShortMediaPreview,
-                                            onOpenImage = onOpenImage,
+                                            onOpenPhoto = { pressedPhoto = it },
                                         )
                                     }
                                 }

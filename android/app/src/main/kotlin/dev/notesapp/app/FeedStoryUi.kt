@@ -254,7 +254,7 @@ fun FeedWallRow(items: List<dev.notesapp.core.StreamItem>, columns: Int, tile: @
 
 /** The first picture of a Visual Wall tile, whole, with how many more there are. */
 @Composable
-fun FeedWallMedia(card: Card, images: List<String>, allowProxy: Boolean, onOpen: () -> Unit) {
+fun FeedWallMedia(card: Card, images: List<String>, allowProxy: Boolean, onOpenPhoto: (String) -> Unit) {
     val photos = remember(card.id, card.updatedAt) { Doc.photoIds(card.content) }
     val total = if (images.isNotEmpty()) images.size else photos.size
     if (total == 0) return
@@ -271,7 +271,7 @@ fun FeedWallMedia(card: Card, images: List<String>, allowProxy: Boolean, onOpen:
                 maxDim = 960,
                 showBrokenLink = false,
                 isSticker = FeedDisplay.isDcardStickerUrl(first),
-                onClick = onOpen,
+                onClick = { onOpenPhoto(first) },
             )
         } else {
             val model = LocalModel.current

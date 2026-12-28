@@ -84,7 +84,7 @@ private struct PttComments: View {
     @State private var filter = PttCommentFilter.all
     @State private var view = CommentsPicked()
     @State private var summary = CommentSummarizer()
-    @State private var lightbox: FeedLightboxItem?
+    @State private var pressedPhoto: FeedPhotoPress?
 
     init(card: Card, vault: Vault, compact: Bool, allowServerPreview: Bool, shortMediaGroup: ShortMediaGroupCoordinator?, refreshSeq: Int, kept: FeedPttComments.Kept?) {
         self.card = card
@@ -159,7 +159,7 @@ private struct PttComments: View {
         }
         // A press between the comments isn't a press on the bubble they're in.
         .modifier(TapAbsorber(active: compact))
-        .sheet(item: $lightbox) { FeedImageLightboxSheet(item: $0) }
+        .feedPhotoViewer($pressedPhoto, card: card, proxy: allowServerPreview)
         .modifier(CommentSummaryByItself(summary: summary, card: card, loaded: compact ? 0 : loaded))
         .task {
             let kept = FeedPttComments.shared.comments(account: model.accountId, cardId: card.id)
@@ -186,7 +186,7 @@ private struct PttComments: View {
         } content: {
             CommentMediaTextView(
                 text: c.content, allowServerPreview: allowServerPreview, postCreatedAt: card.createdAt,
-                shortMediaGroup: shortMediaGroup, onTapImage: { lightbox = $0 }
+                shortMediaGroup: shortMediaGroup, onTapImage: { pressedPhoto = $0 }
             )
         }
     }
@@ -222,7 +222,7 @@ struct DcardCommentsSection: View {
     let allowServerPreview: Bool
     var allowAvatarProxy: Bool = false
     let shortMediaGroup: ShortMediaGroupCoordinator
-    var onTapImage: ((FeedLightboxItem) -> Void)? = nil
+    var onTapImage: ((FeedPhotoPress) -> Void)? = nil
 
     private static let shownFirst = 40
     private static let repliesShownFirst = 2

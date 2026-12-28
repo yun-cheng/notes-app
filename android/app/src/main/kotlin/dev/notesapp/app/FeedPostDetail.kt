@@ -491,27 +491,17 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                             },
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text("Edit entry") },
-                        leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp)) },
-                        onClick = { menuOpen = false; model.openEntry = card.id },
-                    )
                     if (canManage) {
-                        DropdownMenuItem(
-                            text = { Text("Tags") },
-                            leadingIcon = { Icon(Icons.Outlined.Label, null, Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; model.panel = EntryPanel.Tags(card.id) },
-                        )
                         DropdownMenuItem(
                             text = { Text("Share") },
                             leadingIcon = { Icon(Icons.Outlined.Share, null, Modifier.size(18.dp)) },
                             onClick = { menuOpen = false; model.panel = EntryPanel.Share(card.id) },
                         )
                         HorizontalDivider(color = Theme.line)
-                        DropdownMenuItem(
-                            text = { Text(if (card.archived) "Unarchive" else "Archive") },
+                        if (card.archived) DropdownMenuItem(
+                            text = { Text("Unarchive") },
                             leadingIcon = { Icon(Icons.Outlined.Archive, null, Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; model.archive(listOf(card.id), !card.archived); back() },
+                            onClick = { menuOpen = false; model.archive(listOf(card.id), false); back() },
                         )
                         DropdownMenuItem(
                             text = { Text("Move to Trash", color = Theme.alert) },
@@ -1144,7 +1134,7 @@ fun FeedReaderBody(
                 }
                 is ReaderSegment.YouTube -> FeedYouTubeCard(seg.info)
                 is ReaderSegment.QuotedPost -> DcardQuotedPostCardView(seg.post, card.vaultId, onOpenQuotedCard)
-                is ReaderSegment.ShortMedia -> ShortMediaLinkCard(seg.match, card.createdAt, allowShortMediaPreview, onOpenImage)
+                is ReaderSegment.ShortMedia -> ShortMediaLinkCard(seg.match, card.createdAt, allowShortMediaPreview, onOpenImage = onOpenImage)
                 is ReaderSegment.Link -> LinkCard(seg.url, compact = linkStyle == "compact", preview = allowShortMediaPreview, inPost = true)
             }
         }
@@ -1218,7 +1208,7 @@ fun FeedReaderBody(
                     onClick = { onOpenImage(block.url) },
                 )
             }
-            is ReaderBlockModel.StandaloneShortMedia -> ShortMediaLinkCard(block.match, card.createdAt, allowShortMediaPreview, onOpenImage)
+            is ReaderBlockModel.StandaloneShortMedia -> ShortMediaLinkCard(block.match, card.createdAt, allowShortMediaPreview, onOpenImage = onOpenImage)
         }
     }
 
@@ -1400,6 +1390,8 @@ fun ShortMediaLinkCard(
     match: ShortMediaMatch,
     postCreatedAt: Long?,
     allowServerPreview: Boolean,
+    /** Whether it loads by itself, or once asked to. */
+    autoLoad: Boolean = true,
     onOpenImage: (String) -> Unit,
 ) {
     val model = LocalModel.current
@@ -1430,7 +1422,7 @@ fun ShortMediaLinkCard(
     }
 
     var state by remember(match.canonicalUrl) { mutableStateOf<ShortMediaResolveResponse?>(null) }
-    var loading by remember(match.canonicalUrl) { mutableStateOf(true) }
+    var loading by remember(match.canonicalUrl) { mutableStateOf(autoLoad) }
     var error by remember(match.canonicalUrl) { mutableStateOf<String?>(null) }
     var passwordInput by remember(match.canonicalUrl) { mutableStateOf("") }
     var mediaHidden by remember(match.canonicalUrl) { mutableStateOf(false) }
@@ -1473,6 +1465,7 @@ fun ShortMediaLinkCard(
     }
 
     LaunchedEffect(match.canonicalUrl) {
+        if (!autoLoad) return@LaunchedEffect
         val verified = group?.sharedPassword?.takeIf { it.isNotBlank() }
         resolve(explicitPassword = verified, includeDateCandidates = true)
     }
@@ -1528,6 +1521,15 @@ fun ShortMediaLinkCard(
                 )
             } else if (res?.status == "external_only" && res.reason == "expired") {
                 Text("Expired", fontSize = 11.sp, color = Theme.alert, fontWeight = FontWeight.SemiBold)
+            }
+            if (!autoLoad && !loading && state == null && error == null) {
+                Text(
+                    "Preview",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Theme.accent,
+                    modifier = Modifier.clickable { scope.launch { resolve(includeDateCandidates = true) } },
+                )
             }
             Text(
                 "Open ↗",

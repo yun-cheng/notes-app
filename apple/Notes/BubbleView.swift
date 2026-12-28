@@ -296,17 +296,7 @@ struct BubbleView: View {
             .padding(.top, 4)
         }
         if !media.isEmpty && style == .off {
-            Button {
-                window.viewer = ViewerRequest(media: media, start: media[0].id, vaultId: card.vaultId)
-            } label: {
-                let allVideos = media.allSatisfy { if case .video = $0 { true } else { false } }
-                Label(EntryAttachments.mediaCount(media), systemImage: allVideos ? "video" : "photo")
-                    .font(.footnote).foregroundStyle(Theme.muted)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Capsule().fill(Theme.sunken))
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
+            MediaCountButton(card: card, media: media).padding(.top, 4)
         }
     }
 
@@ -319,6 +309,44 @@ struct BubbleView: View {
                 if page == 0 { BubbleLinks(card: card, embedded: true) }
             }
             .padding(.top, 4)
+        }
+    }
+}
+
+/// "3 photos", in place of the photos themselves where they aren't shown.
+private struct MediaCountButton: View {
+    @Environment(WindowState.self) private var window
+    let card: Card
+    let media: [Doc.Media]
+
+    var body: some View {
+        Button {
+            window.viewer = ViewerRequest(media: media, start: media[0].id, vaultId: card.vaultId)
+        } label: {
+            let allVideos = media.allSatisfy { if case .video = $0 { true } else { false } }
+            Label(EntryAttachments.mediaCount(media), systemImage: allVideos ? "video" : "photo")
+                .font(.footnote).foregroundStyle(Theme.muted)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Capsule().fill(Theme.sunken))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// An entry's own photos and videos outside a bubble, as on a feed post whose photos were saved to Drive.
+struct EntryPhotos: View {
+    @AppStorage("photoStyle") private var devicePhotoStyle = PhotoPreviewStyle.thumbs.rawValue
+    let card: Card
+
+    var body: some View {
+        let media = Doc.media(card.content)
+        let style = PhotoPreviewStyle(raw: card.payload["preview"]?["photos"]?.stringValue ?? devicePhotoStyle)
+        if !media.isEmpty, style == .off {
+            MediaCountButton(card: card, media: media)
+        } else if !media.isEmpty {
+            BubbleEmbeddedMedia(
+                card: card, media: media, facts: Doc.mediaFacts(card.content), edgeToEdge: false, thumbs: style == .thumbs, picking: false, onPick: {}
+            )
         }
     }
 }

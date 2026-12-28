@@ -2472,9 +2472,18 @@ struct FeedStreamCardView: View {
     var onFilterTopic: ((String) -> Void)? = nil
     var onFilterLabel: ((String) -> Void)? = nil
     var onOpenDetail: ((_ scrollToComments: Bool) -> Void)? = nil
+    /// Starts picking posts, from this one. Only in Latest.
+    var onSelect: (() -> Void)? = nil
 
-    /// On its own, at the head of a story, among the story's other posts, or on the Visual Wall.
-    enum Place { case alone, story, related, wall }
+    /// On its own, at the head of a story, among the story's other posts, on the Visual Wall, or in Latest, which has no
+    /// face, score or summary but the post's links.
+    enum Place { case alone, story, related, wall, latest }
+
+    @Environment(\.openURL) private var openURL
+    @AppStorage("linkStyle") private var deviceLinkStyle = LinkStyle.card.rawValue
+    private var linkStyle: LinkStyle {
+        card.payload["preview"]?["links"]?.stringValue.flatMap(LinkStyle.init(rawValue:)) ?? LinkStyle(rawValue: deviceLinkStyle) ?? .card
+    }
 
     @State private var peeking = false
     @State private var whyOpen = false
@@ -2555,13 +2564,19 @@ struct FeedStreamCardView: View {
     }
 
     private func postBody(header: FeedHeaderInfo, displayTitle: String) -> some View {
-        let related = place == .related
-        let excerpt = FeedDisplay.feedPreviewExcerpt(content: card.content, feedImages: feed.images, maxChars: related ? 180 : 360, platform: feed.platform)
-        let summary = allowProxy ? ai?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
+        let related = place == .related, latest = place == .latest
+        let links = latest && linkStyle != .off ? FeedPostMedia.linksToCard(title: card.title, content: card.content, feed: feed) : []
+        let shownLinks = Array(links.prefix(FeedPostMedia.maxLinkCards))
+        // With links under it, more of the text is read, as the lines that are only their addresses go.
+        let most = related ? 180 : links.isEmpty ? 360 : 1200
+        let excerpt = FeedPostMedia.excerpt(
+            FeedDisplay.feedPreviewExcerpt(content: card.content, feedImages: feed.images, maxChars: most, platform: feed.platform), without: shownLinks
+        )
+        let summary = allowProxy && !latest ? ai?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
         let previewImages = related ? [] : previewImages(limit: 4)
 
         return HStack(alignment: .top, spacing: 12) {
-            if !related {
+            if !related && !latest {
                 FeedAvatarView(
                     name: header.primary,
                     seed: header.primaryTitle ?? header.primary,
@@ -2580,6 +2595,7 @@ struct FeedStreamCardView: View {
                     Text(displayTitle)
                         .font(.system(size: 15.5, weight: isRead ? .medium : .semibold))
                         .foregroundStyle(isRead ? Theme.muted : Theme.text)
+                        .lineLimit(latest ? 2 : nil)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -2608,15 +2624,25 @@ struct FeedStreamCardView: View {
                     }
                 }
 
+                if !related { EntryPhotos(card: card) }
+
                 topicRow
+                ForEach(shownLinks, id: \.self) { url in
+                    LinkCard(url: url, compact: linkStyle == .compact, previewing: allowProxy, embedded: true)
+                }
+                if links.count > shownLinks.count {
+                    Text("and \(links.count - shownLinks.count) more \(links.count - shownLinks.count == 1 ? "link" : "links")")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
                 if whyOpen, let ranked, !related { FeedWhyRankedView(ranked: ranked) }
                 actionRow
             }
         }
         .padding(related ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0) : EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-        .background(isRead ? Theme.sunken.opacity(0.7) : Theme.surface, in: RoundedRectangle(cornerRadius: place == .alone ? 12 : 0, style: .continuous))
+        .background(isRead ? Theme.sunken.opacity(0.7) : Theme.surface, in: RoundedRectangle(cornerRadius: place == .alone || latest ? 12 : 0, style: .continuous))
         .overlay {
-            if place == .alone { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1) }
+            if place == .alone || latest { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1) }
         }
     }
 
@@ -2710,10 +2736,12 @@ struct FeedStreamCardView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("·").font(.caption).foregroundStyle(Theme.muted)
-            Text(FeedDisplay.formatRelativeTime(ms: card.createdAt))
-                .font(.caption)
-                .foregroundStyle(Theme.muted)
+            if place != .latest {
+                Text("·").font(.caption).foregroundStyle(Theme.muted)
+                Text(FeedDisplay.formatRelativeTime(ms: card.createdAt))
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
             if isRead {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .semibold))
@@ -2735,7 +2763,7 @@ struct FeedStreamCardView: View {
                     .padding(.vertical, 1)
                     .background(Theme.alert.opacity(0.14), in: Capsule())
             }
-            if allowProxy, let ai, let kindLabel = FeedDigest.kindLabel(ai.kind) {
+            if allowProxy, place != .latest, let ai, let kindLabel = FeedDigest.kindLabel(ai.kind) {
                 Text(kindLabel)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.muted)
@@ -2768,7 +2796,23 @@ struct FeedStreamCardView: View {
                     .font(.caption)
                     .buttonStyle(.borderless)
             }
-            feedOverflowMenu
+            if place != .latest {
+                feedOverflowMenu
+            } else if let url = feed.url.flatMap({ PttFeeds.safeHttpURL($0) }) {
+                Button {
+                    model.markFeedCardRead(card.id)
+                    openURL(url)
+                } label: {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 26, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open original post")
+                .accessibilityLabel("Open original post")
+            }
         }
     }
 
@@ -2778,7 +2822,7 @@ struct FeedStreamCardView: View {
         let topicChips = Array(feed.dcardTopics.prefix(3))
         let topicKeySet = Set(topicChips.map { FeedDigest.feedLabelKey($0) })
         let aiLabelChips: [String] = {
-            guard allowProxy, let ai else { return [] }
+            guard allowProxy, place != .latest, let ai else { return [] }
             var seen = topicKeySet
             var out: [String] = []
             for raw in ai.labels {
@@ -2904,6 +2948,14 @@ struct FeedStreamCardView: View {
                     .foregroundStyle(imp.isViral ? PttAnsiPalette.viralPurple : Theme.muted)
             }
             Spacer(minLength: 0)
+            if place == .latest {
+                Text(Date(timeIntervalSince1970: Double(card.createdAt) / 1000), format: .dateTime.hour().minute())
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .help(FeedDisplay.formatRelativeTime(ms: card.createdAt))
+            }
         }
         .padding(.top, 2)
     }
@@ -2949,7 +3001,10 @@ struct FeedStreamCardView: View {
 
         Button("Open") { openCard(scrollToComments: false) }
         if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
-            Link("Open original ↗", destination: url)
+            Button("Open original") {
+                model.markFeedCardRead(card.id)
+                openURL(url)
+            }
         }
         Button(isRead ? "Mark as unread" : "Mark as read") {
             if isRead { model.markFeedCardUnread(card.id) } else { model.markFeedCardRead(card.id) }
@@ -2963,14 +3018,17 @@ struct FeedStreamCardView: View {
                 }
             }
         }
+        SaveFeedPhotosButton(card: card)
         if model.canPin(card) {
             Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
                 model.pin([card], card.pinnedAt == nil)
             }
         }
         if !model.viewOnly {
-            Button("Remind…") { window.panel = .remind(card.id) }
+            let reminder = model.entryReminders.remindersForCard(card.id).first
+            Button(reminder.map { "Reminder · \(EntryReminders.formatReminderBadge($0.remindAt))" } ?? "Remind…") { window.panel = .remind(card.id) }
         }
+        if let onSelect { Button("Select", action: onSelect) }
         if canInteract {
             let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
             Divider()
@@ -2995,6 +3053,7 @@ struct FeedStreamCardView: View {
                 model.say("Link copied")
             }
         }
+        if model.canManage(card) { Button("Share…") { window.panel = .share(card.id) } }
         if canMuteAuthor, let vault {
             Button(isAuthorMuted ? "Show posts from \(authorKey)" : "Hide posts from \(authorKey)") {
                 toggleMuteAuthor(authorKey, in: vault, currentlyMuted: isAuthorMuted)
@@ -3478,6 +3537,7 @@ struct FeedPostDetailView: View {
                             }
                         }
                         if model.canManage(card) {
+                            Button("Share") { window.panel = .share(card.id) }
                             Divider()
                             Button("Move to Trash", role: .destructive) {
                                 model.trash([card.id])

@@ -94,6 +94,17 @@ final class Attachments {
         forgetThumbnails()
     }
 
+    /// Drops photos just added that no entry ended up holding: from this device, and from what waits to go up.
+    func discard(_ nodes: [JSONValue]) {
+        let ids = Set(nodes.flatMap { node -> [String] in
+            let attrs = node["attrs"]
+            return [attrs?["id"]?.stringValue, attrs?["original"]?["id"]?.stringValue, attrs?["motion"]?["id"]?.stringValue].compactMap(\.self)
+        })
+        guard !ids.isEmpty else { return }
+        pending.removeAll { ids.contains($0.id) }
+        for id in ids { try? FileManager.default.removeItem(at: file(id)) }
+    }
+
     /// The bytes as stored: from this device, or fetched once from the server.
     func stored(_ id: String, api: ServerAPI) async -> Data? {
         let url = file(id)
@@ -760,9 +771,10 @@ final class Attachments {
     /// Says what was just added to a space stays on this device when it can't go up, as the web's `useKeptHere`: what
     /// waits in another space doesn't count, and only the space's owner, whose Google Drive it needs, gets the way to
     /// Settings. `sent` is for photos and files that are entries already: while the message that said so still shows,
-    /// this takes its place and keeps its Undo. Later, Undo could take back something else.
-    func tellKept(_ nodes: [JSONValue], vaultId: String, model: AppModel, sent: Bool = false) async {
-        guard !nodes.isEmpty else { return }
+    /// this takes its place and keeps its Undo. Later, Undo could take back something else. Returns whether it said so.
+    @discardableResult
+    func tellKept(_ nodes: [JSONValue], vaultId: String, model: AppModel, sent: Bool = false) async -> Bool {
+        guard !nodes.isEmpty else { return false }
         let said = model.toast
         await upload(model: model)
         let undo = sent && said?.undo == true && model.toast == said
@@ -782,7 +794,10 @@ final class Attachments {
             model.toast = Toast(message: "\(these) on this device until \(mine ? "Google Drive is connected" : "the space's owner connects Google Drive").", undo: undo, settings: mine)
         } else if model.uploads.problem == .notConfigured {
             model.say("\(these) on this device for now: storage isn't set up on the server yet.", undoable: undo)
+        } else {
+            return false
         }
+        return true
     }
 }
 

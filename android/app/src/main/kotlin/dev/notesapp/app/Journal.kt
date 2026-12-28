@@ -334,6 +334,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var savedOnly by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
     var showSensitive by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
     var readSort by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedReadSort.TIME) }
+    var latestSort by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(FeedLatestSort.NEWEST) }
+    // All feeds, across spaces, are always newest first.
+    val sortsLatest = isFeedSpace && !isAllFeedsView && feedMode == FeedNewsroomMode.STREAM
     // Read posts go by when they were read and saved ones by when they were saved, or by rank: in Latest too.
     val hasReadSort = inFeedView && (savedOnly || readFilter == FeedReadFilter.READ)
     var showNewsroomSheet by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
@@ -776,7 +779,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val sortTimes = if (!hasReadSort || byRank) null else remember(savedOnly, feedInteractRev, model.readFeedIds, model.accountId) {
             if (savedOnly) FeedInteractionsStore.savedTimes(model.accountId) else model.feedReadTimes
         }
-        if ((feedMode != FeedNewsroomMode.STREAM || byRank) && all.isNotEmpty()) {
+        if (feedMode != FeedNewsroomMode.STREAM && all.isNotEmpty()) {
             val explicitProfileRev = FeedInteractionsStore.explicitProfileVersion
             val ordersRev = FeedOrders.generation
             // Kept as it was when opened or refreshed, so nothing moves while it's read or liked.
@@ -785,8 +788,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
             val ranking = remember(all, feedMode, snap, feedCardAiById, vaultById, feedSettings, selectedTopic) {
                 val (muted, shown) = all.map { it.card }.partition { c ->
-                    feedMode != FeedNewsroomMode.STREAM &&
-                        dev.notesapp.core.FeedDisplay.feedMuteReason(c, feedSettings ?: vaultById[c.vaultId]?.chat?.feed) != null
+                    dev.notesapp.core.FeedDisplay.feedMuteReason(c, feedSettings ?: vaultById[c.vaultId]?.chat?.feed) != null
                 }
                 FeedStories.of(
                     shown, feedCardAiById, snap.profile, snap.votes, snap.nowMs,
@@ -808,8 +810,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             all = remember(stories, ranking, byId, sortTimes, feedMode) {
                 val ordered = if (sortTimes == null) stories else FeedStories.byTime(stories, sortTimes)
                 val ids = when (feedMode) {
-                    // Latest, sorted by rank, has each post on its own.
-                    FeedNewsroomMode.STREAM -> stories.flatMap { it.items }.sortedByDescending { it.score }.map { it.card.id }
                     FeedNewsroomMode.VISUAL -> {
                         val wall = stories.flatMap { it.items }.filter { FeedStories.isVisual(it.card, it.ai) }
                         (if (sortTimes == null) wall else wall.sortedByDescending { sortTimes[it.card.id] ?: 0L }).map { it.card.id }
@@ -819,12 +819,19 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 }
                 ids.mapNotNull { byId[it] }
             }
-            if (feedMode != FeedNewsroomMode.STREAM && feedMode != FeedNewsroomMode.VISUAL) {
+            if (feedMode != FeedNewsroomMode.VISUAL) {
                 storyByPrimary = remember(stories) { stories.associateBy { it.primary.card.id } }
             }
         } else if (sortTimes != null) {
             // A stable sort, so those of the same moment keep the order they had.
             all = remember(all, sortTimes) { all.sortedByDescending { sortTimes[it.card.id] ?: 0L } }
+        } else if (byRank || sortsLatest && latestSort == FeedLatestSort.HOT) {
+            all = remember(all) {
+                val byId = all.associateBy { it.card.id }
+                FeedStories.byHeat(all.map { it.card }, System.currentTimeMillis()).mapNotNull { byId[it.id] }
+            }
+        } else if (sortsLatest && latestSort == FeedLatestSort.OLDEST) {
+            all = remember(all) { all.sortedWith(compareBy({ it.card.createdAt }, { it.card.id })) }
         }
     }
 
@@ -1241,6 +1248,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 onToggleSaved = { savedOnly = !savedOnly },
                 readSort = readSort,
                 onReadSortChange = { readSort = it },
+                latestSort = latestSort,
+                onLatestSortChange = if (sortsLatest) ({ latestSort = it }) else null,
                 showSensitiveChip = !hideSensitiveChip && (hasSensitiveBoards || showSensitive || sensitiveHiddenCount > 0),
                 showSensitive = showSensitive,
                 onToggleSensitive = { showSensitive = !showSensitive },
@@ -1762,6 +1771,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         },
                         ranked = ranked,
                         place = place,
+                        onSelect = if (place == FeedCardPlace.LATEST) ({ picked = setOf(card.id) }) else null,
                         sayTakenBack = feedMode == FeedNewsroomMode.STREAM,
                     )
                 }
@@ -1887,7 +1897,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                             onToggle = { openStories = if (story.id in openStories) openStories - story.id else openStories + story.id },
                                                         ) { ranked, place -> feedCard(ranked.card, ranked, place) }
                                                     } else {
-                                                        feedCard(item.card, story?.primary, FeedCardPlace.ALONE)
+                                                        feedCard(item.card, story?.primary, if (feedMode == FeedNewsroomMode.STREAM) FeedCardPlace.LATEST else FeedCardPlace.ALONE)
+                                                    }
+                                                } else if (inFeedView && item.card.feed != null) {
+                                                    val id = item.card.id
+                                                    FeedPickableCard(id in picked, onPick = { picked = if (id in picked) picked - id else picked + id }) {
+                                                        feedCard(item.card, null, if (feedMode == FeedNewsroomMode.STREAM) FeedCardPlace.LATEST else FeedCardPlace.ALONE)
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {
                                                     MediaBubbleView(

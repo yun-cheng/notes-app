@@ -180,6 +180,14 @@ object Attachments {
         forgetMemory()
     }
 
+    /** Drops photos just added that no entry ended up holding: from this device, and from what waits to go up. */
+    suspend fun discard(nodes: List<JsonElement>) = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        val ids = nodes.map { it["attrs"] }.flatMap { listOf(it["id"].str, it["original"]["id"].str, it["motion"]["id"].str) }.filterNotNull().toSet()
+        if (ids.isEmpty()) return@withContext
+        updatePending { it.filter { item -> item.id !in ids } }
+        for (id in ids) file(id).delete()
+    }
+
     /** The bytes as stored: from this device, or fetched once from the server. */
     private suspend fun stored(id: String, api: ServerApi): ByteArray? {
         val f = file(id)
@@ -929,10 +937,11 @@ object Attachments {
      * Says what was just added to a space stays on this device when it can't go up, as the web's `useKeptHere`: what
      * waits in another space doesn't count, and only the space's owner, whose Google Drive it needs, gets the way to
      * Settings. `sent` is for photos and files that are entries already: while the message that said so still shows,
-     * this takes its place and keeps its Undo. Later, Undo could take back something else.
+     * this takes its place and keeps its Undo. Later, Undo could take back something else. Returns
+     * whether it said so.
      */
-    suspend fun tellKept(nodes: List<JsonElement>, vaultId: String, model: AppModel, sent: Boolean = false) {
-        if (nodes.isEmpty()) return
+    suspend fun tellKept(nodes: List<JsonElement>, vaultId: String, model: AppModel, sent: Boolean = false): Boolean {
+        if (nodes.isEmpty()) return false
         val said = model.toast
         upload(model)
         val undo = sent && said?.undo == true && model.toast == said
@@ -953,7 +962,10 @@ object Attachments {
             model.toast = Toast("$these on this device until ${if (mine) "Google Drive is connected" else "the space's owner connects Google Drive"}.", undo = undo, settings = mine)
         } else if (model.uploads.problem == UploadState.Problem.notConfigured) {
             model.say("$these on this device for now: storage isn't set up on the server yet.", undoable = undo)
+        } else {
+            return false
         }
+        return true
     }
 
     // Pictures to show

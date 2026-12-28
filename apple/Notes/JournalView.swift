@@ -45,6 +45,7 @@ struct JournalView: View {
     @State private var feedLabelFilter: String?
     @State private var feedGenderFilter: FeedGenderFilter = .all
     @State private var feedPinnedOnly = false
+    @State private var feedSummaryRetries = 0
     @State private var feedSavedOnly = false
     @State private var feedShowSensitive = false
     @State private var feedModeVaultId: String?
@@ -431,7 +432,7 @@ struct JournalView: View {
             feedTopicFilter = topic
             window.pendingFeedTopic = nil
         }
-        .task(id: "\(model.accountId):\(openReadableVault?.id ?? (filter.feeds ? "__all_feeds__\(model.unlockedPrivateFeeds.joined(separator: ","))" : "")):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang))") {
+        .task(id: "\(model.accountId):\(openReadableVault?.id ?? (filter.feeds ? "__all_feeds__\(model.unlockedPrivateFeeds.joined(separator: ","))" : "")):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang)):\(feedSummaryRetries)") {
             guard isFeedSpaceStream, !model.viewOnly else { return }
             let appModel = model
             let accId = appModel.accountId
@@ -1551,6 +1552,10 @@ struct JournalView: View {
                                     }
                                     .padding(.top, 14)
                                 }
+                            }
+                            if isFeedSpaceStream, effectiveFeedViewMode != .stream, !model.viewOnly,
+                               let reason = FeedDigestCacheStore.shared.loadFailure(accountId: model.accountId, vaultId: openReadableVault?.id) {
+                                FeedLoadFailure(reason: reason) { feedSummaryRetries += 1 }
                             }
                             if isFeedSpaceStream {
                                 FeedTopCards(

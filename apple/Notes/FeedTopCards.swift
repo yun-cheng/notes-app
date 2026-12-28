@@ -249,3 +249,24 @@ private struct QuietButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
+
+/// Why the summaries aren't there, above the posts.
+struct FeedLoadFailure: View {
+    let reason: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(reason).font(.footnote).foregroundStyle(Theme.alert)
+            Spacer(minLength: 0)
+            Button("Retry", action: onRetry).buttonStyle(.borderless).foregroundStyle(Theme.accent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
+        .frame(maxWidth: 640)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 8)
+    }
+}

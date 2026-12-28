@@ -626,6 +626,21 @@ final class FeedDigestCacheStore {
     static let shared = FeedDigestCacheStore()
 
     private(set) var revision: Int = 0
+    /// Why a feed's summaries couldn't be loaded, by account and feed, when none were kept or the reader asked.
+    private var loadFailures: [String: String] = [:]
+
+    func loadFailure(accountId: String, vaultId: String?) -> String? { loadFailures["\(accountId):\(vaultId ?? "all")"] }
+
+    /// Nil once they're asked for again.
+    private func setLoadFailure(_ error: (any Error)?, accountId: String, vaultId: String?) {
+        let key = "\(accountId):\(vaultId ?? "all")"
+        guard let error else {
+            if loadFailures[key] != nil { loadFailures[key] = nil }
+            return
+        }
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+        loadFailures[key] = error.localizedDescription.nilIfEmpty ?? "Could not load AI feed digest."
+    }
     @ObservationIgnored private var engine = FeedDigestCacheEngine()
     @ObservationIgnored private var hydratedAccounts = Set<String>()
     /// Each account's spaces whose summaries may be written to the device. Until they're known, nothing is.
@@ -787,6 +802,7 @@ final class FeedDigestCacheStore {
                     self.inflight.removeValue(forKey: inflightKey)
                 }
             }
+            self?.setLoadFailure(nil, accountId: accountId, vaultId: vault.id)
             do {
                 let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang, privateSpaces: privateSpaces)
                 guard let self, !Task.isCancelled, isCurrentAccount(), isStillEligible?() ?? true else { return }
@@ -855,7 +871,8 @@ final class FeedDigestCacheStore {
                     FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accountId, items: res.enrichments)
                 }
             } catch {
-                // On transient error with existing cached data, keep cached summaries intact without clobbering UI.
+                // With summaries kept, a load in the background that fails says nothing.
+                if isCurrentAccount(), force || !hadCache { self?.setLoadFailure(error, accountId: accountId, vaultId: vault.id) }
             }
         }
         inflight[inflightKey] = (token: token, task: task)
@@ -872,6 +889,8 @@ final class FeedDigestCacheStore {
         else { return }
         let lang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang ?? TranslationCore.deviceLanguage()
         let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accId)
+        let hadCache = entry(accountId: accId, vaultId: nil) != nil
+        setLoadFailure(nil, accountId: accId, vaultId: nil)
         do {
             let res = try await model.api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang, privateSpaces: model.unlockedPrivateFeeds)
             guard !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
@@ -974,7 +993,9 @@ final class FeedDigestCacheStore {
             if !eligibleItems.isEmpty {
                 FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accId, items: eligibleItems)
             }
-        } catch {}
+        } catch {
+            if model.accountId == accId, force || !hadCache { setLoadFailure(error, accountId: accId, vaultId: nil) }
+        }
     }
 
     func patchEnrichments(accountId: String, items: [FeedCardAi], persistableVaultIds: Set<String>) {

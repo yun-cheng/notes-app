@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.notesapp.core.PttFeeds
 import dev.notesapp.core.Card
 import dev.notesapp.core.ConfiguredFeedSource
 import dev.notesapp.core.FeedBriefing
@@ -140,6 +142,11 @@ object FeedInteractionsStore {
     /** Compose-observable revision bumped whenever any account's interaction state changes. */
     var version by mutableIntStateOf(0)
         private set
+
+    /** Why a feed's summaries couldn't be loaded, by account and feed, when none were kept or the reader asked. */
+    private var loadFailures by mutableStateOf(emptyMap<Pair<String, String>, String>())
+
+    fun loadFailureOf(accountId: String?, vaultId: String?): String? = loadFailures[accountId.orEmpty() to (vaultId ?: "all")]
 
     /**
      * Compose-observable revision bumped ONLY on hydration or explicit settings profile saves/resets
@@ -795,6 +802,8 @@ object FeedInteractionsStore {
             }
             var completedNormally = false
             var retryAfterEviction = false
+            val failureKey = accountId to scopeKey
+            synchronized(lock) { loadFailures -= failureKey }
             try {
                 val res = api.fetchFeedDigestState(
                     vaultId = trimmedVaultId,
@@ -1057,11 +1066,15 @@ object FeedInteractionsStore {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // Non-blocking: interaction UI remains usable and retries on next open or tap.
                 completedNormally = synchronized(lock) {
                     val st = states[accountId]
                     st === startState && st.generation == startState.generation
+                }
+                if (completedNormally && (needForcedRefetch || !hadPriorCacheAtStart)) {
+                    val reason = PttFeeds.friendlyError(e, "Could not load AI feed digest.")
+                    synchronized(lock) { loadFailures += failureKey to reason }
                 }
                 return
             } finally {

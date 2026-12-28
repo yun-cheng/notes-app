@@ -425,19 +425,22 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
 
+    suspend fun loadSummaries(force: Boolean = false) {
+        if (!inFeedView || !feedCanInteractEarly) return
+        FeedInteractionsStore.ensureHydrated(
+            accountId = model.accountId,
+            api = model.api,
+            vaultId = openReadableId,
+            spaceSummaryLang = feedSpaceSummaryLang,
+            force = force,
+            vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
+            isVaultAllowed = model::mayUseFeedAi,
+            mayPersist = model::mayKeepFeedAi,
+            privateSpaces = { model.unlockedPrivateFeeds },
+        )
+    }
     LaunchedEffect(openReadableId, isAllFeedsView, model.accountId, inFeedView, model.viewOnly, feedCanInteractEarly, feedProfileLang, feedSpaceSummaryLang, feedPrivateSpaces) {
-        if (inFeedView && feedCanInteractEarly) {
-            FeedInteractionsStore.ensureHydrated(
-                accountId = model.accountId,
-                api = model.api,
-                vaultId = openReadableId,
-                spaceSummaryLang = feedSpaceSummaryLang,
-                vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
-                isVaultAllowed = model::mayUseFeedAi,
-                mayPersist = model::mayKeepFeedAi,
-                privateSpaces = { model.unlockedPrivateFeeds },
-            )
-        }
+        loadSummaries()
     }
 
     var searchHits by remember { mutableStateOf<Set<String>?>(null) }
@@ -802,6 +805,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 } catch (_: Exception) {
                 }
                 if (model.accountId != accId) return@launch
+                loadSummaries(force = true)
+                if (model.accountId != accId) return@launch
                 model.refreshFeedSessionReadSnapshot(feedScopeKey)
                 FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
                 timeTick = System.currentTimeMillis()
@@ -850,6 +855,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     throw e
                 } catch (_: Exception) {
                 }
+                if (model.accountId != accId) return@launch
+                loadSummaries(force = true)
                 if (model.accountId != accId) return@launch
                 model.refreshFeedSessionReadSnapshot(feedScopeKey)
                 FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
@@ -1751,6 +1758,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     showSpace = filter.vaultId == null,
                                 )
                             }
+                        }
+                        val loadFailure = if (inFeedView && feedCanInteractEarly && feedMode != FeedNewsroomMode.STREAM) FeedInteractionsStore.loadFailureOf(model.accountId, openReadableId) else null
+                        if (loadFailure != null) item(key = "feed-load-failure") {
+                            FeedLoadFailure(loadFailure) { feedActionScope.launch { loadSummaries() } }
                         }
                         if (topCards != null) item(key = "feed-top-cards") {
                             FeedTopCardsView(topCards, feedTopState, openReadableId, feedCards) {

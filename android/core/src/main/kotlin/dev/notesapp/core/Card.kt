@@ -663,6 +663,11 @@ data class Card(
     val feed: CardFeedSource? get() = CardFeedSource.from(payload["feed"])
     /** `feed?.importedAt`, without reading the rest of the post's source. */
     val feedImportedAt: Long? get() = (payload["feed"] as? JsonObject)?.get("importedAt").long?.takeIf { it > 0L }
+
+    /** When the post was last brought in or refreshed from its source, else when the entry last changed. */
+    val feedSyncedAt: Long
+        get() = (payload["feed"] as? JsonObject)?.let { maxOf(it["dcardDetailSyncedAt"].long ?: 0L, it["syncedAt"].long ?: 0L) }
+            ?.takeIf { it > 0L } ?: updatedAt
     /** Structured voice/video/group call record shared by live app calls and Telegram calls. */
     val call: CallInfo? get() = if (type == CardType.note) Calls.normalizeCallInfo(payload["call"]) else null
     fun withCall(info: CallInfo?) = with("call", info?.json)

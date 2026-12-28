@@ -94,7 +94,7 @@ object DcardParser {
     private val IMPRESSION_NUM_RE = Regex("(\\d+(?:[.,]\\d+)?)\\s*([萬億kKmM])?")
     private val IMPRESSION_SUFFIX_RE = Regex("\\s*(?:次(?:曝光|瀏覽|觀看|閱讀)|views?|impressions?)\\s*$", RegexOption.IGNORE_CASE)
     private val IPV4_RE = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
-    private val PERSONA_HANDLE_RE = Regex("@([A-Za-z0-9._-]{2,60})")
+    private val PERSONA_HANDLE_RE = Regex("^@([A-Za-z0-9_.-]{1,50})$")
 
     fun parsePostUrl(raw: String?): DcardPostUrl? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -317,7 +317,7 @@ object DcardParser {
             val handle = cleanKey.substringAfter(':').trim().trimStart('@').lowercase()
             if (handle.isNotEmpty()) return "persona:$handle"
         }
-        val m = PERSONA_HANDLE_RE.find(author)
+        val m = PERSONA_HANDLE_RE.find(author.trim())
         if (m != null) {
             val handle = m.groupValues[1].trim().lowercase()
             if (handle.isNotEmpty()) return "persona:$handle"

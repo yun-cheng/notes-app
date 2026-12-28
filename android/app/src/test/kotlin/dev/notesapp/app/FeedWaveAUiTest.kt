@@ -383,7 +383,7 @@ class FeedWaveAUiTest {
         }
 
         // Dcard AI summary
-        composeRule.onNodeWithText("AI summary").performScrollTo().performClick()
+        composeRule.onNodeWithText("Summarize").performScrollTo().performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Most commenters agree on the core takeaway.").fetchSemanticsNodes().isNotEmpty()
         }
@@ -467,14 +467,15 @@ class FeedWaveAUiTest {
         // Reflowed by default -> joined without newline
         composeRule.onNodeWithText("${longLine}接續內容").performScrollTo().assertIsDisplayed()
 
-        // Merged split PTT comments show 1-2F range
+        // One person's lines in a row are one comment
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("1-2F").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Comments (2)").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("1-2F").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("alice").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Filter").assertDoesNotExist()
 
         // Toggle "Original line breaks" in overflow menu -> restores newline
-        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.onNodeWithText("Original line breaks").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("${longLine}\n接續內容").performScrollTo().assertIsDisplayed()

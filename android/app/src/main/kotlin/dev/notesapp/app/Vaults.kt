@@ -1866,20 +1866,6 @@ fun VaultDetail(
                                                     }
                                                 }
                                             }
-                                            val autoDelSec = chat.autoDeleteSeconds ?: 0
-                                            val autoDelLabel = VaultChatSettings.AUTO_DELETE_OPTIONS.firstOrNull { it.first == autoDelSec }?.second
-                                                ?: if (autoDelSec > 0) VaultChatSettings.formatDuration(autoDelSec) else "Off"
-                                            ChoiceRow("Auto-delete messages", autoDelLabel) { close ->
-                                                for ((sec, label) in VaultChatSettings.AUTO_DELETE_OPTIONS) {
-                                                    MenuCheck(label, autoDelSec == sec) {
-                                                        close()
-                                                        saveChat(
-                                                            chat.copy(autoDeleteSeconds = sec.takeIf { it > 0 }),
-                                                            if (sec > 0) "Auto-delete messages after $label" else "Auto-delete turned off",
-                                                        )
-                                                    }
-                                                }
-                                            }
                                         } else {
                                             chat.description?.let { FormText(it, muted = false) }
                                             if (nonAdminRules.isNotEmpty()) FormText(nonAdminRules.joinToString(" · "))
@@ -1901,6 +1887,21 @@ fun VaultDetail(
                                                 }
                                             }
                                             FormText("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+                                            val autoDelSec = chat.autoDeleteSeconds ?: 0
+                                            val autoDelLabel = VaultChatSettings.AUTO_DELETE_OPTIONS.firstOrNull { it.first == autoDelSec }?.second
+                                                ?: if (autoDelSec > 0) VaultChatSettings.formatDuration(autoDelSec) else "Off"
+                                            ChoiceRow("Auto-delete messages", autoDelLabel) { close ->
+                                                for ((sec, label) in VaultChatSettings.AUTO_DELETE_OPTIONS) {
+                                                    MenuCheck(label, autoDelSec == sec) {
+                                                        close()
+                                                        saveChat(
+                                                            chat.copy(autoDeleteSeconds = sec.takeIf { it > 0 }),
+                                                            if (sec > 0) "Auto-delete messages after $label" else "Auto-delete turned off",
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            FormText("Automatically deletes unpinned entries after this time for everyone in this space.")
                                         } else if (archiveDays > 0) {
                                             FormText("Done todos left unchanged move to the Archive ${VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
                                         }

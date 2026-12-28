@@ -398,7 +398,7 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
 
         /// Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set.
         public var hasRoomSettings: Bool {
-            description != nil || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?? 0) > 0 || (autoDeleteSeconds ?? 0) > 0
+            description != nil || onlyAdminsPost == true || onlyAdminsPin == true || (slowModeSeconds ?? 0) > 0
         }
 
         public static let defaultLayoutOptions: [(id: String, label: String)] = [

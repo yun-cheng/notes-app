@@ -2689,8 +2689,8 @@ class AppModel(internal val context: Context, val site: String) {
             if (folder.id == dev.notesapp.core.FolderTab.ALL) return null
             return folder to dev.notesapp.core.FolderTab.spaces(folder.id, shownVaults, chatFolders).map { it.id }.toSet()
         }
-    /** A view across spaces kept to the folder picked; one space picked stays as it is. */
-    fun scoped(f: StreamFilter): StreamFilter = folderScope?.takeIf { f.vaultId == null }?.let { f.copy(vaultIds = it.second) } ?: f
+    /** A view across spaces kept to the folder picked; one space picked stays as it is, and Feeds is every Feed Space's. */
+    fun scoped(f: StreamFilter): StreamFilter = folderScope?.takeIf { f.vaultId == null && !f.feeds }?.let { f.copy(vaultIds = it.second) } ?: f
     /** Whether a card is in the folder picked: in one of its spaces, or shared into one. Every card is, with All. */
     fun inFolder(card: Card): Boolean {
         val ids = folderScope?.second ?: return true

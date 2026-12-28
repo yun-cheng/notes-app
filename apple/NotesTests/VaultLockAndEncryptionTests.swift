@@ -282,6 +282,24 @@ final class VaultLockAndEncryptionTests: XCTestCase {
         XCTAssertFalse(model.eligibleVisionMedia().contains { $0.vaultId == vault.id })
     }
 
+    func testThePickedFolderIsKeptForEachAccount() {
+        let first = WindowState()
+        first.attach(to: model)
+        first.syncAccount(model: model)
+        first.pickedFolderId = FolderTab.shared
+        let next = WindowState()
+        next.attach(to: model)
+        next.syncAccount(model: model)
+        XCTAssertEqual(next.pickedFolderId, FolderTab.shared)
+        WindowState.forgetSaved(accountId: model.accountId)
+        let after = WindowState()
+        after.attach(to: model)
+        after.syncAccount(model: model)
+        XCTAssertEqual(after.pickedFolderId, FolderTab.all)
+        XCTAssertNil(UserDefaults.standard.string(forKey: "chatFolderTab"), "Never one for every account")
+        for window in [first, next, after] { window.detach() }
+    }
+
     func testSpaceMenuItemsIncludeCompactSharedActionsAndTempAi() async throws {
         let window = WindowState()
         let personal = try XCTUnwrap(model.vaults.first { !$0.isPrivate && !$0.isEncrypted })

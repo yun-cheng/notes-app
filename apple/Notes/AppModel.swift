@@ -1767,7 +1767,7 @@ final class AppModel {
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
                 Feedback.shared.forget(account: leaving.id)
-                WindowState.forgetSavedTabs(accountId: leaving.id)
+                WindowState.forgetSaved(accountId: leaving.id)
                 self?.people.forget(accountId: leaving.id)
                 self?.telegram.forget(accountId: leaving.id)
                 // SQLite's write-ahead log and its index go with it.

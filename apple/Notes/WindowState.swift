@@ -103,10 +103,22 @@ final class WindowState: Identifiable {
         }
     }
 
-    var pickedFolderId: String = UserDefaults.standard.string(forKey: "chatFolderTab") ?? FolderTab.all {
+    /// The folder picked above the list of spaces, kept on the device for each account.
+    var pickedFolderId: String = FolderTab.all {
         didSet {
-            UserDefaults.standard.set(pickedFolderId, forKey: "chatFolderTab")
+            guard let account = initializedAccountId else { return }
+            UserDefaults.standard.set(pickedFolderId, forKey: Self.folderKey(for: account))
         }
+    }
+
+    private static func folderKey(for accountId: String) -> String { AppBuild.kept("chatFolderTab:\(accountId)") }
+
+    private func loadPickedFolder(accountId: String) {
+        let defaults = UserDefaults.standard
+        // Until 2026-12-29 there was one for all accounts, which the first one opened takes over.
+        let old = defaults.string(forKey: "chatFolderTab")
+        defaults.removeObject(forKey: "chatFolderTab")
+        pickedFolderId = defaults.string(forKey: Self.folderKey(for: accountId)) ?? old ?? FolderTab.all
     }
 
     func pickedFolder(in model: AppModel) -> FolderTab {
@@ -134,7 +146,7 @@ final class WindowState: Identifiable {
     }
 
     func scoped(_ filter: StreamFilter, in model: AppModel) -> StreamFilter {
-        guard filter.vaultId == nil, let ids = folderScope(in: model)?.ids else { return filter }
+        guard filter.vaultId == nil, !filter.feeds, let ids = folderScope(in: model)?.ids else { return filter }
         var copy = filter
         copy.vaultIds = ids
         return copy
@@ -233,6 +245,7 @@ final class WindowState: Identifiable {
         // Keep cold-launch deep-link overlays (e.g. pendingCapture) on initial load; only clear when switching accounts.
         let switchingAccount = initializedAccountId != nil
         initializedAccountId = acctId
+        loadPickedFolder(accountId: acctId)
         if switchingAccount {
             clearOverlays()
         }
@@ -556,8 +569,9 @@ final class WindowState: Identifiable {
         return true
     }
 
-    static func forgetSavedTabs(accountId: String) {
+    static func forgetSaved(accountId: String) {
         UserDefaults.standard.removeObject(forKey: storageKey(for: accountId))
+        UserDefaults.standard.removeObject(forKey: folderKey(for: accountId))
     }
 }
 

@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.ViewKanban
@@ -738,6 +739,7 @@ private fun Sidebar(
                         }
                     }
                 },
+                onSettings = { go(Page.SpaceSettings(vault.id)) },
             ) {
                 if (selected) model.revisit(vault.id)
                 go(Page.forSpace(vault, vault.id in model.lockedVaults))
@@ -791,6 +793,7 @@ private fun Sidebar(
                                 }
                             }
                         },
+                        onSettings = { go(Page.SpaceSettings(vault.id)) },
                     ) {
                         go(Page.forSpace(vault, vault.id in model.lockedVaults))
                     }
@@ -1022,6 +1025,7 @@ private fun ChatVaultRow(
     onMarkUnread: (() -> Unit)?,
     onLock: (() -> Unit)? = null,
     onArchiveToggle: (() -> Unit)? = null,
+    onSettings: () -> Unit,
     onClick: () -> Unit,
 ) {
     val shared = (vault.members ?: 1) > 1
@@ -1043,8 +1047,8 @@ private fun ChatVaultRow(
         vault.isQuickNotes(LocalModel.current.accountId) -> Icons.Outlined.Description
         else -> Icons.Outlined.Inbox
     }
-    val muted = shared && (vault.notify?.isMuted() ?: false)
-    val pinned = (vault.pinned_at ?: 0L) > 0L
+    val muted = shared && !vault.isArchived && (vault.notify?.isMuted() ?: false)
+    val pinned = !vault.isArchived && (vault.pinned_at ?: 0L) > 0L
     var menuOpen by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -1078,6 +1082,7 @@ private fun ChatVaultRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (muted) Icon(Icons.Outlined.NotificationsOff, "Muted", Modifier.size(12.dp), tint = Theme.muted)
+                    if (pinned) Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = Theme.accent)
                     val t = preview?.timeLabel.orEmpty()
                     if (t.isNotEmpty()) Text(t, fontSize = 11.sp, color = Theme.muted)
                 }
@@ -1090,7 +1095,6 @@ private fun ChatVaultRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (pinned) Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = Theme.accent)
                     if (badge > 0) {
                         Box(
                             Modifier
@@ -1108,7 +1112,7 @@ private fun ChatVaultRow(
         DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Theme.raised) {
             if (!vault.isArchived) {
                 DropdownMenuItem(
-                    text = { Text(if (pinned) "Unpin space" else "Pin space") },
+                    text = { Text(if (pinned) "Unpin" else "Pin to top") },
                     leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
                     onClick = { menuOpen = false; onPinToggle() },
                 )
@@ -1138,6 +1142,14 @@ private fun ChatVaultRow(
                     text = { Text("Lock now") },
                     leadingIcon = { Icon(Icons.Outlined.Lock, null) },
                     onClick = { menuOpen = false; onLock() },
+                )
+            }
+            if (!locked) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Space settings") },
+                    leadingIcon = { Icon(Icons.Outlined.Settings, null) },
+                    onClick = { menuOpen = false; onSettings() },
                 )
             }
         }
@@ -1192,19 +1204,22 @@ private fun AccountBadge(onPick: () -> Unit) {
             SyncBadge()
         }
         DropdownMenu(open, { open = false }) {
-            for (other in model.accounts) {
+            val others = model.accounts.filter { it.id != account.id }
+            if (others.isNotEmpty()) Text("Switch to", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 12.sp, color = Theme.muted)
+            for (other in others) {
                 DropdownMenuItem(
                     text = { Text("${other.name} (${other.email})") }, onClick = { open = false; model.switchTo(other) },
-                    leadingIcon = { if (other.id == account.id) Icon(Icons.Outlined.CheckCircle, null, tint = Theme.accent) else Avatar(other, 22.dp) },
+                    leadingIcon = { Avatar(other, 22.dp) },
                 )
             }
+            if (others.isNotEmpty()) HorizontalDivider()
+            if (model.openVaults.isNotEmpty()) DropdownMenuItem(text = { Text("Lock private spaces") }, onClick = { open = false; model.lockAll() })
             DropdownMenuItem(text = { Text("Add another account") }, onClick = { open = false; model.addingAccount = true; onPick() })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Settings") }, onClick = { open = false; model.page = Page.Settings; onPick() })
             DropdownMenuItem(text = { Text("Send feedback") }, onClick = { open = false; onPick(); model.scope.launch { delay(350); Feedback.here(model) } })
-            if (model.openVaults.isNotEmpty()) DropdownMenuItem(text = { Text("Lock private spaces") }, onClick = { open = false; model.lockAll() })
             HorizontalDivider()
-            DropdownMenuItem(text = { Text("Sign out", color = Theme.alert) }, onClick = { open = false; model.signOut() })
+            DropdownMenuItem(text = { Text(if (others.isEmpty()) "Sign out" else "Sign out of ${account.name}", color = Theme.alert) }, onClick = { open = false; model.signOut() })
         }
     }
 }

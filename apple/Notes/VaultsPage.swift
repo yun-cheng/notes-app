@@ -1207,7 +1207,7 @@ private struct VaultDetailHeader: ViewModifier {
 /// members' own PINs, hidden), AI access, and who's in it.
 struct VaultDetail: View {
     enum SectionRoute: Hashable, Identifiable, Sendable {
-        case general, people, privacy, preferences
+        case feeds, general, people, privacy, preferences
         var id: Self { self }
     }
 
@@ -1264,6 +1264,7 @@ struct VaultDetail: View {
                 let canShowForced: Bool = {
                     guard let forced = forcedSection else { return false }
                     if vault.isWithheld { return forced == .people }
+                    if forced == .feeds { return showFeedsGroup && admin && !model.viewOnly }
                     if forced == .privacy { return showLockControls || showCloudToggles || showAiAccess }
                     return true
                 }()
@@ -1468,6 +1469,8 @@ struct VaultDetail: View {
         showAiAccess: Bool
     ) -> some View {
         switch section {
+        case .feeds:
+            FeedSourcesHubView(vaultId: vault.id)
         case .general:
             spaceGeneralPage(vault, admin: admin, title: "\(vault.name) · General", useSerifBackTitle: true)
         case .people:

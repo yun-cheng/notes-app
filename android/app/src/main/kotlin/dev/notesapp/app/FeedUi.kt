@@ -1088,6 +1088,7 @@ fun FeedSpaceFilterBar(
 @Composable
 fun FeedMuffledRow(
     reason: String,
+    author: String?,
     onPeek: () -> Unit,
 ) {
     Row(
@@ -1100,9 +1101,9 @@ fun FeedMuffledRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(reason, Modifier.weight(1f), fontSize = 12.5.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("Muted ($reason)" + if (author.isNullOrBlank()) "" else " · $author", Modifier.weight(1f), fontSize = 12.5.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            "Show",
+            "Peek",
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
             color = Theme.accent,

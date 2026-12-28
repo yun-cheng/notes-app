@@ -27,7 +27,12 @@ object FeedComments {
 
     /** A name as blocked names are compared: no leading @, no nickname in brackets, any case. */
     fun authorMatchKey(raw: String?): String {
-        val trimmed = raw.orEmpty().trim().trimStart('@').lowercase()
+        return withoutNickname(raw.orEmpty()).lowercase()
+    }
+
+    /** A name without its @ and PTT nickname: "alice99" for "@alice99 (Alice)". */
+    fun withoutNickname(raw: String): String {
+        val trimmed = raw.trim().trimStart('@')
         return trimmed.replace(NICKNAME_RE, "").trim().ifEmpty { trimmed }
     }
 

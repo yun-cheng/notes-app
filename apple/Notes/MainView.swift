@@ -1093,8 +1093,8 @@ struct Sidebar: View {
         let layoutIcon: String? = isLocked ? nil : vault.chat?.defaultLayout.flatMap { SpaceLayout(rawValue: $0)?.icon }
         let icon = (isLocked && display.showLockIcon) ? "lock" : (layoutIcon ?? (shared ? "bubble.left.and.bubble.right" : vault.isQuickNotes(of: model.accountId) ? "note.text" : "tray"))
         let badge = model.unreadCount(for: vault)
-        let muted = shared && (vault.notify?.isMuted() ?? false)
-        let pinned = (vault.pinned_at ?? 0) > 0
+        let muted = shared && !vault.isArchived && (vault.notify?.isMuted() ?? false)
+        let pinned = !vault.isArchived && (vault.pinned_at ?? 0) > 0
         let isOnline = !isLocked && !vault.isWithheld && (model.presence.onlineVaultIds.contains(vault.id) || model.telegram.isChatOnline(vaultId: vault.id))
         let tgAvatar = (!isLocked && !vault.isWithheld) ? model.telegram.presence(forVault: vault.id)?.avatarData : nil
         let togglePin = {
@@ -1132,6 +1132,11 @@ struct Sidebar: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(Theme.muted)
                         }
+                        if pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.accent)
+                        }
                         Spacer(minLength: 4)
                         if let t = preview?.timeLabel, !t.isEmpty {
                             Text(t)
@@ -1146,11 +1151,6 @@ struct Sidebar: View {
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        if pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.accent)
-                        }
                         if badge > 0 {
                             Text("\(badge)")
                                 .font(.system(size: 10.5, weight: .bold))
@@ -1185,7 +1185,7 @@ struct Sidebar: View {
             #endif
             if !vault.isArchived {
                 Button(action: togglePin) {
-                    Label(pinned ? "Unpin space" : "Pin space", systemImage: pinned ? "pin.slash" : "pin")
+                    Label(pinned ? "Unpin" : "Pin to top", systemImage: pinned ? "pin.slash" : "pin")
                 }
             }
             Button(action: toggleArchive) {
@@ -1213,6 +1213,13 @@ struct Sidebar: View {
                     Label("Lock now", systemImage: "lock")
                 }
             }
+            if !isLocked {
+                Divider()
+                Button("Space settings", systemImage: "gearshape") {
+                    window.page = .spaceSettings(vault.id)
+                    onPick()
+                }
+            }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             // Not on the phone's list of spaces, where a swipe goes to another folder.
@@ -1237,12 +1244,15 @@ struct AccountBadge: View {
     var body: some View {
         if let account = model.account {
             Menu {
-                // Every account signed in on this device, to switch to, and another to add.
-                ForEach(model.accounts) { other in
-                    Button { model.switchTo(other) } label: {
-                        Label("\(other.name) (\(other.email))", systemImage: other.id == account.id ? "checkmark.circle.fill" : "person.circle")
+                let others = model.accounts.filter { $0.id != account.id }
+                if !others.isEmpty {
+                    Section("Switch to") {
+                        ForEach(others) { other in
+                            Button("\(other.name) (\(other.email))", systemImage: "person.circle") { model.switchTo(other) }
+                        }
                     }
                 }
+                if !model.openVaults.isEmpty { Button("Lock private spaces", action: model.lockAll) }
                 Button("Add another account") { model.addingAccount = true }
                 Divider()
                 Button("Settings") {
@@ -1251,9 +1261,8 @@ struct AccountBadge: View {
                 }
                 // Once the menu is gone from the picture.
                 Button("Send feedback") { Task { try? await Task.sleep(for: .milliseconds(350)); Feedback.shared.here(model) } }
-                if !model.openVaults.isEmpty { Button("Lock private spaces", action: model.lockAll) }
                 Divider()
-                Button("Sign out", role: .destructive, action: model.signOut)
+                Button(others.isEmpty ? "Sign out" : "Sign out of \(account.name)", role: .destructive, action: model.signOut)
             } label: {
                 HStack(spacing: 10) {
                     Avatar(account: account, size: 30)

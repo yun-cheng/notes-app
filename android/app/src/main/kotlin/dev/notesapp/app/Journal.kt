@@ -1908,7 +1908,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     val muteReason = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, cardVault?.chat?.feed)
                                                     val story = storyByPrimary[item.card.id]
                                                     if (muteReason != null && item.card.id !in peekedMuffled) {
-                                                        FeedMuffledRow(muteReason) { peekedMuffled = peekedMuffled + item.card.id }
+                                                        FeedMuffledRow(muteReason, item.card.feed?.author) { peekedMuffled = peekedMuffled + item.card.id }
                                                     } else if (story != null && (story.ribbon != null || story.exploratory)) {
                                                         FeedStoryCard(
                                                             story = story,
@@ -1922,7 +1922,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     val id = item.card.id
                                                     val hidden = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, (openReadableVault ?: vaultById[item.card.vaultId])?.chat?.feed)
                                                     FeedPickableCard(id in picked, onPick = { picked = if (id in picked) picked - id else picked + id }) {
-                                                        if (hidden != null && id !in peekedMuffled) FeedMuffledRow(hidden) {}
+                                                        if (hidden != null && id !in peekedMuffled) FeedMuffledRow(hidden, item.card.feed?.author) {}
                                                         else feedCard(item.card, null, if (feedMode == FeedNewsroomMode.STREAM) FeedCardPlace.LATEST else FeedCardPlace.ALONE)
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {

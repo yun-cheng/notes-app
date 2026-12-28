@@ -648,35 +648,23 @@ object FeedDisplay {
         return candidates.maxOrNull()
     }
 
-    /** Checks whether a feed card matches the space's soft-mute keywords or muted authors. */
+    /** Why a post is folded as muted ("@name", a source, or the word it holds), as the web's `feedMuteReason`; null if it isn't. */
     fun feedMuteReason(card: Card, settings: SpaceFeedSettings?): String? {
-        val feed = card.feed ?: return null
-        if (settings == null) return null
-        val mutedAuthors = settings.mutedAuthors.orEmpty()
-        if (mutedAuthors.isNotEmpty()) {
-            val rawAuthor = feed.author?.trim().orEmpty()
-            if (rawAuthor.isNotEmpty() && !isGenericAnonymousAuthor(rawAuthor)) {
-                val candidates = buildSet {
-                    add(rawAuthor.lowercase().trimStart('@'))
-                    if (feed.platform.equals("ptt", ignoreCase = true)) {
-                        PttFeeds.extractAuthorId(rawAuthor).lowercase().takeIf { it.isNotEmpty() }?.let(::add)
-                    }
-                }
-                for (muted in mutedAuthors) {
-                    val m = muted.trim().trimStart('@').lowercase()
-                    if (m.isNotEmpty() && m in candidates) return "Muted author: $muted"
-                }
-            }
+        if (settings?.mutedAuthors.isNullOrEmpty() && settings?.mutedKeywords.isNullOrEmpty()) return null
+        return feedMuteReason(card.feed, "${card.title} ${Doc.plainText(card.content)}", settings)
+    }
+
+    fun feedMuteReason(feed: CardFeedSource?, text: String, settings: SpaceFeedSettings?): String? {
+        if (feed == null || settings == null) return null
+        val author = if (isGenericAnonymousAuthor(feed.author)) "" else FeedComments.authorMatchKey(feed.author)
+        val source = feed.source.orEmpty().trim().trimStart('@').lowercase()
+        for (muted in settings.mutedAuthors.orEmpty()) {
+            val key = FeedComments.authorMatchKey(muted)
+            if (key.isEmpty()) continue
+            if (author == key) return "@" + FeedComments.withoutNickname(muted)
+            if (source == muted.trim().trimStart('@').lowercase()) return muted.trim().trimStart('@')
         }
-        val mutedKeywords = settings.mutedKeywords.orEmpty()
-        if (mutedKeywords.isNotEmpty()) {
-            val haystack = (card.title + "\n" + Doc.plainText(card.content)).lowercase()
-            for (kw in mutedKeywords) {
-                val k = kw.trim().lowercase()
-                if (k.isNotEmpty() && haystack.contains(k)) return "Muted keyword: $kw"
-            }
-        }
-        return null
+        return settings.mutedKeywords.orEmpty().firstOrNull { it.isNotBlank() && text.contains(it, ignoreCase = true) }
     }
 
     /** When a source was last checked, as its row says it. */

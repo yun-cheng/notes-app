@@ -3219,6 +3219,7 @@ struct DayBadge: View {
 
 struct EmptyJournal: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
     let filter: StreamFilter
     let searching: Bool
     var isFeedSpace: Bool = false
@@ -3251,10 +3252,20 @@ struct EmptyJournal: View {
             if filter.isNarrowed { return "No entries match this filter." }
             return writes ? "Write a note below, or [] for a todo." : "What’s written in this space shows here."
         }()
-        ContentUnavailableView(
-            searching ? "Nothing found" : narrowed ? "Nothing here" : "Nothing yet",
-            systemImage: searching ? "magnifyingglass" : ((feedSpace || allFeeds) ? "newspaper" : "text.bubble"),
-            description: Text(desc))
+        ContentUnavailableView {
+            Label(
+                searching ? "Nothing found" : narrowed ? "Nothing here" : "Nothing yet",
+                systemImage: searching ? "magnifyingglass" : ((feedSpace || allFeeds) ? "newspaper" : "text.bubble"))
+        } description: {
+            Text(desc)
+        } actions: {
+            if feedSpace, !narrowed, !searching, !model.viewOnly, let vault, vault.isAdmin {
+                Button("Manage feed sources") {
+                    window.page = .spaceSettings(vault.id)
+                    window.spaceSettingsRoute = .feeds
+                }
+            }
+        }
         .padding(.top, 60)
     }
 }

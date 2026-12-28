@@ -1778,32 +1778,17 @@ public enum FeedDisplay {
 
     /// Evaluates Tapestry soft-mute mufflers (`mutedAuthors` then `mutedKeywords`).
     public static func feedMuteReason(feed: CardFeedSource?, textHaystack: String, settings: Vault.FeedSettings?) -> String? {
-        guard let settings else { return nil }
-        if let mutedAuthors = settings.mutedAuthors, !mutedAuthors.isEmpty, let feed {
-            let rawAuthor = feed.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let authorAllowed = !isGenericAnonymousAuthor(rawAuthor)
-            let authorNorm = stripLeadingAt(rawAuthor).lowercased()
-            let authorBase = PttFeeds.extractAuthorId(rawAuthor).lowercased()
-            let sourceNorm = (feed.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            for muted in mutedAuthors {
-                let m = stripLeadingAt(muted).lowercased()
-                let mBase = PttFeeds.extractAuthorId(muted).lowercased()
-                guard !m.isEmpty else { continue }
-                if authorAllowed && (authorNorm == m || (!authorBase.isEmpty && (authorBase == m || authorBase == mBase))) {
-                    return "@\(stripLeadingAt(muted))"
-                }
-                if !sourceNorm.isEmpty && sourceNorm == m {
-                    return stripLeadingAt(muted)
-                }
-            }
+        guard let feed, let settings else { return nil }
+        let author = isGenericAnonymousAuthor(feed.author ?? "") ? "" : FeedComments.authorMatchKey(feed.author)
+        let source = stripLeadingAt(feed.source ?? "").lowercased()
+        for muted in settings.mutedAuthors ?? [] {
+            let key = FeedComments.authorMatchKey(muted)
+            guard !key.isEmpty else { continue }
+            if author == key { return "@\(FeedComments.withoutNickname(muted))" }
+            if source == stripLeadingAt(muted).lowercased() { return stripLeadingAt(muted) }
         }
-        if let mutedKeywords = settings.mutedKeywords, !mutedKeywords.isEmpty {
-            let hay = textHaystack.lowercased()
-            for kw in mutedKeywords where !kw.isEmpty {
-                if hay.contains(kw.lowercased()) { return kw }
-            }
-        }
-        return nil
+        let text = textHaystack.lowercased()
+        return settings.mutedKeywords?.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty && text.contains($0.lowercased()) }
     }
 
     private static func stripLeadingAt(_ s: String) -> String {

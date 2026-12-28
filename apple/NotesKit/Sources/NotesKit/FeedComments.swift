@@ -32,7 +32,12 @@ public enum FeedComments {
 
     /// A name as blocked names are compared: no leading @, no nickname in brackets, any case.
     public static func authorMatchKey(_ raw: String?) -> String {
-        let trimmed = trim(raw ?? "").drop { $0 == "@" }.lowercased()
+        withoutNickname(raw ?? "").lowercased()
+    }
+
+    /// A name without its @ and PTT nickname: "alice99" for "@alice99 (Alice)".
+    static func withoutNickname(_ raw: String) -> String {
+        let trimmed = String(trim(raw).drop { $0 == "@" })
         let named = trim(trimmed.replacing(#/\s*\(.*\)\s*$/#, with: ""))
         return named.isEmpty ? trimmed : named
     }

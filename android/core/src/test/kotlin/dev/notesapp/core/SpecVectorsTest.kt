@@ -6,6 +6,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -464,6 +465,17 @@ class SpecVectorsTest {
             val after = FeedDigest.toggleBatchAutoSummarize(enabled, keys("sources"), keys("known"), keys("targets"), on)
             assertEquals(requireBool(c, "expectedEnabled", name) to keys("expectedSources"), after, name)
             assertEquals(requireBool(c, "expectedNoRoom", name), on && FeedDigest.noRoomForSources(enabled, keys("sources"), after), "$name: room")
+        }
+    }
+
+    @Test
+    fun matchesFeedMuteVectors() {
+        for (c in requireArray(loadVector("feed-mute.json"), "cases")) {
+            val name = requireStr(c, "name", "feed-mute")
+            fun words(field: String) = c[field]?.let { json.decodeFromJsonElement(ListSerializer(String.serializer()), it) }
+            val feed = assertNotNull(c["feed"], name).jsonObject.let { CardFeedSource(platform = "rss", source = it["source"]?.jsonPrimitive?.content, author = it["author"]?.jsonPrimitive?.content) }
+            val settings = SpaceFeedSettings(enabled = true, mutedAuthors = words("mutedAuthors"), mutedKeywords = words("mutedKeywords"))
+            assertEquals(assertNotNull(c["reason"], name).jsonPrimitive.contentOrNull, FeedDisplay.feedMuteReason(feed, requireStr(c, "text", name), settings), name)
         }
     }
 

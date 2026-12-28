@@ -53,8 +53,9 @@ struct PttCommentsView: View {
     var externalRefreshSeq: Int = 0
 
     var body: some View {
-        // Nothing about an encrypted or withheld space's posts is asked of the server.
-        if let vault = model.vault(card.vaultId), !vault.isEncrypted, !vault.isWithheld, !card.deleted, card.seq > 0 {
+        // Nothing about an encrypted, locked or withheld space's posts is asked of the server.
+        if let vault = model.vault(card.vaultId), !vault.isEncrypted, !vault.isWithheld, !model.lockedVaults.contains(vault.id),
+           !card.deleted, card.seq > 0 {
             PttComments(
                 card: card, vault: vault, compact: compact, allowServerPreview: allowServerPreview && !model.viewOnly,
                 shortMediaGroup: shortMediaGroup, refreshSeq: externalRefreshSeq, kept: FeedPttComments.shared.comments(account: model.accountId, cardId: card.id)
@@ -297,7 +298,6 @@ struct DcardCommentsSection: View {
             }
         }
         .modifier(CommentSummaryByItself(summary: summary, card: card, loaded: comments.count))
-        .id("\(model.accountId):\(card.id)")
     }
 
     private func rows(_ sections: [OrderedDcardCommentSection], most: Int) -> [Row] {

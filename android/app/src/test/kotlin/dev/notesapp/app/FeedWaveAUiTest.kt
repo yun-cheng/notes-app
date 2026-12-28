@@ -358,7 +358,7 @@ class FeedWaveAUiTest {
         }
         composeRule.onNodeWithText("2026 科技業轉職心得").assertIsDisplayed()
         composeRule.onNodeWithText("紫爆 150萬").assertIsDisplayed()
-        composeRule.onNodeWithText("Muted keyword: spoiler").assertIsDisplayed()
+        composeRule.onNodeWithText("Muted (spoiler)", substring = true).assertIsDisplayed()
 
         // Single tap opens Full-Page Feed Post Detail
         composeRule.onNodeWithText("2026 科技業轉職心得").performClick()

@@ -2562,7 +2562,7 @@ struct FeedStreamCardView: View {
             Image(systemName: "speaker.slash")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
-            Text("Muted (\(reason)) · \(author)")
+            Text(author.isEmpty ? "Muted (\(reason))" : "Muted (\(reason)) · \(author)")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
                 .lineLimit(1)
@@ -3766,6 +3766,7 @@ struct FeedPostDetailView: View {
                                     shortMediaGroup: shortMediaGroup,
                                     onTapImage: { lightbox = $0 }
                                 )
+                                .id("\(model.accountId):\(card.id)")
                             }
                         }
                         .id("feed-comments-anchor")

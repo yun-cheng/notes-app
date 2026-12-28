@@ -312,7 +312,7 @@ private fun PhoneFrame() {
         }
         ToastView(Modifier.align(Alignment.BottomCenter).padding(bottom = if (onList && !model.openNewSpace) 144.dp else 0.dp))
     }
-    model.openEntry?.let { EntrySheet(it) { model.openEntry = null } }
+    OpenEntry(model)
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
 }
 
@@ -410,7 +410,7 @@ private fun WideFrame() {
         }
         ToastView(Modifier.align(Alignment.BottomCenter))
     }
-    model.openEntry?.let { EntrySheet(it) { model.openEntry = null } }
+    OpenEntry(model)
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
 }
 
@@ -1766,4 +1766,13 @@ private fun SpaceLayoutSeen(model: AppModel, page: Page) {
             model.markVaultSeen(vault.id, if (newest.at > 0L) newest.at else System.currentTimeMillis(), newest.feedAt)
         }
     }
+}
+
+/** The entry being looked at, over the page; a feed's post on its own page instead, wherever it was opened from. */
+@Composable
+internal fun OpenEntry(model: AppModel) {
+    val id = model.openEntry ?: return
+    val post = model.card(id)?.takeIf { it.feed != null }
+    if (post == null) EntrySheet(id) { model.openEntry = null }
+    else LaunchedEffect(id) { model.openFeedPost(post) }
 }

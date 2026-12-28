@@ -1294,8 +1294,9 @@ class AppModel(internal val context: Context, val site: String) {
     fun openFeedPost(card: Card, atComments: Boolean = false) {
         feedPostAtComments = card.id.takeIf { atComments }
         markFeedCardRead(card.id)
-        openEntry = null
+        // The page first: with its space not being looked at, closing the entry would lock it.
         page = Page.FeedPost(card.id, card.vaultId)
+        openEntry = null
     }
 
     fun toggleStack(id: String) {

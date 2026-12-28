@@ -72,14 +72,14 @@ fun FormSection(title: String? = null, footer: String? = null, content: @Composa
 @Composable
 fun FormField(
     value: String, set: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, secret: Boolean = false, keyboard: KeyboardType = KeyboardType.Text,
-    onDone: (() -> Unit)? = null,
+    lines: Int = 1, onDone: (() -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     BasicTextField(
         value, set,
         modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(8.dp)).background(Theme.bg)
             .border(1.dp, if (focused) Theme.accent else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp).onFocusChanged { focused = it.isFocused },
-        singleLine = true, textStyle = TextStyle(color = Theme.text, fontSize = 16.sp), cursorBrush = SolidColor(Theme.accent),
+        singleLine = lines == 1, minLines = lines, textStyle = TextStyle(color = Theme.text, fontSize = 16.sp), cursorBrush = SolidColor(Theme.accent),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard, imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default, autoCorrectEnabled = !secret),
         keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
@@ -117,12 +117,16 @@ fun FormActions(
     }
 }
 
-/** A row naming a choice, which opens a menu of the others. */
+/** A row naming a choice, which opens a menu of the others. With [below], the choice is under its label, as both are long. */
 @Composable
-fun ChoiceRow(label: String, value: String, inset: Dp = 16.dp, items: @Composable (close: () -> Unit) -> Unit) {
+fun ChoiceRow(label: String, value: String, inset: Dp = 16.dp, below: Boolean = false, items: @Composable (close: () -> Unit) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        Row(Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = inset, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        val row = Modifier.fillMaxWidth().clickable { open = true }.padding(horizontal = inset, vertical = 13.dp)
+        if (below) Column(row, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = Theme.text)
+            Text(value, color = Theme.accent, fontWeight = FontWeight.SemiBold)
+        } else Row(row, verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), color = Theme.text)
             Text(value, color = Theme.accent, fontWeight = FontWeight.SemiBold)
         }

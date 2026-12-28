@@ -1770,7 +1770,7 @@ fun VaultDetail(
                         }
                     }
                     SpaceSettingsSection.Algorithm -> {
-                        FeedAlgorithmSection(vault) { section = SpaceSettingsSection.Reader }
+                        FeedAlgorithmSection(vault)
                     }
                     SpaceSettingsSection.General -> {
                         if (!vault.isWithheld) {

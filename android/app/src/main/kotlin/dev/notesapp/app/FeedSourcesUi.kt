@@ -54,7 +54,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -325,15 +327,7 @@ fun FeedSourcesSection(vault: Vault) {
                     val base = confirmedAiProfile ?: aiProfile ?: FeedTasteProfile()
                     val freshVault = model.vault(targetVaultId) ?: vault
                     if (!model.mayUseFeedAi(freshVault.id)) return@withLock
-                    val knownKeys = collectEligibleBoardSourceKeys(
-                        model = model,
-                        currentVault = freshVault,
-                        spaceFeeds = feeds,
-                        profile = base,
-                        configuredSources = configuredSources,
-                        scopeToCurrentVaultOnly = false,
-                        requireOpenCloudAi = true,
-                    ).forAiKind(target)
+                    val knownKeys = allBoardSourceKeys(model, freshVault, feeds, configuredSources, base).forAiKind(target)
                     val (patch, optimistic, kindLabel) = when (target) {
                         "digest" -> {
                             val (nextEnabled, nextSources) = FeedDigest.togglePerBoardAutoSummarize(
@@ -1718,7 +1712,7 @@ fun FeedReaderPrefsSection(
 }
 
 private val FEED_AI_LANGUAGES: List<Pair<String, String>> =
-    listOf("" to "Auto (follow post / browser language)") + SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES
+    listOf("" to "Auto (follow post / device language)") + SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1943,61 +1937,52 @@ fun FeedFetchLogsSection(vault: Vault) {
     }
 }
 
-private fun formatBriefingHour(hour: Int?): String {
-    if (hour == null || hour !in 0..23) return "Off"
-    val h12 = if (hour % 12 == 0) 12 else hour % 12
-    val suffix = if (hour < 12) "AM" else "PM"
-    return "$h12:00 $suffix"
-}
+/** How many boards Feed algorithm lists one by one. What's done to all of them goes for the rest too. */
+private const val SOURCES_SHOWN = 32
 
 /**
- * Full Feed Algorithm settings sub-page matching Web Wave B (`#128`):
- * interest prompt, AI language, serendipity, unified Per-board AI summaries
- * (`Auto-digest`, `Post on open`, `Comments on open` + `"All in this space"` batch row,
- * strictly scoped per Space while preserving sibling Spaces' empty boards via `configuredSources`),
- * Morning briefing, Reset learned signals, and space-scoped board/topic/author weights.
+ * Feed algorithm (`spec/ui/feed-settings.md`): what [vault], a Feed Space, shows first and what AI does there, or with no
+ * [vault] the same for all of them (Settings → Feeds). The pills and chips save at once, the rest with its button.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FeedAlgorithmSection(
-    vault: Vault,
-    onOpenReader: (() -> Unit)? = null,
-) {
+fun FeedAlgorithmSection(vault: Vault? = null) {
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
-    val currentVaultId by rememberUpdatedState(vault.id)
+    val vaultId = vault?.id
+    val currentVaultId by rememberUpdatedState(vaultId)
     val currentAccountId by rememberUpdatedState(model.accountId)
 
-    if (vault.isWithheld || model.viewOnly) {
+    if (model.viewOnly || vault?.isWithheld == true) {
         FormSection("Feed algorithm") {
             FormText(
-                if (model.viewOnly) "Feed algorithm settings aren’t editable in view-only mode."
+                if (model.viewOnly) "Turn off view-only mode to change feed algorithm preferences."
                 else "This space is waiting for access.",
             )
         }
         return
     }
 
-    var loading by remember(vault.id, model.accountId) { mutableStateOf(true) }
-    var loadError by remember(vault.id, model.accountId) { mutableStateOf<String?>(null) }
-    var profile by remember(vault.id, model.accountId) { mutableStateOf<FeedTasteProfile?>(null) }
-    var confirmedProfile by remember(vault.id, model.accountId) { mutableStateOf<FeedTasteProfile?>(null) }
-    var configuredSources by remember(vault.id, model.accountId) { mutableStateOf<List<ConfiguredFeedSource>>(emptyList()) }
-    var enrichments by remember(vault.id, model.accountId) { mutableStateOf<List<dev.notesapp.core.FeedCardAi>>(emptyList()) }
-    var usage by remember(vault.id, model.accountId) { mutableStateOf<FeedAiUsage?>(null) }
-    var aiAvailable by remember(vault.id, model.accountId) { mutableStateOf(false) }
-    var spaceFeeds by remember(vault.id, model.accountId) { mutableStateOf<List<SpaceFeedItem>>(emptyList()) }
-    var saving by remember(vault.id, model.accountId) { mutableStateOf(false) }
-    var resetting by remember(vault.id, model.accountId) { mutableStateOf(false) }
-    var aiSavingKeys by remember(vault.id, model.accountId) { mutableStateOf<Set<String>>(emptySet()) }
-    val weightMutex = remember(vault.id, model.accountId) { Mutex() }
+    var loading by remember(vaultId, model.accountId) { mutableStateOf(true) }
+    var loadError by remember(vaultId, model.accountId) { mutableStateOf<String?>(null) }
+    var profile by remember(vaultId, model.accountId) { mutableStateOf<FeedTasteProfile?>(null) }
+    var confirmedProfile by remember(vaultId, model.accountId) { mutableStateOf<FeedTasteProfile?>(null) }
+    var configuredSources by remember(vaultId, model.accountId) { mutableStateOf<List<ConfiguredFeedSource>>(emptyList()) }
+    var enrichments by remember(vaultId, model.accountId) { mutableStateOf<List<dev.notesapp.core.FeedCardAi>>(emptyList()) }
+    var usage by remember(vaultId, model.accountId) { mutableStateOf<FeedAiUsage?>(null) }
+    var aiAvailable by remember(vaultId, model.accountId) { mutableStateOf(false) }
+    var spaceFeeds by remember(vaultId, model.accountId) { mutableStateOf<List<SpaceFeedItem>>(emptyList()) }
+    var saving by remember(vaultId, model.accountId) { mutableStateOf(false) }
+    var resetting by remember(vaultId, model.accountId) { mutableStateOf(false) }
+    var aiSavingKeys by remember(vaultId, model.accountId) { mutableStateOf<Set<String>>(emptySet()) }
+    val saveMutex = remember(vaultId, model.accountId) { Mutex() }
 
-    // Draft form fields owned by "Save algorithm preferences"
-    var interestPrompt by remember(vault.id, model.accountId) { mutableStateOf("") }
-    var aiLang by remember(vault.id, model.accountId) { mutableStateOf("") }
-    var serendipity by remember(vault.id, model.accountId) { mutableFloatStateOf(0.15f) }
-    var morningHour by remember(vault.id, model.accountId) { mutableStateOf<Int?>(null) }
-    var morningPush by remember(vault.id, model.accountId) { mutableStateOf(false) }
+    // Saved together by the button.
+    var interestPrompt by remember(vaultId, model.accountId) { mutableStateOf("") }
+    var aiLang by remember(vaultId, model.accountId) { mutableStateOf("") }
+    var serendipity by remember(vaultId, model.accountId) { mutableFloatStateOf(0.15f) }
+    var morningHour by remember(vaultId, model.accountId) { mutableStateOf<Int?>(null) }
+    var morningPush by remember(vaultId, model.accountId) { mutableStateOf(false) }
 
     fun syncDrafts(p: FeedTasteProfile) {
         interestPrompt = p.interestPrompt
@@ -2007,8 +1992,27 @@ fun FeedAlgorithmSection(
         morningPush = p.morningBriefingPush
     }
 
-    suspend fun loadState(targetVaultId: String, targetAccountId: String) {
-        loading = true
+    /** Whether this page is still about the space and account something was started for. */
+    fun stillAt(targetVaultId: String?, targetAccountId: String) = targetVaultId == currentVaultId && targetAccountId == currentAccountId
+
+    fun aiAllowed(): Boolean = vaultId == null || model.mayUseFeedAi(vaultId)
+
+    fun keep(targetAccountId: String, saved: FeedTasteProfile) {
+        profile = saved
+        confirmedProfile = saved
+        FeedAutoSummarizeCache.updatePrefs(targetAccountId, saved)
+        FeedInteractionsStore.updateProfile(targetAccountId, saved)
+    }
+
+    /** Says what was done to a board, topic or author, unless a space was locked since: it may be one of that space's. */
+    fun sayUnlessLockedSince(before: Set<String>, words: String) {
+        if (before.containsAll(model.lockedVaults)) model.say(words)
+    }
+
+    suspend fun loadState(targetVaultId: String?, targetAccountId: String) {
+        // Loaded again as a space is unlocked or locked: what's typed and not saved yet stays.
+        val first = confirmedProfile == null
+        loading = first
         loadError = null
         try {
             val res = model.api.fetchFeedDigestState(
@@ -2017,280 +2021,214 @@ fun FeedAlgorithmSection(
                 lang = FeedAutoSummarizeCache.canonicalDeviceLang(),
                 privateSpaces = model.unlockedPrivateFeeds,
             )
-            if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return
+            if (!stillAt(targetVaultId, targetAccountId)) return
             val openEnrichments = res.enrichments.filter { it.vaultId.isBlank() || model.mayUseFeedAi(it.vaultId) }
-            profile = res.profile
-            confirmedProfile = res.profile
+            keep(targetAccountId, res.profile)
             configuredSources = res.configuredSources
             enrichments = openEnrichments
             usage = res.usage
             aiAvailable = res.aiAvailable
-            syncDrafts(res.profile)
-            FeedAutoSummarizeCache.updatePrefs(targetAccountId, res.profile)
+            if (first) syncDrafts(res.profile)
             FeedAutoSummarizeCache.putCachedCardAiBatch(targetAccountId, openEnrichments)
-            FeedInteractionsStore.updateProfile(targetAccountId, res.profile)
             FeedInteractionsStore.putCardAiBatch(targetAccountId, openEnrichments)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return
-            loadError = PttFeeds.friendlyError(e, "Could not load algorithm preferences.")
+            if (first && stillAt(targetVaultId, targetAccountId)) {
+                loadError = PttFeeds.friendlyError(e, "Could not load algorithm preferences.")
+            }
         } finally {
-            if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) loading = false
+            if (stillAt(targetVaultId, targetAccountId)) loading = false
         }
     }
 
-    LaunchedEffect(vault.id, model.accountId) {
-        loadState(vault.id, model.accountId)
+    LaunchedEffect(vaultId, model.accountId, if (vaultId == null) model.unlockedPrivateFeeds else null) {
+        loadState(vaultId, model.accountId)
     }
 
-    // Load configured RSS/PTT feeds for this space so newly subscribed empty boards appear immediately.
-    LaunchedEffect(vault.id, model.accountId, vault.isAdmin, vault.isEncrypted) {
-        if (!vault.isAdmin || vault.isEncrypted) {
+    // This space's sources, so that a new one with no posts yet is listed at once.
+    LaunchedEffect(vaultId, model.accountId, vault?.isAdmin, vault?.isEncrypted) {
+        if (vaultId == null || !vault.isAdmin || vault.isEncrypted) {
             spaceFeeds = emptyList()
             return@LaunchedEffect
         }
-        val targetVaultId = vault.id
         val targetAccountId = model.accountId
-        try {
-            val loaded = model.api.listSpaceFeeds(targetVaultId)
-            if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                spaceFeeds = loaded
-            }
+        val loaded = try {
+            model.api.listSpaceFeeds(vaultId)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                spaceFeeds = emptyList()
-            }
+            emptyList()
+        }
+        if (stillAt(vaultId, targetAccountId)) spaceFeeds = loaded
+    }
+
+    if (loading) {
+        FormSection("Feed algorithm") { FormText("Loading feed algorithm preferences…") }
+        return
+    }
+    loadError?.let { message ->
+        FormSection("Feed algorithm") {
+            Text(message, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Theme.alert, fontSize = 13.sp)
+            FormButton("Retry") { scope.launch { loadState(vaultId, model.accountId) } }
+        }
+        return
+    }
+    val activeProfile = profile ?: return
+
+    // What's listed: only this space's, or that of every one with feed AI that isn't locked.
+    val shownVaultIds = remember(vault, model.vaults, model.lockedVaults) {
+        when {
+            vault == null -> model.vaults.filter { model.mayUseFeedAi(it.id) }.map { it.id }.toSet()
+            vault.isEncrypted -> emptySet()
+            else -> setOf(vault.id)
         }
     }
+    val someLocked = model.vaults.any { it.isFeedSpace && it.id in model.lockedVaults }
+    val shownBoards = remember(shownVaultIds, spaceFeeds, configuredSources, model.cardsVersion) {
+        boardSourceKeys(model, shownVaultIds, vault, spaceFeeds, configuredSources)
+    }
+    val listedBoards = shownBoards.take(SOURCES_SHOWN)
+    val commentBoards = shownBoards.filter(FeedDigest::sourceKeySupportsComments)
+    val showAutomation = aiAvailable && aiAllowed()
+    val busy = saving || resetting
+    val batchBusy = aiSavingKeys.any { it.startsWith("batch:") }
 
-    // Strictly scoped to THIS Space for display (never leaks sibling spaces' boards).
-    val spaceBoardKeys = remember(spaceFeeds, model.cardsVersion, configuredSources, vault) {
-        collectEligibleBoardSourceKeys(
-            model = model,
-            currentVault = vault,
-            spaceFeeds = spaceFeeds,
-            profile = null,
-            configuredSources = configuredSources,
-            scopeToCurrentVaultOnly = true,
-            requireOpenCloudAi = false,
-        )
-    }
-    val spaceCommentBoardKeys = remember(spaceBoardKeys) {
-        spaceBoardKeys.filter { FeedDigest.sourceKeySupportsComments(it) }
-    }
-    // Cross-space open Cloud-AI-eligible board keys (including empty boards from `configuredSources`) for safe wildcard expansion.
-    val allUserBoardKeys = remember(spaceFeeds, model.vaults, model.cardsVersion, profile, configuredSources, vault) {
-        collectEligibleBoardSourceKeys(
-            model = model,
-            currentVault = vault,
-            spaceFeeds = spaceFeeds,
-            profile = profile,
-            configuredSources = configuredSources,
-            scopeToCurrentVaultOnly = false,
-            requireOpenCloudAi = true,
-        )
-    }
-    val showAutomation = aiAvailable && model.mayUseFeedAi(vault.id)
-    val batchBusy = "batch:digest" in aiSavingKeys || "batch:post" in aiSavingKeys || "batch:comments" in aiSavingKeys
-    val anyAiToggleBusy = aiSavingKeys.isNotEmpty()
-
-    fun toggleAutoSummary(target: String, targetKeys: List<String>, nextOn: Boolean, busyKey: String, toastLabel: String) {
-        if (!showAutomation || model.viewOnly || saving || resetting || batchBusy || targetKeys.isEmpty() || busyKey in aiSavingKeys) return
-        if (targetKeys.size > 1 && anyAiToggleBusy) return
-        val targetVaultId = vault.id
+    fun toggleAutoSummary(kind: String, targetKeys: List<String>, nextOn: Boolean, busyKey: String, whose: String) {
+        if (!showAutomation || busy || batchBusy || targetKeys.isEmpty() || busyKey in aiSavingKeys) return
+        if (targetKeys.size > 1 && aiSavingKeys.isNotEmpty()) return
         val targetAccountId = model.accountId
+        val lockedBefore = model.lockedVaults.toSet()
         aiSavingKeys = aiSavingKeys + busyKey
         scope.launch {
             try {
-                weightMutex.withLock {
-                    if (targetVaultId != currentVaultId || targetAccountId != currentAccountId || model.viewOnly) return@withLock
-                    val freshVault = model.vault(targetVaultId) ?: vault
-                    if (!model.mayUseFeedAi(freshVault.id)) return@withLock
-                    val base = confirmedProfile ?: profile ?: FeedTasteProfile()
-                    val freshKnown = collectEligibleBoardSourceKeys(
-                        model = model,
-                        currentVault = freshVault,
-                        spaceFeeds = spaceFeeds,
-                        profile = base,
-                        configuredSources = configuredSources,
-                        scopeToCurrentVaultOnly = false,
-                        requireOpenCloudAi = true,
-                    )
-                    val knownKeys = (freshKnown + targetKeys).distinct().forAiKind(target)
-                    val (patch, optimistic) = when (target) {
-                        "digest" -> {
-                            val (en, srcs) = if (targetKeys.size == 1) {
-                                FeedDigest.togglePerBoardAutoSummarize(base.autoDigest, base.autoDigestSources, knownKeys, targetKeys[0], nextOn)
-                            } else {
-                                FeedDigest.toggleBatchAutoSummarize(base.autoDigest, base.autoDigestSources, knownKeys, targetKeys, nextOn)
-                            }
-                            FeedTasteProfilePatch(autoDigest = en, autoDigestSources = srcs) to
-                                base.copy(autoDigest = en, autoDigestSources = srcs)
+                saveMutex.withLock {
+                    if (!stillAt(vaultId, targetAccountId) || model.viewOnly || !aiAllowed()) return@withLock
+                    val base = confirmedProfile ?: return@withLock
+                    // Every board there is, those of locked spaces too: one left out here would be turned off with this one.
+                    val known = (allBoardSourceKeys(model, vault, spaceFeeds, configuredSources, base) + targetKeys).distinct().forAiKind(kind)
+                    fun toggled(enabled: Boolean, sources: List<String>) =
+                        FeedDigest.toggleBatchAutoSummarize(enabled, sources, known, targetKeys, nextOn)
+                    val (patch, optimistic) = when (kind) {
+                        "digest" -> toggled(base.autoDigest, base.autoDigestSources).let { (on, sources) ->
+                            FeedTasteProfilePatch(autoDigest = on, autoDigestSources = sources) to
+                                base.copy(autoDigest = on, autoDigestSources = sources)
                         }
-                        "post" -> {
-                            val (en, srcs) = if (targetKeys.size == 1) {
-                                FeedDigest.togglePerBoardAutoSummarize(base.autoSummarizePosts, base.autoSummarizePostSources, knownKeys, targetKeys[0], nextOn)
-                            } else {
-                                FeedDigest.toggleBatchAutoSummarize(base.autoSummarizePosts, base.autoSummarizePostSources, knownKeys, targetKeys, nextOn)
-                            }
-                            FeedTasteProfilePatch(autoSummarizePosts = en, autoSummarizePostSources = srcs) to
-                                base.copy(autoSummarizePosts = en, autoSummarizePostSources = srcs)
+                        "post" -> toggled(base.autoSummarizePosts, base.autoSummarizePostSources).let { (on, sources) ->
+                            FeedTasteProfilePatch(autoSummarizePosts = on, autoSummarizePostSources = sources) to
+                                base.copy(autoSummarizePosts = on, autoSummarizePostSources = sources)
                         }
-                        else -> {
-                            val (en, srcs) = if (targetKeys.size == 1) {
-                                FeedDigest.togglePerBoardAutoSummarize(base.autoSummarizeComments, base.autoSummarizeSources, knownKeys, targetKeys[0], nextOn)
-                            } else {
-                                FeedDigest.toggleBatchAutoSummarize(base.autoSummarizeComments, base.autoSummarizeSources, knownKeys, targetKeys, nextOn)
-                            }
-                            FeedTasteProfilePatch(autoSummarizeComments = en, autoSummarizeSources = srcs) to
-                                base.copy(autoSummarizeComments = en, autoSummarizeSources = srcs)
+                        else -> toggled(base.autoSummarizeComments, base.autoSummarizeSources).let { (on, sources) ->
+                            FeedTasteProfilePatch(autoSummarizeComments = on, autoSummarizeSources = sources) to
+                                base.copy(autoSummarizeComments = on, autoSummarizeSources = sources)
                         }
                     }
-                    if (nextOn && noRoomForBoards(target, base, optimistic)) {
+                    if (nextOn && noRoomForBoards(kind, base, optimistic)) {
                         model.say(FeedDigest.NO_MORE_SOURCES)
                         return@withLock
                     }
                     profile = optimistic
                     try {
                         val res = model.api.saveFeedTasteProfile(patch)
-                        if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
-                        profile = res.profile
-                        confirmedProfile = res.profile
-                        FeedAutoSummarizeCache.updatePrefs(targetAccountId, res.profile)
-                        FeedInteractionsStore.updateProfile(targetAccountId, res.profile)
-                        model.say(toastLabel)
+                        if (!stillAt(vaultId, targetAccountId)) return@withLock
+                        keep(targetAccountId, res.profile)
+                        val what = when (kind) {
+                            "digest" -> "background auto-digest"
+                            "post" -> "post summary on open"
+                            else -> "comments summary on open"
+                        }
+                        sayUnlessLockedSince(lockedBefore, "${if (nextOn) "Enabled" else "Disabled"} $what for $whose")
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                            profile = confirmedProfile ?: base
-                            model.say(PttFeeds.friendlyError(e, "Could not save AI summary setting."))
+                        if (stillAt(vaultId, targetAccountId)) {
+                            profile = confirmedProfile
+                            model.say(PttFeeds.friendlyError(e, "Could not update AI board setting."))
                         }
                     }
                 }
             } finally {
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                    aiSavingKeys = aiSavingKeys - busyKey
+                if (stillAt(vaultId, targetAccountId)) aiSavingKeys = aiSavingKeys - busyKey
+            }
+        }
+    }
+
+    /** Saves [patch] after what's being saved already, then puts what the server kept in the form. */
+    fun saveForm(patch: FeedTasteProfilePatch, done: String, failed: String, setBusy: (Boolean) -> Unit, after: () -> Unit = {}) {
+        if (busy) return
+        val targetAccountId = model.accountId
+        setBusy(true)
+        scope.launch {
+            try {
+                saveMutex.withLock {
+                    if (!stillAt(vaultId, targetAccountId)) return@withLock
+                    val res = model.api.saveFeedTasteProfile(patch)
+                    if (!stillAt(vaultId, targetAccountId)) return@withLock
+                    keep(targetAccountId, res.profile)
+                    syncDrafts(res.profile)
+                    after()
+                    model.say(done)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (stillAt(vaultId, targetAccountId)) model.say(PttFeeds.friendlyError(e, failed))
+            } finally {
+                if (stillAt(vaultId, targetAccountId)) setBusy(false)
             }
         }
     }
 
     fun savePreferences() {
-        if (saving || resetting) return
-        val targetVaultId = vault.id
-        val targetAccountId = model.accountId
-        saving = true
         val tz = TimeZone.getDefault()
-        val patch = FeedTasteProfilePatch(
-            lang = aiLang,
-            interestPrompt = interestPrompt.trim(),
-            serendipity = ((serendipity * 20f).roundToInt() / 20.0).coerceIn(0.0, 0.5),
-            morningBriefingHourSet = showAutomation,
-            morningBriefingHour = if (showAutomation) morningHour else null,
-            tzOffsetMinutes = if (showAutomation) tz.getOffset(System.currentTimeMillis()) / 60_000 else null,
-            timeZone = if (showAutomation) tz.id else null,
-            morningBriefingPush = if (showAutomation) (morningHour != null && morningPush) else null,
+        saveForm(
+            FeedTasteProfilePatch(
+                lang = aiLang.takeIf { vaultId == null },
+                interestPrompt = interestPrompt.trim(),
+                serendipity = ((serendipity * 20f).roundToInt() / 20.0).coerceIn(0.0, 0.5),
+                morningBriefingHourSet = showAutomation,
+                morningBriefingHour = morningHour.takeIf { showAutomation },
+                tzOffsetMinutes = if (showAutomation) tz.getOffset(System.currentTimeMillis()) / 60_000 else null,
+                timeZone = tz.id.takeIf { showAutomation },
+                morningBriefingPush = if (showAutomation) morningHour != null && morningPush else null,
+            ),
+            "Algorithm preferences saved", "Could not save preferences.", { saving = it },
         )
-        scope.launch {
-            try {
-                weightMutex.withLock {
-                    if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
-                    val res = model.api.saveFeedTasteProfile(patch)
-                    if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
-                    profile = res.profile
-                    confirmedProfile = res.profile
-                    syncDrafts(res.profile)
-                    FeedAutoSummarizeCache.updatePrefs(targetAccountId, res.profile)
-                    FeedInteractionsStore.updateProfile(targetAccountId, res.profile)
-                    model.say("Algorithm preferences saved")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                    model.say(PttFeeds.friendlyError(e, "Could not save preferences."))
-                }
-            } finally {
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) saving = false
-            }
-        }
     }
 
     fun resetLearnedSignals() {
-        if (saving || resetting) return
-        val targetVaultId = vault.id
         val targetAccountId = model.accountId
-        resetting = true
-        scope.launch {
-            try {
-                weightMutex.withLock {
-                    if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
-                    val res = model.api.saveFeedTasteProfile(FeedTasteProfilePatch(resetLearned = true))
-                    if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
-                    profile = res.profile
-                    confirmedProfile = res.profile
-                    syncDrafts(res.profile)
-                    FeedAutoSummarizeCache.updatePrefs(targetAccountId, res.profile)
-                    FeedInteractionsStore.updateProfile(targetAccountId, res.profile)
-                    FeedSignalCollector.reset(targetAccountId)
-                    model.say("Learned signals reset")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                    model.say(PttFeeds.friendlyError(e, "Could not reset learned signals."))
-                }
-            } finally {
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) resetting = false
-            }
-        }
+        saveForm(
+            FeedTasteProfilePatch(resetLearned = true), "Cleared learned reading signals", "Could not reset signals.", { resetting = it },
+        ) { FeedSignalCollector.reset(targetAccountId) }
     }
 
-    fun cycleWeight(bucket: String, key: String) {
-        if (saving || resetting) return
-        val targetVaultId = vault.id
+    fun setWeight(bucket: String, key: String, label: String, next: Double) {
+        if (busy) return
         val targetAccountId = model.accountId
+        val lockedBefore = model.lockedVaults.toSet()
         scope.launch {
-            weightMutex.withLock {
-                if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
-                val base = confirmedProfile ?: profile ?: return@withLock
-                val currentMap = when (bucket) {
-                    "sources" -> base.sourceWeights
-                    "labels" -> base.labelWeights
-                    else -> base.authorWeights
-                }
-                val curVal = currentMap[key] ?: 0.0
-                val nextVal = when {
-                    curVal == 0.0 -> 2.0
-                    curVal > 0.0 -> -2.0
-                    else -> 0.0
-                }
-                val nextMap = currentMap.toMutableMap()
-                if (nextVal == 0.0) nextMap.remove(key) else nextMap[key] = nextVal
-
+            saveMutex.withLock {
+                if (!stillAt(vaultId, targetAccountId)) return@withLock
+                val base = confirmedProfile ?: return@withLock
+                fun changed(weights: Map<String, Double>) = if (next == 0.0) weights - key else weights + (key to next)
                 val (patch, optimistic) = when (bucket) {
-                    "sources" -> FeedTasteProfilePatch(sourceWeights = nextMap) to base.copy(sourceWeights = nextMap)
-                    "labels" -> FeedTasteProfilePatch(labelWeights = nextMap) to base.copy(labelWeights = nextMap)
-                    else -> FeedTasteProfilePatch(authorWeights = nextMap) to base.copy(authorWeights = nextMap)
+                    "sources" -> changed(base.sourceWeights).let { FeedTasteProfilePatch(sourceWeights = it) to base.copy(sourceWeights = it) }
+                    "kinds" -> changed(base.kindWeights).let { FeedTasteProfilePatch(kindWeights = it) to base.copy(kindWeights = it) }
+                    "labels" -> changed(base.labelWeights).let { FeedTasteProfilePatch(labelWeights = it) to base.copy(labelWeights = it) }
+                    else -> changed(base.authorWeights).let { FeedTasteProfilePatch(authorWeights = it) to base.copy(authorWeights = it) }
                 }
                 profile = optimistic
                 try {
                     val res = model.api.saveFeedTasteProfile(patch)
-                    if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
-                    profile = res.profile
-                    confirmedProfile = res.profile
-                    FeedAutoSummarizeCache.updatePrefs(targetAccountId, res.profile)
-                    FeedInteractionsStore.updateProfile(targetAccountId, res.profile)
+                    if (!stillAt(vaultId, targetAccountId)) return@withLock
+                    keep(targetAccountId, res.profile)
+                    sayUnlessLockedSince(lockedBefore, "${if (next > 0) "Boosted" else if (next < 0) "Dialed down" else "Reset"} $label")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                        profile = confirmedProfile ?: base
+                    if (stillAt(vaultId, targetAccountId)) {
+                        profile = confirmedProfile
                         model.say(PttFeeds.friendlyError(e, "Could not update weight."))
                     }
                 }
@@ -2298,473 +2236,295 @@ fun FeedAlgorithmSection(
         }
     }
 
-    val feedCfg = vault.chat?.feed
-    val modeLabel = if (feedCfg?.defaultMode == "latest") "Latest (chronological)" else "For You (adaptive)"
-    val mutedCount = (feedCfg?.mutedKeywords?.size ?: 0) + (feedCfg?.mutedAuthors?.size ?: 0)
+    FormSection("Feed algorithm") {
+        FormText(
+            if (vault != null) "Summary language and boards below apply to this space only. Interest prompt and ranking weights apply across your Feed Spaces."
+            else "Applies across all your Feed Spaces. Individual Feed Spaces can override the AI summary language in Space settings.",
+        )
+        usage?.let {
+            FormDivider()
+            FormText("AI today: ${it.used}/${it.limit}")
+        }
+    }
 
-    FormSection("Space overview") {
-        FormRow("Active feed mode", modeLabel)
+    if (showAutomation) {
+        if (vault != null && vault.isFeedSpace) FormSection { SpaceSummaryLangRow(vault, activeProfile.lang) }
+        val everyBoard = if (vault != null) "all boards in this space" else "all boards"
+        FormSection(
+            if (vault != null) "Per-board AI summaries (this space)" else "Per-board AI summaries",
+            "Auto-digest runs in the background (pauses at 20 calls left) · Post on open (120+ chars) · Comments on open (5+ comments) · Shared cache uses 0 quota.",
+        ) {
+            if (shownBoards.isEmpty()) {
+                FormText(
+                    if (vault != null) "Add boards in Sources & sync to configure per-board AI summaries for this space."
+                    else "Add boards in a Feed Space’s Sources & sync settings to configure per-board AI summaries.",
+                )
+            }
+            @Composable
+            fun boardRow(label: String, whose: String, keys: List<String>, commentKeys: List<String>, busyKey: String, rowBusy: (String) -> Boolean, bold: Boolean) {
+                val digestOn = FeedDigest.allSourcesOn(activeProfile.autoDigest, activeProfile.autoDigestSources, keys.take(SOURCES_SHOWN))
+                val postOn = FeedDigest.allSourcesOn(activeProfile.autoSummarizePosts, activeProfile.autoSummarizePostSources, keys.take(SOURCES_SHOWN))
+                val commentsOn = FeedDigest.allSourcesOn(activeProfile.autoSummarizeComments, activeProfile.autoSummarizeSources, commentKeys.take(SOURCES_SHOWN))
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(label, fontSize = 14.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium, color = Theme.text)
+                    PerBoardAiRow(
+                        boardLabel = whose,
+                        digestOn = digestOn,
+                        digestBusy = busy || rowBusy("digest"),
+                        onToggleDigest = { toggleAutoSummary("digest", keys, !digestOn, "$busyKey:digest", whose) },
+                        postOn = postOn,
+                        postBusy = busy || rowBusy("post"),
+                        onTogglePost = { toggleAutoSummary("post", keys, !postOn, "$busyKey:post", whose) },
+                        supportsComments = commentKeys.isNotEmpty(),
+                        commentsOn = commentsOn,
+                        commentsBusy = busy || rowBusy("comments"),
+                        onToggleComments = { toggleAutoSummary("comments", commentKeys, !commentsOn, "$busyKey:comments", whose) },
+                    )
+                }
+            }
+            if (shownBoards.size >= 2) {
+                boardRow(
+                    if (vault != null) "All in this space (${shownBoards.size})" else "All boards (${shownBoards.size})",
+                    everyBoard, shownBoards, commentBoards, "batch", { aiSavingKeys.isNotEmpty() }, bold = true,
+                )
+                FormDivider()
+            }
+            listedBoards.forEachIndexed { at, key ->
+                if (at > 0) FormDivider()
+                val label = FeedDigest.formatSourceKeyLabel(key).ifBlank { key }
+                val comments = if (FeedDigest.sourceKeySupportsComments(key)) listOf(key) else emptyList()
+                boardRow(label, label, listOf(key), comments, key, { batchBusy || "$key:$it" in aiSavingKeys }, bold = false)
+            }
+        }
+    } else if (aiAvailable && vault != null) {
+        FormSection("Per-board AI summaries (this space)") {
+            FormText(
+                if (vault.isEncrypted) "End-to-end encrypted spaces do not use Cloud AI summaries."
+                else "Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries for this space.",
+            )
+        }
+    }
+
+    FormSection("What do you want to read? (plain-English interest prompt)") {
+        FormField(
+            value = interestPrompt,
+            set = { interestPrompt = it.take(800) },
+            placeholder = "e.g. More deep engineering breakdowns, camera/ISP tech, and close friends' updates; less crypto hype and promos",
+            modifier = Modifier.semantics { contentDescription = "Interest prompt" },
+            lines = 3,
+        )
+    }
+    FormSection {
+        if (vault == null) {
+            val langLabel = FEED_AI_LANGUAGES.firstOrNull { it.first.equals(aiLang, ignoreCase = true) }?.second ?: aiLang
+            ChoiceRow("Default AI summary language (all Feed Spaces)", langLabel, below = true) { close ->
+                for ((code, label) in FEED_AI_LANGUAGES) {
+                    MenuCheck(label, aiLang.equals(code, ignoreCase = true)) { aiLang = code; close() }
+                }
+            }
+            FormDivider()
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text("Serendipity / Exploration (${(serendipity * 100f).roundToInt()}%)", fontSize = 16.sp, color = Theme.text)
+            Slider(
+                value = serendipity,
+                onValueChange = { serendipity = it },
+                modifier = Modifier.semantics { contentDescription = "Serendipity" },
+                valueRange = 0f..0.5f,
+                steps = 9,
+            )
+        }
+    }
+    if (showAutomation) {
+        FormSection("Scheduled Morning Briefing (local time)") {
+            ChoiceRow("Time", briefingHourLabel(morningHour)) { close ->
+                MenuCheck("Off", morningHour == null) { morningHour = null; morningPush = false; close() }
+                for (h in 0..23) MenuCheck(briefingHourLabel(h), morningHour == h) { morningHour = h; close() }
+            }
+            FormDivider()
+            SwitchRow("Send push notification when ready", morningHour != null && morningPush, enabled = morningHour != null) { morningPush = it }
+        }
+    }
+    FormSection {
+        FormButton(if (saving) "Saving…" else "Save algorithm preferences", enabled = !busy) { savePreferences() }
         FormDivider()
-        FormRow("Active soft-mutes", if (mutedCount == 0) "None" else "$mutedCount muted keywords & authors") {
-            if (onOpenReader != null && vault.isAdmin && !vault.isEncrypted && vault.isFeedSpace) {
-                TextButton(onClick = onOpenReader) { Text("Edit") }
-            }
-        }
-        usage?.let { u ->
-            FormDivider()
-            FormRow("AI daily quota", "AI today: ${u.used}/${u.limit}")
-        }
-        profile?.readingBudget?.takeIf { it.emaDailyReads > 0.0 }?.let { b ->
-            val pace = when {
-                b.emaDailyReads < 8.0 -> "Light"
-                b.emaDailyReads < 25.0 -> "Steady"
-                else -> "Avid"
-            }
-            FormDivider()
-            FormRow("Adaptive pace", "$pace reader · ~${b.emaDailyReads.roundToInt()} posts/day")
+        FormButton("Reset learned signals", enabled = !busy, color = Theme.alert) { resetLearnedSignals() }
+    }
+
+    activeProfile.readingBudget?.takeIf { it.dailyReads > 0 }?.let { budget ->
+        val posts = if (budget.dailyReads == 1) "post" else "posts"
+        FormSection {
+            FormText("Adaptive pace: ${budget.pace.label} reader (~${budget.dailyReads} $posts/day) · auto-tuning board priority, keywords & poll freshness")
         }
     }
 
-    if (loading) {
-        FormSection("Feed algorithm") {
-            FormText("Loading feed algorithm preferences…")
-        }
-        return
-    }
-    if (loadError != null) {
-        FormSection("Feed algorithm") {
-            Text(loadError!!, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Theme.alert, fontSize = 13.sp)
-            FormButton("Retry") {
-                val vid = vault.id
-                val aid = model.accountId
-                scope.launch { loadState(vid, aid) }
-            }
-        }
-        return
-    }
+    AlgorithmWeightSection(
+        title = "${if (vault != null) "Boards in this space" else "Boards & sources"} (tap to cycle Boost / Normal / Less)",
+        items = listedBoards.map { it to FeedDigest.formatSourceKeyLabel(it).ifBlank { it } },
+        explicit = activeProfile.sourceWeights,
+        learned = remember(activeProfile.sourceStats) { FeedDigest.learnedSourceScores(activeProfile.sourceStats, System.currentTimeMillis()) },
+        enabled = !busy,
+    ) { key, label, next -> setWeight("sources", key, label, next) }
+    AlgorithmWeightSection(
+        title = "Content kinds (tap to cycle Boost / Normal / Less)",
+        items = FeedDigest.FEED_KIND_LABELS.toList(),
+        explicit = activeProfile.kindWeights,
+        learned = activeProfile.learnedKinds,
+        enabled = !busy,
+    ) { key, label, next -> setWeight("kinds", key, label, next) }
 
-    val activeProfile = profile ?: return
-    val spaceCloudAiAllowed = model.mayUseFeedAi(vault.id)
-    val currentSpaceSummaryLang = SpaceFeedSettings.canonicalFeedLang(vault.chat?.feed?.summaryLang)
-    var savingSpaceLang by remember(vault.id) { mutableStateOf(false) }
-    val spacePlatforms = remember(vault.id, model.shown.live) {
+    // With a space locked, what's boosted or learned may be from it: only what an open one also has is shown.
+    val onlyFromCards = vault != null || someLocked
+    val labels = remember(enrichments, shownVaultIds, onlyFromCards, activeProfile) {
+        val known = LinkedHashMap<String, String>()
+        for (e in enrichments) {
+            if (e.vaultId !in shownVaultIds) continue
+            for (label in e.labels) FeedDigest.feedLabelKey(label).takeIf(String::isNotEmpty)?.let { known.putIfAbsent(it, label) }
+        }
+        if (!onlyFromCards) for (key in activeProfile.labelWeights.keys + activeProfile.learnedLabels.keys) known.putIfAbsent(key, key)
+        known.toList().take(24)
+    }
+    AlgorithmWeightSection(
+        title = "Topic labels (tap to cycle Boost / Normal / Less)",
+        items = labels.map { (key, label) -> key to "#$label" },
+        explicit = activeProfile.labelWeights,
+        learned = activeProfile.learnedLabels,
+        enabled = !busy,
+    ) { key, label, next -> setWeight("labels", key, label, next) }
+    val authors = remember(shownVaultIds, onlyFromCards, model.cardsVersion, activeProfile) {
+        val weighed = activeProfile.authorWeights.keys + activeProfile.learnedAuthors.keys
+        val shown = if (!onlyFromCards) weighed else feedCards(model, shownVaultIds)
+            .map { FeedDigest.feedAuthorKey(it.feed?.author) }.filter { it in weighed }.toSet()
+        shown.take(16)
+    }
+    AlgorithmWeightSection(
+        title = "Authors & sources (explicit + learned)",
+        items = authors.map { it to "@$it" },
+        explicit = activeProfile.authorWeights,
+        learned = activeProfile.learnedAuthors,
+        enabled = !busy,
+    ) { key, label, next -> setWeight("authors", key, label, next) }
+}
+
+private fun briefingHourLabel(hour: Int?): String =
+    if (hour == null) "Off" else "Daily at ${if (hour % 12 == 0) 12 else hour % 12}:00 ${if (hour < 12) "AM" else "PM"}"
+
+/** The language a Feed Space's summaries are in, for everyone in it: its admins choose, and it's saved at once. */
+@Composable
+private fun SpaceSummaryLangRow(vault: Vault, accountLang: String) {
+    val model = LocalModel.current
+    val scope = rememberCoroutineScope()
+    val current = SpaceFeedSettings.canonicalFeedLang(vault.chat?.feed?.summaryLang)
+    var saving by remember(vault.id) { mutableStateOf(false) }
+    val platforms = remember(vault.id, model.shown.live) {
         model.shown.live.asSequence()
             .filter { it.vaultId == vault.id }
             .mapNotNull { it.feed?.platform?.trim()?.lowercase()?.takeIf(String::isNotEmpty) }
             .distinct()
             .toList()
     }
+    val inherited = FeedDigest.resolveFeedSpaceDefaultLang(
+        spaceSummaryLang = "",
+        profileLang = accountLang,
+        deviceLang = FeedAutoSummarizeCache.canonicalDeviceLang(),
+        platforms = platforms,
+    ).let { code -> SpaceFeedSettings.feedLanguageLabel(code).ifBlank { code } }
+    val options = buildList {
+        add("" to if (accountLang.isNotBlank()) "Account default ($inherited)" else "Auto ($inherited)")
+        add(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO to "Match each post's language")
+        addAll(SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES)
+        if (none { it.first.equals(current, ignoreCase = true) }) add(current to current)
+    }
+    fun labelOf(code: String) = options.firstOrNull { it.first.equals(code, ignoreCase = true) }?.second ?: code
 
-    fun saveSpaceSummaryLang(nextLang: String) {
-        if (!vault.isAdmin || savingSpaceLang) return
-        val targetVaultId = vault.id
-        val targetAccountId = model.accountId
-        val normNext = SpaceFeedSettings.canonicalFeedLang(nextLang).takeIf { it.isNotEmpty() }
-        savingSpaceLang = true
+    fun save(next: String) {
+        if (saving || next.equals(current, ignoreCase = true)) return
+        val accountId = model.accountId
+        saving = true
         scope.launch {
             try {
-                val fresh = model.vault(targetVaultId) ?: vault
-                val curChat = fresh.chat ?: VaultChatSettings()
-                val curFeed = curChat.feed ?: SpaceFeedSettings(enabled = true)
-                val nextChat = curChat.copy(feed = curFeed.copy(enabled = true, summaryLang = normNext)).normalized()
-                VaultEncryption(model).save(fresh, VaultChanges(chat = nextChat))
-                FeedInteractionsStore.invalidateSpaceSummaryLang(targetAccountId, targetVaultId, normNext)
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                    model.say("Space AI summary language updated")
-                }
+                val fresh = model.vault(vault.id) ?: vault
+                val chat = fresh.chat ?: VaultChatSettings()
+                val feed = (chat.feed ?: SpaceFeedSettings()).copy(enabled = true, summaryLang = next.takeIf(String::isNotEmpty))
+                VaultEncryption(model).save(fresh, VaultChanges(chat = chat.copy(feed = feed).normalized()))
+                FeedInteractionsStore.invalidateSpaceSummaryLang(accountId, vault.id, next.takeIf(String::isNotEmpty))
+                if (accountId == model.accountId) model.say("Summary language set to ${labelOf(next)}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                    model.say(PttFeeds.friendlyError(e, "Could not update space summary language."))
-                }
+                if (accountId == model.accountId) model.say(PttFeeds.friendlyError(e, "Could not save summary language."))
             } finally {
-                if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) savingSpaceLang = false
+                saving = false
             }
         }
     }
 
-    FormSection("Personalization") {
-        FormText("What do you want to read? (plain-English interest prompt)")
-        FormField(
-            value = interestPrompt,
-            set = { interestPrompt = it.take(800) },
-            placeholder = "Describe topics or styles you want prioritized (e.g. More engineering; less gossip)…",
-        )
-        if (aiAvailable && spaceCloudAiAllowed) {
-            FormDivider()
-            val inheritedResolved = FeedDigest.resolveFeedSpaceDefaultLang(
-                spaceSummaryLang = "",
-                profileLang = activeProfile.lang,
-                deviceLang = FeedAutoSummarizeCache.canonicalDeviceLang(),
-                platforms = spacePlatforms,
-            )
-            val inheritedResolvedLabel = SpaceFeedSettings.feedLanguageLabel(inheritedResolved).ifBlank { inheritedResolved }
-            val inheritOptionLabel = if (activeProfile.lang.isNotBlank()) {
-                "Account default ($inheritedResolvedLabel)"
-            } else {
-                "Auto ($inheritedResolvedLabel)"
-            }
-            val currentSpaceLangLabel = when {
-                currentSpaceSummaryLang.isEmpty() -> inheritOptionLabel
-                currentSpaceSummaryLang == SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO -> "Match each post's language"
-                else -> SpaceFeedSettings.feedLanguageLabel(currentSpaceSummaryLang).ifBlank { currentSpaceSummaryLang }
-            }
-            if (vault.isAdmin) {
-                val customSpaceCode = currentSpaceSummaryLang.takeIf { code ->
-                    code.isNotEmpty() &&
-                        code != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO &&
-                        SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES.none { it.first.equals(code, ignoreCase = true) }
-                }
-                ChoiceRow(
-                    label = "AI summary language (this space)",
-                    value = if (savingSpaceLang) "Saving…" else currentSpaceLangLabel,
-                ) { close ->
-                    MenuCheck(inheritOptionLabel, currentSpaceSummaryLang.isEmpty()) {
-                        close()
-                        saveSpaceSummaryLang("")
-                    }
-                    MenuCheck("Match each post's language", currentSpaceSummaryLang == SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO) {
-                        close()
-                        saveSpaceSummaryLang(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO)
-                    }
-                    if (customSpaceCode != null) {
-                        MenuCheck(customSpaceCode, true) { close() }
-                    }
-                    for ((code, lbl) in SpaceFeedSettings.FEED_AI_SUMMARY_LANGUAGES) {
-                        MenuCheck(lbl, currentSpaceSummaryLang.equals(code, ignoreCase = true)) {
-                            close()
-                            saveSpaceSummaryLang(code)
-                        }
-                    }
-                }
-            } else {
-                FormRow("AI summary language (this space)", currentSpaceLangLabel)
-                FormText("Only space admins can change this space's AI summary language.")
-            }
-        }
-        FormDivider()
-        val langLabel = if (aiLang.isBlank()) "Auto"
-        else FEED_AI_LANGUAGES.firstOrNull { it.first.equals(aiLang, ignoreCase = true) }?.second ?: aiLang
-        ChoiceRow("Default AI summary language (all Feed Spaces)", langLabel) { close ->
-            for ((code, lbl) in FEED_AI_LANGUAGES) {
-                MenuCheck(lbl, aiLang.equals(code, ignoreCase = true)) {
-                    aiLang = code
-                    close()
-                }
-            }
-        }
-        FormDivider()
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Serendipity / Exploration", fontSize = 14.sp, color = Theme.text)
-                Text("${(serendipity * 100f).roundToInt()}%", fontSize = 13.sp, color = Theme.muted)
-            }
-            Slider(
-                value = serendipity,
-                onValueChange = { serendipity = it },
-                valueRange = 0f..0.5f,
-                steps = 9,
-            )
-        }
+    if (!vault.isAdmin) {
+        FormRow("AI summary language (this space)", labelOf(current))
+        FormText("Only space admins can change this space’s AI summary language.")
+        return
     }
+    ChoiceRow("AI summary language (this space)", if (saving) "Saving…" else labelOf(current), below = true) { close ->
+        for ((code, label) in options) MenuCheck(label, code.equals(current, ignoreCase = true)) { close(); save(code) }
+    }
+}
 
-    if (showAutomation) {
-        FormSection(
-            "Per-board AI summaries",
-            "On-open post and comment summaries reuse shared cache at 0 AI quota whenever available.",
-        ) {
-            if (spaceBoardKeys.isEmpty()) {
-                FormText("Connect a feed or sync posts in this space to configure per-board AI summaries.")
-            } else {
-                if (spaceBoardKeys.size >= 2) {
-                    val allDigestOn = spaceBoardKeys.all {
-                        FeedDigest.isSourceAutoSummarizeEnabled(activeProfile.autoDigest, activeProfile.autoDigestSources, it)
-                    }
-                    val allPostOn = spaceBoardKeys.all {
-                        FeedDigest.isSourceAutoSummarizeEnabled(activeProfile.autoSummarizePosts, activeProfile.autoSummarizePostSources, it)
-                    }
-                    val allCommentsOn = spaceCommentBoardKeys.isNotEmpty() && spaceCommentBoardKeys.all {
-                        FeedDigest.isSourceAutoSummarizeEnabled(activeProfile.autoSummarizeComments, activeProfile.autoSummarizeSources, it)
-                    }
-                    val batchLabel = "All in this space (${spaceBoardKeys.size})"
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(batchLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
-                        PerBoardAiRow(
-                            boardLabel = batchLabel,
-                            digestOn = allDigestOn,
-                            digestBusy = saving || resetting || anyAiToggleBusy,
-                            onToggleDigest = {
-                                toggleAutoSummary(
-                                    target = "digest",
-                                    targetKeys = spaceBoardKeys,
-                                    nextOn = !allDigestOn,
-                                    busyKey = "batch:digest",
-                                    toastLabel = if (!allDigestOn) "Auto-digest on for all boards in this space" else "Auto-digest off for this space",
-                                )
-                            },
-                            postOn = allPostOn,
-                            postBusy = saving || resetting || anyAiToggleBusy,
-                            onTogglePost = {
-                                toggleAutoSummary(
-                                    target = "post",
-                                    targetKeys = spaceBoardKeys,
-                                    nextOn = !allPostOn,
-                                    busyKey = "batch:post",
-                                    toastLabel = if (!allPostOn) "Auto post summary on for all boards in this space" else "Auto post summary off for this space",
-                                )
-                            },
-                            supportsComments = spaceCommentBoardKeys.isNotEmpty(),
-                            commentsOn = allCommentsOn,
-                            commentsBusy = saving || resetting || anyAiToggleBusy,
-                            onToggleComments = {
-                                toggleAutoSummary(
-                                    target = "comments",
-                                    targetKeys = spaceCommentBoardKeys,
-                                    nextOn = !allCommentsOn,
-                                    busyKey = "batch:comments",
-                                    toastLabel = if (!allCommentsOn) "Auto comments summary on for this space" else "Auto comments summary off for this space",
-                                )
-                            },
-                        )
-                    }
-                    FormDivider()
-                }
-                spaceBoardKeys.forEachIndexed { idx, key ->
-                    if (idx > 0) FormDivider()
-                    val boardLabel = FeedDigest.formatSourceKeyLabel(key).ifBlank { key }
-                    val digestOn = FeedDigest.isSourceAutoSummarizeEnabled(activeProfile.autoDigest, activeProfile.autoDigestSources, key)
-                    val postOn = FeedDigest.isSourceAutoSummarizeEnabled(activeProfile.autoSummarizePosts, activeProfile.autoSummarizePostSources, key)
-                    val supportsComments = FeedDigest.sourceKeySupportsComments(key)
-                    val commentsOn = supportsComments && FeedDigest.isSourceAutoSummarizeEnabled(activeProfile.autoSummarizeComments, activeProfile.autoSummarizeSources, key)
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(boardLabel, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Theme.text)
-                        PerBoardAiRow(
-                            boardLabel = boardLabel,
-                            digestOn = digestOn,
-                            digestBusy = saving || resetting || batchBusy || "$key:digest" in aiSavingKeys,
-                            onToggleDigest = {
-                                toggleAutoSummary(
-                                    target = "digest",
-                                    targetKeys = listOf(key),
-                                    nextOn = !digestOn,
-                                    busyKey = "$key:digest",
-                                    toastLabel = if (!digestOn) "Auto-digest on for $boardLabel" else "Auto-digest off for $boardLabel",
-                                )
-                            },
-                            postOn = postOn,
-                            postBusy = saving || resetting || batchBusy || "$key:post" in aiSavingKeys,
-                            onTogglePost = {
-                                toggleAutoSummary(
-                                    target = "post",
-                                    targetKeys = listOf(key),
-                                    nextOn = !postOn,
-                                    busyKey = "$key:post",
-                                    toastLabel = if (!postOn) "Auto post summary on for $boardLabel" else "Auto post summary off for $boardLabel",
-                                )
-                            },
-                            supportsComments = supportsComments,
-                            commentsOn = commentsOn,
-                            commentsBusy = saving || resetting || batchBusy || "$key:comments" in aiSavingKeys,
-                            onToggleComments = {
-                                toggleAutoSummary(
-                                    target = "comments",
-                                    targetKeys = listOf(key),
-                                    nextOn = !commentsOn,
-                                    busyKey = "$key:comments",
-                                    toastLabel = if (!commentsOn) "Auto comments summary on for $boardLabel" else "Auto comments summary off for $boardLabel",
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        FormSection("Scheduled Morning Briefing (local time)") {
-            ChoiceRow("Morning Briefing time", formatBriefingHour(morningHour)) { close ->
-                MenuCheck("Off", morningHour == null) { morningHour = null; close() }
-                for (h in 0..23) {
-                    MenuCheck(formatBriefingHour(h), morningHour == h) { morningHour = h; close() }
-                }
-            }
-            if (morningHour != null) {
-                FormDivider()
-                SwitchRow("Send push notification when ready", morningPush) { morningPush = it }
-            }
-        }
-    } else if (vault.isEncrypted) {
-        FormSection("Per-board AI summaries") {
-            FormText("AI summaries aren’t available in encrypted spaces.")
-        }
-    } else if (!vault.allowsCloudTranslate) {
-        FormSection("Per-board AI summaries") {
-            FormText("Enable Cloud AI in Privacy & AI to turn on automatic post & comment summaries.")
-        }
-    } else {
-        FormSection("Per-board AI summaries") {
-            FormText("Cloud AI summaries are currently unavailable on this server.")
-        }
-    }
-
-    FormSection("Save") {
-        FormButton(if (saving) "Saving…" else "Save algorithm preferences", enabled = !saving && !resetting) {
-            savePreferences()
-        }
-        FormDivider()
-        FormButton(
-            if (resetting) "Resetting…" else "Reset learned signals",
-            enabled = !saving && !resetting,
-            color = Theme.alert,
-        ) {
-            resetLearnedSignals()
-        }
-    }
-
-    // Strictly scope displayed Boards, Topic labels, and Authors weights to THIS Space (never scanning E2EE/withheld spaces).
-    val interactRev = FeedInteractionsStore.version
-    val (spaceBoardSet, spaceLabelSet, spaceAuthorSet) = remember(
-        vault.id,
-        vault.isEncrypted,
-        vault.isWithheld,
-        model.accountId,
-        spaceBoardKeys,
-        model.cardsVersion,
-        enrichments,
-        interactRev,
-    ) {
-        if (vault.isEncrypted || vault.isWithheld) return@remember Triple(emptySet<String>(), emptySet<String>(), emptySet<String>())
-        val boards = spaceBoardKeys.toHashSet()
-        val labels = HashSet<String>()
-        val authors = HashSet<String>()
-        val aiMap = HashMap(FeedInteractionsStore.cardAiSnapshot(model.accountId))
-        for (e in enrichments) {
-            if (e.cardId.isNotBlank()) aiMap[e.cardId] = e
-        }
-        for (c in model.index.live) {
-            if (c.vaultId != vault.id || c.deleted || c.archived || c.template) continue
-            val f = c.feed ?: continue
-            val sk = FeedDigest.feedSourceKey(f)
-            if (sk.isNotEmpty()) boards.add(sk)
-            val ak = FeedDigest.feedAuthorKey(f.author ?: f.source)
-            if (ak.isNotEmpty()) authors.add(ak)
-            val sigs = FeedDigest.effectiveFeedCardSignals(c, aiMap[c.id])
-            for (lbl in sigs.labels) {
-                val lk = FeedDigest.feedLabelKey(lbl)
-                if (lk.isNotEmpty()) labels.add(lk)
-            }
-        }
-        Triple(boards, labels, authors)
-    }
-
-    val sourceLearned = remember(activeProfile.sourceStats, spaceBoardSet) {
-        buildMap<String, Double> {
-            for ((k, st) in activeProfile.sourceStats) {
-                if (k !in spaceBoardSet) continue
-                val total = st.a + st.b
-                if (total > 0.0) put(k, (st.a / total - 0.5) * 4.0)
-            }
-        }
-    }
-    AlgorithmWeightSection(
-        title = "Boards & sources",
-        prefix = "",
-        explicit = activeProfile.sourceWeights.filterKeys { it in spaceBoardSet },
-        learned = sourceLearned,
-        enabled = !saving && !resetting,
-        onCycle = { cycleWeight("sources", it) },
-    )
-    AlgorithmWeightSection(
-        title = "Topic labels",
-        prefix = "#",
-        explicit = activeProfile.labelWeights.filterKeys { it in spaceLabelSet },
-        learned = activeProfile.learnedLabels.filterKeys { it in spaceLabelSet },
-        enabled = !saving && !resetting,
-        onCycle = { cycleWeight("labels", it) },
-    )
-    AlgorithmWeightSection(
-        title = "Authors & sources",
-        prefix = "@",
-        explicit = activeProfile.authorWeights.filterKeys { it in spaceAuthorSet },
-        learned = activeProfile.learnedAuthors.filterKeys { it in spaceAuthorSet },
-        enabled = !saving && !resetting,
-        onCycle = { cycleWeight("authors", it) },
-    )
+private fun feedCards(model: AppModel, vaultIds: Set<String>) = model.index.live.asSequence().filter {
+    it.type != dev.notesapp.core.CardType.tag && !it.deleted && !it.archived && !it.template && it.feed != null && it.vaultId in vaultIds
 }
 
 /**
- * Collects canonical board/source keys across privacy- and Cloud-AI-eligible spaces, matching Web's
- * Wave B (`#128`) board-scope logic:
- * - Excludes encrypted, withheld, and Cloud-AI-disabled spaces
- * - Includes PIN and hidden ones, locked too: turning a board off from "all" has to keep theirs on. Only
- *   [scopeToCurrentVaultOnly] lists are ever shown
- * - Uses server `configuredSources` (`GET /api/feeds/digest`) so empty boards in sibling Spaces are preserved
- *   when expanding `"All boards"` (`[]`) on toggle OFF, without leaking them into THIS Space's display list
- * - Skips the generic Dcard push-bridge placeholder (`kind == "push" && platform == "dcard"`) so
- *   bare `"dcard"` doesn't override per-board `dcard:<forum>` toggles
+ * The boards of the spaces [vaultIds]: those set up, also ones with no posts yet, then those their posts are from.
+ * [spaceFeeds] are [space]'s own sources.
  */
-private fun collectEligibleBoardSourceKeys(
+private fun boardSourceKeys(
     model: AppModel,
-    currentVault: Vault,
+    vaultIds: Set<String>,
+    space: Vault?,
     spaceFeeds: List<SpaceFeedItem>,
-    profile: FeedTasteProfile?,
-    configuredSources: List<ConfiguredFeedSource> = emptyList(),
-    scopeToCurrentVaultOnly: Boolean,
-    requireOpenCloudAi: Boolean = true,
+    configuredSources: List<ConfiguredFeedSource>,
 ): List<String> {
-    val set = LinkedHashSet<String>()
-    val allowedVaultIds = HashSet<String>()
-    val vaultById = model.vaults.associateBy { it.id }
-    val relevantVaults = if (scopeToCurrentVaultOnly) listOf(currentVault) else model.vaults
-    for (v in relevantVaults) {
-        if (requireOpenCloudAi) {
-            if (!v.allowsFeedAi) continue
-        } else {
-            if (v.isEncrypted || v.isWithheld) continue
-            if (v.id != currentVault.id && !v.allowsFeedAi) continue
-        }
-        allowedVaultIds.add(v.id)
-        for (alias in v.chat?.feed?.dcardBoards.orEmpty()) {
-            DcardParser.normalizeDcardForumAlias(alias)?.let { set.add("dcard:$it") }
+    val keys = LinkedHashSet<String>()
+    fun hasDcardBoards(vaultId: String) = !model.vault(vaultId)?.chat?.feed?.dcardBoards.isNullOrEmpty()
+    if (space != null && space.id in vaultIds) {
+        for (feed in spaceFeeds) {
+            // The Dcard bridge stands for the boards chosen for it, which are listed themselves.
+            if (feed.kind == "push" && feed.platform.equals("dcard", ignoreCase = true) && hasDcardBoards(space.id)) continue
+            keys.add(FeedDigest.spaceFeedSourceKey(feed))
         }
     }
-    if (currentVault.id in allowedVaultIds) {
-        val hasCurrentDcardBoards = !currentVault.chat?.feed?.dcardBoards.isNullOrEmpty()
-        for (f in spaceFeeds) {
-            if (hasCurrentDcardBoards && f.kind == "push" && f.platform.equals("dcard", ignoreCase = true)) continue
-            val k = FeedDigest.spaceFeedSourceKey(f)
-            if (k.isNotEmpty()) set.add(k)
-        }
+    for (source in configuredSources) {
+        if (source.vaultId !in vaultIds) continue
+        val key = FeedDigest.normalizeSourceKey(source.key)
+        if (key != "dcard" || !hasDcardBoards(source.vaultId)) keys.add(key)
     }
-    for (cfg in configuredSources) {
-        if (cfg.vaultId !in allowedVaultIds) continue
-        val norm = FeedDigest.normalizeSourceKey(cfg.key)
-        if (norm.isEmpty()) continue
-        if (norm == "dcard" && !vaultById[cfg.vaultId]?.chat?.feed?.dcardBoards.isNullOrEmpty()) continue
-        set.add(norm)
+    for (vault in listOfNotNull(space) + model.vaults) {
+        if (vault.id !in vaultIds) continue
+        for (alias in vault.chat?.feed?.dcardBoards.orEmpty()) DcardParser.normalizeDcardForumAlias(alias)?.let { keys.add("dcard:$it") }
     }
-    for (c in model.index.live) {
-        if (c.type == dev.notesapp.core.CardType.tag || c.deleted || c.archived || c.template) continue
-        if (c.vaultId !in allowedVaultIds) continue
-        val f = c.feed ?: continue
-        val k = FeedDigest.feedSourceKey(f)
-        if (k.isNotEmpty()) set.add(k)
-    }
-    if (!scopeToCurrentVaultOnly) {
-        profile?.let { p ->
-            set.addAll(p.sourceWeights.keys)
-            set.addAll(p.sourceStats.keys)
-            set.addAll(p.autoDigestSources)
-            set.addAll(p.autoSummarizePostSources)
-            set.addAll(p.autoSummarizeSources)
-        }
-    }
-    return set.toList().sorted()
+    for (card in feedCards(model, vaultIds)) keys.add(FeedDigest.feedSourceKey(card.feed))
+    return keys.filter(String::isNotEmpty)
+}
+
+/**
+ * Every board there is, never shown: turning one off from "all" chooses each of the others by name, so those of locked,
+ * PIN and hidden spaces have to be in it, and those the profile already knows.
+ */
+private fun allBoardSourceKeys(
+    model: AppModel,
+    space: Vault?,
+    spaceFeeds: List<SpaceFeedItem>,
+    configuredSources: List<ConfiguredFeedSource>,
+    profile: FeedTasteProfile,
+): List<String> {
+    val withAi = (listOfNotNull(space) + model.vaults).filter { it.allowsFeedAi }.map { it.id }.toSet()
+    return (
+        boardSourceKeys(model, withAi, space, spaceFeeds, configuredSources) + profile.autoDigestSources + profile.autoSummarizePostSources +
+            profile.autoSummarizeSources + profile.sourceWeights.keys + profile.sourceStats.keys
+        ).distinct()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2831,7 +2591,7 @@ private fun FeedAiTogglePill(
             else -> Theme.text
         },
         modifier = Modifier
-            .semantics { contentDescription = contentDesc }
+            .semantics { contentDescription = contentDesc; selected = active }
             .clip(RoundedCornerShape(999.dp))
             .background(if (active) Theme.accentSoft else Theme.sunken)
             .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
@@ -2840,60 +2600,53 @@ private fun FeedAiTogglePill(
     )
 }
 
+/** Chips for what to see more or less of. Each press goes Normal, +2, −2, Normal; without one, what was learned shows. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AlgorithmWeightSection(
     title: String,
-    prefix: String,
+    items: List<Pair<String, String>>,
     explicit: Map<String, Double>,
     learned: Map<String, Double>,
-    enabled: Boolean = true,
-    onCycle: (String) -> Unit,
+    enabled: Boolean,
+    onSet: (key: String, label: String, next: Double) -> Unit,
 ) {
-    val keys = remember(explicit, learned) {
-        (explicit.keys + learned.keys).sortedWith(
-            compareByDescending<String> { abs(explicit[it] ?: 0.0) + abs(learned[it] ?: 0.0) }.thenBy { it },
-        )
-    }
-    if (keys.isEmpty()) return
-    FormSection(title, "Tap a chip to cycle Normal → Boost (+2) → Less (-2) → Normal.") {
+    if (items.isEmpty()) return
+    FormSection(title) {
         FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            for (key in keys.take(24)) {
-                val exp = explicit[key] ?: 0.0
-                val lrn = learned[key] ?: 0.0
+            for ((key, label) in items) {
+                val chosen = explicit[key] ?: 0.0
+                val auto = learned[key] ?: 0.0
+                val next = if (chosen > 0) -2.0 else if (chosen < 0) 0.0 else 2.0
+                val state = if (chosen > 0) "boosted" else if (chosen < 0) "dialed down" else "normal"
                 val badge = when {
-                    exp > 0.0 -> "+${exp.roundToInt()}"
-                    exp < 0.0 -> "${exp.roundToInt()}"
-                    abs(lrn) >= 0.05 -> String.format(java.util.Locale.US, "auto %+.1f", lrn)
-                    else -> "0"
+                    chosen != 0.0 -> (if (chosen > 0) "+" else "") + chosen.toString().removeSuffix(".0")
+                    auto != 0.0 -> String.format(java.util.Locale.US, if (auto > 0) "auto +%.1f" else "auto %.1f", auto)
+                    else -> null
                 }
-                val display = if (prefix.isEmpty()) FeedDigest.formatSourceKeyLabel(key).ifBlank { key } else "$prefix$key"
-                val fg = when {
-                    exp > 0.0 -> Theme.accent
-                    exp < 0.0 -> Theme.alert
-                    else -> Theme.text
-                }
-                val bg = when {
-                    exp > 0.0 -> Theme.accentSoft
-                    exp < 0.0 -> Theme.alert.copy(alpha = 0.12f)
-                    else -> Theme.sunken
-                }
+                val tint = if (chosen > 0) Theme.accent else if (chosen < 0) Theme.alert else Theme.muted
+                val fill = if (chosen > 0) Theme.accentSoft else if (chosen < 0) Theme.alert.copy(alpha = 0.12f) else Theme.sunken
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(bg)
-                        .border(1.dp, if (exp != 0.0) fg.copy(alpha = 0.4f) else Theme.line, RoundedCornerShape(999.dp))
-                        .clickable(enabled = enabled) { onCycle(key) }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                        .background(fill)
+                        .border(1.dp, if (chosen != 0.0) tint.copy(alpha = 0.4f) else Theme.line, RoundedCornerShape(999.dp))
+                        .semantics { stateDescription = state }
+                        .clickable(
+                            enabled = enabled,
+                            onClickLabel = if (next > 0) "boost" else if (next < 0) "dial down" else "reset",
+                            role = Role.Button,
+                        ) { onSet(key, label, next) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(display, fontSize = 12.sp, fontWeight = if (exp != 0.0) FontWeight.SemiBold else FontWeight.Normal, color = Theme.text)
-                    Text(badge, fontSize = 11.sp, color = fg)
+                    Text(label, fontSize = 12.sp, fontWeight = if (chosen != 0.0) FontWeight.SemiBold else FontWeight.Normal, color = Theme.text)
+                    if (badge != null) Text(badge, fontSize = 11.sp, color = tint)
                 }
             }
         }

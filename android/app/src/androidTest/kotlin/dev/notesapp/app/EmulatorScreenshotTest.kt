@@ -329,7 +329,7 @@ class EmulatorScreenshotTest {
                 }
                 add(
                     CaptureStep("feed-algorithm", if (liveDemo) 1_000L else 600L, fullPage = true) {
-                        go(Page.SpaceSettings(feedVaultId, SpaceSettingsSection.Algorithm))
+                        go(Page.Settings, SettingsRoute.Feeds)
                     },
                 )
             }

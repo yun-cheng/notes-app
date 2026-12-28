@@ -1167,12 +1167,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
             if (chrome.showHeaderFeedSettingsButton) {
                 IconButton(onClick = {
-                    val targetFeedVault = model.vaults.firstOrNull { it.isFeedSpace && it.id !in model.lockedVaults && !it.isWithheld }
-                    if (targetFeedVault != null) {
-                        model.page = Page.SpaceSettings(targetFeedVault.id, SpaceSettingsSection.Algorithm)
-                    } else {
-                        model.page = Page.Settings
-                    }
+                    model.settingsRoute = SettingsRoute.Feeds
+                    model.page = Page.Settings
                 }) {
                     Icon(Icons.Outlined.Settings, "Feed settings", tint = Theme.text)
                 }

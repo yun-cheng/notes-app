@@ -45,6 +45,7 @@ struct JournalView: View {
     @State private var feedLabelFilter: String?
     @State private var feedGenderFilter: FeedGenderFilter = .all
     @State private var feedPinnedOnly = false
+    @State private var feedSummaryRetries = 0
     @State private var feedSavedOnly = false
     @State private var feedShowSensitive = false
     @State private var feedModeVaultId: String?
@@ -431,7 +432,7 @@ struct JournalView: View {
             feedTopicFilter = topic
             window.pendingFeedTopic = nil
         }
-        .task(id: "\(model.accountId):\(openReadableVault?.id ?? (filter.feeds ? "__all_feeds__\(model.unlockedPrivateFeeds.joined(separator: ","))" : "")):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang))") {
+        .task(id: "\(model.accountId):\(openReadableVault?.id ?? (filter.feeds ? "__all_feeds__\(model.unlockedPrivateFeeds.joined(separator: ","))" : "")):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang)):\(feedSummaryRetries)") {
             guard isFeedSpaceStream, !model.viewOnly else { return }
             let appModel = model
             let accId = appModel.accountId
@@ -1524,7 +1525,9 @@ struct JournalView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
+                        // The ranked views' posts are one surface, with lines between.
+                        let onSurface = isFeedSpaceStream && effectiveFeedViewMode != .stream && effectiveFeedViewMode != .visual
+                        LazyVStack(alignment: .leading, spacing: onSurface ? 0 : 8) {
                             earlierEntriesHeader(all: all, visible: visible, proxy: proxy)
                             let scheduledOnTop = filter.reminder && !visibleScheduled.isEmpty && filter.sort == .newest
                             if scheduledOnTop {
@@ -1549,6 +1552,10 @@ struct JournalView: View {
                                     }
                                     .padding(.top, 14)
                                 }
+                            }
+                            if isFeedSpaceStream, effectiveFeedViewMode != .stream, !model.viewOnly,
+                               let reason = FeedDigestCacheStore.shared.loadFailure(accountId: model.accountId, vaultId: openReadableVault?.id) {
+                                FeedLoadFailure(reason: reason) { feedSummaryRetries += 1 }
                             }
                             if isFeedSpaceStream {
                                 FeedTopCards(
@@ -1576,12 +1583,20 @@ struct JournalView: View {
                                             UnreadDividerView(label: divider.label)
                                                 .id(Self.unreadDividerID)
                                         }
-                                        streamUnitRow(
+                                        let row = streamUnitRow(
                                             unit,
                                             after: prev,
                                             hideSender: hideSender,
                                             pickableVisibleIds: pickableVisibleIds
                                         )
+                                        if onSurface {
+                                            row.modifier(FeedSurface(
+                                                first: unitContains(unit, cardId: visible.first?.card.id ?? ""),
+                                                last: unitContains(unit, cardId: visible.last?.card.id ?? "")
+                                            ))
+                                        } else {
+                                            row
+                                        }
                                     }
                                 } header: {
                                     if chrome.showDayBadges {
@@ -2414,7 +2429,7 @@ struct JournalView: View {
             feedPostCard(card, place: effectiveFeedViewMode == .stream ? .latest : .alone)
                 .allowsHitTesting(false)
                 .overlay {
-                    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    let shape = RoundedRectangle(cornerRadius: effectiveFeedViewMode == .stream ? 12 : 0, style: .continuous)
                     if isPicked { shape.fill(Theme.accent.opacity(0.12)).overlay(shape.strokeBorder(Theme.accent, lineWidth: 2)) }
                 }
                 .contentShape(Rectangle())

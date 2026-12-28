@@ -626,6 +626,21 @@ final class FeedDigestCacheStore {
     static let shared = FeedDigestCacheStore()
 
     private(set) var revision: Int = 0
+    /// Why a feed's summaries couldn't be loaded, by account and feed, when none were kept or the reader asked.
+    private var loadFailures: [String: String] = [:]
+
+    func loadFailure(accountId: String, vaultId: String?) -> String? { loadFailures["\(accountId):\(vaultId ?? "all")"] }
+
+    /// Nil once they're asked for again.
+    private func setLoadFailure(_ error: (any Error)?, accountId: String, vaultId: String?) {
+        let key = "\(accountId):\(vaultId ?? "all")"
+        guard let error else {
+            if loadFailures[key] != nil { loadFailures[key] = nil }
+            return
+        }
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+        loadFailures[key] = error.localizedDescription.nilIfEmpty ?? "Could not load AI feed digest."
+    }
     @ObservationIgnored private var engine = FeedDigestCacheEngine()
     @ObservationIgnored private var hydratedAccounts = Set<String>()
     /// Each account's spaces whose summaries may be written to the device. Until they're known, nothing is.
@@ -787,6 +802,7 @@ final class FeedDigestCacheStore {
                     self.inflight.removeValue(forKey: inflightKey)
                 }
             }
+            self?.setLoadFailure(nil, accountId: accountId, vaultId: vault.id)
             do {
                 let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang, privateSpaces: privateSpaces)
                 guard let self, !Task.isCancelled, isCurrentAccount(), isStillEligible?() ?? true else { return }
@@ -855,7 +871,8 @@ final class FeedDigestCacheStore {
                     FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accountId, items: res.enrichments)
                 }
             } catch {
-                // On transient error with existing cached data, keep cached summaries intact without clobbering UI.
+                // With summaries kept, a load in the background that fails says nothing.
+                if isCurrentAccount(), force || !hadCache { self?.setLoadFailure(error, accountId: accountId, vaultId: vault.id) }
             }
         }
         inflight[inflightKey] = (token: token, task: task)
@@ -872,6 +889,8 @@ final class FeedDigestCacheStore {
         else { return }
         let lang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang ?? TranslationCore.deviceLanguage()
         let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accId)
+        let hadCache = entry(accountId: accId, vaultId: nil) != nil
+        setLoadFailure(nil, accountId: accId, vaultId: nil)
         do {
             let res = try await model.api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang, privateSpaces: model.unlockedPrivateFeeds)
             guard !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
@@ -974,7 +993,9 @@ final class FeedDigestCacheStore {
             if !eligibleItems.isEmpty {
                 FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accId, items: eligibleItems)
             }
-        } catch {}
+        } catch {
+            if model.accountId == accId, force || !hadCache { setLoadFailure(error, accountId: accId, vaultId: nil) }
+        }
     }
 
     func patchEnrichments(accountId: String, items: [FeedCardAi], persistableVaultIds: Set<String>) {
@@ -1860,6 +1881,8 @@ struct FeedRemoteImageView: View {
     var allowProxy: Bool = true
     var maxHeight: CGFloat = 340
     var compactThumb: Bool = false
+    /// Fills its place in a grid, 4 by 3.
+    var fillsTile: Bool = false
     var stickerMaxEdge: CGFloat = 160
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
@@ -1882,6 +1905,13 @@ struct FeedRemoteImageView: View {
                         .frame(maxWidth: stickerMaxEdge, maxHeight: stickerMaxEdge, alignment: .leading)
                         .contentShape(Rectangle())
                         .accessibilityLabel("View sticker")
+                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                } else if fillsTile {
+                    Color.clear
+                        .aspectRatio(4 / 3, contentMode: .fit)
+                        .overlay { img.resizable().aspectRatio(contentMode: .fill) }
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
                         .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
                 } else if compactThumb {
                     img
@@ -1915,6 +1945,11 @@ struct FeedRemoteImageView: View {
             } else if isSticker {
                 Color.clear
                     .frame(width: min(stickerMaxEdge, 100), height: min(stickerMaxEdge, 100))
+                    .overlay { ProgressView().controlSize(.small) }
+            } else if fillsTile {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.sunken)
+                    .aspectRatio(4 / 3, contentMode: .fit)
                     .overlay { ProgressView().controlSize(.small) }
             } else {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -2487,6 +2522,7 @@ struct FeedStreamCardView: View {
     enum Place { case alone, story, related, wall, latest }
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.feedEdgeToEdge) private var edgeToEdge
     @AppStorage("linkStyle") private var deviceLinkStyle = LinkStyle.card.rawValue
     private var linkStyle: LinkStyle {
         card.payload["preview"]?["links"]?.stringValue.flatMap(LinkStyle.init(rawValue:)) ?? LinkStyle(rawValue: deviceLinkStyle) ?? .card
@@ -2509,6 +2545,8 @@ struct FeedStreamCardView: View {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
     }
     private var isRead: Bool { model.isFeedCardRead(card.id) }
+    /// The ranked views' posts are parts of one surface (`FeedSurface`); the others are cards of their own.
+    private var onSurface: Bool { place == .alone || place == .story }
     /// Cloud AI may read this post's comments, and it has some (PTT's are only known once asked for).
     private var canSummarizeComments: Bool {
         guard !model.viewOnly, card.seq > 0, let vault,
@@ -2549,10 +2587,14 @@ struct FeedStreamCardView: View {
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.borderless)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+        .padding(.horizontal, onSurface ? 18 : 12)
+        .padding(.vertical, onSurface ? 12 : 8)
+        .background {
+            if !onSurface {
+                let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                shape.fill(Theme.sunken).overlay(shape.strokeBorder(Theme.line, lineWidth: 1))
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { peeking = true }
     }
@@ -2580,16 +2622,16 @@ struct FeedStreamCardView: View {
             FeedDisplay.feedPreviewExcerpt(content: card.content, feedImages: feed.images, maxChars: most, platform: feed.platform), without: shownLinks
         )
         let summary = allowProxy && !latest ? ai?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
-        let previewImages = related ? [] : previewImages(limit: 4)
+        let previewImages = related ? [] : previewImages(limit: .max)
 
-        return HStack(alignment: .top, spacing: 12) {
+        return HStack(alignment: .top, spacing: edgeToEdge ? 10 : 12) {
             if !related && !latest {
                 FeedAvatarView(
                     name: header.primary,
                     seed: header.primaryTitle ?? header.primary,
                     gender: feed.dcardAuthorGender,
                     avatarUrl: feed.dcardAuthorAvatar,
-                    size: 36,
+                    size: edgeToEdge ? 32 : 36,
                     allowProxy: allowProxy
                 )
             }
@@ -2614,22 +2656,7 @@ struct FeedStreamCardView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if !previewImages.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(previewImages, id: \.self) { imgUrl in
-                                FeedRemoteImageView(
-                                    urlString: imgUrl,
-                                    allowProxy: allowProxy,
-                                    maxHeight: 160,
-                                    compactThumb: previewImages.count > 1,
-                                    stickerMaxEdge: 140,
-                                    onTapImage: { lightbox = $0 }
-                                )
-                            }
-                        }
-                    }
-                }
+                if !previewImages.isEmpty { photoGrid(previewImages) }
 
                 if !related { EntryPhotos(card: card) }
 
@@ -2646,10 +2673,32 @@ struct FeedStreamCardView: View {
                 actionRow
             }
         }
-        .padding(related ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0) : EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-        .background(isRead ? Theme.sunken.opacity(0.7) : Theme.surface, in: RoundedRectangle(cornerRadius: place == .alone || latest ? 12 : 0, style: .continuous))
+        .padding(.horizontal, related ? 0 : latest ? 12 : edgeToEdge ? 16 : 18)
+        .padding(.vertical, onSurface ? 14 : 12)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: latest ? 12 : 0, style: .continuous)
+            if isRead { shape.fill(Theme.sunken.opacity(0.48)).background(Theme.surface, in: shape) } else if latest { shape.fill(Theme.surface) }
+        }
         .overlay {
-            if place == .alone || latest { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1) }
+            if latest { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1) }
+        }
+    }
+
+    /// One as it is; two side by side, or from 120 points each when there are more, all 4 by 3.
+    @ViewBuilder
+    private func photoGrid(_ urls: [String]) -> some View {
+        let photo = { (url: String) in
+            FeedRemoteImageView(urlString: url, allowProxy: allowProxy, fillsTile: urls.count > 1, stickerMaxEdge: 140, onTapImage: { lightbox = $0 })
+        }
+        if urls.count == 1 {
+            photo(urls[0])
+        } else {
+            let columns = urls.count == 2
+                ? Array(repeating: GridItem(.flexible(), spacing: 6), count: 2)
+                : [GridItem(.adaptive(minimum: 120), spacing: 6)]
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+                ForEach(urls, id: \.self) { photo($0) }
+            }
         }
     }
 
@@ -2742,7 +2791,7 @@ struct FeedStreamCardView: View {
                 } label: {
                     Text(cat)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                 }
                 .buttonStyle(.plain)
@@ -2783,6 +2832,7 @@ struct FeedStreamCardView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(Theme.sunken, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
             }
             Spacer(minLength: 4)
             if let ranked, place != .related, place != .wall {
@@ -2792,10 +2842,11 @@ struct FeedStreamCardView: View {
                         .monospacedDigit()
                         .lineLimit(1)
                         .fixedSize()
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Theme.accentSoft, in: Capsule())
+                        .foregroundStyle(whyOpen ? Theme.accent : Theme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(whyOpen ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                        .overlay(Capsule().strokeBorder(whyOpen ? Theme.accent : Theme.line, lineWidth: 1))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -2841,7 +2892,6 @@ struct FeedStreamCardView: View {
                 let key = FeedDigest.feedLabelKey(trimmed)
                 guard !trimmed.isEmpty, !key.isEmpty, seen.insert(key).inserted else { continue }
                 out.append(trimmed)
-                if out.count >= 3 { break }
             }
             return out
         }()
@@ -2852,11 +2902,7 @@ struct FeedStreamCardView: View {
                         onFilterTopic?(topic)
                     } label: {
                         Text("#\(topic)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(Theme.accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Theme.accentSoft, in: Capsule())
+                            .feedTopicPill()
                     }
                     .buttonStyle(.plain)
                 }
@@ -2869,11 +2915,7 @@ struct FeedStreamCardView: View {
                         }
                     } label: {
                         Text("#\(label)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(Theme.muted)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Theme.sunken, in: Capsule())
+                            .feedTopicPill()
                     }
                     .buttonStyle(.plain)
                 }
@@ -2889,9 +2931,6 @@ struct FeedStreamCardView: View {
         let isLiked = vote > 0
         let isSaved = FeedInteractionsStore.shared.isSaved(accountId: model.accountId, cardId: card.id)
         HStack(spacing: 14) {
-            if feed.platform.lowercased() == "ptt" {
-                PttPushBadgeView(label: feed.pttPushLabel, score: feed.pttPushScore)
-            }
             if canInteract {
                 Button {
                     pickVote(1)
@@ -2912,7 +2951,10 @@ struct FeedStreamCardView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
-            if commentCount > 0 || feed.isPttArticle || feed.isDcardPost {
+            if place == .latest, feed.platform.lowercased() == "ptt" {
+                PttPushBadgeView(label: feed.pttPushLabel, score: feed.pttPushScore)
+            }
+            if commentCount > 0 || feed.isPttArticle {
                 Button {
                     openCard(scrollToComments: true)
                 } label: {
@@ -3103,11 +3145,8 @@ struct FeedStreamCardView: View {
                 onToggleAiExpanded?()
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
                     Text(summaryText)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 13.5))
                         .foregroundStyle(Theme.text)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)

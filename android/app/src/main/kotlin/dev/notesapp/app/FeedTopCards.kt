@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +101,20 @@ fun rememberFeedTopCards(
             ?.takeIf { !model.viewOnly && topic == null && (forYou || mode == FeedNewsroomMode.EXPLORE) }
             ?.let { if (someLocked) it.copy(reason = FeedCheckIn.REASON_WITHOUT_TOPICS) else it }
         FeedTopCards(briefing, checkIn, explore = mode == FeedNewsroomMode.EXPLORE, board)
+    }
+}
+
+/** Why the summaries aren't there, above the posts. */
+@Composable
+fun FeedLoadFailure(reason: String, onRetry: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).background(Theme.accent.copy(alpha = 0.07f), shape)
+            .border(1.dp, Theme.accent.copy(alpha = 0.3f), shape).padding(start = 14.dp, end = 4.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
+        Text(reason, Modifier.weight(1f), color = Theme.alert, fontSize = 13.sp)
+        TextButton(onClick = onRetry) { Text("Retry") }
     }
 }
 

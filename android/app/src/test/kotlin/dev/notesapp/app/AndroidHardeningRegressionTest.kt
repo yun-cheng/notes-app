@@ -42,6 +42,7 @@ import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultKeys
 import dev.notesapp.core.VaultPin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -530,6 +531,21 @@ class AndroidHardeningRegressionTest {
         composeRule.onNode(hasText("Auto sync") and isToggleable()).performClick()
         composeRule.waitForIdle()
         assertFalse(switchState)
+    }
+
+    @Test
+    fun aPlacePutWhilePlacesLoadIsKept() {
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.awaitMainIdle { model.sync?.sync() }
+        val place = dev.notesapp.core.PhotoPlace(35.0116, 135.7681)
+        lateinit var loading: kotlinx.coroutines.Job
+        composeRule.runOnUiThread {
+            // It has read the places by the time it lets go of the main thread, before this one is put.
+            loading = model.scope.launch { model.decodePhotoPlacesAsync() }
+            model.putPhotoPlace("p-kyoto", server.vaults.first().id, place)
+        }
+        NotesUiTestEnv.waitUntil { loading.isCompleted }
+        assertEquals(place, model.photoPlaces["p-kyoto"]?.place)
     }
 
     @Test

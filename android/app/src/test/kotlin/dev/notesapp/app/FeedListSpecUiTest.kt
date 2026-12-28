@@ -82,9 +82,10 @@ class FeedListSpecUiTest {
     private fun open(
         posts: Map<String, String>,
         settings: SpaceFeedSettings = SpaceFeedSettings(enabled = true, defaultMode = "latest"),
+        spaceId: String = "v-list",
         before: (AppModel) -> Unit = {},
     ) {
-        val space = Vault(id = "v-list", name = "Feeds", owner_id = "u-demo", created_at = 2_000L, chat = VaultChatSettings(feed = settings))
+        val space = Vault(id = spaceId, name = "Feeds", owner_id = "u-demo", created_at = 2_000L, chat = VaultChatSettings(feed = settings))
         server.vaults.add(space)
         for ((id, payload) in posts) server.putRecord(id, space.id, payload)
         model = NotesUiTestEnv.createModel(context, server)
@@ -436,6 +437,44 @@ class FeedListSpecUiTest {
         waitFor(to)
         composeRule.onNodeWithText(to).performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun forYouHasTheSummaryAboveTheTitleAndPostsFromEdgeToEdge() {
+        server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-list", summary = "Short of it")
+        open(mapOf("a" to post("Alpha", 5), "b" to post("Beta", 10)), forYou)
+        waitFor("Short of it")
+        fun bounds(text: String) = composeRule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
+        assertTrue(bounds("Short of it").bottom <= bounds("Alpha").top)
+        // Icons alone, with a number only where Dcard has one.
+        assertTrue(says("Like post") && says("Bookmark post"))
+        assertFalse(shown("Like") || shown("Save") || shown("Comments"))
+        // Its words start 58 dp from the edge of the screen: 16, the 32 dp face and 10.
+        assertEquals(58f, bounds("Alpha").left / context.resources.displayMetrics.density, 0.5f)
+    }
+
+    @Test
+    fun summariesThatCannotLoadSayWhyUntilRetried() {
+        // A space of its own: what another test's summaries left on the device, written late, would count as kept here.
+        server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-down", summary = "Short of it")
+        server.failFeedDigest = true
+        open(mapOf("a" to post("Alpha", 5)), forYou, spaceId = "v-down")
+        waitFor("Summaries are down.")
+        assertTrue(shown("Alpha"))
+        server.failFeedDigest = false
+        composeRule.onNodeWithText("Retry").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("Short of it")
+        assertFalse(shown("Summaries are down."))
+    }
+
+    @Test
+    fun refreshBringsTheSummariesWrittenSince() {
+        open(mapOf("a" to post("Alpha", 5)), forYou)
+        waitFor("Alpha")
+        NotesUiTestEnv.waitUntil { server.requests.any { it.second.contains("/api/feeds/digest") } }
+        server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-list", summary = "Short of it")
+        press("Refresh feed")
+        waitFor("Short of it")
     }
 
     @Test

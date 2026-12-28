@@ -109,6 +109,8 @@ struct FeedStoryCardView<Primary: View, Related: View>: View {
     let toggle: () -> Void
     @ViewBuilder let primary: Primary
     @ViewBuilder let related: (RankedFeedItem) -> Related
+    @Environment(\.feedEdgeToEdge) private var edgeToEdge
+    private var side: CGFloat { edgeToEdge ? 16 : 18 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -117,7 +119,7 @@ struct FeedStoryCardView<Primary: View, Related: View>: View {
                 if story.exploratory { Text("Explore · serendipity pick").foregroundStyle(Theme.muted) }
             }
             .font(.system(size: 11.5, weight: .medium))
-            .padding(.horizontal, 12)
+            .padding(.horizontal, side)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.sunken.opacity(0.65))
@@ -146,17 +148,70 @@ struct FeedStoryCardView<Primary: View, Related: View>: View {
                     }
                 }
                 // Under the words of the post above, past its avatar.
-                .padding(EdgeInsets(top: 0, leading: 60, bottom: 6, trailing: 12))
+                .padding(EdgeInsets(top: 0, leading: edgeToEdge ? 58 : 66, bottom: 6, trailing: side))
             }
         }
-        .background(Theme.surface)
         .overlay(alignment: .leading) {
             if story.exploratory { Rectangle().fill(Theme.accent.opacity(0.45)).frame(width: 3) }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
-        .frame(maxWidth: 640)
-        .frame(maxWidth: .infinity)
+    }
+}
+
+extension EnvironmentValues {
+    /// On a phone the ranked views' posts run from edge to edge, as the web's under 640px.
+    var feedEdgeToEdge: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+}
+
+/// One post's part of the surface that the ranked views' posts share: rounded where it starts and ends, with a line under
+/// each. Edge to edge, it reaches past the list's padding and has only the lines.
+struct FeedSurface: ViewModifier {
+    @Environment(\.feedEdgeToEdge) private var edgeToEdge
+    let first: Bool
+    let last: Bool
+
+    func body(content: Content) -> some View {
+        if edgeToEdge {
+            content
+                .overlay(alignment: .top) { if first { line } }
+                .overlay(alignment: .bottom) { line }
+                .padding(.horizontal, -16)
+        } else {
+            let shape = UnevenRoundedRectangle(
+                topLeadingRadius: first ? 20 : 0, bottomLeadingRadius: last ? 20 : 0,
+                bottomTrailingRadius: last ? 20 : 0, topTrailingRadius: first ? 20 : 0, style: .continuous
+            )
+            content
+                .background(Theme.surface)
+                .overlay {
+                    // An end that goes on in the next post is left outside, so that only the sides show there.
+                    shape.strokeBorder(Theme.line, lineWidth: 1)
+                        .padding(.top, first ? 0 : -1)
+                        .padding(.bottom, last ? 0 : -1)
+                }
+                .overlay(alignment: .bottom) { if !last { line } }
+                .clipShape(shape)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var line: some View { Rectangle().fill(Theme.line).frame(height: 1).allowsHitTesting(false) }
+}
+
+extension Text {
+    func feedTopicPill() -> some View {
+        font(.system(size: 11.5))
+            .foregroundStyle(Theme.muted)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 2)
+            .background(Theme.sunken, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
     }
 }
 

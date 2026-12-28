@@ -425,19 +425,22 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
 
+    suspend fun loadSummaries(force: Boolean = false) {
+        if (!inFeedView || !feedCanInteractEarly) return
+        FeedInteractionsStore.ensureHydrated(
+            accountId = model.accountId,
+            api = model.api,
+            vaultId = openReadableId,
+            spaceSummaryLang = feedSpaceSummaryLang,
+            force = force,
+            vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
+            isVaultAllowed = model::mayUseFeedAi,
+            mayPersist = model::mayKeepFeedAi,
+            privateSpaces = { model.unlockedPrivateFeeds },
+        )
+    }
     LaunchedEffect(openReadableId, isAllFeedsView, model.accountId, inFeedView, model.viewOnly, feedCanInteractEarly, feedProfileLang, feedSpaceSummaryLang, feedPrivateSpaces) {
-        if (inFeedView && feedCanInteractEarly) {
-            FeedInteractionsStore.ensureHydrated(
-                accountId = model.accountId,
-                api = model.api,
-                vaultId = openReadableId,
-                spaceSummaryLang = feedSpaceSummaryLang,
-                vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
-                isVaultAllowed = model::mayUseFeedAi,
-                mayPersist = model::mayKeepFeedAi,
-                privateSpaces = { model.unlockedPrivateFeeds },
-            )
-        }
+        loadSummaries()
     }
 
     var searchHits by remember { mutableStateOf<Set<String>?>(null) }
@@ -802,6 +805,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 } catch (_: Exception) {
                 }
                 if (model.accountId != accId) return@launch
+                loadSummaries(force = true)
+                if (model.accountId != accId) return@launch
                 model.refreshFeedSessionReadSnapshot(feedScopeKey)
                 FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
                 timeTick = System.currentTimeMillis()
@@ -850,6 +855,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     throw e
                 } catch (_: Exception) {
                 }
+                if (model.accountId != accId) return@launch
+                loadSummaries(force = true)
                 if (model.accountId != accId) return@launch
                 model.refreshFeedSessionReadSnapshot(feedScopeKey)
                 FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
@@ -1684,7 +1691,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         card = card,
                         vault = cardVault,
                         isRead = card.id in model.readFeedIds,
-                        calmMode = cardVault?.chat?.feed?.calmMode == true,
                         liveCommentCount = model.liveFeedCommentCounts[card.id],
                         onOpen = {
                             FeedSignalCollector.markEngaged(model.accountId, card.id)
@@ -1753,6 +1759,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                 )
                             }
                         }
+                        val loadFailure = if (inFeedView && feedCanInteractEarly && feedMode != FeedNewsroomMode.STREAM) FeedInteractionsStore.loadFailureOf(model.accountId, openReadableId) else null
+                        if (loadFailure != null) item(key = "feed-load-failure") {
+                            FeedLoadFailure(loadFailure) { feedActionScope.launch { loadSummaries() } }
+                        }
                         if (topCards != null) item(key = "feed-top-cards") {
                             FeedTopCardsView(topCards, feedTopState, openReadableId, feedCards) {
                                 morningBriefing = true
@@ -1811,10 +1821,15 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                     LocalTelegramPresence provides tgPresence,
                                     LocalSpaceMembers provides mentionMap,
                                 ) {
+                                    // The ranked views' posts are one surface, with lines between.
+                                    val onSurface = inFeedView && feedMode != FeedNewsroomMode.STREAM && wallColumns == 0
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
-                                            .padding(top = if (grouped) 1.5.dp else 4.dp, bottom = if (groupedNext) 1.5.dp else 4.dp),
+                                            .then(
+                                                if (onSurface) Modifier.feedSurface(first = lead === visible.first(), last = tail === visible.last(), feedEdgeToEdge())
+                                                else Modifier.padding(top = if (grouped) 1.5.dp else 4.dp, bottom = if (groupedNext) 1.5.dp else 4.dp),
+                                            ),
                                         horizontalAlignment = if (service) Alignment.CenterHorizontally else if (mine) Alignment.End else Alignment.Start,
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -1839,7 +1854,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     val muteReason = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, cardVault?.chat?.feed)
                                                     val story = storyByPrimary[item.card.id]
                                                     if (muteReason != null && item.card.id !in peekedMuffled) {
-                                                        FeedMuffledRow(muteReason, item.card.feed?.author) { peekedMuffled = peekedMuffled + item.card.id }
+                                                        FeedMuffledRow(muteReason, item.card.feed?.author, onSurface) { peekedMuffled = peekedMuffled + item.card.id }
                                                     } else if (story != null && (story.ribbon != null || story.exploratory)) {
                                                         FeedStoryCard(
                                                             story = story,
@@ -1852,8 +1867,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                 } else if (inFeedView && item.card.feed != null) {
                                                     val id = item.card.id
                                                     val hidden = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, (openReadableVault ?: vaultById[item.card.vaultId])?.chat?.feed)
-                                                    FeedPickableCard(id in picked, onPick = { picked = if (id in picked) picked - id else picked + id }) {
-                                                        if (hidden != null && id !in peekedMuffled) FeedMuffledRow(hidden, item.card.feed?.author) {}
+                                                    FeedPickableCard(id in picked, onSurface, onPick = { picked = if (id in picked) picked - id else picked + id }) {
+                                                        if (hidden != null && id !in peekedMuffled) FeedMuffledRow(hidden, item.card.feed?.author, onSurface) {}
                                                         else feedCard(item.card, null, if (feedMode == FeedNewsroomMode.STREAM) FeedCardPlace.LATEST else FeedCardPlace.ALONE)
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {

@@ -158,6 +158,7 @@ class FakeNotesHttpServer : AutoCloseable {
     var feedTasteProfile = dev.notesapp.core.FeedTasteProfile()
     @Volatile var feedAiAvailable = true
     @Volatile var failNextTasteSave = false
+    @Volatile var failFeedDigest = false
     @Volatile var failNextFeedFeedback = false
     /** Holds a vote's answer back until it's opened. */
     @Volatile var voteGate: java.util.concurrent.CountDownLatch? = null
@@ -689,6 +690,8 @@ class FakeNotesHttpServer : AutoCloseable {
                     )
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.ShortMediaResolveResponse.serializer(), resp))
                 }
+                purePath == "/api/feeds/digest" && method == "GET" && failFeedDigest ->
+                    Triple(500, "application/json", """{"error":"Summaries are down."}""")
                 purePath == "/api/feeds/digest" && method == "GET" -> {
                     val cfg = if (configuredFeedSources.isNotEmpty()) {
                         configuredFeedSources.toList()

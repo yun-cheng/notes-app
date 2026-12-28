@@ -298,7 +298,7 @@ struct JournalBox: View {
             #endif
             if let alias = filter.vaultId.flatMap({ model.vault($0)?.my_alias }), !alias.isEmpty {
                 HStack(spacing: 5) {
-                    Image(systemName: "person.fill.questionmark").font(.system(size: 11))
+                    Image(systemName: "person.fill.questionmark").scaledFont(11)
                     Text("Posting anonymously as \(alias)")
                         .font(.caption)
                     Spacer(minLength: 0)
@@ -311,11 +311,11 @@ struct JournalBox: View {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Replying to \(target.card.author?.name ?? "entry")")
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)
                         Text(Translations.shared.translatedSnippetForReply(CardReply(id: target.card.id, quote: target.quote), live: target.card, model: model))
-                            .font(.system(size: 12))
+                            .scaledFont(12)
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
                     }
@@ -323,7 +323,7 @@ struct JournalBox: View {
                     Spacer(minLength: 0)
                     Button { window.replyingTo = nil } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold)
                             .foregroundStyle(Theme.muted)
                             .frame(width: 24, height: 24)
                     }
@@ -338,15 +338,15 @@ struct JournalBox: View {
             if locating || location != nil {
                 HStack {
                     HStack(spacing: 4) {
-                        Image(systemName: "mappin.and.ellipse").font(.system(size: 12))
+                        Image(systemName: "mappin.and.ellipse").scaledFont(12)
                         Button { placing = true } label: {
-                            Text(locating ? "Getting location…" : location.map { PlaceNames.shared.name($0) } ?? "").font(.system(size: 12)).lineLimit(1)
+                            Text(locating ? "Getting location…" : location.map { PlaceNames.shared.name($0) } ?? "").scaledFont(12).lineLimit(1)
                         }
                         .buttonStyle(.plain)
                         .disabled(locating)
                         .help("Change where it's written")
                         if location != nil && !locating {
-                            Button { location = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                            Button { location = nil } label: { Image(systemName: "xmark").scaledFont(10, weight: .semibold) }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Remove location")
                         }
@@ -367,10 +367,10 @@ struct JournalBox: View {
                 HStack(spacing: 6) {
                     if viewOnce {
                         HStack(spacing: 4) {
-                            Image(systemName: "1.circle.fill").font(.system(size: 11))
-                            Text("View once").font(.system(size: 11.5, weight: .medium))
+                            Image(systemName: "1.circle.fill").scaledFont(11)
+                            Text("View once").scaledFont(11.5, weight: .medium)
                             Button { viewOnce = false } label: {
-                                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                                Image(systemName: "xmark").scaledFont(9, weight: .bold)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Turn off view once")
@@ -382,10 +382,10 @@ struct JournalBox: View {
                     }
                     if disappearSeconds > 0 {
                         HStack(spacing: 4) {
-                            Image(systemName: "hourglass").font(.system(size: 11))
-                            Text("Disappears in \(Vault.ChatSettings.formatDuration(disappearSeconds))").font(.system(size: 11.5, weight: .medium))
+                            Image(systemName: "hourglass").scaledFont(11)
+                            Text("Disappears in \(Vault.ChatSettings.formatDuration(disappearSeconds))").scaledFont(11.5, weight: .medium)
                             Button { disappearSeconds = 0 } label: {
-                                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                                Image(systemName: "xmark").scaledFont(9, weight: .bold)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Remove disappearing timer")
@@ -438,6 +438,7 @@ struct JournalBox: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.body.weight(.semibold))
+                        .iconInFixedFrame()
                         .frame(width: 32, height: 32)
                         .background(Circle().fill(todo ? Theme.accentSoft : .clear))
                         .foregroundStyle(todo ? Theme.accent : Theme.muted)
@@ -518,6 +519,7 @@ struct JournalBox: View {
                 } label: {
                     Image(systemName: showEmojiTray ? "face.smiling.inverse" : "face.smiling")
                         .font(.body)
+                        .iconInFixedFrame()
                         .frame(width: 30, height: 32)
                         .foregroundStyle(showEmojiTray ? Theme.accent : Theme.muted)
                         .contentShape(Rectangle())
@@ -571,6 +573,7 @@ struct JournalBox: View {
                     Button(action: { send() }) {
                         Image(systemName: "arrow.up")
                             .font(.body.weight(.semibold))
+                            .iconInFixedFrame()
                             .frame(width: 32, height: 32)
                             .background(Circle().fill(Theme.accent))
                             .foregroundStyle(Theme.onAccent)
@@ -1756,11 +1759,11 @@ struct BatchBar: View {
                             HStack(spacing: 4) {
                                 Text("#" + tag.displayTitle)
                                 if let n = counts[tag.id], n < cards.count { Text("\(n)").foregroundStyle(Theme.muted) }
-                                Button { removeTag(tag, from: cards) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                                Button { removeTag(tag, from: cards) } label: { Image(systemName: "xmark").scaledFont(10, weight: .semibold) }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("Remove #\(tag.displayTitle) from the selected entries")
                             }
-                            .font(.system(size: 13))
+                            .scaledFont(13)
                             .padding(.horizontal, 10).padding(.vertical, 4)
                             .background(Capsule().fill(tag.color.map { Theme.tint($0).opacity(0.24) } ?? Theme.sunken))
                         }

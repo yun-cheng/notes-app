@@ -1021,7 +1021,7 @@ struct SpaceTranslateBar: View {
 
             HStack(spacing: 8) {
                 Image(systemName: "translate")
-                    .font(.system(size: 13))
+                    .scaledFont(13)
                     .foregroundStyle(Theme.accent)
 
                 Menu {
@@ -1042,10 +1042,10 @@ struct SpaceTranslateBar: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text(TranslationCore.languageOptionLabel(cfg.to))
-                            .font(.system(size: 12, weight: .medium))
+                            .scaledFont(12, weight: .medium)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
+                            .scaledFont(9, weight: .semibold)
                             .foregroundStyle(Theme.muted)
                     }
                     .foregroundStyle(Theme.text)
@@ -1065,7 +1065,7 @@ struct SpaceTranslateBar: View {
                             tr.updateSpaceConfig(vault.id) { $0.mode = mode }
                         } label: {
                             Text(mode.label)
-                                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                .scaledFont(11.5, weight: active ? .semibold : .regular)
                                 .foregroundStyle(active ? Theme.text : Theme.muted)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
@@ -1080,18 +1080,18 @@ struct SpaceTranslateBar: View {
                 switch status {
                 case .working:
                     Text(workingCount > 1 ? "Translating \(workingCount)…" : "Translating…")
-                        .font(.system(size: 11))
+                        .scaledFont(11)
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                 case .limit:
                     Text("Limit\(usage.map { " (\($0.used)/\($0.limit))" } ?? "")")
-                        .font(.system(size: 11))
+                        .scaledFont(11)
                         .foregroundStyle(Theme.alert)
                         .lineLimit(1)
                 case .failed:
                     Button("Retry") { tr.retrySpace(vaultId: vault.id, cards: cards, model: model) }
                         .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .scaledFont(11.5, weight: .semibold)
                         .foregroundStyle(Theme.alert)
                 default:
                     EmptyView()
@@ -1104,7 +1104,7 @@ struct SpaceTranslateBar: View {
                     if allowCloud { Task { await tr.refreshUsage(model: model) } }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 13))
+                        .scaledFont(13)
                         .foregroundStyle((cfg.sendEnabled || !skipLangs.isEmpty || translatingAll) ? Theme.accent : Theme.muted)
                         .frame(width: 26, height: 26)
                         .contentShape(Circle())
@@ -1136,7 +1136,7 @@ struct SpaceTranslateBar: View {
                     tr.updateSpaceConfig(vault.id) { $0.enabled = false }
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .scaledFont(11, weight: .semibold)
                         .foregroundStyle(Theme.muted)
                         .frame(width: 24, height: 24)
                         .contentShape(Circle())
@@ -1188,7 +1188,7 @@ struct SpaceTranslateBar: View {
                 } label: {
                     HStack {
                         Text(translatingAll ? "Stop translating all" : "Translate all messages")
-                            .font(.system(size: 13.5))
+                            .scaledFont(13.5)
                             .foregroundStyle(Theme.text)
                         Spacer()
                         if translatingAll {
@@ -1205,7 +1205,7 @@ struct SpaceTranslateBar: View {
                     set: { on in tr.updateSpaceConfig(vault.id) { $0.sendEnabled = on } }
                 )) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Translate on send").font(.system(size: 13.5)).foregroundStyle(Theme.text)
+                        Text("Translate on send").scaledFont(13.5).foregroundStyle(Theme.text)
                         if cfg.sendEnabled {
                             Text(cfg.sendTo == TranslationCore.sendLangAuto
                                  ? "→ Auto (\(TranslationCore.languageName(target.code)))"
@@ -1223,7 +1223,7 @@ struct SpaceTranslateBar: View {
                     withAnimation(.easeOut(duration: 0.15)) { skipExpanded.toggle() }
                 } label: {
                     HStack {
-                        Text("Do not auto-translate").font(.system(size: 13.5)).foregroundStyle(Theme.text)
+                        Text("Do not auto-translate").scaledFont(13.5).foregroundStyle(Theme.text)
                         Spacer()
                         Text("\(skipLangs.isEmpty ? "None" : "\(skipLangs.count)") \(skipExpanded ? "▾" : "▸")")
                             .font(.caption)
@@ -1244,15 +1244,15 @@ struct SpaceTranslateBar: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                        .font(.system(size: 14))
+                                        .scaledFont(14)
                                         .foregroundStyle(checked ? Theme.accent : Theme.muted)
                                     Text(TranslationCore.languageOptionLabel(opt.code))
-                                        .font(.system(size: 12.5))
+                                        .scaledFont(12.5)
                                         .foregroundStyle(Theme.text)
                                     Spacer()
                                     if isTarget {
                                         Text("Target")
-                                            .font(.system(size: 10.5))
+                                            .scaledFont(10.5)
                                             .foregroundStyle(Theme.muted)
                                     }
                                 }
@@ -1275,10 +1275,10 @@ struct SpaceTranslateBar: View {
                     if let usage {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("Daily server limit").font(.system(size: 12.5)).foregroundStyle(Theme.text)
+                                Text("Daily server limit").scaledFont(12.5).foregroundStyle(Theme.text)
                                 Spacer()
                                 Text("\(usage.used) / \(usage.limit)")
-                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .scaledFont(12.5, weight: .semibold)
                                     .foregroundStyle(usage.used >= usage.limit ? Theme.alert : Theme.text)
                             }
                             ProgressView(value: min(1.0, Double(usage.used) / Double(max(1, usage.limit))))
@@ -1291,7 +1291,7 @@ struct SpaceTranslateBar: View {
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Apple (on-device) only")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .scaledFont(12.5, weight: .semibold)
                             .foregroundStyle(Theme.text)
                         Text(vault.isEncrypted
                              ? "Encrypted space · text never leaves this device and doesn’t use your daily server limit."
@@ -1398,7 +1398,7 @@ struct TranslateIconMark: View {
 
             Button { open = true } label: {
                 Image(systemName: "translate")
-                    .font(.system(size: 11))
+                    .scaledFont(11)
                     .foregroundStyle(shown ? Theme.accent : Theme.muted)
                     .frame(width: 18, height: 18)
                     .contentShape(Rectangle())
@@ -1410,11 +1410,11 @@ struct TranslateIconMark: View {
                 VStack(alignment: .leading, spacing: 6) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(from.map { "From \($0) → \(to)" } ?? "In \(to)")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .scaledFont(11.5, weight: .semibold)
                             .foregroundStyle(Theme.muted)
                         if let engine {
                             Text("Translated by \(engine)")
-                                .font(.system(size: 11))
+                                .scaledFont(11)
                                 .foregroundStyle(Theme.muted.opacity(0.85))
                         }
                     }
@@ -1424,7 +1424,7 @@ struct TranslateIconMark: View {
                         onToggle()
                     } label: {
                         Text(shown ? "Show original" : "Show in \(to)")
-                            .font(.system(size: 13))
+                            .scaledFont(13)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
@@ -1434,7 +1434,7 @@ struct TranslateIconMark: View {
                             onSavePage()
                         } label: {
                             Text("Save as a page")
-                                .font(.system(size: 13))
+                                .scaledFont(13)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
@@ -1445,7 +1445,7 @@ struct TranslateIconMark: View {
                             onTranslateSpace()
                         } label: {
                             Text("Translate space")
-                                .font(.system(size: 13))
+                                .scaledFont(13)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
@@ -1517,10 +1517,10 @@ struct ComposerTranslateBar: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Image(systemName: "translate")
-                    .font(.system(size: 12))
+                    .scaledFont(12)
                     .foregroundStyle(Theme.accent)
                 Text("Translate on send")
-                    .font(.system(size: 12, weight: .medium))
+                    .scaledFont(12, weight: .medium)
                     .foregroundStyle(Theme.text)
                 Menu {
                     Button {
@@ -1550,8 +1550,8 @@ struct ComposerTranslateBar: View {
                         ? "Auto (\(TranslationCore.languageName(effectiveTarget.code)))"
                         : TranslationCore.languageOptionLabel(sendTo)
                     HStack(spacing: 3) {
-                        Text(label).font(.system(size: 11.5)).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Theme.muted)
+                        Text(label).scaledFont(11.5).lineLimit(1)
+                        Image(systemName: "chevron.down").scaledFont(8.5, weight: .semibold).foregroundStyle(Theme.muted)
                     }
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 7)
@@ -1570,7 +1570,7 @@ struct ComposerTranslateBar: View {
                         onPreview()
                     } label: {
                         Text(previewing ? "…" : "Preview")
-                            .font(.system(size: 12, weight: .semibold))
+                            .scaledFont(12, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                     }
                     .buttonStyle(.plain)
@@ -1579,7 +1579,7 @@ struct ComposerTranslateBar: View {
 
                 Button { onTurnOff() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .scaledFont(10.5, weight: .semibold)
                         .foregroundStyle(Theme.muted)
                         .frame(width: 20, height: 20)
                 }
@@ -1596,17 +1596,17 @@ struct ComposerTranslateBar: View {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("→ \(TranslationCore.languageName(effectiveTarget.code))\(engine.map { " · \($0)" } ?? "")")
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                         Text(previewText)
-                            .font(.system(size: 13))
+                            .scaledFont(13)
                             .foregroundStyle(Theme.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                     Button { onDismissPreview() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
+                            .scaledFont(10, weight: .semibold)
                             .foregroundStyle(Theme.muted)
                             .frame(width: 20, height: 20)
                     }

@@ -582,7 +582,7 @@ private struct CommentSummaryView: View {
 
     var body: some View {
         if CommentSummarizer.isAllowed(card, model) {
-            if let error = summary.error { Text(error).font(.system(size: 12.5)).foregroundStyle(Theme.alert) }
+            if let error = summary.error { Text(error).scaledFont(12.5).foregroundStyle(Theme.alert) }
             if let made = CommentSummarizer.summary(card, model) { box(made) }
         }
     }
@@ -590,14 +590,14 @@ private struct CommentSummaryView: View {
     private func box(_ made: PttCommentsSummaryResponse) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("Comment summary").font(.system(size: 13, weight: .semibold))
+                Text("Comment summary").scaledFont(13, weight: .semibold)
                 Spacer(minLength: 4)
                 Text("\(made.commentCount) comments\(made.cached == true ? " · Cached" : "") · AI \(made.usage.used)/\(made.usage.limit)")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
                 Button(summary.running ? "…" : "Refresh") { Task { await summary.run(card, model, force: true) } }
-                    .font(.system(size: 11.5, weight: .medium))
+                    .scaledFont(11.5, weight: .medium)
                     .foregroundStyle(summary.running ? Theme.muted : Theme.accent)
                     .buttonStyle(.plain)
                     .disabled(summary.running)
@@ -608,7 +608,7 @@ private struct CommentSummaryView: View {
                 Text("\(Text("Different angle:").bold()) \(made.contrarian)").foregroundStyle(Theme.muted)
             }
         }
-        .font(.system(size: 13))
+        .scaledFont(13)
         .foregroundStyle(Theme.text)
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
@@ -641,7 +641,7 @@ private struct CommentsHead<Actions: View>: View {
     var body: some View {
         FlowLayout(spacing: 4, fills: true) {
             Text(total > 0 ? "Comments (\(total))" : "Comments")
-                .font(.system(size: 15, weight: .semibold))
+                .scaledFont(15, weight: .semibold)
                 .foregroundStyle(Theme.text)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0).layoutPriority(-1)
@@ -670,8 +670,8 @@ private struct CommentsAction: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 12))
-                Text(label).font(.system(size: 13, weight: .medium))
+                Image(systemName: icon).scaledFont(12)
+                Text(label).scaledFont(13, weight: .medium)
             }
             .foregroundStyle(Theme.muted.opacity(isEnabled ? 1 : 0.5))
             .padding(.horizontal, 7)
@@ -690,7 +690,7 @@ private struct CommentsSearchToggle: View {
             view.searching.toggle()
         } label: {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
+                .scaledFont(13)
                 .foregroundStyle(view.searching ? Theme.accent : Theme.muted)
                 .frame(width: 30, height: 30)
                 .background(view.searching ? Theme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -712,7 +712,7 @@ private struct CommentsSearch: View {
     var body: some View {
         if let person = view.onlyBy {
             Button("Author: \(person.name) ×") { view.onlyBy = nil }
-                .font(.system(size: 13))
+                .scaledFont(13)
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -723,7 +723,7 @@ private struct CommentsSearch: View {
         if view.searching {
             TextField(hint, text: $view.query)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
+                .scaledFont(13.5)
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -742,7 +742,7 @@ private struct CommentsSearch: View {
 private struct CommentsNote: View {
     let text: String
     init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(.system(size: 13)).foregroundStyle(Theme.muted).padding(.vertical, 4) }
+    var body: some View { Text(text).scaledFont(13).foregroundStyle(Theme.muted).padding(.vertical, 4) }
 }
 
 private struct CommentsError: View {
@@ -750,7 +750,7 @@ private struct CommentsError: View {
     let retry: () -> Void
     var body: some View {
         HStack(spacing: 8) {
-            Text(text).font(.system(size: 13)).foregroundStyle(Theme.alert)
+            Text(text).scaledFont(13).foregroundStyle(Theme.alert)
             QuietButton(label: "Retry", action: retry)
         }
     }
@@ -792,8 +792,8 @@ private struct CommentsHeading: View {
     let kind: DcardCommentSectionKind
     var body: some View {
         HStack(spacing: 5) {
-            if kind == .pinned { Image(systemName: "pin").font(.system(size: 10)) }
-            Text(kind.label).font(.system(size: 11.5, weight: .semibold))
+            if kind == .pinned { Image(systemName: "pin").scaledFont(10) }
+            Text(kind.label).scaledFont(11.5, weight: .semibold)
         }
         .foregroundStyle(Theme.muted)
         .padding(.top, 9)
@@ -819,7 +819,7 @@ private struct QuietLink: View {
 private struct QuietLabel: View {
     let label: String
     var body: some View {
-        Text(label).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.muted).padding(.vertical, 4).contentShape(Rectangle())
+        Text(label).scaledFont(12.5, weight: .medium).foregroundStyle(Theme.muted).padding(.vertical, 4).contentShape(Rectangle())
     }
 }
 
@@ -848,13 +848,13 @@ private struct CommentRow<Avatar: View, Content: View>: View {
         HStack(alignment: hidden ? .center : .top, spacing: 8) {
             if hidden {
                 Image(systemName: "eye.slash")
-                    .font(.system(size: 11))
+                    .scaledFont(11)
                     .foregroundStyle(Theme.muted)
                     .frame(width: size, height: size)
                     .background(Theme.sunken, in: Circle())
                     .overlay(Circle().strokeBorder(Theme.line, lineWidth: 1))
                     .accessibilityHidden(true)
-                Text(isReply ? "This reply is blocked" : "This comment is blocked").font(.system(size: 13)).italic().foregroundStyle(Theme.muted)
+                Text(isReply ? "This reply is blocked" : "This comment is blocked").scaledFont(13).italic().foregroundStyle(Theme.muted)
                 QuietButton(label: "Show") { view.togglePeek(id) }
                 Spacer(minLength: 0)
                 CommentMenu(who: who)
@@ -894,25 +894,25 @@ private struct CommentRow<Avatar: View, Content: View>: View {
 
     private var about: some View {
         FlowLayout(spacing: 6) {
-            if let floor { Text(floor).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted) }
+            if let floor { Text(floor).scaledFont(11, weight: .semibold).foregroundStyle(Theme.muted) }
             if who.canPick {
                 Button(action: who.highlight) { name }.buttonStyle(.plain).accessibilityAddTraits(who.highlighted ? .isSelected : [])
             } else {
                 name
             }
-            if !time.isEmpty { Text(time).font(.system(size: 12)).foregroundStyle(Theme.muted.opacity(0.85)) }
+            if !time.isEmpty { Text(time).scaledFont(12).foregroundStyle(Theme.muted.opacity(0.85)) }
             if isOp { pill("OP", Theme.muted, Theme.sunken, Theme.line) }
             if pinned { pill("Pinned", Theme.accent, Theme.accentSoft, Theme.accent.opacity(0.26)) }
             if let up {
                 Text(up ? "↑" : "↓")
-                    .font(.system(size: 12, weight: .bold))
+                    .scaledFont(12, weight: .bold)
                     .foregroundStyle(up ? Theme.color(0x15803D, 0x4ADE80) : Theme.color(0xB91C1C, 0xF87171))
                     .accessibilityLabel(up ? "Upvoted" : "Downvoted")
             }
             if likes > 0 {
                 HStack(spacing: 3) {
-                    Image(systemName: "heart").font(.system(size: 10))
-                    Text(DcardFeeds.formatCountLabel(likes)).font(.system(size: 12))
+                    Image(systemName: "heart").scaledFont(10)
+                    Text(DcardFeeds.formatCountLabel(likes)).scaledFont(12)
                 }
                 .foregroundStyle(Theme.muted)
                 .accessibilityElement(children: .ignore)
@@ -923,14 +923,14 @@ private struct CommentRow<Avatar: View, Content: View>: View {
 
     private var name: some View {
         Text(who.name)
-            .font(.system(size: 13, weight: who.highlighted ? .semibold : .medium))
+            .scaledFont(13, weight: who.highlighted ? .semibold : .medium)
             .foregroundStyle(who.highlighted ? Theme.accent : Theme.muted)
             .lineLimit(1)
     }
 
     private func pill(_ label: String, _ color: Color, _ fill: Color, _ border: Color) -> some View {
         Text(label)
-            .font(.system(size: 10.5, weight: .medium))
+            .scaledFont(10.5, weight: .medium)
             .foregroundStyle(color)
             .padding(.horizontal, 5)
             .frame(height: 16)
@@ -957,7 +957,7 @@ private struct CommentMenu: View {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 13)).foregroundStyle(Theme.muted).frame(width: 28, height: 24).contentShape(Rectangle())
+                Image(systemName: "ellipsis").scaledFont(13).foregroundStyle(Theme.muted).frame(width: 28, height: 24).contentShape(Rectangle())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)

@@ -118,7 +118,7 @@ struct FeedStoryCardView<Primary: View, Related: View>: View {
                 if let ribbon = story.ribbon { Text(ribbon).foregroundStyle(Theme.accent) }
                 if story.exploratory { Text("Explore · serendipity pick").foregroundStyle(Theme.muted) }
             }
-            .font(.system(size: 11.5, weight: .medium))
+            .scaledFont(11.5, weight: .medium)
             .padding(.horizontal, side)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -131,7 +131,7 @@ struct FeedStoryCardView<Primary: View, Related: View>: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Button(action: toggle) {
                         Text(story.toggleLabel(open: isOpen))
-                            .font(.system(size: 13, weight: .medium))
+                            .scaledFont(13, weight: .medium)
                             .foregroundStyle(Theme.muted)
                             .multilineTextAlignment(.leading)
                             .padding(.vertical, 6)
@@ -205,8 +205,8 @@ struct FeedSurface: ViewModifier {
 }
 
 extension Text {
-    func feedTopicPill() -> some View {
-        font(.system(size: 11.5))
+    @MainActor func feedTopicPill() -> some View {
+        scaledFont(11.5)
             .foregroundStyle(Theme.muted)
             .padding(.horizontal, 9)
             .padding(.vertical, 2)
@@ -218,7 +218,7 @@ extension Text {
 struct FeedExploreBanner: View {
     var body: some View {
         Text("**Explore mode:** surfacing fresh, high-signal perspectives outside your usual boosted topics (muted topics stay hidden).")
-            .font(.system(size: 13))
+            .scaledFont(13)
             .foregroundStyle(Theme.text)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)

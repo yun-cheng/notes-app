@@ -82,10 +82,14 @@ struct SettingsPage: View {
                         .accessibilityLabel("Switch to \(other.name) (\(other.email))")
                     }
                     Button { model.addingAccount = true } label: {
-                        Label("Add another account", systemImage: "plus")
-                            .foregroundStyle(Theme.accent)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                        // Not a Label: in a list, a long one wraps back under its icon.
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus").frame(minWidth: 28)
+                            Text("Add another account")
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -356,7 +360,7 @@ private struct SettingsAccountPage: View {
                                 let selected = model.presence.privacy?.avatar == emoji
                                 Button { saveAvatar(emoji) } label: {
                                     Text(emoji)
-                                        .font(.system(size: 20))
+                                        .scaledFont(20)
                                         .frame(width: 34, height: 34)
                                         .background(Circle().fill(selected ? Theme.accentSoft : Theme.sunken))
                                         .overlay(Circle().stroke(selected ? Theme.accent : .clear, lineWidth: 1.5))

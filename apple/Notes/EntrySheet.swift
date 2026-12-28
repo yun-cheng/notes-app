@@ -570,7 +570,7 @@ private struct EntrySheetHeader: View {
                         .font(.footnote.weight(.medium))
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .scaledFont(9.5, weight: .semibold)
                         .accessibilityHidden(true)
                 }
                 .foregroundStyle(Theme.muted)
@@ -620,7 +620,7 @@ private struct EntryOverflowMenu: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
+                .scaledFont(14, weight: .semibold)
                 .foregroundStyle(Theme.muted)
                 .frame(width: 30, height: 28)
                 .background(Circle().fill(Theme.sunken.opacity(0.6)))
@@ -774,7 +774,7 @@ struct SheetTags: View {
                 }
                 ForEach(unset, id: \.id) { group in
                     GroupChipMenu(card: card, group: group) {
-                        Text("+ \(group.title)").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                        Text("+ \(group.title)").scaledFont(13).foregroundStyle(Theme.muted)
                             .padding(.horizontal, 10).frame(minHeight: 28)
                             .overlay(Capsule().strokeBorder(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
                     }
@@ -850,7 +850,7 @@ struct SheetBar: View {
                     HStack(spacing: 2) {
                         Button { tools.toggle() } label: {
                             Text("Aa")
-                                .font(.system(size: 14, weight: .semibold))
+                                .scaledFont(14, weight: .semibold)
                                 .foregroundStyle(tools ? Theme.accent : Theme.muted)
                                 .frame(minWidth: 32, minHeight: 30)
                                 .background(RoundedRectangle(cornerRadius: 7).fill(tools ? Theme.accentSoft : .clear))
@@ -945,7 +945,7 @@ struct SheetBar: View {
 
     private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: name).font(.system(size: 14))
+            Image(systemName: name).scaledFont(14)
                 .frame(width: 32, height: 30)
                 .contentShape(Rectangle())
         }
@@ -1152,7 +1152,7 @@ struct EntryPanelView: View {
                 Spacer()
                 Button { dismiss() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
+                        .scaledFont(12, weight: .semibold)
                         .foregroundStyle(Theme.muted)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
@@ -1439,17 +1439,17 @@ private struct SheetLocationChip: View {
         HStack(spacing: 8) {
             Button { if canEdit { window.panel = .place(card.id) } else { show() } } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "mappin.and.ellipse").font(.system(size: 12))
-                    Text(PlaceNames.shared.name(loc)).font(.system(size: 13)).lineLimit(1)
+                    Image(systemName: "mappin.and.ellipse").scaledFont(12)
+                    Text(PlaceNames.shared.name(loc)).scaledFont(13).lineLimit(1)
                 }
             }
             .help(canEdit ? "Change where it was written" : "Show on map")
             if canEdit {
-                Button(action: show) { Image(systemName: "map").font(.system(size: 12)).foregroundStyle(Theme.muted) }
+                Button(action: show) { Image(systemName: "map").scaledFont(12).foregroundStyle(Theme.muted) }
                     .help("Show on map")
                     .accessibilityLabel("Show on map")
                 Button { model.update(card.id) { $0.location = nil } } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.muted)
+                    Image(systemName: "xmark").scaledFont(10, weight: .semibold).foregroundStyle(Theme.muted)
                 }
                 .accessibilityLabel("Remove location")
             }

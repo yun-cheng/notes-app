@@ -275,7 +275,11 @@ struct CommentsSection: View {
             }
             HStack(alignment: .bottom) {
                 TextField("Write a comment", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...5)
-                Button("Send", action: send).disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button("Send", action: send).disabled(empty)
+                    #if os(iOS)
+                    .foregroundStyle(empty ? Theme.muted.opacity(0.6) : Theme.accent)
+                    #endif
             }
             if failed { Text("Comments need a connection.").font(.caption).foregroundStyle(Theme.alert) }
         }

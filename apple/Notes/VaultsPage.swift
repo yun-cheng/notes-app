@@ -218,11 +218,16 @@ struct OpenRow: View {
     /// Something new there.
     var new = false
     let open: () -> Void
+    #if os(iOS)
+    @ScaledMetric private var iconWidth: CGFloat = 20
+    #else
+    private let iconWidth: CGFloat = 20
+    #endif
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
-                Image(systemName: icon).foregroundStyle(accent ? Theme.accent : Theme.muted).frame(width: 20)
+                Image(systemName: icon).foregroundStyle(accent ? Theme.accent : Theme.muted).frame(width: iconWidth)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).fontWeight(detail == nil ? .regular : .semibold).foregroundStyle(accent ? Theme.accent : quiet ? Theme.muted : Theme.text)
                     if let detail { Text(detail).font(.caption).foregroundStyle(Theme.muted) }
@@ -645,7 +650,7 @@ struct NewSpacePage: View {
                         updateSuggestedName(presetId: src.id)
                     } label: {
                         Text("\(src.name) · \(src.badge)")
-                            .font(.system(size: 12, weight: active ? .semibold : .regular))
+                            .scaledFont(12, weight: active ? .semibold : .regular)
                             .foregroundStyle(active ? Theme.text : Theme.muted)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
@@ -673,7 +678,7 @@ struct NewSpacePage: View {
                             updateSuggestedName(presetId: "ptt", board: b.board)
                         } label: {
                             Text("\(b.board) \(b.label)")
-                                .font(.system(size: 12, weight: active ? .semibold : .regular))
+                                .scaledFont(12, weight: active ? .semibold : .regular)
                                 .foregroundStyle(active ? Theme.text : Theme.muted)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
@@ -715,7 +720,7 @@ struct NewSpacePage: View {
                             }
                         } label: {
                             Text("[\(tag)]")
-                                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                .scaledFont(11.5, weight: active ? .semibold : .regular)
                                 .foregroundStyle(active ? Theme.text : Theme.muted)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)

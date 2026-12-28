@@ -277,9 +277,9 @@ struct BubbleReminderBadge: View {
                     }
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: "bell.fill").font(.system(size: 9))
+                        Image(systemName: "bell.fill").scaledFont(9)
                         Text(EntryReminders.formatReminderBadge(active.remindAt, now: nowMs))
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold)
                     }
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 6)
@@ -374,9 +374,9 @@ struct ScheduledEntrySheet: View {
                     let nowMs = Int64(ctx.date.timeIntervalSince1970 * 1000)
                     Button { rescheduling = true } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "clock").font(.system(size: 12))
+                            Image(systemName: "clock").scaledFont(12)
                             Text("Sends \(EntryReminders.formatReminderTime(liveItem.sendAt, now: nowMs))")
-                                .font(.system(size: 12, weight: .semibold))
+                                .scaledFont(12, weight: .semibold)
                         }
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 10)
@@ -791,7 +791,7 @@ struct ScheduledBubbleItem: View {
                 Text(preview).entryBodyFont().foregroundStyle(Theme.text)
                 HStack(spacing: 6) {
                     if let spaceName { Text(spaceName).font(.caption2).foregroundStyle(Theme.muted) }
-                    Image(systemName: "clock").font(.system(size: 10)).foregroundStyle(Theme.accent)
+                    Image(systemName: "clock").scaledFont(10).foregroundStyle(Theme.accent)
                     Text("Sends \(EntryReminders.formatReminderTime(item.sendAt))")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.accent)

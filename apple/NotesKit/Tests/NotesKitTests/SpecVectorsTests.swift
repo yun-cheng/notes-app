@@ -602,6 +602,46 @@ import Testing
         }
     }
 
+    private struct FeedCheckInFile: Decodable {
+        struct Learned: Decodable {
+            let labelWeights: [String: Double]?
+            let learnedLabels: [String: Double]?
+            let learnedAuthors: [String: Double]?
+            let learnedKinds: [String: Double]?
+            let sourceStats: [String: FeedSourceStat]?
+            let checkinDismissedAt: Int64?
+        }
+        struct Expected: Decodable, Equatable {
+            let bucket: String
+            let key: String
+            let display: String
+            let weight: Double
+        }
+        struct Case: Decodable {
+            let name: String
+            let profile: Learned
+            let allow: [String]?
+            let expected: [Expected]
+        }
+        let now: Int64
+        let labels: [String: String]
+        let cases: [Case]
+    }
+
+    @Test func matchesFeedCheckInVectors() throws {
+        let v = try Self.loadVector("feed-check-in.json", as: FeedCheckInFile.self)
+        #expect(!v.cases.isEmpty)
+        for c in v.cases {
+            let profile = FeedTasteProfile(
+                labelWeights: c.profile.labelWeights ?? [:], learnedLabels: c.profile.learnedLabels ?? [:],
+                learnedAuthors: c.profile.learnedAuthors ?? [:], learnedKinds: c.profile.learnedKinds ?? [:],
+                sourceStats: c.profile.sourceStats, checkinDismissedAt: c.profile.checkinDismissedAt ?? 0
+            )
+            let found = FeedCheckIn.suggestions(profile, labels: v.labels, nowMs: v.now) { c.allow?.contains($0.id) ?? true }
+            #expect(found.map { .init(bucket: $0.bucket.rawValue, key: $0.key, display: $0.display, weight: $0.weight) } == c.expected, "\(c.name)")
+        }
+    }
+
     private struct FeedMuteFile: Decodable {
         struct Case: Decodable {
             let name: String

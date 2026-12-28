@@ -227,9 +227,9 @@ struct FeedNewsroomBriefingSheet: View {
 
     let vaultId: String?
     var onOpenCard: (String) -> Void
-    var onSelectTopic: ((String) -> Void)? = nil
+    var onSelectTopic: ((String) -> Void)?
 
-    @State private var windowOption: FeedBriefingWindowOption = .days7
+    @State private var windowOption: FeedBriefingWindowOption
     @State private var selectedLabel: String?
     @State private var briefing: FeedBriefing?
     @State private var briefingLoading = false
@@ -242,6 +242,16 @@ struct FeedNewsroomBriefingSheet: View {
     @State private var askLoading = false
     @State private var askError: String?
     @State private var askSeq = 0
+
+    init(
+        vaultId: String?, window: FeedBriefingWindowOption = .days7,
+        onOpenCard: @escaping (String) -> Void, onSelectTopic: ((String) -> Void)? = nil
+    ) {
+        self.vaultId = vaultId
+        self.onOpenCard = onOpenCard
+        self.onSelectTopic = onSelectTopic
+        _windowOption = State(initialValue: window)
+    }
 
     private var vault: Vault? { vaultId.flatMap { model.vault($0) } }
 

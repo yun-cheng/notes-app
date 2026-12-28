@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -465,6 +466,24 @@ class SpecVectorsTest {
             val after = FeedDigest.toggleBatchAutoSummarize(enabled, keys("sources"), keys("known"), keys("targets"), on)
             assertEquals(requireBool(c, "expectedEnabled", name) to keys("expectedSources"), after, name)
             assertEquals(requireBool(c, "expectedNoRoom", name), on && FeedDigest.noRoomForSources(enabled, keys("sources"), after), "$name: room")
+        }
+    }
+
+    @Test
+    fun matchesFeedCheckInVectors() {
+        val v = loadVector("feed-check-in.json")
+        val now = assertNotNull(v["now"]).jsonPrimitive.long
+        val labels = json.decodeFromJsonElement(MapSerializer(String.serializer(), String.serializer()), assertNotNull(v["labels"]))
+        for (c in requireArray(v, "cases")) {
+            val name = requireStr(c, "name", "feed-check-in")
+            val profile = json.decodeFromJsonElement(FeedTasteProfile.serializer(), assertNotNull(c["profile"], name))
+            val allow = c["allow"]?.let { json.decodeFromJsonElement(ListSerializer(String.serializer()), it) }
+            val found = FeedCheckIn.suggestions(profile, labels, now) { allow == null || "${it.bucket}:${it.key}" in allow }
+            val expected = c["expected"]!!.jsonArray.map { e ->
+                val o = e.jsonObject
+                listOf("bucket", "key", "display").map { o.getValue(it).jsonPrimitive.content } + o.getValue("weight").jsonPrimitive.content
+            }
+            assertEquals(expected, found.map { listOf(it.bucket.name, it.key, it.display, it.weight.toInt().toString()) }, name)
         }
     }
 

@@ -1253,7 +1253,7 @@ export default function FeedNewsroom({
 
   const followTargetVault = useMemo(() => {
     const isWritableOpen = (v: typeof vaults[number] | undefined) =>
-      !!v && !v.encryption && !v.withheld && isVaultAdmin(v.role);
+      !!v && !v.encryption && !v.withheld && !locked.has(v.id) && isVaultAdmin(v.role);
     const currentIsPtt =
       !!currentVault &&
       (/^ptt\b/i.test(currentVault.name.trim()) ||
@@ -1266,7 +1266,7 @@ export default function FeedNewsroom({
         return pttCard ? vaultById.get(pttCard.vaultId) : undefined;
       })()
     );
-  }, [vaults, currentVault, cards, vaultById]);
+  }, [vaults, currentVault, cards, vaultById, locked]);
 
   const handleFollowDiscovery = async (disc: FeedBoardDiscovery) => {
     if (followingBoard || viewOnly) return;

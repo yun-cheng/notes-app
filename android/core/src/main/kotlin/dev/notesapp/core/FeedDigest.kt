@@ -122,6 +122,7 @@ data class FeedTasteProfilePatch(
     val timeZone: String? = null,
     val morningBriefingPush: Boolean? = null,
     val resetLearned: Boolean? = null,
+    val dismissCheckIn: Boolean? = null,
 )
 
 @Serializable
@@ -137,6 +138,7 @@ data class FeedDigestStateResponse(
     val latestMorningBriefing: FeedBriefing? = null,
     /** What each post is about, as numbers, to rank it by what was read before. */
     val embeddings: Map<String, String> = emptyMap(),
+    val discoveries: List<FeedBoardDiscovery> = emptyList(),
 )
 
 @Serializable
@@ -943,7 +945,7 @@ object FeedDigest {
     }
 
     /** A board's likes and skips as they count now: half as much for each 30 days since it was last read. */
-    private fun decayed(stat: FeedSourceStat, now: Long): Pair<Double, Double> {
+    internal fun decayed(stat: FeedSourceStat, now: Long): Pair<Double, Double> {
         val elapsedDays = if (stat.seenAt > 0L) max(0.0, (now - stat.seenAt).toDouble() / DAY_MS) else 0.0
         val decay = if (elapsedDays > 0.0) 0.5.pow(elapsedDays / 30.0) else 1.0
         return BANDIT_PRIOR_A + (stat.a - BANDIT_PRIOR_A) * decay to BANDIT_PRIOR_B + (stat.b - BANDIT_PRIOR_B) * decay

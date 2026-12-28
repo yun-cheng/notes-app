@@ -342,6 +342,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     // Read posts go by when they were read and saved ones by when they were saved, or by rank: in Latest too.
     val hasReadSort = inFeedView && (savedOnly || readFilter == FeedReadFilter.READ)
     var showNewsroomSheet by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    /** The morning briefing is the last 24 hours', on every topic. */
+    var morningBriefing by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
+    val feedTopState = remember(openReadableId, isAllFeedsView, model.accountId) { FeedTopCardsState() }
     var refreshingFeed by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
     var syncingFeeds by remember(openReadableId, model.accountId) { mutableStateOf(false) }
     var feedRefreshSeq by remember(openReadableId, isAllFeedsView, model.accountId) { mutableIntStateOf(0) }
@@ -1224,7 +1227,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 feedMode = feedMode,
                 onModeChange = { next ->
                     // The briefing opens over the posts rather than in their place.
-                    if (next == FeedNewsroomMode.BRIEFING) showNewsroomSheet = true else feedMode = next
+                    if (next == FeedNewsroomMode.BRIEFING) {
+                        morningBriefing = false
+                        showNewsroomSheet = true
+                    } else {
+                        feedMode = next
+                    }
                 },
                 canOpenBriefing = feedCanInteract && (openReadableVault != null || isAllFeedsView),
                 boards = feedBoards,
@@ -1287,7 +1295,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 FeedNewsroomSheet(
                     vault = openReadableVault,
                     cards = newsroomCards,
-                    initialLabel = selectedTopic ?: activeFeedQuickFilter?.takeIf { it.kind == FeedQuickFilter.Kind.TOPIC }?.value,
+                    initialWindowKey = if (morningBriefing) "24h" else "7d",
+                    initialLabel = if (morningBriefing) null else selectedTopic ?: activeFeedQuickFilter?.takeIf { it.kind == FeedQuickFilter.Kind.TOPIC }?.value,
                     onDismiss = { showNewsroomSheet = false },
                     onOpenCard = { cid ->
                         model.index.byId[cid]?.let { c -> model.openFeedPost(c) }
@@ -1438,14 +1447,21 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         day to if (wallColumns > 0) items.chunked(wallColumns).map { StreamUnit.Batch("wall", it) } else MediaEntry.groupBatches(items)
                     }
                 }
-                val exploreBanner = inFeedView && feedMode == FeedNewsroomMode.EXPLORE && visible.isNotEmpty()
+                val feedCards = remember(inFeedView, unfilteredAll) { if (inFeedView) unfilteredAll.map { it.card } else emptyList() }
+                val topCards = if (inFeedView) {
+                    rememberFeedTopCards(
+                        feedTopState, openReadableId, feedMode, selectedTopic, feedCards,
+                    )
+                } else null
+                // Always there, if empty: one that came once the posts had would be above the top.
+                val hasTopCards = topCards != null
                 val scheduledOnTop = scheduleView && visibleScheduled.isNotEmpty() && filter.sort == StreamFilter.Sort.Newest
                 val scheduledRowCount = if (scheduleView && visibleScheduled.isNotEmpty()) 1 + visibleScheduled.size else 0
                 val hasMoreHeader = chat && all.size > visible.size
                 // Rows in the list, in order, for scrolling to an entry: optional day header and its units (mapping every batched card ID too).
-                val rowOf = remember(dayUnits, showDayHeaders, hasMoreHeader, scheduledOnTop, scheduledRowCount, exploreBanner) {
+                val rowOf = remember(dayUnits, showDayHeaders, hasMoreHeader, scheduledOnTop, scheduledRowCount, hasTopCards) {
                     val m = mutableMapOf<String, Int>()
-                    var i = (if (hasMoreHeader) 1 else 0) + (if (scheduledOnTop) scheduledRowCount else 0) + (if (exploreBanner) 1 else 0)
+                    var i = (if (hasMoreHeader) 1 else 0) + (if (scheduledOnTop) scheduledRowCount else 0) + (if (hasTopCards) 1 else 0)
                     for (g in dayUnits) {
                         if (showDayHeaders) i++
                         for (u in g.second) {
@@ -1460,7 +1476,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                     m
                 }
-                val rows = (if (hasMoreHeader) 1 else 0) + scheduledRowCount + (if (exploreBanner) 1 else 0) + dayUnits.sumOf { (if (showDayHeaders) 1 else 0) + it.second.size }
+                val rows = (if (hasMoreHeader) 1 else 0) + scheduledRowCount + (if (hasTopCards) 1 else 0) + dayUnits.sumOf { (if (showDayHeaders) 1 else 0) + it.second.size }
                 val latestRowOf by androidx.compose.runtime.rememberUpdatedState(rowOf)
                 val latestRows by androidx.compose.runtime.rememberUpdatedState(rows)
                 // Scroll-skip tracker for For You Feed Spaces: tracks feed cards visible >= 1.5s that scroll off the top without engagement.
@@ -1827,7 +1843,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                 )
                             }
                         }
-                        if (exploreBanner) item(key = "explore-banner") { FeedExploreBanner() }
+                        if (topCards != null) item(key = "feed-top-cards") {
+                            FeedTopCardsView(topCards, feedTopState, openReadableId, feedCards) {
+                                morningBriefing = true
+                                showNewsroomSheet = true
+                            }
+                        }
                         for ((day, units) in dayUnits) {
                             if (showDayHeaders) {
                                 item(key = "day:$day:${units.first().id}") {

@@ -630,10 +630,8 @@ final class FeedDigestCacheStore {
     @ObservationIgnored private var hydratedAccounts = Set<String>()
     /// Each account's spaces whose summaries may be written to the device. Until they're known, nothing is.
     @ObservationIgnored private var openVaultIds: [String: Set<String>] = [:]
-    @ObservationIgnored private var warmedAccounts = Set<String>()
     @ObservationIgnored private var inflight: [String: (token: UInt64, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var nextInflightToken: UInt64 = 0
-    @ObservationIgnored private var warmupTask: Task<Void, Never>?
 
     private static var storageKeyPrefix: String {
         AppBuild.kept("feedDigestCache.v1:")
@@ -814,7 +812,8 @@ final class FeedDigestCacheStore {
                     aiAvailable: res.aiAvailable,
                     configuredSources: res.configuredSources,
                     latestMorningBriefing: res.latestMorningBriefing,
-                    embeddings: res.embeddings
+                    embeddings: res.embeddings,
+                    discoveries: res.discoveries
                 )
                 let resolvedLang = FeedDigest.resolveFeedSpaceDefaultLang(
                     spaceSummaryLang: spaceSummaryLang,
@@ -863,136 +862,119 @@ final class FeedDigestCacheStore {
         await task.value
     }
 
-    /// Boot-time background warmup across all eligible open Cloud-AI Feed Spaces (once per account per session).
-    func warmupIfNeeded(model: AppModel) {
+    /// All feeds' own answer, which has the morning briefing and the boards suggested there. What it says of the posts goes
+    /// to their spaces too.
+    func revalidateAllFeeds(model: AppModel, force: Bool = false) async {
         let accId = model.accountId
-        guard !accId.isEmpty, accId != "local", !model.viewOnly, !warmedAccounts.contains(accId) else { return }
-        let eligibleFeedVaultIds = Set(
-            model.vaults
-                .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
-                .map(\.id)
-        )
-        guard !eligibleFeedVaultIds.isEmpty else { return }
-        warmedAccounts.insert(accId)
-        warmupTask?.cancel()
-        let api = model.api
-        warmupTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1_100))
-            guard let self, !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
-            let liveEligible = Set(
+        guard !accId.isEmpty, accId != "local", !model.viewOnly,
+              model.vaults.contains(where: { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }),
+              force || !FeedDigestCacheEngine.isFresh(entry(accountId: accId, vaultId: nil), nowMs: Repository.milliseconds())
+        else { return }
+        let lang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang ?? TranslationCore.deviceLanguage()
+        let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accId)
+        do {
+            let res = try await model.api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang, privateSpaces: model.unlockedPrivateFeeds)
+            guard !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
+            let stillEligible = Set(
                 model.vaults
                     .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
                     .map(\.id)
             )
-            guard !liveEligible.isEmpty else { return }
-            let lang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang ?? TranslationCore.deviceLanguage()
-            let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accId)
-            do {
-                let res = try await api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang, privateSpaces: model.unlockedPrivateFeeds)
-                guard !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
-                let stillEligible = Set(
-                    model.vaults
-                        .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
-                        .map(\.id)
-                )
-                guard !stillEligible.isEmpty else { return }
-                self.ensureDiskHydrated(accountId: accId)
-                let eligibleEnrichIds = Set(res.enrichments.filter { stillEligible.contains($0.vaultId) }.map(\.cardId))
-                let overlaid = FeedInteractionsStore.shared.overlayMutatedInteractions(
-                    accountId: accId,
-                    since: startedToken,
-                    votes: res.votes,
-                    saved: res.saved,
-                    allowedVaultIds: stillEligible,
-                    knownScopeCardIds: eligibleEnrichIds
-                )
-                let mergedResponse = FeedDigestStateResponse(
-                    enrichments: res.enrichments,
-                    profile: res.profile,
-                    votes: overlaid.votes,
-                    saved: overlaid.saved,
-                    unenrichedCount: res.unenrichedCount,
-                    usage: res.usage,
-                    aiAvailable: res.aiAvailable,
-                    configuredSources: res.configuredSources,
-                    latestMorningBriefing: res.latestMorningBriefing,
-                    embeddings: res.embeddings
-                )
-                let resolvedLang = res.profile.lang.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? lang
-                var platformsByVault: [String: Set<String>] = [:]
-                for card in model.index.live where !card.deleted && !card.archived && !card.template && stillEligible.contains(card.vaultId) {
-                    if let p = card.feed?.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !p.isEmpty {
-                        platformsByVault[card.vaultId, default: []].insert(p)
-                    }
+            guard !stillEligible.isEmpty else { return }
+            self.ensureDiskHydrated(accountId: accId)
+            let eligibleEnrichIds = Set(res.enrichments.filter { stillEligible.contains($0.vaultId) }.map(\.cardId))
+            let overlaid = FeedInteractionsStore.shared.overlayMutatedInteractions(
+                accountId: accId,
+                since: startedToken,
+                votes: res.votes,
+                saved: res.saved,
+                allowedVaultIds: stillEligible,
+                knownScopeCardIds: eligibleEnrichIds
+            )
+            let mergedResponse = FeedDigestStateResponse(
+                enrichments: res.enrichments,
+                profile: res.profile,
+                votes: overlaid.votes,
+                saved: overlaid.saved,
+                unenrichedCount: res.unenrichedCount,
+                usage: res.usage,
+                aiAvailable: res.aiAvailable,
+                configuredSources: res.configuredSources,
+                latestMorningBriefing: res.latestMorningBriefing,
+                embeddings: res.embeddings,
+                discoveries: res.discoveries
+            )
+            let resolvedLang = res.profile.lang.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? lang
+            var platformsByVault: [String: Set<String>] = [:]
+            for card in model.index.live where !card.deleted && !card.archived && !card.template && stillEligible.contains(card.vaultId) {
+                if let p = card.feed?.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !p.isEmpty {
+                    platformsByVault[card.vaultId, default: []].insert(p)
                 }
-                for v in model.vaults where stillEligible.contains(v.id) {
-                    if !(v.chat?.feed?.dcardBoards ?? []).isEmpty {
-                        platformsByVault[v.id, default: []].insert("dcard")
-                    }
-                }
-                let spaceLangMap = Dictionary(
-                    uniqueKeysWithValues: model.vaults.compactMap { v -> (String, String)? in
-                        guard stillEligible.contains(v.id) else { return nil }
-                        return (v.id, FeedDigest.canonicalFeedLang(v.chat?.feed?.summaryLang))
-                    }
-                )
-                let effectiveLangMap = Dictionary(
-                    uniqueKeysWithValues: model.vaults.compactMap { v -> (String, String)? in
-                        guard stillEligible.contains(v.id) else { return nil }
-                        let eff = FeedDigest.resolveFeedSpaceDefaultLang(
-                            spaceSummaryLang: v.chat?.feed?.summaryLang,
-                            profileLang: res.profile.lang,
-                            browserLang: TranslationCore.deviceLanguage(),
-                            platforms: Array(platformsByVault[v.id] ?? [])
-                        )
-                        return (v.id, eff)
-                    }
-                )
-                self.engine.seedFromGlobal(
-                    accountId: accId,
-                    response: mergedResponse,
-                    eligibleFeedVaultIds: stillEligible,
-                    lang: resolvedLang,
-                    spaceSummaryLangByVault: spaceLangMap,
-                    effectiveLangByVault: effectiveLangMap,
-                    preserveRankingSnapshot: true,
-                    nowMs: Repository.milliseconds()
-                )
-                self.persist(accountId: accId)
-                self.bump()
-                let eligibleItems = res.enrichments.filter { stillEligible.contains($0.vaultId) }
-                let eligibleItemIds = Set(eligibleItems.map(\.cardId))
-                let allEligibleVaultIds = Set(
-                    model.vaults
-                        .filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
-                        .map(\.id)
-                )
-                let isCardEligible: (String) -> Bool = { cid in
-                    guard model.index.lockedCards[cid] == nil else { return false }
-                    if eligibleItemIds.contains(cid) { return true }
-                    if let card = model.index.byId[cid] { return allEligibleVaultIds.contains(card.vaultId) }
-                    return false
-                }
-                let filteredVotes = res.votes.filter { isCardEligible($0.key) }
-                let filteredSaved = res.saved?.filter { isCardEligible($0.key) }
-                FeedInteractionsStore.shared.hydrate(
-                    accountId: accId,
-                    votes: filteredVotes,
-                    saved: filteredSaved,
-                    profile: res.profile,
-                    scopeKey: nil,
-                    fullScope: false,
-                    startedToken: startedToken
-                )
-                FeedAutoSummarizeStore.shared.updatePrefs(accountId: accId, profile: res.profile)
-                if !eligibleItems.isEmpty {
-                    FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accId, items: eligibleItems)
-                }
-            } catch {
-                // Allow retry on a later session if offline at boot.
-                self.warmedAccounts.remove(accId)
             }
-        }
+            for v in model.vaults where stillEligible.contains(v.id) {
+                if !(v.chat?.feed?.dcardBoards ?? []).isEmpty {
+                    platformsByVault[v.id, default: []].insert("dcard")
+                }
+            }
+            let spaceLangMap = Dictionary(
+                uniqueKeysWithValues: model.vaults.compactMap { v -> (String, String)? in
+                    guard stillEligible.contains(v.id) else { return nil }
+                    return (v.id, FeedDigest.canonicalFeedLang(v.chat?.feed?.summaryLang))
+                }
+            )
+            let effectiveLangMap = Dictionary(
+                uniqueKeysWithValues: model.vaults.compactMap { v -> (String, String)? in
+                    guard stillEligible.contains(v.id) else { return nil }
+                    let eff = FeedDigest.resolveFeedSpaceDefaultLang(
+                        spaceSummaryLang: v.chat?.feed?.summaryLang,
+                        profileLang: res.profile.lang,
+                        browserLang: TranslationCore.deviceLanguage(),
+                        platforms: Array(platformsByVault[v.id] ?? [])
+                    )
+                    return (v.id, eff)
+                }
+            )
+            self.engine.seedFromGlobal(
+                accountId: accId,
+                response: mergedResponse,
+                eligibleFeedVaultIds: stillEligible,
+                lang: resolvedLang,
+                spaceSummaryLangByVault: spaceLangMap,
+                effectiveLangByVault: effectiveLangMap,
+                preserveRankingSnapshot: true,
+                nowMs: Repository.milliseconds()
+            )
+            self.persist(accountId: accId)
+            self.bump()
+            let eligibleItems = res.enrichments.filter { stillEligible.contains($0.vaultId) }
+            let eligibleItemIds = Set(eligibleItems.map(\.cardId))
+            let allEligibleVaultIds = Set(
+                model.vaults
+                    .filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+                    .map(\.id)
+            )
+            let isCardEligible: (String) -> Bool = { cid in
+                guard model.index.lockedCards[cid] == nil else { return false }
+                if eligibleItemIds.contains(cid) { return true }
+                if let card = model.index.byId[cid] { return allEligibleVaultIds.contains(card.vaultId) }
+                return false
+            }
+            let filteredVotes = res.votes.filter { isCardEligible($0.key) }
+            let filteredSaved = res.saved?.filter { isCardEligible($0.key) }
+            FeedInteractionsStore.shared.hydrate(
+                accountId: accId,
+                votes: filteredVotes,
+                saved: filteredSaved,
+                profile: res.profile,
+                scopeKey: nil,
+                fullScope: false,
+                startedToken: startedToken
+            )
+            FeedAutoSummarizeStore.shared.updatePrefs(accountId: accId, profile: res.profile)
+            if !eligibleItems.isEmpty {
+                FeedAutoSummarizeStore.shared.putCachedCardAiBatch(accountId: accId, items: eligibleItems)
+            }
+        } catch {}
     }
 
     func patchEnrichments(accountId: String, items: [FeedCardAi], persistableVaultIds: Set<String>) {
@@ -1014,6 +996,12 @@ final class FeedDigestCacheStore {
             nowMs: Repository.milliseconds()
         )
         persist(accountId: accountId)
+        bump()
+    }
+
+    /// Once a suggested board is followed, it's no longer suggested anywhere.
+    func forgetDiscovery(accountId: String, board: String) {
+        engine.forgetDiscovery(accountId: accountId, board: board)
         bump()
     }
 
@@ -1089,8 +1077,6 @@ final class FeedDigestCacheStore {
     func clearMemoryOnLock(accountId: String, lockedVaultIds: Set<String>) {
         guard !lockedVaultIds.isEmpty else { return }
         FeedOrders.forgetAll()
-        warmupTask?.cancel()
-        warmupTask = nil
         for entry in inflight.values { entry.task.cancel() }
         inflight.removeAll()
         if !accountId.isEmpty, accountId != "local" {
@@ -1101,27 +1087,21 @@ final class FeedDigestCacheStore {
             persist(accountId: accountId)
         }
         engine.clearMemoryOnLock(lockedVaultIds: lockedVaultIds)
-        warmedAccounts.removeAll()
         bump()
     }
 
     /// Drops only in-memory scopes & tasks (keeping persisted per-account disk caches intact across cold starts).
     func clearMemory() {
         FeedOrders.forgetAll()
-        warmupTask?.cancel()
-        warmupTask = nil
         for entry in inflight.values { entry.task.cancel() }
         inflight.removeAll()
         engine.clear()
         hydratedAccounts.removeAll()
-        warmedAccounts.removeAll()
         bump()
     }
 
     func clear(accountId: String? = nil) {
         FeedOrders.forgetAll()
-        warmupTask?.cancel()
-        warmupTask = nil
         if let accountId {
             for key in Array(inflight.keys) where key.hasPrefix("\(accountId):") {
                 inflight.removeValue(forKey: key)?.task.cancel()
@@ -1129,7 +1109,6 @@ final class FeedDigestCacheStore {
             engine.clear(accountId: accountId)
             openVaultIds.removeValue(forKey: accountId)
             hydratedAccounts.remove(accountId)
-            warmedAccounts.remove(accountId)
             UserDefaults.standard.removeObject(forKey: Self.storageKey(for: accountId))
         } else {
             for entry in inflight.values { entry.task.cancel() }
@@ -1141,7 +1120,6 @@ final class FeedDigestCacheStore {
             engine.clear()
             openVaultIds.removeAll()
             hydratedAccounts.removeAll()
-            warmedAccounts.removeAll()
         }
         bump()
     }

@@ -1403,6 +1403,7 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
     public let latestMorningBriefing: FeedBriefing?
     /// What each post is about, as numbers, to rank it by what was read before.
     public let embeddings: [String: String]?
+    public let discoveries: [FeedBoardDiscovery]?
 
     public init(
         enrichments: [FeedCardAi],
@@ -1414,7 +1415,8 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
         aiAvailable: Bool,
         configuredSources: [FeedConfiguredSource]? = nil,
         latestMorningBriefing: FeedBriefing? = nil,
-        embeddings: [String: String]? = nil
+        embeddings: [String: String]? = nil,
+        discoveries: [FeedBoardDiscovery]? = nil
     ) {
         self.enrichments = enrichments
         self.profile = profile
@@ -1426,6 +1428,7 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
         self.configuredSources = configuredSources
         self.latestMorningBriefing = latestMorningBriefing
         self.embeddings = embeddings
+        self.discoveries = discoveries
     }
 }
 

@@ -170,6 +170,7 @@ class FakeNotesHttpServer : AutoCloseable {
     var feedAskResponse: dev.notesapp.core.FeedAskResponse? = null
     var feedBriefingResponse: dev.notesapp.core.FeedBriefingResponse? = null
     @Volatile var feedMorningBriefing: dev.notesapp.core.FeedBriefing? = null
+    @Volatile var feedDiscoveries: List<dev.notesapp.core.FeedBoardDiscovery> = emptyList()
     var feedCardAiByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.FeedCardAi>()
     var feedVotesByCard = java.util.concurrent.ConcurrentHashMap<String, Int>()
     var feedSavedByCard = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -714,6 +715,7 @@ class FakeNotesHttpServer : AutoCloseable {
                         usage = dev.notesapp.core.FeedAiUsage(used = 2, limit = 100, remaining = 98),
                         aiAvailable = feedAiAvailable,
                         latestMorningBriefing = feedMorningBriefing,
+                        discoveries = feedDiscoveries,
                     )
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedDigestStateResponse.serializer(), resp))
                 }
@@ -836,6 +838,10 @@ class FakeNotesHttpServer : AutoCloseable {
                         o["autoSummarizeSources"]?.arr?.let { arr ->
                             next = next.copy(autoSummarizeSources = arr.mapNotNull { it.str })
                         }
+                        fun weights(key: String) = o[key]?.obj?.mapValues { (it.value as kotlinx.serialization.json.JsonPrimitive).content.toDouble() }
+                        weights("labelWeights")?.let { next = next.copy(labelWeights = it) }
+                        weights("authorWeights")?.let { next = next.copy(authorWeights = it) }
+                        if (o["dismissCheckIn"]?.bool == true) next = next.copy(checkinDismissedAt = System.currentTimeMillis())
                         if (o["resetLearned"]?.bool == true) {
                             next = next.copy(learnedLabels = emptyMap(), learnedAuthors = emptyMap(), learnedKinds = emptyMap())
                         }

@@ -289,6 +289,7 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
                     val quick = buildList<Pair<String, () -> Unit>> {
                         add("Today" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.today, across = true)) })
                         add("Upcoming" to { model.page = Page.Journal(StreamFilter(status = StreamFilter.TodoStatus.upcoming, across = true)) })
+                        add("Feeds" to { model.page = Page.Journal(StreamFilter(feeds = true, sort = StreamFilter.Sort.Newest, across = true)) })
                         if (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)) {
                             add("Calendar" to { model.page = Page.Calendar() })
                             add("Timeline" to { model.page = Page.Timeline() })

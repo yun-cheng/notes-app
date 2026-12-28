@@ -604,14 +604,17 @@ export async function pushRecords(
 
 const MAX_PER_VAULT_PULL_BATCH = 40;
 
-export async function pullRecords(db: Database, userId: string, since: number): Promise<PullResponse> {
+export async function pullRecords(db: Database, userId: string, cursor: number): Promise<PullResponse> {
   // Fetch accessible vaults first so per-vault covering-index scans (`cards_vault_seq`) avoid SQLite's
   // MULTI-INDEX OR + TEMP B-TREE full-vault sort (`O(N^2 / 500)` row reads on full/initial resyncs).
   const { results: vaultRows } = await db
-    .prepare(`SELECT vault_id FROM vault_access WHERE user_id = ?`)
+    .prepare(`SELECT vault_id, (SELECT value FROM seq_counter WHERE id = 1) AS latest FROM vault_access WHERE user_id = ?`)
     .bind(userId)
-    .all<{ vault_id: string }>();
+    .all<{ vault_id: string; latest: number }>();
   const vaultIds = vaultRows.map((r) => r.vault_id);
+  // A cursor past anything handed out is from before the database was put back to an earlier time. Nothing would come
+  // after it until the counter caught up, so what's written meanwhile would never arrive: everything is sent again.
+  const since = cursor > (vaultRows[0]?.latest ?? cursor) ? 0 : cursor;
 
   const movesStmt = db
     .prepare(

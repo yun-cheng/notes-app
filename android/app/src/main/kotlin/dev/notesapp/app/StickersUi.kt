@@ -405,7 +405,7 @@ fun StickerMakerDialog(
                                 .background(Theme.surface.copy(alpha = 0.9f))
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                             color = Theme.accent,
-                            fontSize = 11.sp,
+                            fontSize = 11.sp, lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     } else {

@@ -986,7 +986,7 @@ fun FeedSourcesSection(vault: Vault) {
                     ) {
                         Text(
                             PttFeeds.platformLabel(feed.platform),
-                            fontSize = 11.sp,
+                            fontSize = 11.sp, lineHeight = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isPtt) Theme.accent else Theme.text,
                             modifier = Modifier
@@ -1006,7 +1006,7 @@ fun FeedSourcesSection(vault: Vault) {
                         if (feed.paused) {
                             Text(
                                 "Paused",
-                                fontSize = 10.5.sp,
+                                fontSize = 10.5.sp, lineHeight = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Theme.muted,
                                 modifier = Modifier
@@ -1051,7 +1051,7 @@ fun FeedSourcesSection(vault: Vault) {
                     if (isSensitive) {
                         Text(
                             "Sensitive",
-                            fontSize = 10.5.sp,
+                            fontSize = 10.5.sp, lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Theme.alert,
                             modifier = Modifier
@@ -1498,7 +1498,7 @@ fun FeedSourcesSection(vault: Vault) {
                             if (isSensitive) {
                                 Text(
                                     "Sensitive",
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.5.sp, lineHeight = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Theme.alert,
                                     modifier = Modifier
@@ -1918,7 +1918,7 @@ fun FeedFetchLogsSection(vault: Vault) {
                     ) {
                         Text(
                             text = kindLabel(entry.kind),
-                            fontSize = 11.sp,
+                            fontSize = 11.sp, lineHeight = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Theme.accent,
                             modifier = Modifier
@@ -1938,7 +1938,7 @@ fun FeedFetchLogsSection(vault: Vault) {
                         val isErrorStatus = entry.status == "error" || entry.status == "rate_limited" || entry.status == "verify"
                         Text(
                             text = statusLabel(entry.status),
-                            fontSize = 11.sp,
+                            fontSize = 11.sp, lineHeight = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isErrorStatus) Theme.alert else Theme.accent,
                             modifier = Modifier

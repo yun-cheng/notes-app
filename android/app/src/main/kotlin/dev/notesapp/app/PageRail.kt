@@ -129,7 +129,7 @@ private fun RailView(
                 Text(
                     label, Modifier.align(Alignment.TopEnd).wrapContentWidth(Alignment.End, unbounded = true).offset(x = (-40).dp, y = top).shadow(2.dp, RoundedCornerShape(50))
                         .background(Theme.surface, RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp).alpha(0.85f),
-                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted, maxLines = 1,
+                    fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted, maxLines = 1,
                 )
             } else {
                 Box(Modifier.align(Alignment.TopEnd).offset(x = (-34).dp, y = top - 2.dp).size(4.dp).background(Theme.line, CircleShape))

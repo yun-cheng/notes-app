@@ -1033,7 +1033,7 @@ fun RoomInfoSheet(
                                         Text(
                                             "alias",
                                             Modifier.clip(RoundedCornerShape(6.dp)).background(Theme.sunken).padding(horizontal = 5.dp, vertical = 1.dp),
-                                            fontSize = 10.5.sp,
+                                            fontSize = 10.5.sp, lineHeight = 14.sp,
                                             color = Theme.muted,
                                         )
                                     }

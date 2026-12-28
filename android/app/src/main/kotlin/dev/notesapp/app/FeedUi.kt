@@ -539,13 +539,7 @@ fun FeedAvatar(
             .border(1.dp, border, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = FeedDisplay.feedAvatarInitial(name),
-            color = fg,
-            fontSize = (size.value * 0.42f).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
+        CircleText(FeedDisplay.feedAvatarInitial(name), size * 0.42f, color = fg, weight = FontWeight.Bold)
         val bitmap = bmp
         if (bitmap != null) {
             Image(
@@ -818,7 +812,7 @@ fun FeedPostCard(
                         if (isSensitive) {
                             Text(
                                 text = "Sensitive",
-                                fontSize = 10.5.sp,
+                                fontSize = 10.5.sp, lineHeight = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Theme.alert,
                                 modifier = Modifier
@@ -830,7 +824,7 @@ fun FeedPostCard(
                         if (kind != null) {
                             Text(
                                 text = kind,
-                                fontSize = 10.5.sp,
+                                fontSize = 10.5.sp, lineHeight = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Theme.muted,
                                 modifier = Modifier
@@ -857,7 +851,7 @@ fun FeedPostCard(
                             Icon(Icons.Filled.Star, null, Modifier.size(11.dp), tint = Theme.muted)
                             Text(
                                 text = "${ranked.score}",
-                                fontSize = 11.sp,
+                                fontSize = 11.sp, lineHeight = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Theme.muted,
                             )
@@ -1098,7 +1092,7 @@ fun FeedPostCard(
                         for ((topic, onPick) in tags.map { it to onFilterTag } + topics.map { it to onFilterTopic }) {
                             Text(
                                 text = "#$topic",
-                                fontSize = 11.5.sp,
+                                fontSize = 11.5.sp, lineHeight = 16.sp,
                                 color = Theme.muted,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))

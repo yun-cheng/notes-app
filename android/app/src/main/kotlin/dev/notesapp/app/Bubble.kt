@@ -1698,7 +1698,7 @@ private fun BubbleMeta(
                     Text(
                         it,
                         Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 6.dp, vertical = 1.dp),
-                        fontSize = 11.sp,
+                        fontSize = 11.sp, lineHeight = 15.sp,
                         color = Theme.muted,
                     )
                 }
@@ -1706,7 +1706,7 @@ private fun BubbleMeta(
                     Text(
                         if (sched.item.remindScope == "everyone") "Notify everyone" else "Notify me",
                         Modifier.clip(RoundedCornerShape(50)).background(Theme.sunken).padding(horizontal = 6.dp, vertical = 1.dp),
-                        fontSize = 11.sp,
+                        fontSize = 11.sp, lineHeight = 15.sp,
                         color = Theme.muted,
                     )
                 }

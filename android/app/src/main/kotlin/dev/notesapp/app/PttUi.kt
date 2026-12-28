@@ -62,7 +62,7 @@ fun PttPushBadge(label: String?, score: Int?) {
     Text(
         text = text,
         color = fg,
-        fontSize = 11.sp,
+        fontSize = 11.sp, lineHeight = 15.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -90,7 +90,7 @@ fun FeedSourceHeader(feed: CardFeedSource, modifier: Modifier = Modifier) {
         Text(
             text = feed.platformLabel,
             color = if (isPtt) PttColors.badgeFg else Theme.text,
-            fontSize = 11.sp,
+            fontSize = 11.sp, lineHeight = 15.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
@@ -103,7 +103,7 @@ fun FeedSourceHeader(feed: CardFeedSource, modifier: Modifier = Modifier) {
                 Text(
                     text = board,
                     color = Theme.text,
-                    fontSize = 11.sp,
+                    fontSize = 11.sp, lineHeight = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))

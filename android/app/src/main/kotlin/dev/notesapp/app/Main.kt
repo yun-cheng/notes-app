@@ -1109,7 +1109,7 @@ private fun ChatVaultRow(
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("$badge", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
+                            Text("$badge", fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
                         }
                     }
                 }
@@ -1175,7 +1175,7 @@ private fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count:
             Text(
                 "$badge",
                 Modifier.clip(RoundedCornerShape(50)).background(Theme.accent).padding(horizontal = 7.dp, vertical = 1.dp),
-                color = Theme.onAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = Theme.onAccent, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold,
             )
         } else if (count != null && count > 0) {
             Text("$count", color = Theme.muted, fontSize = 13.sp)
@@ -1200,7 +1200,7 @@ private fun AccountBadge(onPick: () -> Unit) {
                         Text(
                             "DEMO",
                             Modifier.clip(RoundedCornerShape(50)).background(Theme.alert.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp),
-                            fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.alert,
+                            fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, color = Theme.alert,
                         )
                     }
                 }
@@ -1357,6 +1357,13 @@ internal fun firstGraphemeMonogram(name: String, fallback: String = "?"): String
     return trimmed.substring(0, end).uppercase(java.util.Locale.getDefault())
 }
 
+/** A letter or emoji in a circle of a set size, as big as the circle allows whatever text size the phone is set to. */
+@Composable
+internal fun CircleText(text: String, height: Dp, color: Color = Color.Unspecified, weight: FontWeight? = null) {
+    val size = with(androidx.compose.ui.platform.LocalDensity.current) { height.toSp() }
+    Text(text, color = color, fontWeight = weight, fontSize = size, lineHeight = size * 1.2f, maxLines = 1, softWrap = false)
+}
+
 /** An account's photo, custom emoji icon, or its first letter. */
 @Composable
 fun Avatar(account: Account, size: Dp) {
@@ -1371,8 +1378,8 @@ fun Avatar(account: Account, size: Dp) {
         val i = image
         when {
             i != null -> Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            pic != null && !isImg -> Text(pic, fontSize = (size.value * 0.58f).sp)
-            else -> Text(monogram, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.45f).sp)
+            pic != null && !isImg -> CircleText(pic, size * 0.58f)
+            else -> CircleText(monogram, size * 0.45f, color = Color.White, weight = FontWeight.SemiBold)
         }
     }
 }
@@ -1424,13 +1431,8 @@ fun PersonAvatar(id: String, name: String, picture: String? = null, size: Dp = 2
             val bmp = image
             when {
                 bmp != null -> Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                picture != null && !isImg -> Text(picture, fontSize = (size.value * 0.58f).sp)
-                else -> Text(
-                    monogram,
-                    fontSize = (size.value * 0.45f).sp,
-                    fontWeight = FontWeight.Bold,
-                    color = tint,
-                )
+                picture != null && !isImg -> CircleText(picture, size * 0.58f)
+                else -> CircleText(monogram, size * 0.45f, color = tint, weight = FontWeight.Bold)
             }
         }
         if (online) OnlineDotBadge(size, Modifier.align(Alignment.BottomEnd))
@@ -1487,7 +1489,7 @@ fun SpaceAvatar(
         SpaceAvatarKind.LockIcon -> SpaceBadgeIcon(Icons.Outlined.Lock, size, selected)
         is SpaceAvatarKind.CustomIcon -> Box(Modifier.size(size)) {
             Box(Modifier.fillMaxSize().clip(CircleShape).background(Theme.sunken), contentAlignment = Alignment.Center) {
-                Text(kind.icon, fontSize = (size.value * 0.56f).sp)
+                CircleText(kind.icon, size * 0.56f)
             }
             if (online) OnlineDotBadge(size, Modifier.align(Alignment.BottomEnd))
         }

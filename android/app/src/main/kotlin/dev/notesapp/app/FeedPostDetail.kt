@@ -629,7 +629,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                 if (SpaceFeedSettings.isFeedCardSensitive(feed, vault?.chat?.feed)) {
                                     Text(
                                         "Sensitive",
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.5.sp, lineHeight = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Theme.alert,
                                         modifier = Modifier
@@ -1288,7 +1288,7 @@ fun FeedYouTubeCard(info: YouTubeEmbedInfo, compact: Boolean = false) {
             info.startSeconds?.let { sec ->
                 Text(
                     text = Doc.clipLength(sec.toDouble()),
-                    fontSize = 11.sp,
+                    fontSize = 11.sp, lineHeight = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
                     modifier = Modifier
@@ -1507,7 +1507,7 @@ fun ShortMediaLinkCard(
         ) {
             Text(
                 text = match.host,
-                fontSize = 11.sp,
+                fontSize = 11.sp, lineHeight = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = Theme.accent,
                 modifier = Modifier
@@ -2066,7 +2066,7 @@ fun FeedPostAiSummary(
                 if (cached) {
                     Text(
                         "Cached",
-                        fontSize = 10.5.sp,
+                        fontSize = 10.5.sp, lineHeight = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = Theme.muted,
                         modifier = Modifier
@@ -2105,7 +2105,7 @@ fun FeedPostAiSummary(
                 for (lbl in currentAi.labels.take(4)) {
                     Text(
                         "#$lbl",
-                        fontSize = 11.5.sp,
+                        fontSize = 11.5.sp, lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium,
                         color = Theme.accent,
                         modifier = Modifier

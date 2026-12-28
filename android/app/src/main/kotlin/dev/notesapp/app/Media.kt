@@ -172,7 +172,7 @@ private fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Mo
                     Text(
                         Doc.clipLength(d),
                         Modifier.align(Alignment.BottomEnd).padding(2.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 3.dp, vertical = 1.dp),
-                        color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        color = Color.White, fontSize = 9.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                     )
                 }
             } else {
@@ -1038,7 +1038,7 @@ fun MediaViewer(
                         }
                     }
                     if (active.size > 1) {
-                        Text("${currentIdx + 1} / ${active.size}", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                        Text("${formatCount(currentIdx + 1)} / ${formatCount(active.size)}", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
                         val strip = androidx.compose.foundation.lazy.rememberLazyListState()
                         LaunchedEffect(currentIdx) { strip.animateScrollToItem(maxOf(0, currentIdx - 3)) }
                         androidx.compose.foundation.lazy.LazyRow(state = strip, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {

@@ -1162,7 +1162,7 @@ private fun AiActivityFeed(
                                 Text(
                                     "Setting",
                                     Modifier.clip(RoundedCornerShape(6.dp)).background(Theme.surface).padding(horizontal = 6.dp, vertical = 2.dp),
-                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted,
+                                    fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted,
                                 )
                                 Column(Modifier.weight(1f).clickable { onOpenSettingsHistory() }) {
                                     Text(
@@ -1223,7 +1223,7 @@ private fun AiActivityFeed(
                                 Text(
                                     actionLabel,
                                     Modifier.clip(RoundedCornerShape(6.dp)).background(Theme.surface).padding(horizontal = 6.dp, vertical = 2.dp),
-                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
+                                    fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent,
                                 )
                                 Column(
                                     Modifier.weight(1f).clickable(enabled = !isLocked && item.card_id != null) {
@@ -1573,7 +1573,7 @@ private fun AccountSwitcher(account: dev.notesapp.core.Account) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, maxLines = 1)
-                    if (account.email.lowercase().endsWith(".test")) Text("DEMO", Modifier.background(Theme.alert.copy(alpha = 0.18f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.alert)
+                    if (account.email.lowercase().endsWith(".test")) Text("DEMO", Modifier.background(Theme.alert.copy(alpha = 0.18f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 1.dp), fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, color = Theme.alert)
                 }
                 Text(account.email, fontSize = 14.sp, color = Theme.muted, maxLines = 1)
             }

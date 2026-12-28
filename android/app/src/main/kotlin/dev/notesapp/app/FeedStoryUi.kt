@@ -287,7 +287,7 @@ fun FeedWallMedia(card: Card, images: List<String>, allowProxy: Boolean, onOpenP
                     .clip(RoundedCornerShape(50))
                     .background(Color.Black.copy(alpha = 0.6f))
                     .padding(horizontal = 7.dp, vertical = 3.dp),
-                fontSize = 11.sp,
+                fontSize = 11.sp, lineHeight = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
             )
@@ -355,7 +355,7 @@ fun FeedWhyRanked(ranked: RankedFeedItem) {
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (up) Theme.accentSoft else Theme.alert.copy(alpha = 0.12f))
                             .padding(horizontal = 7.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
+                        fontSize = 11.sp, lineHeight = 15.sp,
                         color = if (up) Theme.accent else Theme.alert,
                     )
                 }

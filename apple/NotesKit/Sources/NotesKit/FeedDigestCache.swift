@@ -31,6 +31,8 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
     public var seededFromGlobal: Bool
     public var persistable: Bool
     public var latestMorningBriefing: FeedBriefing?
+    /// In memory only: too big to keep on the device, and fetched again with the rest.
+    public var embeddings: [String: String]
 
     public init(
         scopeKey: String,
@@ -45,7 +47,8 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
         rankingSnapshot: FeedRankingSnapshot,
         seededFromGlobal: Bool,
         persistable: Bool,
-        latestMorningBriefing: FeedBriefing? = nil
+        latestMorningBriefing: FeedBriefing? = nil,
+        embeddings: [String: String] = [:]
     ) {
         self.scopeKey = scopeKey
         self.lang = lang
@@ -60,6 +63,7 @@ public struct FeedDigestCacheEntry: Sendable, Equatable {
         self.seededFromGlobal = seededFromGlobal
         self.persistable = persistable
         self.latestMorningBriefing = latestMorningBriefing
+        self.embeddings = embeddings
     }
 }
 
@@ -312,7 +316,8 @@ public struct FeedDigestCacheEngine: Sendable {
             rankingSnapshot: snapshot,
             seededFromGlobal: seededFromGlobal,
             persistable: persistable,
-            latestMorningBriefing: response.latestMorningBriefing
+            latestMorningBriefing: response.latestMorningBriefing,
+            embeddings: response.embeddings ?? [:]
         )
         state.scopes[key] = entry
         touchLRU(&state, scopeKey: key)
@@ -365,7 +370,8 @@ public struct FeedDigestCacheEngine: Sendable {
             rankingSnapshot: allSnap,
             seededFromGlobal: false,
             persistable: !allEnrichments.isEmpty,
-            latestMorningBriefing: response.latestMorningBriefing
+            latestMorningBriefing: response.latestMorningBriefing,
+            embeddings: (response.embeddings ?? [:]).filter { eligibleCardIds.contains($0.key) }
         )
         touchLRU(&state, scopeKey: Self.allScopeKey)
 
@@ -419,7 +425,8 @@ public struct FeedDigestCacheEngine: Sendable {
                 saved: scopedSaved,
                 rankingSnapshot: snap,
                 seededFromGlobal: true,
-                persistable: !merged.isEmpty
+                persistable: !merged.isEmpty,
+                embeddings: (response.embeddings ?? [:]).filter { scopedCardIds.contains($0.key) }
             )
             touchLRU(&state, scopeKey: vid)
         }

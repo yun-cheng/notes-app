@@ -29,7 +29,9 @@ struct JournalView: View {
     private enum RoomInfoAction { case notify, settings }
     @State private var pinnedIndex = 0
     @State private var showAllPinned = false
-    @State private var feedViewMode: FeedViewMode = .forYou
+    @State private var feedViewMode: FeedNewsroomMode = .forYou
+    @State private var feedStories = FeedStoryList()
+    @State private var openStoryIds: Set<String> = []
     @State private var feedReadFilter: FeedReadFilter = resolveSpaceChromeVisibility().defaultFeedReadFilter
     @State private var feedSortMode: FeedStreamSortMode = .newest
     @State private var feedReadSort: FeedReadSort = .time
@@ -62,11 +64,6 @@ struct JournalView: View {
         /// Nil for all feeds.
         let vaultId: String?
         var id: String { vaultId ?? "all" }
-    }
-
-    private enum FeedViewMode: String, CaseIterable {
-        case forYou = "For You"
-        case latest = "Latest"
     }
 
     private enum FeedStreamSortMode: String, CaseIterable {
@@ -250,36 +247,40 @@ struct JournalView: View {
             ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: card.id, expectedLang: cardExpectedLang)
     }
 
-    private func feedRankingScore(for card: Card, ai: FeedCardAi?) -> Int? {
-        guard effectiveFeedViewMode == .forYou else { return nil }
-        let accId = model.accountId
-        let cardVault = model.vault(card.vaultId)
-        let cachedScope: FeedDigestCacheEntry? = cardVault.flatMap { v in
-            guard FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults) else { return nil }
-            let spaceLang = FeedDigest.canonicalFeedLang(v.chat?.feed?.summaryLang)
-            let expectedLang = FeedDigestCacheStore.cacheExpectedLang(
-                accountId: accId,
-                spaceSummaryLang: spaceLang,
-                platforms: feedSpacePlatforms(for: v)
-            )
+    /// What the feed is ranked by, kept as it was when opened or refreshed, so it doesn't reorder while it's read. All
+    /// feeds go by the latest of theirs.
+    private func feedRanking() -> (snapshot: FeedRankingSnapshot, ready: Bool, embeddings: [String: String]) {
+        let account = model.accountId
+        let vaults = openReadableVault.map { [$0] } ?? model.vaults.filter(\.isFeedSpace)
+        let withAi = vaults.filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+        let entries = withAi.compactMap { vault in
+            let lang = FeedDigest.canonicalFeedLang(vault.chat?.feed?.summaryLang)
             return FeedDigestCacheStore.shared.entry(
-                accountId: accId,
-                vaultId: v.id,
-                expectedLang: expectedLang,
-                expectedSpaceSummaryLang: spaceLang
+                accountId: account, vaultId: vault.id,
+                expectedLang: FeedDigestCacheStore.cacheExpectedLang(
+                    accountId: account, spaceSummaryLang: lang, platforms: feedSpacePlatforms(for: vault)
+                ),
+                expectedSpaceSummaryLang: lang
             )
         }
-        let nowMs = cachedScope?.rankingSnapshot.nowMs ?? Repository.milliseconds()
-        let profile = cachedScope?.rankingSnapshot.profile ?? FeedInteractionsStore.shared.cachedProfile(accountId: accId)
-        let votes = cachedScope?.rankingSnapshot.votes ?? FeedInteractionsStore.shared.votesMap(accountId: accId)
-        return Int(round(FeedDigest.scoreForYouCard(
-            card: card,
-            ai: ai,
-            profile: profile,
-            vote: votes[card.id] ?? 0,
-            nowMs: nowMs
-        )))
+        let ready = model.viewOnly || entries.count { $0.fetchedAt > 0 } == withAi.count
+        guard let latest = entries.map(\.rankingSnapshot).max(by: { $0.nowMs < $1.nowMs }) else {
+            let kept = FeedOrders.fallback(feedOrderKey) {
+                FeedRankingSnapshot(
+                    profile: FeedInteractionsStore.shared.cachedProfile(accountId: account) ?? FeedTasteProfile(),
+                    votes: FeedInteractionsStore.shared.votesMap(accountId: account), nowMs: Repository.milliseconds()
+                )
+            }
+            return (kept, ready, [:])
+        }
+        let votes = entries.reduce(into: [String: Int]()) { $0.merge($1.rankingSnapshot.votes) { a, _ in a } }
+        return (
+            FeedRankingSnapshot(profile: latest.profile, votes: votes, nowMs: latest.nowMs), ready,
+            entries.reduce(into: [:]) { $0.merge($1.embeddings) { a, _ in a } }
+        )
     }
+
+    private var feedOrderKey: String { "\(model.accountId):\(openReadableVault?.id ?? "all")" }
 
     private struct FeedSourceOption: Identifiable {
         let key: String
@@ -413,7 +414,7 @@ struct JournalView: View {
                 }
                 if feedSavedOnly || feedReadFilter == .read {
                     feedReadSortMenu
-                } else if activeViewMode == .latest && !filter.feeds {
+                } else if activeViewMode == .stream && !filter.feeds {
                     feedSortMenu
                 }
                 feedSecondaryChips(
@@ -494,23 +495,30 @@ struct JournalView: View {
         }
     }
 
-    private func feedViewModeMenu(activeViewMode: FeedViewMode) -> some View {
+    private func feedViewModeMenu(activeViewMode: FeedNewsroomMode) -> some View {
         Menu {
-            ForEach(FeedViewMode.allCases, id: \.self) { mode in
-                Button {
-                    feedModeVaultId = openReadableVault?.id
-                    feedViewMode = mode
-                } label: {
-                    if activeViewMode == mode {
-                        Label(mode.rawValue, systemImage: "checkmark")
-                    } else {
-                        Text(mode.rawValue)
+            ForEach(FeedNewsroomMode.allCases, id: \.self) { mode in
+                if mode != .briefing || canOpenBriefing {
+                    Button {
+                        // The briefing opens over the posts rather than in their place.
+                        if mode == .briefing {
+                            feedBriefingTarget = FeedBriefingTarget(vaultId: openReadableVault?.id)
+                        } else {
+                            feedModeVaultId = openReadableVault?.id
+                            feedViewMode = mode
+                        }
+                    } label: {
+                        if activeViewMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
                     }
                 }
             }
         } label: {
             HStack(spacing: 4) {
-                Text(activeViewMode.rawValue)
+                Text(activeViewMode.label)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
             }
             .font(.caption.weight(.semibold))
@@ -614,7 +622,7 @@ struct JournalView: View {
             ForEach(FeedReadFilter.allCases, id: \.self) { mode in
                 Button {
                     feedReadFilter = mode
-                    leaveOutReadPosts()
+                    startFeedAgain()
                 } label: {
                     if feedReadFilter == mode {
                         Label(mode.label, systemImage: "checkmark")
@@ -821,24 +829,10 @@ struct JournalView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(feedShowSensitive ? .isSelected : [])
         }
-        if canOpenBriefing {
-            Button {
-                feedBriefingTarget = FeedBriefingTarget(vaultId: openReadableVault?.id)
-            } label: {
-                Label("Briefing & Trends", systemImage: "sparkles")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Theme.sunken, in: Capsule())
-                    .foregroundStyle(Theme.accent)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open AI Briefing and Ask My Feed")
-        }
         if hasActiveFilter {
             Button("Clear all") {
                 feedReadFilter = defaultReadFilter
-                leaveOutReadPosts()
+                startFeedAgain()
                 feedTimeRange = .all
                 feedSourceFilter = nil
                 feedCategoryFilter = nil
@@ -984,7 +978,7 @@ struct JournalView: View {
             }
             guard !Task.isCancelled, feedRefreshToken == token, model.accountId == expectedAccount,
                   openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
-            leaveOutReadPosts()
+            startFeedAgain()
             feedRefreshes += 1
             if !checked {
                 model.say("Couldn't check for new posts. Showing what's on this device.")
@@ -1034,7 +1028,7 @@ struct JournalView: View {
                 await model.sync?.sync()
                 guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
                       !model.lockedVaults.contains(vaultId) else { return }
-                leaveOutReadPosts()
+                startFeedAgain()
                 feedRefreshes += 1
                 if syncable.isEmpty {
                     model.say("No active RSS feeds to sync")
@@ -1057,7 +1051,7 @@ struct JournalView: View {
         let vid = openReadableVault?.id
         guard force || feedModeVaultId != vid else { return }
         feedModeVaultId = vid
-        feedViewMode = openReadableVault?.chat?.feed?.defaultMode == "latest" ? .latest : .forYou
+        feedViewMode = openReadableVault?.chat?.feed?.defaultMode == "latest" ? .stream : .forYou
     }
 
     private var title: String {
@@ -1189,6 +1183,12 @@ struct JournalView: View {
         feedReadBefore = Set(model.feedReadTracker.times.keys)
     }
 
+    /// Starts the list again, as a refresh does: without the posts read by now, and ranked afresh.
+    private func startFeedAgain() {
+        leaveOutReadPosts()
+        FeedOrders.forget(feedOrderKey)
+    }
+
     /// Posts read since the last refresh, which the next one takes out of Unread.
     private var feedReadsToClear: Int {
         guard feedReadFilter == .unread, !feedSavedOnly, !feedPinnedOnly, let before = feedReadBefore else { return 0 }
@@ -1277,51 +1277,8 @@ struct JournalView: View {
         let ranksRead = feedSavedOnly || feedReadFilter == .read
         // Saved posts go by when they were saved, as those read do by when they were read.
         let sortTimes: [String: Int64]? = !ranksRead || feedReadSort == .rank ? nil : feedSavedOnly ? savedMap : model.feedReadTracker.times
-        if effectiveFeedViewMode == .forYou {
-            _ = FeedAutoSummarizeStore.shared.revision
-            _ = FeedDigestCacheStore.shared.revision
-            var scores: [String: Double] = [:]
-            scores.reserveCapacity(list.count)
-            let accId = model.accountId
-            let fallbackNow = Repository.milliseconds()
-            let fallbackProfile = FeedInteractionsStore.shared.cachedProfile(accountId: accId)
-            let fallbackVotes = FeedInteractionsStore.shared.votesMap(accountId: accId)
-            for item in list {
-                let cardVault = model.vault(item.card.vaultId)
-                let ai = resolvedCardAi(for: item.card)
-                let cachedScope: FeedDigestCacheEntry? = cardVault.flatMap { v in
-                    guard FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults) else { return nil }
-                    let spaceLang = FeedDigest.canonicalFeedLang(v.chat?.feed?.summaryLang)
-                    let expectedLang = FeedDigestCacheStore.cacheExpectedLang(
-                        accountId: accId,
-                        spaceSummaryLang: spaceLang,
-                        platforms: feedSpacePlatforms(for: v)
-                    )
-                    return FeedDigestCacheStore.shared.entry(
-                        accountId: accId,
-                        vaultId: v.id,
-                        expectedLang: expectedLang,
-                        expectedSpaceSummaryLang: spaceLang
-                    )
-                }
-                let nowMs = cachedScope?.rankingSnapshot.nowMs ?? fallbackNow
-                let profile = cachedScope?.rankingSnapshot.profile ?? fallbackProfile
-                let votes = cachedScope?.rankingSnapshot.votes ?? fallbackVotes
-                scores[item.card.id] = FeedDigest.scoreForYouCard(
-                    card: item.card,
-                    ai: ai,
-                    profile: profile,
-                    vote: votes[item.card.id] ?? 0,
-                    nowMs: nowMs
-                )
-            }
-            if let sortTimes { return FeedOrder.byTime(list, times: sortTimes, scores: scores) }
-            list.sort { a, b in
-                let sa = scores[a.card.id] ?? 0
-                let sb = scores[b.card.id] ?? 0
-                if sa != sb { return sa > sb }
-                return a.card.createdAt != b.card.createdAt ? a.card.createdAt > b.card.createdAt : a.card.id > b.card.id
-            }
+        if effectiveFeedViewMode != .stream {
+            return rankedFeedItems(list, sortTimes: sortTimes)
         } else if let sortTimes {
             return FeedOrder.byTime(list, times: sortTimes)
         } else if ranksRead {
@@ -1338,6 +1295,61 @@ struct JournalView: View {
             }
         }
         return list
+    }
+
+    /// One item for each story, by its best post, or on the Visual Wall each post with a picture.
+    private func rankedFeedItems(_ list: [StreamItem], sortTimes: [String: Int64]?) -> [StreamItem] {
+        let mode = effectiveFeedViewMode
+        let ranking = feedRanking()
+        let vaultById = Dictionary(model.vaults.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Hasher()
+        for item in list {
+            seen.combine(item.card.id)
+            seen.combine(item.card.updatedAt)
+        }
+        let filters: [String] = [
+            mode.rawValue, feedReadFilter.rawValue, "\(feedReadSort)", feedTimeRange.rawValue, feedSourceFilter ?? "",
+            feedCategoryFilter ?? "", feedTopicFilter ?? "", feedLabelFilter ?? "", feedGenderFilter.rawValue,
+            "\(feedPinnedOnly) \(feedSavedOnly) \(feedShowSensitive)", searching ? query : "",
+        ]
+        let input = FeedStoryList.Input(
+            feed: feedOrderKey, view: filters.joined(separator: "|"), mode: mode, cards: seen.finalize(),
+            revisions: [
+                Int(truncatingIfNeeded: FeedAutoSummarizeStore.shared.revision), Int(truncatingIfNeeded: FeedDigestCacheStore.shared.revision),
+                FeedOrders.generation,
+            ],
+            picksFromOutside: mode != .explore && feedLabelFilter == nil, ranking: ranking.snapshot, ready: ranking.ready,
+            settings: vaultById.compactMapValues { $0.chat?.feed }
+        )
+        let openSettings = openReadableVault?.chat?.feed
+        feedStories.rank(
+            input,
+            cards: { list.map(\.card) },
+            ai: { resolvedCardAi(for: $0) },
+            isMuted: { card in
+                FeedDisplay.feedMuteReason(
+                    feed: card.feed, textHaystack: "\(card.title) \(Doc.plainText(card.content))",
+                    settings: openSettings ?? vaultById[card.vaultId]?.chat?.feed
+                ) != nil
+            },
+            embeddings: { ranking.embeddings }
+        )
+        let ids: [String]
+        if mode == .visual {
+            let wall = feedStories.visual
+            ids = (sortTimes.map { times in
+                wall.sorted { a, b in
+                    let x = times[a.card.id] ?? 0, y = times[b.card.id] ?? 0
+                    if x != y { return x > y }
+                    return a.score != b.score ? a.score > b.score : a.card.createdAt > b.card.createdAt
+                }
+            } ?? wall).map(\.card.id)
+        } else {
+            let stories = sortTimes.map { FeedRanking.byTime(feedStories.stories, times: $0) } ?? feedStories.stories
+            ids = stories.map(\.primary.card.id) + feedStories.muted
+        }
+        let byId = Dictionary(list.map { ($0.card.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { byId[$0] }
     }
 
     /// The view it shows, for the place kept when it's left (`KeptPlaces`).
@@ -1384,9 +1396,9 @@ struct JournalView: View {
         return model.index.live.contains { $0.isEntry && $0.archived && $0.vaultId == vault.id }
     }
 
-    private var effectiveFeedViewMode: FeedViewMode {
+    private var effectiveFeedViewMode: FeedNewsroomMode {
         if let vid = openReadableVault?.id, feedModeVaultId != vid {
-            return openReadableVault?.chat?.feed?.defaultMode == "latest" ? .latest : .forYou
+            return openReadableVault?.chat?.feed?.defaultMode == "latest" ? .stream : .forYou
         }
         return feedViewMode
     }
@@ -1395,7 +1407,6 @@ struct JournalView: View {
     private var chromeVisibility: SpaceChromeVisibility {
         let vault = currentSpaceVault
         let feedDefault: FeedDefaultMode = vault?.chat?.feed?.defaultMode == "latest" ? .latest : .forYou
-        let activeNewsroomMode: FeedNewsroomMode = effectiveFeedViewMode == .latest ? .stream : .forYou
         let canOpenAi = vault.map { $0.aiSession() != nil || $0.canOpenTempAi } ?? false
         return resolveSpaceChromeVisibility(
             SpaceChromeInput(
@@ -1415,7 +1426,7 @@ struct JournalView: View {
                 hasPinLock: vault?.isPrivate == true,
                 hasArchivedInFeedSpace: hasArchivedInFeedSpace,
                 feedDefaultMode: feedDefault,
-                newsroomMode: activeNewsroomMode,
+                newsroomMode: effectiveFeedViewMode,
                 aiMcpEnabled: model.isFeatureEnabled(FeatureFlags.aiMcp),
                 canOpenAiSession: canOpenAi
             )
@@ -1748,7 +1759,15 @@ struct JournalView: View {
                                     .padding(.top, 14)
                                 }
                             }
-                            ForEach(visibleGroups, id: \.id) { group in
+                            if isFeedSpaceStream, effectiveFeedViewMode == .explore { FeedExploreBanner() }
+                            if isFeedSpaceStream, effectiveFeedViewMode == .visual {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12, alignment: .top)], spacing: 12) {
+                                    ForEach(visible, id: \.card.id) { item in
+                                        feedPostCard(item.card, place: .wall).streamPlace(item.card.id).id(item.card.id)
+                                    }
+                                }
+                            }
+                            ForEach(isFeedSpaceStream && effectiveFeedViewMode == .visual ? [] : visibleGroups, id: \.id) { group in
                                 let units = group.units
                                 Section {
                                     ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
@@ -1813,13 +1832,23 @@ struct JournalView: View {
                                         if let searchHitIds, !searchHitIds.contains(item.card.id) { return false }
                                         return matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreSensitiveFilter: true)
                                     }.count : 0
-                                    let hasReadPostsUnderCurrentFilters: Bool = {
-                                        guard feedReadFilter == .unread, !activeSearch, !feedSavedOnly, !feedPinnedOnly else { return false }
-                                        return feedBase.contains { item in
+                                    let readUnderCurrentFilters: Int = {
+                                        guard feedReadFilter == .unread, !activeSearch, !feedSavedOnly, !feedPinnedOnly else { return 0 }
+                                        return feedBase.count { item in
                                             matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreReadFilter: true)
                                         }
                                     }()
-                                    if hiddenSens > 0 {
+                                    // The view itself found nothing among posts there are.
+                                    let nothingInView = effectiveFeedViewMode != .stream && feedStories.hasPosts
+                                    if nothingInView, let why = effectiveFeedViewMode.nothingFound {
+                                        Text(why)
+                                            .font(.subheadline)
+                                            .foregroundStyle(Theme.muted)
+                                            .multilineTextAlignment(.center)
+                                            .frame(maxWidth: 480)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 48)
+                                    } else if hiddenSens > 0 {
                                         VStack(spacing: 10) {
                                             Text("\(hiddenSens) \(hiddenSens == 1 ? "post" : "posts") from sensitive boards \(hiddenSens == 1 ? "is" : "are") hidden.")
                                                 .font(.subheadline)
@@ -1832,13 +1861,14 @@ struct JournalView: View {
                                         }
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 48)
-                                    } else if hasReadPostsUnderCurrentFilters {
+                                    } else if readUnderCurrentFilters > 0 {
                                         VStack(spacing: 10) {
-                                            Text("You're all caught up.")
+                                            Text("You’re all caught up (\(readUnderCurrentFilters) read \(readUnderCurrentFilters == 1 ? "post" : "posts")).")
                                                 .font(.subheadline)
                                                 .foregroundStyle(Theme.muted)
-                                            Button("Show all posts") {
-                                                feedReadFilter = .all
+                                            Button("Show read posts") {
+                                                feedReadFilter = .read
+                                                startFeedAgain()
                                             }
                                             .buttonStyle(.bordered)
                                             .controlSize(.small)
@@ -2298,6 +2328,9 @@ struct JournalView: View {
             return "of \(pickableCount.formatted())"
         } else if !chromeVisibility.showFeedNewsroom && filter.board == Board.state {
             return all.count(where: { $0.card.type == .todo }).formatted()
+        } else if chromeVisibility.showFeedNewsroom, effectiveFeedViewMode != .stream, effectiveFeedViewMode != .visual {
+            // The posts, not the stories they're in.
+            return feedStories.postCount.formatted()
         } else {
             return pickableCount.formatted()
         }
@@ -2519,94 +2552,7 @@ struct JournalView: View {
         let stopPicking: () -> Void = { picked = [] }
 
         if isFeedSpaceStream && card.feed != nil && !isPicking {
-            let _ = FeedDigestCacheStore.shared.revision
-            let _ = FeedAutoSummarizeStore.shared.revision
-            let cardVault = model.vault(card.vaultId)
-            let muteReason = FeedDisplay.feedMuteReason(
-                feed: card.feed,
-                textHaystack: "\(card.title) \(Doc.plainText(card.content))",
-                settings: openReadableVault?.chat?.feed ?? cardVault?.chat?.feed
-            )
-            let isSensitiveCard = isCardSensitiveInCurrentSpace(card)
-            let cardSourceKey = FeedDigest.feedSourceKey(card.feed)
-            let accId = model.accountId
-            let cardAi = resolvedCardAi(for: card)
-            let score = feedRankingScore(for: card, ai: cardAi)
-            FeedStreamCardView(
-                card: card,
-                currentSpaceName: openReadableVault?.name,
-                muteReason: muteReason,
-                isSensitive: isSensitiveCard,
-                ai: cardAi,
-                rankScore: score,
-                inForYou: effectiveFeedViewMode == .forYou,
-                isAiExpanded: expandedAiCardIds.contains(card.id),
-                generatingFullerSummary: enrichingDetailCardIds.contains(card.id),
-                onToggleAiExpanded: {
-                    let willOpen = !expandedAiCardIds.contains(card.id)
-                    if willOpen {
-                        expandedAiCardIds.insert(card.id)
-                        // The summary is the post, for many. One already read keeps its time, or it would jump in the
-                        // Read list, which goes by that, while it's being read.
-                        if !model.isFeedCardRead(card.id) { model.markFeedCardRead(card.id) }
-                        if FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) {
-                            let appModel = model
-                            FeedSignalsStore.shared.queue(
-                                accountId: accId,
-                                cardId: card.id,
-                                vaultId: card.vaultId,
-                                signal: "expand_summary",
-                                api: appModel.api,
-                                isCurrentAccount: { appModel.accountId == accId }
-                            )
-                        }
-                    } else {
-                        expandedAiCardIds.remove(card.id)
-                    }
-                },
-                onGenerateFullerSummary: {
-                    generateFullerSummary(for: card)
-                },
-                onFilterSource: { _ in
-                    guard !cardSourceKey.isEmpty else { return }
-                    feedSourceFilter = feedSourceFilter == cardSourceKey ? nil : cardSourceKey
-                },
-                onFilterCategory: { cat in feedCategoryFilter = feedCategoryFilter == cat ? nil : cat },
-                onFilterTopic: { topic in feedTopicFilter = feedTopicFilter == topic ? nil : topic },
-                onFilterLabel: { label in
-                    if let cur = feedLabelFilter, FeedDigest.feedLabelKey(cur) == FeedDigest.feedLabelKey(label) {
-                        feedLabelFilter = nil
-                    } else {
-                        feedLabelFilter = label
-                    }
-                }
-            )
-            .onAppear {
-                guard effectiveFeedViewMode == .forYou,
-                      FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
-                feedCardVisibleSince[card.id] = Repository.milliseconds()
-            }
-            .onDisappear {
-                guard let appearedAt = feedCardVisibleSince.removeValue(forKey: card.id),
-                      effectiveFeedViewMode == .forYou,
-                      window.page == .journal(filter),
-                      (openReadableVault?.id == card.vaultId || filter.feeds),
-                      window.openEntry != card.id,
-                      !FeedSignalsStore.shared.isEngaged(cardId: card.id),
-                      FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
-                let visibleMs = Repository.milliseconds() - appearedAt
-                if visibleMs >= FeedSignalsStore.skipVisibleMinMs {
-                    let appModel = model
-                    FeedSignalsStore.shared.queue(
-                        accountId: accId,
-                        cardId: card.id,
-                        vaultId: card.vaultId,
-                        signal: "skip",
-                        api: appModel.api,
-                        isCurrentAccount: { appModel.accountId == accId }
-                    )
-                }
-            }
+            feedRow(card)
         } else if MediaEntry.isPureMedia(card) {
             MediaBubbleView(
                 card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
@@ -2625,6 +2571,116 @@ struct JournalView: View {
                 highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
                 picking: isPicking, selection: selection, stopPicking: stopPicking
             )
+        }
+    }
+
+    /// Posts passed over say something about taste only where the list is ranked by it.
+    private var tracksFeedSkips: Bool { [.forYou, .highSignal, .explore].contains(effectiveFeedViewMode) }
+
+    @ViewBuilder
+    private func feedRow(_ card: Card) -> some View {
+        let story = effectiveFeedViewMode == .stream ? nil : feedStories.story(card.id)
+        if let story, story.ribbon != nil || story.exploratory {
+            FeedStoryCardView(story: story, isOpen: openStoryIds.contains(story.id)) {
+                openStoryIds.formSymmetricDifference([story.id])
+            } primary: {
+                feedPostCard(card, ranked: story.primary, place: .story)
+            } related: { item in
+                feedPostCard(item.card, ranked: item, place: .related)
+            }
+        } else {
+            feedPostCard(card, ranked: story?.primary)
+        }
+    }
+
+    @ViewBuilder
+    private func feedPostCard(_ card: Card, ranked: RankedFeedItem? = nil, place: FeedStreamCardView.Place = .alone) -> some View {
+        let _ = FeedDigestCacheStore.shared.revision
+        let _ = FeedAutoSummarizeStore.shared.revision
+        let cardVault = model.vault(card.vaultId)
+        let muteReason = FeedDisplay.feedMuteReason(
+            feed: card.feed,
+            textHaystack: "\(card.title) \(Doc.plainText(card.content))",
+            settings: openReadableVault?.chat?.feed ?? cardVault?.chat?.feed
+        )
+        let cardSourceKey = FeedDigest.feedSourceKey(card.feed)
+        let accId = model.accountId
+        let cardAi = resolvedCardAi(for: card)
+        FeedStreamCardView(
+            card: card,
+            currentSpaceName: openReadableVault?.name,
+            muteReason: muteReason,
+            isSensitive: isCardSensitiveInCurrentSpace(card),
+            ai: cardAi,
+            ranked: ranked,
+            place: place,
+            inForYou: effectiveFeedViewMode != .stream,
+            isAiExpanded: expandedAiCardIds.contains(card.id),
+            generatingFullerSummary: enrichingDetailCardIds.contains(card.id),
+            onToggleAiExpanded: {
+                let willOpen = !expandedAiCardIds.contains(card.id)
+                if willOpen {
+                    expandedAiCardIds.insert(card.id)
+                    // The summary is the post, for many. One already read keeps its time, or it would jump in the
+                    // Read list, which goes by that, while it's being read.
+                    if !model.isFeedCardRead(card.id) { model.markFeedCardRead(card.id) }
+                    if FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) {
+                        let appModel = model
+                        FeedSignalsStore.shared.queue(
+                            accountId: accId,
+                            cardId: card.id,
+                            vaultId: card.vaultId,
+                            signal: "expand_summary",
+                            api: appModel.api,
+                            isCurrentAccount: { appModel.accountId == accId }
+                        )
+                    }
+                } else {
+                    expandedAiCardIds.remove(card.id)
+                }
+            },
+            onGenerateFullerSummary: {
+                generateFullerSummary(for: card)
+            },
+            onFilterSource: { _ in
+                guard !cardSourceKey.isEmpty else { return }
+                feedSourceFilter = feedSourceFilter == cardSourceKey ? nil : cardSourceKey
+            },
+            onFilterCategory: { cat in feedCategoryFilter = feedCategoryFilter == cat ? nil : cat },
+            onFilterTopic: { topic in feedTopicFilter = feedTopicFilter == topic ? nil : topic },
+            onFilterLabel: { label in
+                if let cur = feedLabelFilter, FeedDigest.feedLabelKey(cur) == FeedDigest.feedLabelKey(label) {
+                    feedLabelFilter = nil
+                } else {
+                    feedLabelFilter = label
+                }
+            }
+        )
+        .onAppear {
+            guard tracksFeedSkips, place == .alone || place == .story,
+                  FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
+            feedCardVisibleSince[card.id] = Repository.milliseconds()
+        }
+        .onDisappear {
+            guard let appearedAt = feedCardVisibleSince.removeValue(forKey: card.id),
+                  tracksFeedSkips,
+                  window.page == .journal(filter),
+                  (openReadableVault?.id == card.vaultId || filter.feeds),
+                  window.openEntry != card.id,
+                  !FeedSignalsStore.shared.isEngaged(cardId: card.id),
+                  FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
+            let visibleMs = Repository.milliseconds() - appearedAt
+            if visibleMs >= FeedSignalsStore.skipVisibleMinMs {
+                let appModel = model
+                FeedSignalsStore.shared.queue(
+                    accountId: accId,
+                    cardId: card.id,
+                    vaultId: card.vaultId,
+                    signal: "skip",
+                    api: appModel.api,
+                    isCurrentAccount: { appModel.accountId == accId }
+                )
+            }
         }
     }
 
@@ -3140,11 +3196,11 @@ struct EmptyJournal: View {
         let desc: String = {
             if searching { return "Try other words." }
             if feedSpace {
-                if narrowed { return "No feed posts match these filters." }
-                return "No feed posts yet. Open Space settings to add or sync feed sources."
+                if narrowed { return "No feed posts match the current filters." }
+                return "No feed posts yet. Add or sync a feed source in this space’s settings to start reading."
             }
             if allFeeds {
-                if narrowed { return "No feed posts match these filters." }
+                if narrowed { return "No feed posts match the current filters." }
                 return "No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds."
             }
             if filter.reminder {

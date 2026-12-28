@@ -20,16 +20,21 @@ import kotlin.test.assertTrue
  * so Kotlin, Swift, and Web domain rules cannot silently drift apart.
  */
 class SpecVectorsTest {
-    private fun loadVector(name: String): JsonElement {
+    companion object {
         // Walk up from Gradle's working directory (`<repo>/android/core` or `<repo>/android`) to find `<repo>/spec/vectors/`.
-        val start = File(System.getProperty("user.dir")).canonicalFile
-        val file = generateSequence(start) { it.parentFile }
-            .firstNotNullOfOrNull { File(it, "spec/vectors/$name").takeIf(File::isFile) }
-            ?: error("Could not find spec/vectors/$name above $start")
-        val rawText = file.readText()
-        return runCatching { json.parseToJsonElement(rawText) }
-            .getOrElse { e -> throw IllegalStateException("Invalid JSON in $file: ${e.message}", e) }
+        private fun vectorFile(name: String): File {
+            val start = File(System.getProperty("user.dir")).canonicalFile
+            return generateSequence(start) { it.parentFile }
+                .firstNotNullOfOrNull { File(it, "spec/vectors/$name").takeIf(File::isFile) }
+                ?: error("Could not find spec/vectors/$name above $start")
+        }
+
+        fun vectorText(name: String): String = vectorFile(name).readText()
     }
+
+    private fun loadVector(name: String): JsonElement =
+        runCatching { json.parseToJsonElement(vectorText(name)) }
+            .getOrElse { e -> throw IllegalStateException("Invalid JSON in spec/vectors/$name: ${e.message}", e) }
 
     private fun requireArray(root: JsonElement, key: String): List<JsonElement> {
         val items = assertNotNull(root[key].arr, "Missing array '$key'")

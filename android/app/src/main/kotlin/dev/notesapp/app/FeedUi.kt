@@ -97,7 +97,9 @@ import dev.notesapp.core.DcardParser
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedCardAi
 import dev.notesapp.core.FeedDisplay
-import dev.notesapp.core.FeedRankReason
+import dev.notesapp.core.FeedDigest
+import dev.notesapp.core.FeedNewsroomMode
+import dev.notesapp.core.RankedFeedItem
 import dev.notesapp.core.FeedReadFilter
 import dev.notesapp.core.FeedTimeRange
 import dev.notesapp.core.ForwardEntry
@@ -588,13 +590,14 @@ data class FeedTopicOption(
  * - `Pinned` toggle chip (when pinned posts exist or active)
  * - `Saved` bookmark filter toggle (distinct from Save to Space)
  * - `Sensitive` opt-in filter toggle (plain label without count; hidden when filtering directly into a sensitive board)
- * - `Briefing & Ask` button and `Clear all` when narrowed
+ * - `Clear all` when narrowed
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FeedSpaceFilterBar(
-    feedMode: String,
-    onModeChange: (String) -> Unit,
+    feedMode: FeedNewsroomMode,
+    onModeChange: (FeedNewsroomMode) -> Unit,
+    canOpenBriefing: Boolean = false,
     boards: List<FeedBoardOption>,
     selectedSourceKey: String?,
     onSelectSource: (String?) -> Unit,
@@ -619,8 +622,6 @@ fun FeedSpaceFilterBar(
     showSensitiveChip: Boolean,
     showSensitive: Boolean,
     onToggleSensitive: () -> Unit,
-    showNewsroomButton: Boolean = false,
-    onOpenNewsroom: (() -> Unit)? = null,
     onClearAll: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -648,44 +649,12 @@ fun FeedSpaceFilterBar(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        // For You / Latest segmented toggle
-        Row(
-            Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(Theme.sunken)
-                .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
-                .padding(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val forYouActive = feedMode != "latest"
-            Text(
-                text = "For You",
-                fontSize = 12.sp,
-                fontWeight = if (forYouActive) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (forYouActive) Theme.accent else Theme.muted,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (forYouActive) Theme.surface else Color.Transparent)
-                    .clickable { onModeChange("for-you") }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            )
-            Text(
-                text = "Latest",
-                fontSize = 12.sp,
-                fontWeight = if (!forYouActive) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (!forYouActive) Theme.accent else Theme.muted,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (!forYouActive) Theme.surface else Color.Transparent)
-                    .clickable { onModeChange("latest") }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            )
-        }
+        FeedViewChip(feedMode, canOpenBriefing, onModeChange)
 
         // Board / source selector
         if (boards.size >= 2 || selectedSourceKey != null || boards.any { it.sensitive }) {
             val activeBoard = boards.firstOrNull { it.sourceKey == selectedSourceKey }
-            val boardLabel = activeBoard?.label ?: selectedSourceKey?.let { dev.notesapp.core.FeedDigest.formatSourceKeyLabel(it) } ?: "All boards"
+            val boardLabel = activeBoard?.label ?: selectedSourceKey?.let { dev.notesapp.core.FeedDigest.formatSourceKeyLabel(it) } ?: "Source"
             Box {
                 Row(
                     modifier = Modifier
@@ -720,7 +689,7 @@ fun FeedSpaceFilterBar(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                "All boards",
+                                "All sources",
                                 fontWeight = if (selectedSourceKey == null) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (selectedSourceKey == null) Theme.accent else Theme.text,
                             )
@@ -1101,23 +1070,6 @@ fun FeedSpaceFilterBar(
             }
         }
 
-        // Interactive Newsroom (On-demand AI Briefing & Ask My Feed)
-        if (showNewsroomButton && onOpenNewsroom != null) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Theme.accentSoft)
-                    .border(1.dp, Theme.accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
-                    .clickable(onClick = onOpenNewsroom)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(13.dp), tint = Theme.accent)
-                Text("Briefing & Trends", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
-            }
-        }
-
         if (hasNonDefaultFilter && onClearAll != null) {
             Text(
                 text = "Clear all",
@@ -1183,8 +1135,9 @@ fun FeedPostCard(
     allowAiExpand: Boolean = false,
     onExpandSummary: (() -> Unit)? = null,
     onOpenComments: () -> Unit = onOpen,
-    rankScore: Int? = null,
-    rankReasons: List<FeedRankReason> = emptyList(),
+    /** Its score and why, in the views that rank. */
+    ranked: RankedFeedItem? = null,
+    place: FeedCardPlace = FeedCardPlace.ALONE,
     /** Whether taking back a like, or a Less like this, says so: in Latest, where nothing else shows it. */
     sayTakenBack: Boolean = false,
 ) {
@@ -1202,8 +1155,11 @@ fun FeedPostCard(
     }
     val (_, parsedTitle) = remember(feed, card.title) { FeedDisplay.parseFeedTitle(feed, card.title) }
     val displayTitle = parsedTitle.ifBlank { card.displayTitle }
-    val excerpt = remember(card.id, card.updatedAt, feed.images, feed.platform) {
-        FeedDisplay.feedPreviewExcerpt(card.content, feed.images, maxChars = 240, platform = feed.platform)
+    val related = place == FeedCardPlace.RELATED
+    val wall = place == FeedCardPlace.WALL
+    val excerpt = remember(card.id, card.updatedAt, feed.images, feed.platform, place) {
+        val most = when (place) { FeedCardPlace.RELATED -> 180; FeedCardPlace.WALL -> 140; else -> 240 }
+        FeedDisplay.feedPreviewExcerpt(card.content, feed.images, maxChars = most, platform = feed.platform)
     }
     val relTime = remember(card.createdAt) { FeedDisplay.formatRelativeFeedTime(card.createdAt) }
     val commentCount = FeedDisplay.effectiveFeedCommentCount(card, liveCommentCount)
@@ -1241,19 +1197,19 @@ fun FeedPostCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .then(if (place == FeedCardPlace.ALONE || wall) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
             .background(cardBg)
-            .border(1.dp, Theme.line, RoundedCornerShape(14.dp))
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .then(if (place == FeedCardPlace.ALONE || wall) Modifier.border(1.dp, Theme.line, RoundedCornerShape(14.dp)) else Modifier)
+            .clickable(onClick = onOpen),
     ) {
+        if (wall) FeedWallMedia(card, previewImages, allowImageProxy, onOpen)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = if (related) 0.dp else 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top,
         ) {
             // Left column: Avatar + unread dot
-            Column(
+            if (!related && !wall) Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.padding(top = 2.dp),
@@ -1349,21 +1305,21 @@ fun FeedPostCard(
                         if (card.pinnedAt != null) {
                             Icon(Icons.Outlined.PushPin, "Pinned", Modifier.size(12.dp), tint = Theme.accent)
                         }
-                        if (rankScore != null) {
+                        if (ranked != null && !related) {
                             Row(
                                 modifier = Modifier
-                                    .semantics { contentDescription = "Rank score $rankScore" }
+                                    .semantics { contentDescription = "Rank score ${ranked.score}" }
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(if (showWhyRanked) Theme.accentSoft else Theme.sunken)
                                     .border(1.dp, if (showWhyRanked) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                    .clickable(enabled = rankReasons.isNotEmpty()) { showWhyRanked = !showWhyRanked }
+                                    .clickable { showWhyRanked = !showWhyRanked }
                                     .padding(horizontal = 6.dp, vertical = 1.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(Icons.Outlined.StarOutline, null, Modifier.size(11.dp), tint = Theme.accent)
                                 Text(
-                                    text = "$rankScore",
+                                    text = "${ranked.score}",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Theme.accent,
@@ -1519,7 +1475,10 @@ fun FeedPostCard(
                 }
 
                 // Title
-                if (displayTitle.isNotBlank()) {
+                if (wall) {
+                    val caption = aiSummary?.summary?.trim().takeIf { allowAiExpand }.orEmpty().ifEmpty { displayTitle.ifBlank { excerpt } }
+                    if (caption.isNotBlank()) Text(caption, fontSize = 13.sp, lineHeight = 18.sp, color = titleColor)
+                } else if (displayTitle.isNotBlank()) {
                     Text(
                         text = displayTitle,
                         fontSize = 15.sp,
@@ -1532,7 +1491,7 @@ fun FeedPostCard(
                 }
 
                 // Expandable 2-tier AI summary (unclamped summary -> inline fuller detailSummary, steady typography, expand_summary signal)
-                if (allowAiExpand && aiSummary != null && aiSummary.summary.isNotBlank()) {
+                if (!wall && allowAiExpand && aiSummary != null && aiSummary.summary.isNotBlank()) {
                     FeedCardExpandableAiSummary(
                         card = card,
                         ai = aiSummary,
@@ -1544,7 +1503,7 @@ fun FeedPostCard(
                 }
 
                 // Multi-line excerpt
-                if (excerpt.isNotBlank() && excerpt != displayTitle) {
+                if (!wall && excerpt.isNotBlank() && excerpt != displayTitle && !excerpt.equals(aiSummary?.summary?.trim(), ignoreCase = true)) {
                     Text(
                         text = excerpt,
                         fontSize = 13.5.sp,
@@ -1556,7 +1515,7 @@ fun FeedPostCard(
                 }
 
                 // Compact preview thumbnails (Dcard stickers render compact, borderless, max 140dp)
-                if (previewImages.isNotEmpty()) {
+                if (previewImages.isNotEmpty() && !related && !wall) {
                     val allStickers = previewImages.all { FeedDisplay.isDcardStickerUrl(it) }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -1586,13 +1545,18 @@ fun FeedPostCard(
                     }
                 }
 
-                // Dcard clickable #topic chips
-                if (feed.dcardTopics.isNotEmpty()) {
+                // Dcard's own tags, then the AI's topics; each filters the feed
+                val topics = remember(feed.dcardTopics, aiSummary, allowAiExpand) {
+                    val own = feed.dcardTopics.take(3)
+                    val known = own.mapTo(HashSet()) { FeedDigest.feedLabelKey(it) }
+                    own + aiSummary?.labels.orEmpty().takeIf { allowAiExpand }.orEmpty().filter { known.add(FeedDigest.feedLabelKey(it)) }.take(3)
+                }
+                if (topics.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        for (topic in feed.dcardTopics.take(5)) {
+                        for (topic in topics) {
                             Text(
                                 text = "#$topic",
                                 fontSize = 11.5.sp,
@@ -1607,42 +1571,7 @@ fun FeedPostCard(
                     }
                 }
 
-                // Expandable "Why ranked" explanation (when ★ score pill is tapped)
-                if (showWhyRanked && rankScore != null && rankReasons.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Theme.sunken)
-                            .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "Why ranked (score $rankScore):",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Theme.muted,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            for (reason in rankReasons) {
-                                val deltaText = if (reason.delta >= 0) "+${reason.delta}" else "${reason.delta}"
-                                Text(
-                                    text = "${reason.text} ($deltaText)",
-                                    fontSize = 11.sp,
-                                    color = Theme.text,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Theme.surface)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                if (showWhyRanked && ranked != null && !related) FeedWhyRanked(ranked)
 
                 // Footer stats & interactive Like / Save row (synced across For You, Latest, and Detail)
                 FeedStatsStrip(

@@ -110,6 +110,12 @@ object FeedInteractionsStore {
         val confirmedSaved = HashMap<String, Long>()
         val cardVaults = HashMap<String, String>()
         val cardAiById = LinkedHashMap<String, FeedCardAi>()
+        /** What each post is about, for matching taste by meaning. Only in memory, never written to the device. */
+        val embeddings = HashMap<String, String>()
+        /** Whether [profile] is the server's, so a change to a part of it can be saved without losing the rest. */
+        var profileFromServer = false
+        /** Scopes ranked before anything of theirs was fetched: the first fetch may still reorder them. */
+        val provisionalSnapshots = HashSet<String>()
         var profile: FeedTasteProfile = FeedTasteProfile()
         var configuredSources: List<ConfiguredFeedSource> = emptyList()
         var aiAvailable: Boolean = false
@@ -212,6 +218,7 @@ object FeedInteractionsStore {
         synchronized(lock) {
             val st = stateOf(accountId)
             return st.rankingSnapshots.getOrPut(scopeKey) {
+                if (st.scopeFetchedAt[scopeKey] == null) st.provisionalSnapshots += scopeKey
                 FeedRankingSnapshot(st.profile, st.votes.toMap(), fallbackNow)
             }
         }
@@ -230,6 +237,24 @@ object FeedInteractionsStore {
             st.rankingSnapshots[scopeKey] = fresh
             return fresh
         }
+    }
+
+    /** Whether a scope's likes and AI are here, from the device or the server, so its order can be kept. */
+    fun isHydrated(accountId: String?, vaultId: String?): Boolean {
+        if (accountId.isNullOrBlank() || accountId == "local") return false
+        synchronized(lock) { return states[accountId]?.scopeFetchedAt?.containsKey(vaultId?.takeIf { it.isNotBlank() } ?: "all") == true }
+    }
+
+    /** The taste profile as the server has it, or null while it isn't known. */
+    fun serverProfileOf(accountId: String?): FeedTasteProfile? {
+        if (accountId.isNullOrBlank() || accountId == "local") return null
+        synchronized(lock) { return states[accountId]?.takeIf { it.profileFromServer }?.profile }
+    }
+
+    fun vectorsSnapshot(accountId: String?): Map<String, ByteArray> {
+        if (accountId.isNullOrBlank() || accountId == "local") return emptyMap()
+        val kept = synchronized(lock) { states[accountId]?.embeddings?.toMap() } ?: return emptyMap()
+        return kept.mapNotNull { (id, raw) -> dev.notesapp.core.PhotoVision.decodeEmbedding(raw)?.let { id to it } }.toMap()
     }
 
     fun cardAiSnapshot(accountId: String?): Map<String, FeedCardAi> {
@@ -476,6 +501,7 @@ object FeedInteractionsStore {
                 .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
             langChanged = prevExplicitLang != nextExplicitLang
             st.profile = profile
+            st.profileFromServer = true
             st.profileEpoch++
             if (explicit) {
                 val liveVotes = st.votes.toMap()
@@ -716,7 +742,7 @@ object FeedInteractionsStore {
                     touchScopeLruLocked(st, scopeKey, lastFetched)
                     return
                 }
-                hadPriorCacheAtStart = lastFetched != null || scopeKey in st.rankingSnapshots
+                hadPriorCacheAtStart = lastFetched != null || (scopeKey in st.rankingSnapshots && scopeKey !in st.provisionalSnapshots)
                 val inflight = st.inflightScopes[scopeKey]
                 if (inflight != null) {
                     existingDeferred = inflight
@@ -865,6 +891,7 @@ object FeedInteractionsStore {
                                 val remoteLangChanged = (st.scopeFetchedAt.isNotEmpty() || st.cardAiById.isNotEmpty()) &&
                                     prevExplicitLang != nextExplicitLang
                                 st.profile = res.profile
+                                st.profileFromServer = true
                                 profileUpdated = true
                                 if (remoteLangChanged) {
                                     // Remote language change detected: invalidate only scopes inheriting global
@@ -891,6 +918,8 @@ object FeedInteractionsStore {
                             for (ai in filteredEnrichments) {
                                 if (putCardAiLocked(st, ai)) enrichmentsAdded = true
                             }
+                            st.embeddings.putAll(res.embeddings)
+                            st.embeddings.keys.retainAll(st.cardAiById.keys)
                             touchScopeLruLocked(st, scopeKey, fetchedAtNow)
                             if (trimmedVaultId != null) {
                                 st.scopeSummaryLangs[trimmedVaultId] = normalizedSpaceLang
@@ -898,6 +927,7 @@ object FeedInteractionsStore {
                             // Freeze `For You` order across background SWR hydration (`hadPriorCacheAtStart && !needForcedRefetch`):
                             // update ranking snapshot ONLY on cold load or explicit forced refresh.
                             if (!hadPriorCacheAtStart || needForcedRefetch || scopeKey !in st.rankingSnapshots) {
+                                st.provisionalSnapshots.remove(scopeKey)
                                 st.rankingSnapshots[scopeKey] = FeedRankingSnapshot(st.profile, st.votes.toMap(), fetchedAtNow)
                             }
                             if (prefs != null && trimmedVaultId != null && mayPersist?.invoke(trimmedVaultId) == true) {
@@ -1336,8 +1366,10 @@ object FeedInteractionsStore {
                         changed = true
                     }
                 }
+                st.embeddings.keys.retainAll(st.cardAiById.keys)
             }
         }
+        FeedOrders.forgetAll()
         removePersistedScopes(accountId, vaultIds)
         FeedSignalCollector.evictVaults(accountId, vaultIds)
         if (changed) version++
@@ -1346,6 +1378,7 @@ object FeedInteractionsStore {
 
     /** Clears interaction & SWR cache state for one account or all accounts (optionally wiping persisted disk cache on sign-out). */
     fun clear(accountId: String? = null, forgetDisk: Boolean = false) {
+        FeedOrders.forgetAll()
         val orphanedHydrations = ArrayList<CompletableDeferred<Boolean>>()
         synchronized(lock) {
             if (accountId == null) {

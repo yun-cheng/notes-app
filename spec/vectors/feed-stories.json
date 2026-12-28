@@ -1,0 +1,2033 @@
+{
+ "$schemaVersion": 1,
+ "$description": "How the feed's views score, group and order posts. Expected values come from src/domain/feedDigest.ts; web, NotesKit and Android :core all run them.",
+ "nowIso": "2026-12-28T12:00:00Z",
+ "cards": [
+  {
+   "id": "s01",
+   "title": "Apple M5 launch: what changed",
+   "body": "Chip details.",
+   "ageHours": 5,
+   "feed": {
+    "platform": "rss",
+    "source": "tech.example.com",
+    "url": "https://tech.example.com/m5",
+    "author": "Dana Lee"
+   },
+   "ai": {
+    "quality": 4,
+    "kind": "launch",
+    "labels": [
+     "Hardware",
+     "Apple"
+    ],
+    "summary": "Apple announced the M5.",
+    "clusterKey": "Apple M5 Launch!",
+    "clusterTitle": "Apple M5 launch",
+    "entities": [
+     "Apple",
+     "M5"
+    ]
+   },
+   "vector": "WgoABQ=="
+  },
+  {
+   "id": "s02",
+   "title": "[情報] M5 實測效能出爐",
+   "body": "跑分整理。",
+   "ageHours": 4,
+   "feed": {
+    "platform": "ptt",
+    "pttBoard": "MobileComm",
+    "pttPushScore": 45,
+    "pttCommentCount": 60,
+    "author": "bench"
+   },
+   "ai": {
+    "quality": 5,
+    "kind": "news",
+    "labels": [
+     "Hardware"
+    ],
+    "summary": "M5 benchmarks.",
+    "clusterKey": "apple-m5-launch",
+    "clusterTitle": "Apple M5 launch",
+    "entities": [
+     "M5"
+    ]
+   },
+   "vector": "UBQFAA=="
+  },
+  {
+   "id": "s03",
+   "title": "M5 值得換嗎",
+   "body": "大家怎麼看",
+   "ageHours": 6,
+   "feed": {
+    "platform": "dcard",
+    "dcardForum": "3c",
+    "author": "匿名",
+    "dcardLikeCount": 120,
+    "dcardCommentCount": 45,
+    "dcardImpressions": 80000
+   },
+   "ai": {
+    "quality": 4,
+    "kind": "opinion",
+    "labels": [
+     "Hardware",
+     "Buying advice"
+    ],
+    "summary": "Worth upgrading?",
+    "clusterKey": "apple-m5-launch",
+    "clusterTitle": "",
+    "entities": []
+   }
+  },
+  {
+   "id": "s04",
+   "title": "Apple M5 rumours",
+   "body": "Early talk.",
+   "ageHours": 221,
+   "feed": {
+    "platform": "rss",
+    "source": "old.example.com",
+    "url": "https://old.example.com/rumours"
+   },
+   "ai": {
+    "quality": 3,
+    "kind": "news",
+    "labels": [
+     "Hardware"
+    ],
+    "summary": "Rumours.",
+    "clusterKey": "apple-m5-launch",
+    "clusterTitle": "Apple M5 rumours",
+    "entities": []
+   }
+  },
+  {
+   "id": "s05",
+   "title": "[標的] 2330 台積電AI晶片",
+   "body": "多",
+   "ageHours": 3,
+   "feed": {
+    "platform": "ptt",
+    "pttBoard": "Stock",
+    "pttPushScore": 30,
+    "pttCommentCount": 80,
+    "author": "bull"
+   }
+  },
+  {
+   "id": "s06",
+   "title": "Re: [標的] 2330   台積電AI晶片",
+   "body": "空",
+   "ageHours": 2,
+   "feed": {
+    "platform": "ptt",
+    "pttBoard": "Stock",
+    "pttPushScore": 5,
+    "pttCommentCount": 12,
+    "author": "bear"
+   }
+  },
+  {
+   "id": "s07",
+   "title": "[新聞] 台股收盤",
+   "body": "指數",
+   "ageHours": 8,
+   "feed": {
+    "platform": "ptt",
+    "pttBoard": "Stock",
+    "pttPushScore": 12,
+    "pttCommentCount": 40
+   }
+  },
+  {
+   "id": "s08",
+   "title": "[公告] 板規更新",
+   "body": "請詳閱",
+   "ageHours": 30,
+   "feed": {
+    "platform": "ptt",
+    "pttBoard": "Stock",
+    "pttPushScore": 2,
+    "pttCommentCount": 1
+   }
+  },
+  {
+   "id": "s09",
+   "title": "Buy this token now",
+   "body": "Sponsored airdrop.",
+   "ageHours": 1,
+   "feed": {
+    "platform": "rss",
+    "source": "spam.example.com",
+    "url": "https://spam.example.com/ad"
+   },
+   "ai": {
+    "quality": 1,
+    "kind": "promo",
+    "labels": [
+     "Crypto"
+    ],
+    "summary": "Token ad.",
+    "clusterKey": "",
+    "clusterTitle": "",
+    "entities": []
+   }
+  },
+  {
+   "id": "s10",
+   "title": "How work-stealing schedulers behave",
+   "body": "Long read on Rust.",
+   "ageHours": 20,
+   "feed": {
+    "platform": "rss",
+    "source": "blog.example.com",
+    "url": "https://blog.example.com/sched",
+    "author": "Kim"
+   },
+   "ai": {
+    "quality": 5,
+    "kind": "deep-dive",
+    "labels": [
+     "Systems",
+     "Rust"
+    ],
+    "summary": "Scheduler internals.",
+    "clusterKey": "",
+    "clusterTitle": "",
+    "entities": [
+     "Rust"
+    ]
+   },
+   "vote": 1,
+   "vector": "CloAAA=="
+  },
+  {
+   "id": "s11",
+   "title": "[爆卦] 名人八卦整理",
+   "body": "內文",
+   "ageHours": 2,
+   "feed": {
+    "platform": "ptt",
+    "pttBoard": "Gossiping",
+    "pttPushScore": -40,
+    "pttCommentCount": 200
+   }
+  },
+  {
+   "id": "s12",
+   "title": "失戀了怎麼辦",
+   "body": "求安慰",
+   "ageHours": 10,
+   "feed": {
+    "platform": "dcard",
+    "dcardForum": "mood",
+    "author": "匿名",
+    "dcardLikeCount": 300,
+    "dcardCommentCount": 90,
+    "dcardTopics": [
+     "感情",
+     "心情",
+     "love story"
+    ]
+   }
+  },
+  {
+   "id": "s13",
+   "title": "週末美食散步",
+   "body": "照片如下",
+   "ageHours": 12,
+   "feed": {
+    "platform": "dcard",
+    "dcardForum": "food",
+    "author": "匿名",
+    "dcardLikeCount": 80,
+    "dcardCommentCount": 10,
+    "dcardTopics": [
+     "美食"
+    ],
+    "images": [
+     "https://megapx.example.com/a.jpg"
+    ]
+   },
+   "ai": {
+    "quality": 4,
+    "kind": "visual",
+    "labels": [
+     "Food"
+    ],
+    "summary": "A food walk.",
+    "clusterKey": "",
+    "clusterTitle": "",
+    "entities": []
+   }
+  },
+  {
+   "id": "s14",
+   "title": "City council passes the budget",
+   "body": "Details inside.",
+   "ageHours": 14,
+   "feed": {
+    "platform": "rss",
+    "source": "news.example.com",
+    "url": "https://news.example.com/budget"
+   },
+   "ai": {
+    "quality": 3,
+    "kind": "news",
+    "labels": [
+     "Local politics"
+    ],
+    "summary": "Budget passed.",
+    "clusterKey": "",
+    "clusterTitle": "",
+    "entities": []
+   },
+   "vote": -1
+  },
+  {
+   "id": "s15",
+   "title": "Garden notes for winter",
+   "body": "Mulch and wait.",
+   "ageHours": 16,
+   "feed": {
+    "platform": "rss",
+    "source": "garden.example.com",
+    "url": "https://garden.example.com/winter"
+   },
+   "ai": {
+    "quality": 4,
+    "kind": "personal",
+    "labels": [
+     "Gardening"
+    ],
+    "summary": "Winter garden tips.",
+    "clusterKey": "",
+    "clusterTitle": "",
+    "entities": []
+   },
+   "vector": "AABaCg=="
+  },
+  {
+   "id": "s16",
+   "title": "A quiet library opens",
+   "body": "Reading rooms.",
+   "ageHours": 40,
+   "feed": {
+    "platform": "rss",
+    "source": "news.example.com",
+    "url": "https://news.example.com/library"
+   },
+   "ai": {
+    "quality": 3,
+    "kind": "news",
+    "labels": [
+     "Local life"
+    ],
+    "summary": "A new library.",
+    "clusterKey": "",
+    "clusterTitle": "",
+    "entities": []
+   }
+  },
+  {
+   "id": "s17",
+   "title": "Old but pinned",
+   "body": "Keep this.",
+   "ageHours": 480,
+   "feed": {
+    "platform": "rss",
+    "source": "blog.example.com",
+    "url": "https://blog.example.com/pinned"
+   },
+   "pinned": true
+  },
+  {
+   "id": "s18",
+   "title": "Fw: [請益] 面試準備",
+   "body": "請問大家",
+   "ageHours": 9,
+   "feed": {
+    "platform": "ptt",
+    "pttBoard": "Soft_Job",
+    "author": "opdev",
+    "pttPushLabel": "爆"
+   },
+   "ai": {
+    "quality": 4,
+    "kind": "opinion",
+    "labels": [
+     "Careers"
+    ],
+    "summary": "Interview prep.",
+    "clusterKey": "",
+    "clusterTitle": "",
+    "entities": []
+   }
+  }
+ ],
+ "profiles": {
+  "fresh": {},
+  "avid reader": {
+   "readingBudget": {
+    "emaDailyReads": 40,
+    "todayDay": "2026-12-28",
+    "todayReads": 48
+   }
+  },
+  "taste": {
+   "interestPrompt": "More AI and Rust, less crypto; avoid 八卦",
+   "labelWeights": {
+    "hardware": 1,
+    "crypto": -2
+   },
+   "authorWeights": {
+    "kim": 2,
+    "bear": -1
+   },
+   "kindWeights": {
+    "promo": -1
+   },
+   "sourceWeights": {
+    "ptt:mobilecomm": 1,
+    "rss:spam.example.com": -2
+   },
+   "learnedLabels": {
+    "food": 0.8,
+    "careers": 0.7,
+    "local politics": -0.5
+   },
+   "learnedAuthors": {
+    "dana lee": 0.5
+   },
+   "learnedKinds": {
+    "visual": 0.6
+   },
+   "learnedKeywords": {
+    "台積電": 0.4,
+    "schedulers": -0.6
+   },
+   "sourceStats": {
+    "ptt:stock": {
+     "a": 14,
+     "b": 3,
+     "elapsedDays": 10
+    },
+    "dcard:mood": {
+     "a": 2,
+     "b": 12,
+     "elapsedDays": 2
+    }
+   },
+   "serendipity": 0.3,
+   "posVec": "WhQAAA==",
+   "negVec": "AABQFA=="
+  }
+ },
+ "cases": [
+  {
+   "name": "For You, nothing learned yet",
+   "profile": "fresh",
+   "expected": [
+    {
+     "id": "card:s10",
+     "headline": "How work-stealing schedulers behave",
+     "score": 111,
+     "posts": [
+      {
+       "id": "s10",
+       "score": 111,
+       "reasons": [
+        "High signal (5/5)",
+        "Liked",
+        "Deep dive"
+       ]
+      }
+     ],
+     "labels": [
+      "Systems",
+      "Rust"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "cluster:apple-m5-launch:s02",
+     "headline": "Apple M5 launch",
+     "score": 110,
+     "posts": [
+      {
+       "id": "s02",
+       "score": 106,
+       "reasons": [
+        "High signal (5/5)",
+        "Fresh",
+        "Fast rising in MobileComm"
+       ]
+      },
+      {
+       "id": "s03",
+       "score": 95,
+       "reasons": [
+        "Fresh",
+        "Fast rising in 3C",
+        "High signal (4/5)"
+       ]
+      },
+      {
+       "id": "s01",
+       "score": 81,
+       "reasons": [
+        "Fresh",
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware",
+      "Buying advice",
+      "Apple"
+     ],
+     "platforms": [
+      "ptt",
+      "dcard",
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s18",
+     "headline": "Fw: [請益] 面試準備",
+     "score": 91,
+     "posts": [
+      {
+       "id": "s18",
+       "score": 91,
+       "reasons": [
+        "High signal (4/5)",
+        "Fast rising in Soft_Job"
+       ]
+      }
+     ],
+     "labels": [
+      "Careers"
+     ],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "cluster:ptt:stock:2330-台積電ai晶片:s05",
+     "headline": "[標的] 2330 台積電AI晶片",
+     "score": 80,
+     "posts": [
+      {
+       "id": "s05",
+       "score": 76,
+       "reasons": [
+        "Fresh",
+        "Fast rising in Stock"
+       ]
+      },
+      {
+       "id": "s06",
+       "score": 66,
+       "reasons": [
+        "Fresh"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s15",
+     "headline": "Garden notes for winter",
+     "score": 77,
+     "posts": [
+      {
+       "id": "s15",
+       "score": 77,
+       "reasons": [
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Gardening"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s13",
+     "headline": "週末美食散步",
+     "score": 75,
+     "posts": [
+      {
+       "id": "s13",
+       "score": 75,
+       "reasons": [
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Food"
+     ],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s04",
+     "headline": "Apple M5 rumours",
+     "score": 42,
+     "posts": [
+      {
+       "id": "s04",
+       "score": 42,
+       "reasons": []
+      }
+     ],
+     "labels": [
+      "Hardware"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s12",
+     "headline": "失戀了怎麼辦",
+     "score": 71,
+     "posts": [
+      {
+       "id": "s12",
+       "score": 71,
+       "reasons": [
+        "Heating up"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s11",
+     "headline": "[爆卦] 名人八卦整理",
+     "score": 65,
+     "posts": [
+      {
+       "id": "s11",
+       "score": 65,
+       "reasons": [
+        "Fresh",
+        "Heavily downvoted on source"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s07",
+     "headline": "[新聞] 台股收盤",
+     "score": 63,
+     "posts": [
+      {
+       "id": "s07",
+       "score": 63,
+       "reasons": []
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s08",
+     "headline": "[公告] 板規更新",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s08",
+       "score": 55,
+       "reasons": []
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s16",
+     "headline": "A quiet library opens",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s16",
+       "score": 55,
+       "reasons": []
+      }
+     ],
+     "labels": [
+      "Local life"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s17",
+     "headline": "Old but pinned",
+     "score": 52,
+     "posts": [
+      {
+       "id": "s17",
+       "score": 52,
+       "reasons": [
+        "Pinned"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s09",
+     "headline": "Buy this token now",
+     "score": 29,
+     "posts": [
+      {
+       "id": "s09",
+       "score": 29,
+       "reasons": [
+        "Low signal (1/5)",
+        "Fresh",
+        "Promo"
+       ]
+      }
+     ],
+     "labels": [
+      "Crypto"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s14",
+     "headline": "City council passes the budget",
+     "score": 25,
+     "posts": [
+      {
+       "id": "s14",
+       "score": 25,
+       "reasons": [
+        "Downvoted"
+       ]
+      }
+     ],
+     "labels": [
+      "Local politics"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    }
+   ]
+  },
+  {
+   "name": "For You, a reader who opens many posts gets more from outside",
+   "profile": "avid reader",
+   "expected": [
+    {
+     "id": "card:s10",
+     "headline": "How work-stealing schedulers behave",
+     "score": 111,
+     "posts": [
+      {
+       "id": "s10",
+       "score": 111,
+       "reasons": [
+        "High signal (5/5)",
+        "Liked",
+        "Deep dive"
+       ]
+      }
+     ],
+     "labels": [
+      "Systems",
+      "Rust"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "cluster:apple-m5-launch:s02",
+     "headline": "Apple M5 launch",
+     "score": 110,
+     "posts": [
+      {
+       "id": "s02",
+       "score": 106,
+       "reasons": [
+        "High signal (5/5)",
+        "Fresh",
+        "Fast rising in MobileComm"
+       ]
+      },
+      {
+       "id": "s03",
+       "score": 95,
+       "reasons": [
+        "Fresh",
+        "Fast rising in 3C",
+        "High signal (4/5)"
+       ]
+      },
+      {
+       "id": "s01",
+       "score": 81,
+       "reasons": [
+        "Fresh",
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware",
+      "Buying advice",
+      "Apple"
+     ],
+     "platforms": [
+      "ptt",
+      "dcard",
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s18",
+     "headline": "Fw: [請益] 面試準備",
+     "score": 91,
+     "posts": [
+      {
+       "id": "s18",
+       "score": 91,
+       "reasons": [
+        "High signal (4/5)",
+        "Fast rising in Soft_Job"
+       ]
+      }
+     ],
+     "labels": [
+      "Careers"
+     ],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "cluster:ptt:stock:2330-台積電ai晶片:s05",
+     "headline": "[標的] 2330 台積電AI晶片",
+     "score": 80,
+     "posts": [
+      {
+       "id": "s05",
+       "score": 76,
+       "reasons": [
+        "Fresh",
+        "Fast rising in Stock"
+       ]
+      },
+      {
+       "id": "s06",
+       "score": 66,
+       "reasons": [
+        "Fresh"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s17",
+     "headline": "Old but pinned",
+     "score": 52,
+     "posts": [
+      {
+       "id": "s17",
+       "score": 52,
+       "reasons": [
+        "Pinned"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s15",
+     "headline": "Garden notes for winter",
+     "score": 77,
+     "posts": [
+      {
+       "id": "s15",
+       "score": 77,
+       "reasons": [
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Gardening"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s13",
+     "headline": "週末美食散步",
+     "score": 75,
+     "posts": [
+      {
+       "id": "s13",
+       "score": 75,
+       "reasons": [
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Food"
+     ],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s12",
+     "headline": "失戀了怎麼辦",
+     "score": 71,
+     "posts": [
+      {
+       "id": "s12",
+       "score": 71,
+       "reasons": [
+        "Heating up"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s11",
+     "headline": "[爆卦] 名人八卦整理",
+     "score": 65,
+     "posts": [
+      {
+       "id": "s11",
+       "score": 65,
+       "reasons": [
+        "Fresh",
+        "Heavily downvoted on source"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s04",
+     "headline": "Apple M5 rumours",
+     "score": 42,
+     "posts": [
+      {
+       "id": "s04",
+       "score": 42,
+       "reasons": []
+      }
+     ],
+     "labels": [
+      "Hardware"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s07",
+     "headline": "[新聞] 台股收盤",
+     "score": 63,
+     "posts": [
+      {
+       "id": "s07",
+       "score": 63,
+       "reasons": []
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s08",
+     "headline": "[公告] 板規更新",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s08",
+       "score": 55,
+       "reasons": []
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s16",
+     "headline": "A quiet library opens",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s16",
+       "score": 55,
+       "reasons": []
+      }
+     ],
+     "labels": [
+      "Local life"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s09",
+     "headline": "Buy this token now",
+     "score": 29,
+     "posts": [
+      {
+       "id": "s09",
+       "score": 29,
+       "reasons": [
+        "Low signal (1/5)",
+        "Fresh",
+        "Promo"
+       ]
+      }
+     ],
+     "labels": [
+      "Crypto"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s14",
+     "headline": "City council passes the budget",
+     "score": 25,
+     "posts": [
+      {
+       "id": "s14",
+       "score": 25,
+       "reasons": [
+        "Downvoted"
+       ]
+      }
+     ],
+     "labels": [
+      "Local politics"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    }
+   ]
+  },
+  {
+   "name": "For You, by taste",
+   "profile": "taste",
+   "expected": [
+    {
+     "id": "card:s10",
+     "headline": "How work-stealing schedulers behave",
+     "score": 160,
+     "posts": [
+      {
+       "id": "s10",
+       "score": 160,
+       "reasons": [
+        "High signal (5/5)",
+        "Kim",
+        "Liked",
+        "Semantically similar to posts you read"
+       ]
+      }
+     ],
+     "labels": [
+      "Systems",
+      "Rust"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "cluster:apple-m5-launch:s02",
+     "headline": "Apple M5 launch",
+     "score": 155,
+     "posts": [
+      {
+       "id": "s02",
+       "score": 151,
+       "reasons": [
+        "High signal (5/5)",
+        "Fresh",
+        "Semantically similar to posts you read",
+        "#Hardware"
+       ]
+      },
+      {
+       "id": "s01",
+       "score": 118,
+       "reasons": [
+        "Fresh",
+        "Semantically similar to posts you read",
+        "High signal (4/5)",
+        "#Hardware"
+       ]
+      },
+      {
+       "id": "s03",
+       "score": 108,
+       "reasons": [
+        "Fresh",
+        "Fast rising in 3C",
+        "High signal (4/5)",
+        "#Hardware"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware",
+      "Apple",
+      "Buying advice"
+     ],
+     "platforms": [
+      "ptt",
+      "rss",
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "cluster:ptt:stock:2330-台積電ai晶片:s05",
+     "headline": "[標的] 2330 台積電AI晶片",
+     "score": 107,
+     "posts": [
+      {
+       "id": "s05",
+       "score": 103,
+       "reasons": [
+        "Fresh",
+        "Matches \"ai\"",
+        "You often read PTT Stock",
+        "Fast rising in Stock"
+       ]
+      },
+      {
+       "id": "s06",
+       "score": 81,
+       "reasons": [
+        "Fresh",
+        "Matches \"ai\"",
+        "bear",
+        "You often read PTT Stock"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s17",
+     "headline": "Old but pinned",
+     "score": 52,
+     "posts": [
+      {
+       "id": "s17",
+       "score": 52,
+       "reasons": [
+        "Pinned"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s18",
+     "headline": "Fw: [請益] 面試準備",
+     "score": 96,
+     "posts": [
+      {
+       "id": "s18",
+       "score": 96,
+       "reasons": [
+        "High signal (4/5)",
+        "Fast rising in Soft_Job",
+        "#Careers"
+       ]
+      }
+     ],
+     "labels": [
+      "Careers"
+     ],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s13",
+     "headline": "週末美食散步",
+     "score": 85,
+     "posts": [
+      {
+       "id": "s13",
+       "score": 85,
+       "reasons": [
+        "High signal (4/5)",
+        "#Food",
+        "Visual"
+       ]
+      }
+     ],
+     "labels": [
+      "Food"
+     ],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s07",
+     "headline": "[新聞] 台股收盤",
+     "score": 72,
+     "posts": [
+      {
+       "id": "s07",
+       "score": 72,
+       "reasons": [
+        "You often read PTT Stock"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s11",
+     "headline": "[爆卦] 名人八卦整理",
+     "score": 47,
+     "posts": [
+      {
+       "id": "s11",
+       "score": 47,
+       "reasons": [
+        "Fresh",
+        "Avoids \"八卦\"",
+        "Heavily downvoted on source"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s08",
+     "headline": "[公告] 板規更新",
+     "score": 64,
+     "posts": [
+      {
+       "id": "s08",
+       "score": 64,
+       "reasons": [
+        "You often read PTT Stock"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s12",
+     "headline": "失戀了怎麼辦",
+     "score": 62,
+     "posts": [
+      {
+       "id": "s12",
+       "score": 62,
+       "reasons": [
+        "Less engaged with Dcard 心情",
+        "Heating up"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s15",
+     "headline": "Garden notes for winter",
+     "score": 61,
+     "posts": [
+      {
+       "id": "s15",
+       "score": 61,
+       "reasons": [
+        "Similar to posts you skipped",
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Gardening"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s16",
+     "headline": "A quiet library opens",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s16",
+       "score": 55,
+       "reasons": []
+      }
+     ],
+     "labels": [
+      "Local life"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s04",
+     "headline": "Apple M5 rumours",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s04",
+       "score": 55,
+       "reasons": [
+        "#Hardware"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s14",
+     "headline": "City council passes the budget",
+     "score": 21,
+     "posts": [
+      {
+       "id": "s14",
+       "score": 21,
+       "reasons": [
+        "Downvoted",
+        "#Local politics"
+       ]
+      }
+     ],
+     "labels": [
+      "Local politics"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s09",
+     "headline": "Buy this token now",
+     "score": -38,
+     "posts": [
+      {
+       "id": "s09",
+       "score": -38,
+       "reasons": [
+        "Low signal (1/5)",
+        "Fresh",
+        "#Crypto",
+        "Dialed down spam.example.com"
+       ]
+      }
+     ],
+     "labels": [
+      "Crypto"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    }
+   ]
+  },
+  {
+   "name": "High Signal",
+   "profile": "taste",
+   "highSignalOnly": true,
+   "expected": [
+    {
+     "id": "card:s10",
+     "headline": "How work-stealing schedulers behave",
+     "score": 160,
+     "posts": [
+      {
+       "id": "s10",
+       "score": 160,
+       "reasons": [
+        "High signal (5/5)",
+        "Kim",
+        "Liked",
+        "Semantically similar to posts you read"
+       ]
+      }
+     ],
+     "labels": [
+      "Systems",
+      "Rust"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "cluster:apple-m5-launch:s02",
+     "headline": "Apple M5 launch",
+     "score": 155,
+     "posts": [
+      {
+       "id": "s02",
+       "score": 151,
+       "reasons": [
+        "High signal (5/5)",
+        "Fresh",
+        "Semantically similar to posts you read",
+        "#Hardware"
+       ]
+      },
+      {
+       "id": "s01",
+       "score": 118,
+       "reasons": [
+        "Fresh",
+        "Semantically similar to posts you read",
+        "High signal (4/5)",
+        "#Hardware"
+       ]
+      },
+      {
+       "id": "s03",
+       "score": 108,
+       "reasons": [
+        "Fresh",
+        "Fast rising in 3C",
+        "High signal (4/5)",
+        "#Hardware"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware",
+      "Apple",
+      "Buying advice"
+     ],
+     "platforms": [
+      "ptt",
+      "rss",
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s18",
+     "headline": "Fw: [請益] 面試準備",
+     "score": 96,
+     "posts": [
+      {
+       "id": "s18",
+       "score": 96,
+       "reasons": [
+        "High signal (4/5)",
+        "Fast rising in Soft_Job",
+        "#Careers"
+       ]
+      }
+     ],
+     "labels": [
+      "Careers"
+     ],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s13",
+     "headline": "週末美食散步",
+     "score": 85,
+     "posts": [
+      {
+       "id": "s13",
+       "score": 85,
+       "reasons": [
+        "High signal (4/5)",
+        "#Food",
+        "Visual"
+       ]
+      }
+     ],
+     "labels": [
+      "Food"
+     ],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s15",
+     "headline": "Garden notes for winter",
+     "score": 61,
+     "posts": [
+      {
+       "id": "s15",
+       "score": 61,
+       "reasons": [
+        "Similar to posts you skipped",
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Gardening"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    }
+   ]
+  },
+  {
+   "name": "Explore",
+   "profile": "taste",
+   "explore": true,
+   "expected": [
+    {
+     "id": "cluster:apple-m5-launch:s02",
+     "headline": "Apple M5 launch",
+     "score": 112,
+     "posts": [
+      {
+       "id": "s02",
+       "score": 108,
+       "reasons": [
+        "Already in your usual boosted topics",
+        "High signal (5/5)",
+        "Fresh",
+        "Semantically similar to posts you read"
+       ]
+      },
+      {
+       "id": "s01",
+       "score": 83,
+       "reasons": [
+        "Already in your usual boosted topics",
+        "Fresh",
+        "Semantically similar to posts you read",
+        "High signal (4/5)"
+       ]
+      },
+      {
+       "id": "s03",
+       "score": 77,
+       "reasons": [
+        "Already in your usual boosted topics",
+        "Fresh",
+        "Fast rising in 3C",
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware",
+      "Apple",
+      "Buying advice"
+     ],
+     "platforms": [
+      "ptt",
+      "rss",
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s18",
+     "headline": "Fw: [請益] 面試準備",
+     "score": 99,
+     "posts": [
+      {
+       "id": "s18",
+       "score": 99,
+       "reasons": [
+        "Under-explored angle",
+        "High signal (4/5)",
+        "Fast rising in Soft_Job"
+       ]
+      }
+     ],
+     "labels": [
+      "Careers"
+     ],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s10",
+     "headline": "How work-stealing schedulers behave",
+     "score": 95,
+     "posts": [
+      {
+       "id": "s10",
+       "score": 95,
+       "reasons": [
+        "Already in your usual boosted topics",
+        "High signal (5/5)",
+        "Semantically similar to posts you read",
+        "Deep dive"
+       ]
+      }
+     ],
+     "labels": [
+      "Systems",
+      "Rust"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s13",
+     "headline": "週末美食散步",
+     "score": 83,
+     "posts": [
+      {
+       "id": "s13",
+       "score": 83,
+       "reasons": [
+        "Under-explored angle",
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Food"
+     ],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s15",
+     "headline": "Garden notes for winter",
+     "score": 83,
+     "posts": [
+      {
+       "id": "s15",
+       "score": 83,
+       "reasons": [
+        "Fresh perspective · outside your usual topics",
+        "Similar to posts you skipped",
+        "High signal (4/5)"
+       ]
+      }
+     ],
+     "labels": [
+      "Gardening"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s16",
+     "headline": "A quiet library opens",
+     "score": 77,
+     "posts": [
+      {
+       "id": "s16",
+       "score": 77,
+       "reasons": [
+        "Fresh perspective · outside your usual topics"
+       ]
+      }
+     ],
+     "labels": [
+      "Local life"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": true
+    },
+    {
+     "id": "card:s05",
+     "headline": "[標的] 2330 台積電AI晶片",
+     "score": 76,
+     "posts": [
+      {
+       "id": "s05",
+       "score": 76,
+       "reasons": [
+        "Fresh",
+        "Fast rising in Stock"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s12",
+     "headline": "失戀了怎麼辦",
+     "score": 71,
+     "posts": [
+      {
+       "id": "s12",
+       "score": 71,
+       "reasons": [
+        "Heating up"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s07",
+     "headline": "[新聞] 台股收盤",
+     "score": 63,
+     "posts": [
+      {
+       "id": "s07",
+       "score": 63,
+       "reasons": []
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s08",
+     "headline": "[公告] 板規更新",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s08",
+       "score": 55,
+       "reasons": []
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "ptt"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s17",
+     "headline": "Old but pinned",
+     "score": 52,
+     "posts": [
+      {
+       "id": "s17",
+       "score": 52,
+       "reasons": [
+        "Pinned"
+       ]
+      }
+     ],
+     "labels": [],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s04",
+     "headline": "Apple M5 rumours",
+     "score": 24,
+     "posts": [
+      {
+       "id": "s04",
+       "score": 24,
+       "reasons": [
+        "Already in your usual boosted topics"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    }
+   ]
+  },
+  {
+   "name": "One topic, with no picks from outside",
+   "profile": "taste",
+   "label": "#hardware",
+   "expected": [
+    {
+     "id": "cluster:apple-m5-launch:s02",
+     "headline": "Apple M5 launch",
+     "score": 155,
+     "posts": [
+      {
+       "id": "s02",
+       "score": 151,
+       "reasons": [
+        "High signal (5/5)",
+        "Fresh",
+        "Semantically similar to posts you read",
+        "#Hardware"
+       ]
+      },
+      {
+       "id": "s01",
+       "score": 118,
+       "reasons": [
+        "Fresh",
+        "Semantically similar to posts you read",
+        "High signal (4/5)",
+        "#Hardware"
+       ]
+      },
+      {
+       "id": "s03",
+       "score": 108,
+       "reasons": [
+        "Fresh",
+        "Fast rising in 3C",
+        "High signal (4/5)",
+        "#Hardware"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware",
+      "Apple",
+      "Buying advice"
+     ],
+     "platforms": [
+      "ptt",
+      "rss",
+      "dcard"
+     ],
+     "exploratory": false
+    },
+    {
+     "id": "card:s04",
+     "headline": "Apple M5 rumours",
+     "score": 55,
+     "posts": [
+      {
+       "id": "s04",
+       "score": 55,
+       "reasons": [
+        "#Hardware"
+       ]
+      }
+     ],
+     "labels": [
+      "Hardware"
+     ],
+     "platforms": [
+      "rss"
+     ],
+     "exploratory": false
+    }
+   ]
+  }
+ ],
+ "keepingOrder": {
+  "profile": "taste",
+  "shown": [
+   "s13",
+   "s03",
+   "s10",
+   "gone",
+   "s05"
+  ],
+  "expected": [
+   "s13",
+   "s02",
+   "s10",
+   "s05",
+   "s17",
+   "s18",
+   "s07",
+   "s11",
+   "s08",
+   "s12",
+   "s15",
+   "s16",
+   "s04",
+   "s14",
+   "s09"
+  ]
+ },
+ "byTime": {
+  "profile": "taste",
+  "times": {
+   "s01": 50,
+   "s10": 70,
+   "s06": 90,
+   "s16": 70
+  },
+  "expected": [
+   "s05",
+   "s10",
+   "s16",
+   "s02",
+   "s18",
+   "s13",
+   "s07",
+   "s08",
+   "s12",
+   "s15",
+   "s04",
+   "s17",
+   "s11",
+   "s14",
+   "s09"
+  ]
+ }
+}

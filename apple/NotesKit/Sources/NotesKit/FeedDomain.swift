@@ -2392,7 +2392,7 @@ public enum FeedDigest {
     /// Minimum plain-text characters on a post before auto-summarizing on open (manual click still works).
     public static let autoSummarizePostMinChars = 120
 
-    private static let supportedPlatforms: Set<String> = [
+    static let supportedPlatforms: Set<String> = [
         "instagram", "threads", "x", "facebook", "youtube", "reddit", "bluesky", "mastodon", "ptt", "dcard", "rss", "web",
     ]
     private static let bareSocialPlatforms: Set<String> = ["instagram", "threads", "x", "facebook"]
@@ -2778,19 +2778,18 @@ public enum FeedDigest {
     private static let digitsOnlyRe = try! NSRegularExpression(pattern: "^\\d+$")
     private static let booLabelRe = try! NSRegularExpression(pattern: "^X(\\d|X)$", options: [.caseInsensitive])
     private static let feedPreviewHalfLifeMs: Double = 18 * 3_600_000
-    private static let forYouHalfLifeMs: Double = 24 * 3_600_000
 
-    /// Normalizes a feed topic/label string for consistent keys and deduplication.
+    /// A topic as it's shown: a plain lowercase word gets a capital, "AI" and 美食 stay as they are.
     public static func normalizeFeedLabel(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let stripped = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
-        guard !stripped.isEmpty else { return "" }
-        return String(collapseSpaces(stripped).prefix(32))
+        let clean = collapseSpaces(
+            raw.trimmingCharacters(in: .whitespacesAndNewlines).replacing(#/^#+/#, with: "")
+        ).utf16Prefix(32)
+        guard clean.utf8.allSatisfy({ $0 < 0x80 }), !clean.contains(where: \.isUppercase) else { return clean }
+        return clean.replacing(#/\b[a-z]/#) { $0.output.uppercased() }
     }
 
     public static func feedLabelKey(_ raw: String) -> String {
-        normalizeFeedLabel(raw).lowercased()
+        collapseSpaces(raw.trimmingCharacters(in: .whitespacesAndNewlines).replacing(#/^#+/#, with: "")).utf16Prefix(32).lowercased()
     }
 
     /// Comparable engagement score across PTT & Dcard, or `nil` when the source reports no engagement metrics.
@@ -2966,72 +2965,6 @@ public enum FeedDigest {
             return a.createdAt != b.createdAt ? a.createdAt < b.createdAt : a.id < b.id
         }
         return (best, false)
-    }
-
-    /// Zero-AI + optional taste/AI For You score (`scoreFeedCard` in `src/domain/feedDigest.ts`),
-    /// incorporating smooth Dcard impressions reach boost, deterministic kind, and Dcard `#topics` fallback labels.
-    public static func scoreForYouCard(
-        card: Card,
-        ai: FeedCardAi?,
-        profile: FeedTasteProfile?,
-        vote: Int,
-        nowMs: Int64
-    ) -> Double {
-        let ageMs = Double(max(0, nowMs - card.createdAt))
-        var score = 26.0 * pow(0.5, ageMs / forYouHalfLifeMs)
-        if (card.pinnedAt ?? 0) > 0 { score += 12.0 }
-        if let ai, ai.quality > 0 {
-            score += Double(ai.quality - 3) * 7.0
-        }
-        if let rawEng = computeRawEngagement(card.feed) {
-            let vel = computePostVelocity(engagement: rawEng, ageMs: ageMs)
-            if rawEng < 0 {
-                score += max(-12.0, vel * 3.0)
-            } else {
-                score += min(24.0, log1p(vel) * 6.5)
-            }
-        }
-        let signals = effectiveFeedCardSignals(card: card, ai: ai)
-        if let profile {
-            let srcKey = feedSourceKey(card.feed)
-            if !srcKey.isEmpty {
-                let expSrc = profile.sourceWeights?[srcKey] ?? 0
-                score += expSrc * 6.0
-                if let stat = profile.sourceStats?[srcKey], (stat.a + stat.b) > 0 {
-                    score += ((stat.a / (stat.a + stat.b)) - 0.5) * 14.0
-                }
-            }
-            if let kind = signals.kind {
-                score += (profile.kindWeights[kind] ?? 0) * 5.0
-                score += (profile.learnedKinds[kind] ?? 0) * 3.0
-            }
-            if !signals.labels.isEmpty {
-                var labelBoost = 0.0
-                for rawLabel in signals.labels {
-                    let key = feedLabelKey(rawLabel)
-                    let exp = profile.labelWeights[key] ?? profile.labelWeights[rawLabel] ?? 0
-                    let lrn = profile.learnedLabels[key] ?? profile.learnedLabels[rawLabel] ?? 0
-                    labelBoost += exp * 4.5 + lrn * 2.5
-                }
-                score += min(22.0, max(-18.0, labelBoost))
-            }
-            if let author = card.feed?.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
-                let authorKey = author.lowercased()
-                let exp = profile.authorWeights[authorKey] ?? profile.authorWeights[author] ?? 0
-                let lrn = profile.learnedAuthors[authorKey] ?? profile.learnedAuthors[author] ?? 0
-                score += exp * 5.0 + lrn * 3.0
-            }
-            let prompt = profile.interestPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prompt.isEmpty {
-                let haystack = ([card.title] + signals.labels + signals.entities).joined(separator: " ").lowercased()
-                let terms = prompt.lowercased().split { $0.isWhitespace || $0 == "," || $0 == "、" }.filter { $0.count >= 2 }
-                let matches = terms.filter { haystack.contains($0) }.count
-                if matches > 0 { score += min(16.0, Double(matches) * 5.0) }
-            }
-        }
-        if vote > 0 { score += 10.0 }
-        else if vote < 0 { score -= 24.0 }
-        return score
     }
 
     // MARK: - Per-Space AI Summary Language Resolution (`src/domain/feedDigest.ts`, `src/domain/translatePieces.ts`)

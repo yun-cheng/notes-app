@@ -14,6 +14,27 @@ public enum FeedNewsroomMode: String, Codable, Sendable, Hashable, CaseIterable 
     case highSignal = "high-signal"
     case visual = "visual"
     case explore = "explore"
+
+    public var label: String {
+        switch self {
+        case .forYou: "For You"
+        case .stream: "Latest"
+        case .briefing: "Briefing & Trends"
+        case .highSignal: "High Signal"
+        case .visual: "Visual Wall"
+        case .explore: "Explore"
+        }
+    }
+
+    /// What it says when there are posts but none it shows.
+    public var nothingFound: String? {
+        switch self {
+        case .highSignal: "No high-signal (4–5/5) posts yet. Enable Auto-digest in Space Settings to score incoming posts, or switch to For You."
+        case .explore: "No fresh exploratory stories match right now. Digest more posts or switch back to For You."
+        case .visual: "No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here."
+        default: nil
+        }
+    }
 }
 
 /// Read-status filter for Feed Spaces and All Feeds (`spec/ui-visibility.json`).

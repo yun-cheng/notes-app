@@ -1,9 +1,12 @@
 package dev.notesapp.app
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.unit.dp
@@ -26,7 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** An open post's ordinary links: each shown once, as its card, where a line ends with it. */
+/** An open post's ordinary links, each shown once, as its card, where a line ends with it; and its photos. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class, qualifiers = "w412dp-h915dp-xhdpi")
 class FeedPostLinksUiTest {
@@ -52,7 +55,7 @@ class FeedPostLinksUiTest {
 
     private fun paragraph(text: String) = jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j(text)))))
 
-    private fun open(vararg blocks: JsonElement, links: String? = null) {
+    private fun open(vararg blocks: JsonElement, links: String? = null, images: List<String> = emptyList(), before: () -> Unit = {}) {
         val space = Vault(
             id = "v-links", name = "Feeds", owner_id = "u-demo", created_at = 2_000L,
             chat = VaultChatSettings(feed = SpaceFeedSettings(enabled = true)),
@@ -61,12 +64,13 @@ class FeedPostLinksUiTest {
         val fields = mutableListOf(
             "type" to j("note"), "title" to j("A post"), "createdAt" to j(System.currentTimeMillis() - 60_000L), "tags" to jarr(emptyList()),
             "content" to jobj("type" to j("doc"), "content" to jarr(blocks.toList())),
-            "feed" to CardFeedSource(platform = "rss", author = "Someone", url = "https://blog.example.org/post").json,
+            "feed" to CardFeedSource(platform = "rss", author = "Someone", url = "https://blog.example.org/post", images = images).json,
         )
         if (links != null) fields.add("preview" to jobj("links" to j(links)))
         server.putRecord("p", space.id, jobj(*fields.toTypedArray()).toString())
         model = NotesUiTestEnv.createModel(ApplicationProvider.getApplicationContext<Context>(), server)
         NotesUiTestEnv.waitUntil { model.card("p") != null }
+        before()
         model.page = Page.FeedPost("p", space.id)
         composeRule.setContent {
             NotesTheme { CompositionLocalProvider(LocalModel provides model) { Root() } }
@@ -102,6 +106,24 @@ class FeedPostLinksUiTest {
         assertEquals(4, cards.fetchSemanticsNodes().size)
         assertEquals(1, count("https://site5.example.com/a"))
         assertEquals(1, count("https://site6.example.com/a"))
+    }
+
+    @Test
+    fun photosAreWholeAtMost620HighAndNoBiggerThanTheyAre() {
+        val sizes = mapOf("tall" to (800 to 1600), "portrait" to (900 to 1200), "small" to (120 to 90))
+        val urls = sizes.keys.map { "https://img.example.com/$it.jpg" }
+        open(paragraph(urls.first()), paragraph("The end."), images = urls) {
+            sizes.values.zip(urls).forEach { (size, url) ->
+                FeedRemoteImages.keep(url, Bitmap.createBitmap(size.first, size.second, Bitmap.Config.ARGB_8888).asImageBitmap())
+            }
+        }
+        val shown = composeRule.onAllNodesWithContentDescription("image", substring = true, useUnmergedTree = true)
+            .fetchSemanticsNodes().map { with(composeRule.density) { it.size.width.toDp().value to it.size.height.toDp().value } }
+        assertEquals(3, shown.size)
+        assertEquals(620f, shown[0].second, 1f)
+        shown.zip(sizes.values).forEach { (seen, real) -> assertEquals(real.first.toFloat() / real.second, seen.first / seen.second, 0.02f) }
+        assertTrue("Portrait fills the column: ${shown[1]}", shown[1].first > 340f)
+        assertEquals(120f, shown[2].first, 1f)
     }
 
     @Test

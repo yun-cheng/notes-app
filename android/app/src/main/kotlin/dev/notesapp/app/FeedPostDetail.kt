@@ -1173,9 +1173,8 @@ fun FeedReaderBody(
                     FeedRemoteImage(
                         url = seg.url,
                         contentDescription = "Inline post image",
-                        contentScale = ContentScale.FillWidth,
                         allowProxy = allowShortMediaPreview,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 460.dp),
+                        inPost = true,
                         onClick = { onOpenImage(seg.url) },
                     )
                 }
@@ -1244,14 +1243,10 @@ fun FeedReaderBody(
                 FeedRemoteImage(
                     url = block.url,
                     contentDescription = if (isSticker) "View sticker" else "Post image",
-                    contentScale = if (isSticker) ContentScale.Fit else ContentScale.FillWidth,
                     allowProxy = allowShortMediaPreview,
                     isSticker = isSticker,
-                    modifier = if (isSticker) {
-                        Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp)
-                    } else {
-                        Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 460.dp)
-                    },
+                    inPost = true,
+                    modifier = if (isSticker) Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp) else Modifier,
                     onClick = { onOpenImage(block.url) },
                 )
             }
@@ -1275,14 +1270,10 @@ fun FeedReaderBody(
                     FeedRemoteImage(
                         url = imgUrl,
                         contentDescription = if (isSticker) "View sticker" else "Feed attachment image",
-                        contentScale = if (isSticker) ContentScale.Fit else ContentScale.FillWidth,
                         allowProxy = allowShortMediaPreview,
                         isSticker = isSticker,
-                        modifier = if (isSticker) {
-                            Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp)
-                        } else {
-                            Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 460.dp)
-                        },
+                        inPost = true,
+                        modifier = if (isSticker) Modifier.widthIn(max = 160.dp).heightIn(max = 160.dp) else Modifier,
                         onClick = { onOpenImage(imgUrl) },
                     )
                 }
@@ -1719,10 +1710,9 @@ fun ShortMediaLinkCard(
                         FeedRemoteImage(
                             url = img,
                             contentDescription = "${match.host} image",
-                            contentScale = ContentScale.FillWidth,
                             proxyOnError = true,
                             allowProxy = allowServerPreview,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 420.dp),
+                            inPost = true,
                             onClick = { onOpenImage(img) },
                         )
                     }

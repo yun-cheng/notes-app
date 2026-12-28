@@ -1883,6 +1883,8 @@ struct FeedRemoteImageView: View {
     var compactThumb: Bool = false
     /// Fills its place in a grid, 4 by 3.
     var fillsTile: Bool = false
+    /// An opened post's photo: whole, across the column, and no bigger than it is.
+    var inPost: Bool = false
     var stickerMaxEdge: CGFloat = 160
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
@@ -1921,6 +1923,17 @@ struct FeedRemoteImageView: View {
                         .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+                        .contentShape(Rectangle())
+                        .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
+                } else if inPost {
+                    img
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: CGFloat(cgImage.width), maxHeight: 620)
+                        .frame(maxWidth: .infinity)
+                        .background(Theme.sunken)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
                         .contentShape(Rectangle())
                         .onTapGesture { onTapImage?(FeedLightboxItem(url: resolvedUrl.isEmpty ? urlString : resolvedUrl, cgImage: cgImage)) }
                 } else {
@@ -2313,8 +2326,8 @@ struct ShortMediaLinkCardView: View {
                             FeedRemoteImageView(
                                 urlString: imgUrl,
                                 allowProxy: allowServerPreview,
-                                maxHeight: compact ? 140 : 280,
-                                compactThumb: compact || safeImages.count > 1,
+                                compactThumb: compact,
+                                inPost: !compact,
                                 onTapImage: onTapImage
                             )
                         }
@@ -3878,7 +3891,7 @@ struct FeedReaderBodyView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 case .image(_, let url):
-                    FeedRemoteImageView(urlString: url, allowProxy: allowServerPreview, onTapImage: onTapImage)
+                    FeedRemoteImageView(urlString: url, allowProxy: allowServerPreview, inPost: true, onTapImage: onTapImage)
                 case .youtube(_, let info):
                     FeedYouTubeCardView(info: info)
                 case .shortMedia(_, let link):
@@ -3900,7 +3913,7 @@ struct FeedReaderBodyView: View {
             if !built.trailingImages.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(built.trailingImages, id: \.self) { url in
-                        FeedRemoteImageView(urlString: url, allowProxy: allowServerPreview, onTapImage: onTapImage)
+                        FeedRemoteImageView(urlString: url, allowProxy: allowServerPreview, inPost: true, onTapImage: onTapImage)
                     }
                 }
             }

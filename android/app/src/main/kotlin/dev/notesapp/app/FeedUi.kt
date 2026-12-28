@@ -2,12 +2,15 @@ package dev.notesapp.app
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -150,6 +153,11 @@ object FeedRemoteImages {
     private val sem = Semaphore(4)
 
     fun cached(url: String): ImageBitmap? = cache.get(url)
+
+    @VisibleForTesting
+    internal fun keep(url: String, bitmap: ImageBitmap, maxDim: Int = 1080) {
+        cache.put("$url|$maxDim", bitmap)
+    }
 
     fun isFailed(key: String): Boolean = synchronized(failedLock) { key in failed }
 
@@ -333,7 +341,13 @@ object FeedRemoteImages {
     }
 }
 
-/** Displays a remote feed image with Dcard megapx & `http://` -> `/api/fetch-image` fallback (when `allowProxy` is true) and broken-link fallback. */
+/** The most an opened post's photo takes, as on the web. */
+private val POST_PHOTO_MAX_HEIGHT = 620.dp
+
+/**
+ * Displays a remote feed image with Dcard megapx & `http://` -> `/api/fetch-image` fallback (when `allowProxy` is true) and
+ * broken-link fallback. `inPost` shows an opened post's photo: whole, across the column.
+ */
 @Composable
 fun FeedRemoteImage(
     url: String,
@@ -345,6 +359,7 @@ fun FeedRemoteImage(
     maxDim: Int = 1080,
     showBrokenLink: Boolean = true,
     isSticker: Boolean = false,
+    inPost: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val model = LocalModel.current
@@ -364,7 +379,27 @@ fun FeedRemoteImage(
     }
 
     val bitmap = bmp
-    if (bitmap != null) {
+    if (bitmap != null && inPost && !isSticker) {
+        Box(
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Theme.sunken)
+                .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                // Whole, and no bigger than it is.
+                modifier = Modifier
+                    .sizeIn(maxWidth = bitmap.width.dp, maxHeight = POST_PHOTO_MAX_HEIGHT)
+                    .aspectRatio(bitmap.width.toFloat() / bitmap.height),
+            )
+        }
+    } else if (bitmap != null) {
         val frameMod = if (isSticker) {
             modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         } else {
@@ -384,7 +419,7 @@ fun FeedRemoteImage(
             Box(modifier)
         } else {
             Box(
-                modifier
+                (if (inPost) modifier.fillMaxWidth().height(120.dp) else modifier)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Theme.sunken)
                     .border(1.dp, Theme.line, RoundedCornerShape(8.dp)),

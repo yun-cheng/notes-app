@@ -36,9 +36,12 @@ struct JournalView: View {
     @State private var feedSortMode: FeedStreamSortMode = .newest
     @State private var feedReadSort: FeedReadSort = .time
     @State private var feedTimeRange: FeedTimeRange = .all
+    /// A board, or over all feeds a site.
     @State private var feedSourceFilter: String?
-    @State private var feedCategoryFilter: String?
+    @State private var feedCategoryFilter: FeedCategoryPick?
+    /// One of Dcard's own tags, picked on a post.
     @State private var feedTopicFilter: String?
+    /// One of the summaries' topics.
     @State private var feedLabelFilter: String?
     @State private var feedGenderFilter: FeedGenderFilter = .all
     @State private var feedPinnedOnly = false
@@ -154,17 +157,9 @@ struct JournalView: View {
         }
     }
 
-    private func isSourceKeySensitiveInCurrentScope(_ key: String) -> Bool {
-        if let settings = openReadableVault?.chat?.feed {
-            return FeedDigest.isFeedSourceKeySensitive(key, settings: settings)
-        }
-        guard filter.feeds else { return false }
-        return openVisibleFeedVaults.contains { FeedDigest.isFeedSourceKeySensitive(key, settings: $0.chat?.feed) }
-    }
-
     private var isSelectedSourceSensitive: Bool {
-        guard isFeedSpaceStream, let src = feedSourceFilter, !src.isEmpty else { return false }
-        return isSourceKeySensitiveInCurrentScope(src)
+        guard let settings = openReadableVault?.chat?.feed, let src = feedSourceFilter else { return false }
+        return FeedDigest.isFeedSourceKeySensitive(src, settings: settings)
     }
 
     private var effectiveFeedShowSensitive: Bool {
@@ -263,23 +258,9 @@ struct JournalView: View {
 
     private var feedOrderKey: String { "\(model.accountId):\(openReadableVault?.id ?? "all")" }
 
-    private struct FeedSourceOption: Identifiable {
-        let key: String
-        let label: String
-        let sensitive: Bool
-        var id: String { key }
-    }
-
-    private struct FeedTopicOption: Identifiable {
-        let key: String
-        let label: String
-        let count: Int
-        var id: String { key }
-    }
-
     private struct FeedFilterMeta {
-        let sourceOptions: [FeedSourceOption]
-        let topicOptions: [FeedTopicOption]
+        let sourceOptions: [FeedSourceChoice]
+        let topicOptions: [FeedLabelTrend]
         let hasDcard: Bool
         let hasPinned: Bool
         let hasSaved: Bool
@@ -290,8 +271,6 @@ struct JournalView: View {
     private func computeFeedFilterMeta(from base: [StreamItem]) -> FeedFilterMeta {
         let settings = openReadableVault?.chat?.feed
         let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
-        var sourceSet = Set<String>()
-        var topicCounts: [String: (label: String, count: Int)] = [:]
         var hasDcard = !(settings?.dcardBoards ?? []).isEmpty
         var hasPinned = false
         var hasSaved = false
@@ -299,59 +278,64 @@ struct JournalView: View {
         for item in base {
             guard let feed = item.card.feed else { continue }
             if feed.isDcardPost { hasDcard = true }
-            let key = FeedDigest.feedSourceKey(feed)
-            if !key.isEmpty { sourceSet.insert(key) }
             let isSens = isCardSensitiveInCurrentSpace(item.card)
             if isSens { sensitiveHiddenCount += 1 }
             if !isSens || effectiveFeedShowSensitive {
                 if item.card.pinnedAt != nil { hasPinned = true }
                 if (savedMap[item.card.id] ?? 0) > 0 { hasSaved = true }
-                var cardLabels: [String] = []
-                if let ai = resolvedCardAi(for: item.card) {
-                    cardLabels.append(contentsOf: ai.labels)
-                }
-                cardLabels.append(contentsOf: feed.dcardTopics)
-                var seenOnCard = Set<String>()
-                for rawLabel in cardLabels {
-                    let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let norm = FeedDigest.feedLabelKey(trimmed)
-                    guard !trimmed.isEmpty, !norm.isEmpty, seenOnCard.insert(norm).inserted else { continue }
-                    if let existing = topicCounts[norm] {
-                        topicCounts[norm] = (existing.label, existing.count + 1)
-                    } else {
-                        topicCounts[norm] = (trimmed, 1)
-                    }
-                }
             }
         }
-        if let selected = feedSourceFilter, !selected.isEmpty { sourceSet.insert(selected) }
-        let options: [FeedSourceOption] = sourceSet.sorted().map { key in
-            let label = FeedDigest.formatSourceKeyLabel(key)
-            let sens = isSourceKeySensitiveInCurrentScope(key)
-            return FeedSourceOption(key: key, label: label.isEmpty ? key : label, sensitive: sens)
+        var sources = filter.feeds
+            ? FeedFilterRules.platforms(present: Set(base.compactMap { FeedFilterRules.platform(of: $0.card.feed) }))
+            : FeedFilterRules.sources(base.lazy.map(\.card.feed), spaceName: openReadableVault?.name, settings: settings)
+        if let picked = feedSourceFilter, !sources.contains(where: { $0.key == picked }) {
+            sources.append(FeedSourceChoice(key: picked, label: FeedFilterRules.sourceLabel(picked), count: nil))
         }
-        var topicList: [FeedTopicOption] = topicCounts.map { entry in
-            FeedTopicOption(key: entry.key, label: entry.value.label, count: entry.value.count)
-        }
-        topicList.sort { a, b in
-            if a.count != b.count { return a.count > b.count }
-            return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
-        }
-        let topics = Array(topicList.prefix(24))
         let hasSensitiveBoards: Bool = {
             if let settings { return !(settings.sensitiveSources ?? []).isEmpty }
             guard filter.feeds else { return false }
             return openVisibleFeedVaults.contains { !($0.chat?.feed?.sensitiveSources ?? []).isEmpty }
         }()
         return FeedFilterMeta(
-            sourceOptions: options,
-            topicOptions: topics,
+            sourceOptions: sources,
+            topicOptions: feedTopics(of: base, savedMap: savedMap),
             hasDcard: hasDcard,
             hasPinned: hasPinned,
             hasSaved: hasSaved,
             sensitiveHiddenCount: sensitiveHiddenCount,
             hasSensitiveBoards: hasSensitiveBoards
         )
+    }
+
+    /// The topics of the posts the other filters leave, the most in the last week first.
+    private func feedTopics(of base: [StreamItem], savedMap: [String: Int64]) -> [FeedLabelTrend] {
+        let now = Repository.milliseconds()
+        let week: Int64 = 7 * 86_400_000
+        let cutoffMs: Int64? = feedTimeRange == .all ? nil : now - feedTimeRange.durationMs
+        var posts: [(createdAt: Int64, labels: [String])] = []
+        for item in base where matchesFeedFilters(item, savedMap: savedMap, cutoffMs: cutoffMs, ignoreTopic: true) {
+            guard let labels = resolvedCardAi(for: item.card)?.labels, !labels.isEmpty, !isMutedInFeed(item.card) else { continue }
+            posts.append((item.card.createdAt, labels))
+        }
+        return Array(FeedLabelTrend.of(posts, nowMs: now, windowMs: week).prefix(30))
+    }
+
+    private func isMutedInFeed(_ card: Card) -> Bool {
+        guard let settings = openReadableVault?.chat?.feed ?? model.vault(card.vaultId)?.chat?.feed else { return false }
+        return FeedDisplay.feedMuteReason(feed: card.feed, textHaystack: "\(card.title) \(Doc.plainText(card.content))", settings: settings) != nil
+    }
+
+    /// From its chip or a post, where the same one again clears it. A category goes with its board or site.
+    private func pickFeedSource(_ key: String?, toggle: Bool = false) {
+        func scoped(_ key: String) -> String { filter.feeds ? String(key.prefix { $0 != ":" }) : key }
+        let picked = key.map(scoped)
+        feedSourceFilter = toggle && picked == feedSourceFilter ? nil : picked
+        if let source = feedSourceFilter, let board = feedCategoryFilter?.sourceKey, scoped(board) != source { feedCategoryFilter = nil }
+    }
+
+    private func pickFeedCategory(_ pick: FeedCategoryPick) {
+        feedCategoryFilter = feedCategoryFilter == pick ? nil : pick
+        if !filter.feeds, let board = pick.sourceKey, feedSourceFilter != board { feedSourceFilter = nil }
     }
 
     private var hasActiveFeedFilters: Bool {
@@ -379,34 +363,43 @@ struct JournalView: View {
         let showGenderChip = meta.hasDcard || feedGenderFilter != .all
         let hasActiveFilter = hasActiveFeedFilters
 
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                feedViewModeMenu(activeViewMode: activeViewMode)
-                if meta.sourceOptions.count > 1 || feedSourceFilter != nil {
-                    feedSourceMenu(options: meta.sourceOptions)
+        HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    feedViewModeMenu(activeViewMode: activeViewMode)
+                    if meta.sourceOptions.count > 1 || feedSourceFilter != nil {
+                        feedSourceMenu(options: meta.sourceOptions)
+                    }
+                    if showGenderChip {
+                        feedGenderMenu
+                    }
+                    feedReadStatusMenu(defaultFilter: chrome.defaultFeedReadFilter)
+                    if !filter.feeds {
+                        feedTimeRangeMenu
+                    }
+                    if !meta.topicOptions.isEmpty || feedLabelFilter != nil {
+                        feedTopicMenu(options: meta.topicOptions)
+                    }
+                    feedSecondaryChips(
+                        meta: meta,
+                        showSensitiveChip: showSensitiveChip,
+                        hasActiveFilter: hasActiveFilter,
+                        defaultReadFilter: chrome.defaultFeedReadFilter
+                    )
                 }
-                if showGenderChip {
-                    feedGenderMenu
-                }
-                feedReadStatusMenu(defaultFilter: chrome.defaultFeedReadFilter)
-                feedTimeRangeMenu
-                if !meta.topicOptions.isEmpty || feedLabelFilter != nil {
-                    feedTopicMenu(options: meta.topicOptions)
-                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+            }
+            Group {
                 if feedSavedOnly || feedReadFilter == .read {
                     feedReadSortMenu
                 } else if activeViewMode == .stream && !filter.feeds {
                     feedSortMenu
                 }
-                feedSecondaryChips(
-                    meta: meta,
-                    showSensitiveChip: showSensitiveChip,
-                    hasActiveFilter: hasActiveFilter,
-                    defaultReadFilter: chrome.defaultFeedReadFilter
-                )
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .fixedSize()
+            .padding(.leading, 8)
+            .padding(.trailing, 14)
         }
         .background(Theme.surface)
         .overlay(alignment: .bottom) { Divider() }
@@ -420,7 +413,7 @@ struct JournalView: View {
                     window.openEntryAfterDismiss(cid)
                 },
                 onSelectTopic: { topic in
-                    feedTopicFilter = topic
+                    feedLabelFilter = topic
                 }
             )
         }
@@ -429,7 +422,7 @@ struct JournalView: View {
         .onChange(of: feedViewMode) { _, _ in feedCardVisibleSince.removeAll() }
         .onChange(of: model.accountId) { _, _ in feedCardVisibleSince.removeAll() }
         .onChange(of: model.lockEpoch) { _, _ in feedCardVisibleSince.removeAll() }
-        .onChange(of: "\(feedReadFilter.rawValue)|\(feedTimeRange.rawValue)|\(feedSourceFilter ?? "")|\(feedCategoryFilter ?? "")|\(feedTopicFilter ?? "")|\(feedLabelFilter ?? "")|\(feedGenderFilter.rawValue)|\(feedPinnedOnly)|\(feedSavedOnly)|\(feedShowSensitive)") { _, _ in
+        .onChange(of: "\(feedReadFilter.rawValue)|\(feedTimeRange.rawValue)|\(feedSourceFilter ?? "")|\(feedCategoryFilter.map(String.init(describing:)) ?? "")|\(feedTopicFilter ?? "")|\(feedLabelFilter ?? "")|\(feedGenderFilter.rawValue)|\(feedPinnedOnly)|\(feedSavedOnly)|\(feedShowSensitive)") { _, _ in
             feedCardVisibleSince.removeAll()
         }
         .onDisappear { feedCardVisibleSince.removeAll() }
@@ -479,222 +472,78 @@ struct JournalView: View {
     }
 
     private func feedViewModeMenu(activeViewMode: FeedNewsroomMode) -> some View {
-        Menu {
-            ForEach(FeedNewsroomMode.allCases, id: \.self) { mode in
-                if mode != .briefing || canOpenBriefing {
-                    Button {
-                        // The briefing opens over the posts rather than in their place.
-                        if mode == .briefing {
-                            feedBriefingTarget = FeedBriefingTarget(vaultId: openReadableVault?.id)
-                        } else {
-                            feedModeVaultId = openReadableVault?.id
-                            feedViewMode = mode
-                        }
-                    } label: {
-                        if activeViewMode == mode {
-                            Label(mode.label, systemImage: "checkmark")
-                        } else {
-                            Text(mode.label)
-                        }
+        FeedMenuChip(activeViewMode.label, set: activeViewMode != .forYou, says: "Feed view: \(activeViewMode.label)") {
+            ForEach(FeedNewsroomMode.allCases.filter { $0 != .briefing || canOpenBriefing }, id: \.self) { mode in
+                FeedMenuChoice(mode.label, picked: activeViewMode == mode) {
+                    // The briefing opens over the posts rather than in their place.
+                    if mode == .briefing {
+                        feedBriefingTarget = FeedBriefingTarget(vaultId: openReadableVault?.id)
+                    } else {
+                        feedModeVaultId = openReadableVault?.id
+                        feedViewMode = mode
                     }
                 }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(activeViewMode.label)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Theme.accentSoft, in: Capsule())
-            .foregroundStyle(Theme.accent)
         }
-        .menuStyle(.borderlessButton)
     }
 
-    private func feedSourceMenu(options: [FeedSourceOption]) -> some View {
-        let currentLabel: String = {
-            guard let src = feedSourceFilter else { return "Source" }
-            let formatted = FeedDigest.formatSourceKeyLabel(src)
-            return formatted.isEmpty ? src : formatted
-        }()
-        return Menu {
-            Button {
-                feedSourceFilter = nil
-            } label: {
-                if feedSourceFilter == nil {
-                    Label("All sources", systemImage: "checkmark")
-                } else {
-                    Text("All sources")
-                }
+    private func feedSourceMenu(options: [FeedSourceChoice]) -> some View {
+        let name = filter.feeds ? "Platform" : "Source"
+        let picked = options.first { $0.key == feedSourceFilter }
+        return FeedMenuChip(picked?.label ?? name, set: picked != nil, says: "Filter by \(name.lowercased()): \(picked?.label ?? "All")") {
+            FeedMenuChoice(filter.feeds ? "All platforms" : "All sources", picked: picked == nil) { pickFeedSource(nil) }
+            ForEach(options) { option in
+                FeedMenuChoice(option.count.map { "\(option.label) (\($0))" } ?? option.label, picked: option == picked) { pickFeedSource(option.key) }
             }
-            ForEach(options) { opt in
-                Button {
-                    feedSourceFilter = opt.key
-                } label: {
-                    let title = opt.sensitive ? "\(opt.label) · Sensitive" : opt.label
-                    if feedSourceFilter == opt.key {
-                        Label(title, systemImage: "checkmark")
-                    } else {
-                        Text(title)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(currentLabel).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .font(.caption.weight(feedSourceFilter != nil ? .semibold : .regular))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(feedSourceFilter != nil ? Theme.accentSoft : Theme.sunken, in: Capsule())
-            .foregroundStyle(feedSourceFilter != nil ? Theme.accent : Theme.text)
         }
-        .menuStyle(.borderlessButton)
     }
 
     private var feedGenderMenu: some View {
-        let activeGender = feedGenderFilter != .all
-        return Menu {
-            ForEach(FeedGenderFilter.allCases, id: \.self) { opt in
-                Button {
-                    feedGenderFilter = opt
-                } label: {
-                    if feedGenderFilter == opt {
-                        Label(opt.menuLabel, systemImage: "checkmark")
-                    } else {
-                        Text(opt.menuLabel)
-                    }
-                }
+        FeedMenuChip(set: feedGenderFilter != .all, says: "Filter by author gender: \(feedGenderFilter.menuLabel)") {
+            ForEach(FeedGenderFilter.allCases, id: \.self) { gender in
+                FeedMenuChoice(gender.menuLabel, picked: feedGenderFilter == gender) { feedGenderFilter = gender }
             }
-        } label: {
-            HStack(spacing: 3) {
-                switch feedGenderFilter {
-                case .all:
-                    Image(systemName: "person.2")
-                        .font(.caption.weight(.medium))
-                case .male:
-                    Text("♂")
-                        .font(.caption.weight(.bold))
-                case .female:
-                    Text("♀")
-                        .font(.caption.weight(.bold))
-                case .other:
-                    Image(systemName: "person.2")
-                        .font(.caption.weight(.medium))
-                    Text("Other")
-                        .font(.caption.weight(.semibold))
-                }
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+        } name: {
+            switch feedGenderFilter {
+            case .all: Image(systemName: "person.2")
+            case .male: Text("♂").fontWeight(.bold)
+            case .female: Text("♀").fontWeight(.bold)
+            case .other: Label("Other", systemImage: "person.2")
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(activeGender ? Theme.accentSoft : Theme.sunken, in: Capsule())
-            .foregroundStyle(activeGender ? Theme.accent : Theme.text)
         }
-        .menuStyle(.borderlessButton)
-        .accessibilityLabel("Author gender filter: \(feedGenderFilter.menuLabel)")
         .help(feedGenderFilter.menuLabel)
     }
 
     private func feedReadStatusMenu(defaultFilter: FeedReadFilter) -> some View {
-        let isNonDefault = feedReadFilter != defaultFilter
-        return Menu {
-            ForEach(FeedReadFilter.allCases, id: \.self) { mode in
-                Button {
-                    feedReadFilter = mode
+        FeedMenuChip(feedReadFilter.label, set: feedReadFilter != defaultFilter, says: "Filter by read status: \(feedReadFilter.label)") {
+            ForEach(FeedReadFilter.allCases, id: \.self) { read in
+                FeedMenuChoice(read.label, picked: feedReadFilter == read) {
+                    feedReadFilter = read
                     startFeedAgain()
-                } label: {
-                    if feedReadFilter == mode {
-                        Label(mode.label, systemImage: "checkmark")
-                    } else {
-                        Text(mode.label)
-                    }
                 }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(feedReadFilter.label)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .font(.caption.weight(isNonDefault ? .semibold : .regular))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(isNonDefault ? Theme.accentSoft : Theme.sunken, in: Capsule())
-            .foregroundStyle(isNonDefault ? Theme.accent : Theme.text)
         }
-        .menuStyle(.borderlessButton)
-        .accessibilityLabel("Read status: \(feedReadFilter.label)")
     }
 
     private var feedTimeRangeMenu: some View {
-        let isSet = feedTimeRange != .all
-        return Menu {
+        FeedMenuChip(feedTimeRange.shortLabel, set: feedTimeRange != .all, says: "Filter by time: \(feedTimeRange.label)") {
             ForEach(FeedTimeRange.allCases, id: \.self) { range in
-                Button {
-                    feedTimeRange = range
-                } label: {
-                    if feedTimeRange == range {
-                        Label(range.label, systemImage: "checkmark")
-                    } else {
-                        Text(range.label)
-                    }
-                }
+                FeedMenuChoice(range.label, picked: feedTimeRange == range) { feedTimeRange = range }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(feedTimeRange.shortLabel)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .font(.caption.weight(isSet ? .semibold : .regular))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(isSet ? Theme.accentSoft : Theme.sunken, in: Capsule())
-            .foregroundStyle(isSet ? Theme.accent : Theme.text)
         }
-        .menuStyle(.borderlessButton)
-        .accessibilityLabel("Time filter: \(feedTimeRange.label)")
     }
 
-    private func feedTopicMenu(options: [FeedTopicOption]) -> some View {
-        let activeLabel = feedLabelFilter
-        return Menu {
-            Button {
-                feedLabelFilter = nil
-            } label: {
-                if activeLabel == nil {
-                    Label("All topics", systemImage: "checkmark")
-                } else {
-                    Text("All topics")
-                }
+    private func feedTopicMenu(options: [FeedLabelTrend]) -> some View {
+        let picked = feedLabelFilter.map { FeedDigest.feedLabelKey($0) }
+        return FeedMenuChip(feedLabelFilter.map { "#\($0)" } ?? "Topic", set: picked != nil, says: "Filter by topic: \(feedLabelFilter ?? "All topics")") {
+            FeedMenuChoice("All topics", picked: picked == nil) { feedLabelFilter = nil }
+            if let label = feedLabelFilter, !options.contains(where: { $0.key == picked }) {
+                FeedMenuChoice("#\(label)", picked: true) {}
             }
-            ForEach(options) { opt in
-                Button {
-                    feedLabelFilter = opt.label
-                } label: {
-                    let title = "#\(opt.label) (\(opt.count))"
-                    if let activeLabel, FeedDigest.feedLabelKey(activeLabel) == opt.key {
-                        Label(title, systemImage: "checkmark")
-                    } else {
-                        Text(title)
-                    }
-                }
+            ForEach(options) { topic in
+                FeedMenuChoice("#\(topic.label)  \(topic.badge)", picked: topic.key == picked) { feedLabelFilter = topic.label }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(activeLabel.map { "#\($0)" } ?? "Topic").lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .font(.caption.weight(activeLabel != nil ? .semibold : .regular))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(activeLabel != nil ? Theme.accentSoft : Theme.sunken, in: Capsule())
-            .foregroundStyle(activeLabel != nil ? Theme.accent : Theme.text)
         }
-        .menuStyle(.borderlessButton)
-        .accessibilityLabel("Topic filter: \(activeLabel ?? "All topics")")
     }
 
     /// Posts already read, or saved, by when they were or by rank, in place of Latest's sort.
@@ -748,69 +597,21 @@ struct JournalView: View {
         hasActiveFilter: Bool,
         defaultReadFilter: FeedReadFilter
     ) -> some View {
-        if let cat = feedCategoryFilter {
-            Button { feedCategoryFilter = nil } label: {
-                Label("[\(cat)]", systemImage: "xmark.circle.fill")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Theme.accentSoft, in: Capsule())
-                    .foregroundStyle(Theme.accent)
-            }
-            .buttonStyle(.plain)
+        if let category = feedCategoryFilter {
+            let label = FeedFilterRules.label(of: category, spaceName: openReadableVault?.name)
+            FeedPickedChip(label: label, says: "Clear category filter: \(label)") { feedCategoryFilter = nil }
         }
-        if let topic = feedTopicFilter {
-            Button { feedTopicFilter = nil } label: {
-                Label("#\(topic)", systemImage: "xmark.circle.fill")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Theme.accentSoft, in: Capsule())
-                    .foregroundStyle(Theme.accent)
-            }
-            .buttonStyle(.plain)
+        if let tag = feedTopicFilter {
+            FeedPickedChip(label: "#\(tag)", says: "Clear tag filter: #\(tag)") { feedTopicFilter = nil }
         }
-        if meta.hasPinned || feedPinnedOnly {
-            Button {
-                feedPinnedOnly.toggle()
-            } label: {
-                Label("Pinned", systemImage: feedPinnedOnly ? "pin.fill" : "pin")
-                    .font(.caption.weight(feedPinnedOnly ? .semibold : .regular))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(feedPinnedOnly ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                    .foregroundStyle(feedPinnedOnly ? Theme.accent : Theme.muted)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(feedPinnedOnly ? .isSelected : [])
+        if !filter.feeds, meta.hasPinned || feedPinnedOnly {
+            FeedToggleChip(label: "Pinned", icon: "pin", isOn: $feedPinnedOnly)
         }
         if meta.hasSaved || feedSavedOnly {
-            Button {
-                feedSavedOnly.toggle()
-            } label: {
-                Label("Saved", systemImage: feedSavedOnly ? "bookmark.fill" : "bookmark")
-                    .font(.caption.weight(feedSavedOnly ? .semibold : .regular))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(feedSavedOnly ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                    .foregroundStyle(feedSavedOnly ? Theme.accent : Theme.muted)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(feedSavedOnly ? .isSelected : [])
+            FeedToggleChip(label: "Saved", icon: "bookmark", isOn: $feedSavedOnly)
         }
         if showSensitiveChip {
-            Button {
-                feedShowSensitive.toggle()
-            } label: {
-                Text("Sensitive")
-                    .font(.caption.weight(feedShowSensitive ? .semibold : .regular))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(feedShowSensitive ? Theme.alert.opacity(0.16) : Theme.sunken, in: Capsule())
-                    .foregroundStyle(feedShowSensitive ? Theme.alert : Theme.muted)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(feedShowSensitive ? .isSelected : [])
+            FeedToggleChip(label: "Sensitive", isOn: $feedShowSensitive, tint: Theme.alert, fill: Theme.alert.opacity(0.16))
         }
         if hasActiveFilter {
             Button("Clear all") {
@@ -825,7 +626,6 @@ struct JournalView: View {
                 feedPinnedOnly = false
                 feedSavedOnly = false
                 feedShowSensitive = false
-                feedReadSort = .time
             }
             .font(.caption)
             .buttonStyle(.borderless)
@@ -1194,7 +994,8 @@ struct JournalView: View {
         savedMap: [String: Int64],
         cutoffMs: Int64?,
         ignoreReadFilter: Bool = false,
-        ignoreSensitiveFilter: Bool = false
+        ignoreSensitiveFilter: Bool = false,
+        ignoreTopic: Bool = false
     ) -> Bool {
         if !ignoreSensitiveFilter && !effectiveFeedShowSensitive && isCardSensitiveInCurrentSpace(item.card) {
             return false
@@ -1222,38 +1023,36 @@ struct JournalView: View {
                 }
             }
         }
-        if let src = feedSourceFilter, !src.isEmpty {
-            let normSrc = FeedDigest.normalizeSourceKey(src)
-            guard let f = item.card.feed else { return false }
-            let key = FeedDigest.feedSourceKey(f)
-            if key != normSrc && FeedDisplay.formatSourceLabel(f).lowercased() != normSrc {
-                return false
-            }
-        }
-        if feedGenderFilter != .all {
-            let g = item.card.feed?.dcardAuthorGender
-            switch feedGenderFilter {
-            case .all: break
-            case .male: if g != .M { return false }
-            case .female: if g != .F { return false }
-            case .other: if g == .M || g == .F { return false }
-            }
-        }
-        if let cat = feedCategoryFilter?.lowercased(), !cat.isEmpty,
-           FeedDisplay.parseFeedTitle(feed: item.card.feed, rawTitle: item.card.title).category?.lowercased() != cat {
+        let feed = item.card.feed
+        let sourceKey = FeedDigest.feedSourceKey(feed)
+        if let source = feedSourceFilter, (filter.feeds ? FeedFilterRules.platform(of: feed) : sourceKey) != source {
             return false
         }
-        if let topic = feedTopicFilter?.lowercased(), !topic.isEmpty,
-           item.card.feed?.dcardTopics.contains(where: { $0.lowercased() == topic }) != true {
+        if !FeedFilterRules.matchesGender(feedGenderFilter, feed: feed) {
             return false
         }
-        if let label = feedLabelFilter, !label.isEmpty {
-            let targetKey = FeedDigest.feedLabelKey(label)
-            let matchesAi = resolvedCardAi(for: item.card)?.labels.contains(where: { FeedDigest.feedLabelKey($0) == targetKey }) == true
-            let matchesTopic = item.card.feed?.dcardTopics.contains(where: { FeedDigest.feedLabelKey($0) == targetKey }) == true
-            if !matchesAi && !matchesTopic { return false }
+        if let category = feedCategoryFilter,
+           !FeedFilterRules.matches(category, category: FeedDisplay.parseFeedTitle(feed: feed, rawTitle: item.card.title).category, sourceKey: sourceKey) {
+            return false
+        }
+        if !FeedFilterRules.matchesTag(feedTopicFilter, feed: feed, words: { "\(item.card.title) \(Doc.plainText(item.card.content))" }) {
+            return false
+        }
+        if !ignoreTopic, let topic = feedLabelFilter.map({ FeedDigest.feedLabelKey($0) }),
+           resolvedCardAi(for: item.card)?.labels.contains(where: { FeedDigest.feedLabelKey($0) == topic }) != true {
+            return false
         }
         return true
+    }
+
+    /// Why a filter leaves nothing, where there's more to say than that it does.
+    private func nothingFeedSays(savedMap: [String: Int64], cutoffMs: Int64?) -> String? {
+        if feedReadFilter == .read { return "No read posts yet." }
+        if let tag = feedTopicFilter { return filter.feeds ? "No synced posts are tagged #\(tag)." : "No synced posts in this Space are tagged #\(tag)." }
+        if let topic = feedLabelFilter, baseFeedSpaceItems.contains(where: { matchesFeedFilters($0, savedMap: savedMap, cutoffMs: cutoffMs, ignoreTopic: true) }) {
+            return "No posts labeled #\(topic) match your current filters."
+        }
+        return nil
     }
 
     private func applyFeedStreamFilters(_ input: [StreamItem]) -> [StreamItem] {
@@ -1295,7 +1094,7 @@ struct JournalView: View {
         }
         let filters: [String] = [
             mode.rawValue, feedReadFilter.rawValue, "\(feedReadSort)", feedTimeRange.rawValue, feedSourceFilter ?? "",
-            feedCategoryFilter ?? "", feedTopicFilter ?? "", feedLabelFilter ?? "", feedGenderFilter.rawValue,
+            feedCategoryFilter.map(String.init(describing:)) ?? "", feedTopicFilter ?? "", feedLabelFilter ?? "", feedGenderFilter.rawValue,
             "\(feedPinnedOnly) \(feedSavedOnly) \(feedShowSensitive)", searching ? query : "",
         ]
         let input = FeedStoryList.Input(
@@ -1876,7 +1675,8 @@ struct JournalView: View {
                                             searching: searching,
                                             isFeedSpace: currentSpaceVault?.isFeedSpace == true,
                                             isAllFeeds: filter.feeds,
-                                            isFeedNarrowed: hasActiveFeedFilters
+                                            isFeedNarrowed: hasActiveFeedFilters,
+                                            feedSays: nothingFeedSays(savedMap: savedMap, cutoffMs: cutoffMs)
                                         )
                                     }
                                 } else {
@@ -1984,17 +1784,28 @@ struct JournalView: View {
                         updateBottomPin(metrics, visible: visible, batchLead: batchLead, proxy: proxy)
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if awayFromEnd, let end = chat ? visible.last : visible.first {
-                            let target = scrollTarget(for: end.card.id, batchLead: batchLead)
-                            ScrollJump(down: chat) { withAnimation(nil) { proxy.scrollTo(target, anchor: chat ? .bottom : .top) } }
-                                // On a Mac, beside the rail rather than over it, as the web's sits in the page's column.
-                                #if os(macOS)
-                                .padding(.trailing, 46)
-                                #else
-                                .padding(.trailing, 14)
-                                #endif
-                                .padding(.bottom, 10)
-                                .zIndex(11)
+                        // A feed only being read has neither button.
+                        if !isFeedSpaceStream || (!model.viewOnly && picked.isEmpty) {
+                            VStack(spacing: 8) {
+                                if isFeedSpaceStream {
+                                    let reads = feedReadsToClear
+                                    if awayFromEnd || reads > 0 || refreshingFeed {
+                                        FeedRefreshButton(reads: reads, refreshing: refreshingFeed) { refreshFeedView() }
+                                    }
+                                }
+                                if awayFromEnd, let end = chat ? visible.last : visible.first {
+                                    let target = scrollTarget(for: end.card.id, batchLead: batchLead)
+                                    ScrollJump(down: chat) { withAnimation(nil) { proxy.scrollTo(target, anchor: chat ? .bottom : .top) } }
+                                }
+                            }
+                            // On a Mac, beside the rail rather than over it, as the web's sits in the page's column.
+                            #if os(macOS)
+                            .padding(.trailing, 46)
+                            #else
+                            .padding(.trailing, 14)
+                            #endif
+                            .padding(.bottom, 10)
+                            .zIndex(11)
                         }
                     }
                     // The anchor places the end by estimated heights; once the entries are drawn, go to the newest for
@@ -2696,12 +2507,9 @@ struct JournalView: View {
             onGenerateFullerSummary: {
                 generateFullerSummary(for: card)
             },
-            onFilterSource: { _ in
-                guard !cardSourceKey.isEmpty else { return }
-                feedSourceFilter = feedSourceFilter == cardSourceKey ? nil : cardSourceKey
-            },
-            onFilterCategory: { cat in feedCategoryFilter = feedCategoryFilter == cat ? nil : cat },
-            onFilterTopic: { topic in feedTopicFilter = feedTopicFilter == topic ? nil : topic },
+            onFilterSource: { if !cardSourceKey.isEmpty { pickFeedSource(cardSourceKey, toggle: true) } },
+            onFilterCategory: { pickFeedCategory(FeedCategoryPick(category: $0, sourceKey: cardSourceKey.isEmpty ? nil : cardSourceKey)) },
+            onFilterTopic: { tag in feedTopicFilter = feedTopicFilter?.caseInsensitiveCompare(tag) == .orderedSame ? nil : tag },
             onFilterLabel: { label in
                 if let cur = feedLabelFilter, FeedDigest.feedLabelKey(cur) == FeedDigest.feedLabelKey(label) {
                     feedLabelFilter = nil
@@ -3241,6 +3049,8 @@ struct EmptyJournal: View {
     var isFeedSpace: Bool = false
     var isAllFeeds: Bool = false
     var isFeedNarrowed: Bool = false
+    /// In place of the usual words.
+    var feedSays: String?
 
     var body: some View {
         // In a space that's only read, there's no box below to write in.
@@ -3251,6 +3061,7 @@ struct EmptyJournal: View {
         let narrowed = (feedSpace || allFeeds) ? isFeedNarrowed : filter.isNarrowed
         let desc: String = {
             if searching { return "Try other words." }
+            if let feedSays { return feedSays }
             if feedSpace {
                 if narrowed { return "No feed posts match the current filters." }
                 return "No feed posts yet. Add or sync a feed source in this space’s settings to start reading."
@@ -3481,17 +3292,45 @@ struct ScrollJump: View {
 
     var body: some View {
         Button(action: jump) {
-            Image(systemName: down ? "arrow.down" : "arrow.up")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 38, height: 38)
-                .background(Circle().fill(Theme.surface))
-                .overlay(Circle().stroke(Theme.line))
-                .shadow(color: .black.opacity(0.1), radius: 5, y: 2)
+            Image(systemName: down ? "arrow.down" : "arrow.up").roundOverList()
         }
         .buttonStyle(.plain)
         .help(down ? "Scroll to bottom" : "Scroll to top")
         .accessibilityLabel(down ? "Scroll to bottom" : "Scroll to top")
+    }
+}
+
+/// Refresh within reach of the thumb, with a dot while posts read since the last one wait to go.
+private struct FeedRefreshButton: View {
+    let reads: Int
+    let refreshing: Bool
+    let refresh: () -> Void
+
+    var body: some View {
+        Button(action: refresh) {
+            Image(systemName: "arrow.clockwise")
+                .roundOverList()
+                .opacity(refreshing ? 0.5 : 1)
+                .overlay(alignment: .topTrailing) {
+                    if reads > 0 { Circle().fill(Theme.accent).frame(width: 9, height: 9) }
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(refreshing)
+        .help(reads > 0 ? "Refresh feed & hide \(reads) read \(reads == 1 ? "post" : "posts")" : "Refresh feed & scroll to top")
+        .accessibilityLabel("Refresh feed")
+        .accessibilityValue(reads > 0 ? "\(reads) read \(reads == 1 ? "post" : "posts") to hide" : "")
+    }
+}
+
+private extension Image {
+    func roundOverList() -> some View {
+        font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Theme.muted)
+            .frame(width: 38, height: 38)
+            .background(Circle().fill(Theme.surface))
+            .overlay(Circle().stroke(Theme.line))
+            .shadow(color: .black.opacity(0.1), radius: 5, y: 2)
     }
 }
 

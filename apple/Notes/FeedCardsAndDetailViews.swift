@@ -2474,7 +2474,7 @@ struct FeedStreamCardView: View {
     var generatingFullerSummary: Bool = false
     var onToggleAiExpanded: (() -> Void)? = nil
     var onGenerateFullerSummary: (() -> Void)? = nil
-    var onFilterSource: ((String) -> Void)? = nil
+    var onFilterSource: (() -> Void)? = nil
     var onFilterCategory: ((String) -> Void)? = nil
     var onFilterTopic: ((String) -> Void)? = nil
     var onFilterLabel: ((String) -> Void)? = nil
@@ -2715,14 +2715,18 @@ struct FeedStreamCardView: View {
     /// Who › board › category, its age and marks; at the right its score and ⋯.
     private func headerRow(_ header: FeedHeaderInfo) -> some View {
         HStack(spacing: 5) {
-            Text(header.primary)
+            let who = Text(header.primary)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(isRead ? Theme.muted : Theme.text)
-                .lineLimit(1)
+            if header.primaryIsSource, let onFilterSource {
+                Button(action: onFilterSource) { who.lineLimit(1) }.buttonStyle(.plain)
+            } else {
+                who.lineLimit(1)
+            }
             if let dest = header.destination {
                 Text("›").font(.caption).foregroundStyle(Theme.muted)
                 Button {
-                    onFilterSource?(header.sourceLabel)
+                    onFilterSource?()
                 } label: {
                     Text(dest)
                         .font(.caption.weight(.medium))

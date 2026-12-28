@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { VaultSealed } from '../crypto/keyring';
 import { CardRepository } from './repository';
 import { MemoryStore } from './memoryStore';
@@ -28,6 +28,130 @@ describe('creation order', () => {
     await r.init();
     const made = [await r.createTodo({ title: 'milk' }), await r.createTodo({ title: 'eggs' }), await r.createNote({})];
     expect(made.map((c) => c.createdAt)).toEqual([5000, 5001, 5002]);
+  });
+});
+
+describe('telling the page of changes', () => {
+  const heard = () => {
+    const live: number[] = [];
+    const stop = repo.subscribeCards((records) => live.push(records.filter((r) => !r.deleted).length));
+    return { live, stop };
+  };
+  const make = (count: number) => Promise.all(Array.from({ length: count }, (_, i) => repo.createNote({ title: `n${i}` })));
+
+  it('tells of entries moved to the Trash together once, with all of them gone', async () => {
+    const cards = await make(17);
+    const { live } = heard();
+    await Promise.all(cards.map((c) => repo.setDeleted(c.id, true)));
+    expect(live).toEqual([17, 0]);
+  });
+
+  it('tells of a change with nothing behind it before it is done', async () => {
+    const [card] = await make(1);
+    const { live } = heard();
+    let before = -1;
+    const put = store.putCards.bind(store);
+    store.putCards = async (records) => {
+      await put(records);
+      before = live.length;
+    };
+    await repo.setDeleted(card.id, true);
+    expect(before).toBe(2);
+    expect(live).toEqual([1, 0]);
+  });
+
+  it('tells of what was saved when the last of them fails, and never holds a change for long', async () => {
+    const cards = await make(3);
+    const { live, stop } = heard();
+    const put = store.putCards.bind(store);
+    let release = () => {};
+    const stuck = new Promise<void>((resolve) => (release = resolve));
+    store.putCards = async (records) => {
+      if (records[0].id === cards[2].id) {
+        await stuck;
+        throw new Error('disk full');
+      }
+      await put(records);
+    };
+    const all = Promise.allSettled(cards.map((c) => repo.setDeleted(c.id, true)));
+    await vi.waitFor(() => expect(live).toEqual([3, 1]), { timeout: 2000 });
+    release();
+    expect((await all).map((r) => r.status)).toEqual(['fulfilled', 'fulfilled', 'rejected']);
+    expect(live).toEqual([3, 1]);
+    stop();
+    store.putCards = put;
+    await repo.setDeleted(cards[2].id, true);
+    expect(live).toEqual([3, 1]);
+  });
+});
+
+describe('changing many entries at once', () => {
+  const make = (count: number) => Promise.all(Array.from({ length: count }, (_, i) => repo.createTodo({ title: `t${i}` })));
+  const cards = async () => Promise.all((await store.listCards()).map((r) => repo.decode(r)));
+  const card = async (id: string) => (await cards()).find((c) => c.id === id);
+
+  it('saves them as one write, and undoes them as one action', async () => {
+    const made = await make(17);
+    const puts = vi.spyOn(store, 'putCards');
+    const action = repo.action();
+    await repo.setDeletedAll(made.map((c) => c.id), true);
+    expect(puts).toHaveBeenCalledTimes(1);
+    expect((await cards()).every((c) => c.deleted)).toBe(true);
+
+    const mine = (await repo.readChanges()).map((row) => row.change).filter((c) => c.group === action);
+    expect(mine).toHaveLength(17);
+    expect(mine.every((c) => c.fields.join() === 'deleted')).toBe(true);
+    expect(await repo.revert(mine.map((c) => c.n), 'undo')).toHaveLength(17);
+    expect(puts).toHaveBeenCalledTimes(2);
+    expect((await cards()).some((c) => c.deleted)).toBe(false);
+  });
+
+  it('undoes two changes to one entry together, the later first, and redoes them', async () => {
+    const [a] = await make(1);
+    const first = repo.action();
+    await repo.updateAll([{ id: a.id, patch: { title: 'second' } }]);
+    await repo.updateAll([{ id: a.id, patch: { title: 'third', archived: true } }]);
+    const edits = (await repo.readChanges()).map((row) => row.change).filter((c) => c.before);
+    expect(edits.some((c) => c.group === first)).toBe(true);
+    const ns = edits.map((c) => c.n);
+    expect(await repo.revert(ns, 'undo')).toHaveLength(2);
+    expect(await card(a.id)).toMatchObject({ title: 't0' });
+    expect((await card(a.id)) as TodoCard).not.toHaveProperty('archived', true);
+    expect(await repo.revert(ns, 'redo')).toHaveLength(2);
+    expect(await card(a.id)).toMatchObject({ title: 'third', archived: true });
+  });
+
+  it('changes each as asked, marking a todo done as one edit does, and skips one that is gone', async () => {
+    const [a, b] = await make(2);
+    await repo.updateAll([
+      { id: a.id, patch: { status: 'done' } },
+      { id: b.id, patch: { archived: true } },
+      { id: 'gone', patch: { archived: true } },
+    ]);
+    expect(await card(a.id)).toMatchObject({ status: 'done', completedAt: expect.any(Number) });
+    expect(await card(b.id)).toMatchObject({ status: 'open', archived: true });
+    expect(await store.listCards()).toHaveLength(2);
+  });
+
+  it('changes none of them when saving fails, and later work still runs', async () => {
+    const made = await make(3);
+    vi.spyOn(store, 'putCards').mockRejectedValueOnce(new Error('disk full'));
+    await expect(repo.setDeletedAll(made.map((c) => c.id), true)).rejects.toThrow('disk full');
+    expect((await cards()).some((c) => c.deleted)).toBe(false);
+    await repo.setDeletedAll([made[0].id], true);
+    expect((await card(made[0].id))?.deleted).toBe(true);
+  });
+
+  it('keeps every edit in the crash journal until they are saved', async () => {
+    let kept: JournalOp[] = [];
+    const journal: Journal = { load: () => kept, save: (ops) => void (kept = [...ops]) };
+    const r = new CardRepository(store, jsonCodec, () => clock++, () => `id${++n}`, journal);
+    await r.init();
+    const [a, b] = [await r.createNote({ title: 'a' }), await r.createNote({ title: 'b' })];
+    const saving = r.updateAll([a, b].map((c) => ({ id: c.id, patch: { archived: true } })));
+    expect(kept.map((op) => op.kind === 'update' && op.id)).toEqual([a.id, b.id]);
+    await saving;
+    expect(kept).toEqual([]);
   });
 });
 

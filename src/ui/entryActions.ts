@@ -139,7 +139,7 @@ export function useEntryActions() {
       return;
     }
     const action = repo.action();
-    await Promise.all(removable.map((id) => repo.setDeleted(id, true)));
+    await repo.setDeletedAll(removable, true);
     let tgQueued: string[] = [];
     if (!opts?.keepInTelegram && telegramOn(accountId)) {
       const vaults = latest().vaults;
@@ -207,7 +207,7 @@ export function useEntryActions() {
     const cards = ids.map((id) => latest().index.byId.get(id)).filter((c): c is Card => !!c && canRestore(c));
     if (!cards.length) return;
     const action = repo.action();
-    await Promise.all(cards.map((c) => repo.setDeleted(c.id, false)));
+    await repo.setDeletedAll(cards.map((c) => c.id), false);
     const what =
       cards.length === 1
         ? cards[0].type !== 'tag' && cards[0].viewOnce
@@ -234,7 +234,7 @@ export function useEntryActions() {
       return;
     }
     const action = repo.action();
-    await Promise.all(changing.map((c) => repo.update(c.id, { archived: on })));
+    await repo.updateAll(changing.map((c) => ({ id: c.id, patch: { archived: on } })));
     toast(`${on ? 'Archived' : 'Unarchived'} ${entries(changing.length)}${note}`, {
       action: undoButton(action),
     });
@@ -272,7 +272,7 @@ export function useEntryActions() {
     const steps = planBatch(pinnable, { kind: 'pin', pinnedAt: on ? Date.now() : null });
     if (!steps.length) return;
     const action = repo.action();
-    await Promise.all(steps.map((s) => repo.update(s.id, s.patch)));
+    await repo.updateAll(steps);
     said(`${on ? 'Pinned' : 'Unpinned'} ${entries(steps.length)}`, action);
   };
 

@@ -767,7 +767,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       void photos.people?.loadCached();
     })().catch((e: unknown) => active && setError(String(e)));
     void navigator.storage?.persist?.();
-    const stop = repo.store.subscribe((records) => {
+    const stop = repo.subscribeCards((records) => {
       load(records).catch((e: unknown) => active && setError(String(e)));
     });
     // Only the latest list counts, if an earlier one is still being checked.

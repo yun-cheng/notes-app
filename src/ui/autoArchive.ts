@@ -35,7 +35,8 @@ export function useAutoArchive() {
     if (!due.length) return;
     busy.current = true;
     const action = repo.action({ auto: true });
-    void Promise.all(due.map((t) => repo.update(t.id, { archived: true })))
+    void repo
+      .updateAll(due.map((t) => ({ id: t.id, patch: { archived: true } })))
       .then(() => say.current(`Archived ${count(due.length, 'done todo', 'done todos')}`, action))
       .finally(() => (busy.current = false));
   }, [lastSyncedAt, vaults, locked, tick, repo, latest]);

@@ -60,7 +60,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
     if (!steps.length) return;
     // A tag made for this (`BatchTags`) was asked for a moment ago, so it's part of the same action.
     const action = repo.action();
-    await Promise.all(steps.map((s) => repo.update(s.id, s.patch)));
+    await repo.updateAll(steps);
     toast(`${done(steps.length)}${skipped(cards.length - pool.length)}`, {
       action: undoButton(action),
     });

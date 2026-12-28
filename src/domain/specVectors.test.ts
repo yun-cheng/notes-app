@@ -9,7 +9,8 @@ import { parseDue, parseEntry } from './entry';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplay, type LockedDisplayStyle } from './lockedDisplay';
 import { toMarkdown, toPlainText } from './markdown';
 import { effectiveNotify, isMutedNow, isQuietNow, shouldNotifyVault, type NotifyMode, type QuietSchedule, type VaultNotify } from './notifications';
-import { noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
+import { computeAdaptiveReadingPace, learnedSourceScores, type FeedReadingBudget, type FeedSourceStat } from './feedAdaptive';
+import { allSourcesOn, noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
 import { collectFeedEntryPhotoUrls } from './feedDisplay';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
@@ -533,6 +534,24 @@ describe('spec/vectors/feed-board-ai.json', () => {
     const after = toggleBatchAutoSummarize(c.enabled, c.sources, c.known, c.targets, c.on);
     expect(after).toEqual({ enabled: c.expectedEnabled, sources: c.expectedSources });
     expect(c.on && noRoomForSources({ enabled: c.enabled, sources: c.sources }, after)).toBe(c.expectedNoRoom);
+  });
+});
+
+describe('spec/vectors/feed-algorithm-page.json', () => {
+  const { pace, learned, allOn } = loadJson<{
+    pace: { name: string; budget: FeedReadingBudget; dailyReads: number; pace: string }[];
+    learned: { now: number; stats: Record<string, FeedSourceStat>; expected: Record<string, number> };
+    allOn: { name: string; enabled: boolean; sources: string[]; keys: string[]; expected: boolean }[];
+  }>('feed-algorithm-page.json');
+
+  it.each(requireNonEmpty(pace, 'pace'))('pace: $name', (c) => {
+    expect(computeAdaptiveReadingPace(c.budget)).toMatchObject({ dailyReads: c.dailyReads, pace: c.pace });
+  });
+  it('learned board scores', () => {
+    expect(learnedSourceScores(learned.stats, learned.now)).toEqual(learned.expected);
+  });
+  it.each(requireNonEmpty(allOn, 'allOn'))('all on: $name', (c) => {
+    expect(allSourcesOn(c.enabled, c.sources, c.keys)).toBe(c.expected);
   });
 });
 

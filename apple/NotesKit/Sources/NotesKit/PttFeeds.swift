@@ -1121,6 +1121,28 @@ public struct FeedReadingBudget: Codable, Sendable, Equatable {
     public var emaDailyReads: Double
     public var todayDay: String
     public var todayReads: Int
+
+    /// How many posts are read on a usual day. A busy today counts for a quarter.
+    public var dailyReads: Int {
+        let today = Double(todayReads)
+        return Int(floor((emaDailyReads > 0 ? max(emaDailyReads, emaDailyReads * 0.75 + today * 0.25) : today) + 0.5))
+    }
+    public var pace: FeedReadingPace { dailyReads <= 10 ? .light : dailyReads <= 30 ? .steady : .avid }
+}
+
+/// How much someone reads.
+public enum FeedReadingPace: String, Sendable {
+    case light, steady, avid
+
+    public var label: String { rawValue.capitalized }
+    /// How many posts from outside their taste suit that.
+    public var serendipity: Double {
+        switch self {
+        case .light: 0.12
+        case .steady: 0.16
+        case .avid: 0.22
+        }
+    }
 }
 
 public struct FeedTasteProfile: Codable, Sendable, Equatable {

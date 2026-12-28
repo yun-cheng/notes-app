@@ -319,6 +319,18 @@ export function decayedSourceStat(stat: FeedSourceStat, now: number): { a: numbe
   };
 }
 
+/** What was learned about each board, from -2 to 2, as Feed algorithm's chips show it. Those that say too little are left out. */
+export function learnedSourceScores(stats: Record<string, FeedSourceStat>, now: number): Record<string, number> {
+  const scores: Record<string, number> = {};
+  for (const [key, stat] of Object.entries(stats)) {
+    const { a, b } = decayedSourceStat(stat, now);
+    if (a + b <= 4.2) continue;
+    const score = Math.round((a / (a + b) - 0.5) * 4 * 100) / 100;
+    if (Math.abs(score) >= 0.08) scores[key] = score;
+  }
+  return scores;
+}
+
 /** Updates a user's per-source Beta-Bernoulli bandit stats after a positive (`delta > 0`) or negative (`delta < 0`) signal. */
 export function updateSourceBandit(
   stats: Record<string, FeedSourceStat>,

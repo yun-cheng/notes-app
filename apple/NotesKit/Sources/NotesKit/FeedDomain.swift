@@ -2717,6 +2717,13 @@ public enum FeedDigest {
         before.enabled == true && after.sources.count >= maxChosenSources && after.sources == (before.sources ?? [])
     }
 
+    /// Whether the pill for all of `keys` shows as on. With no room to choose the rest by name, some on counts as all
+    /// on, so they can be turned off again.
+    public static func allSourcesOn(enabled: Bool?, chosen: [String]?, keys: [String]) -> Bool {
+        let on = keys.filter { isSourceAutoSummarizeEnabled(enabled: enabled, selectedSources: chosen, sourceKey: $0) }.count
+        return on > 0 && (on == keys.count || (chosen?.count ?? 0) >= maxChosenSources)
+    }
+
     /// Whether a canonical source/board key supports AI comment summaries (PTT & Dcard).
     public static func sourceKeySupportsComments(_ sourceKey: String) -> Bool {
         let norm = normalizeSourceKey(sourceKey)
@@ -3127,6 +3134,9 @@ public enum FeedDigest {
         }
         return canon.isEmpty ? "Auto" : canon
     }
+
+    /// What a post can be, as the AI sorts it, in the order Feed algorithm lists them.
+    public static let contentKinds = ["news", "deep-dive", "opinion", "launch", "visual", "personal", "promo"]
 
     /// Display label for an AI content-kind badge (`FEED_KIND_LABELS` in `src/domain/feedDigest.ts`).
     public static func kindLabel(_ kind: String) -> String? {

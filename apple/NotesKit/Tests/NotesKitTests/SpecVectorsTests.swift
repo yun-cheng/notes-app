@@ -663,6 +663,43 @@ import Testing
         }
     }
 
+    private struct FeedAlgorithmPageFile: Decodable {
+        struct Pace: Decodable {
+            let name: String
+            let budget: FeedReadingBudget
+            let dailyReads: Int
+            let pace: String
+        }
+        struct Learned: Decodable {
+            let now: Int64
+            let stats: [String: FeedSourceStat]
+            let expected: [String: Double]
+        }
+        struct AllOn: Decodable {
+            let name: String
+            let enabled: Bool
+            let sources: [String]
+            let keys: [String]
+            let expected: Bool
+        }
+        let pace: [Pace]
+        let learned: Learned
+        let allOn: [AllOn]
+    }
+
+    @Test func matchesFeedAlgorithmPageVectors() throws {
+        let v = try Self.loadVector("feed-algorithm-page.json", as: FeedAlgorithmPageFile.self)
+        #expect(!v.pace.isEmpty && !v.allOn.isEmpty)
+        for c in v.pace {
+            #expect(c.budget.dailyReads == c.dailyReads, "\(c.name)")
+            #expect(c.budget.pace.rawValue == c.pace, "\(c.name)")
+        }
+        #expect(FeedRanking.learnedSourceScores(v.learned.stats, nowMs: v.learned.now) == v.learned.expected)
+        for c in v.allOn {
+            #expect(FeedDigest.allSourcesOn(enabled: c.enabled, chosen: c.sources, keys: c.keys) == c.expected, "\(c.name)")
+        }
+    }
+
     @Test func matchesTodosAndRepeatVectors() throws {
         let v = try Self.loadVector("todos-and-repeat.json", as: TodosAndRepeatFile.self)
         #expect(!v.isOverdue.isEmpty)

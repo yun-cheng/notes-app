@@ -119,6 +119,17 @@ public enum FeedRanking {
         return (priorA + (stat.a - priorA) * decay, priorB + (stat.b - priorB) * decay)
     }
 
+    /// What was learned about each board, from -2 to 2, as Feed algorithm's chips show it. Those that say too little are
+    /// left out.
+    public static func learnedSourceScores(_ stats: [String: FeedSourceStat], nowMs: Int64) -> [String: Double] {
+        stats.compactMapValues { stat in
+            let (a, b) = decayed(stat, nowMs: nowMs)
+            guard a + b > 4.2 else { return nil }
+            let score = floor((a / (a + b) - 0.5) * 400 + 0.5) / 100
+            return abs(score) >= 0.08 ? score : nil
+        }
+    }
+
     static func sourceBoost(_ sourceKey: String, stats: [String: FeedSourceStat], weights: [String: Double], nowMs: Int64) -> FeedRankReason? {
         let key = FeedDigest.normalizeSourceKey(sourceKey)
         guard !key.isEmpty else { return nil }
@@ -661,10 +672,7 @@ public enum FeedRanking {
 
     /// More from outside for someone who reads a lot. Nil when nothing has been read yet.
     static func pacedSerendipity(_ budget: FeedReadingBudget) -> Double? {
-        let ema = budget.emaDailyReads, today = Double(budget.todayReads)
-        let daily = round(ema > 0 ? max(ema, ema * 0.75 + today * 0.25) : today)
-        guard daily > 0 else { return nil }
-        return daily <= 10 ? 0.12 : daily <= 30 ? 0.16 : 0.22
+        budget.dailyReads > 0 ? budget.pace.serendipity : nil
     }
 
     // MARK: - A steady order

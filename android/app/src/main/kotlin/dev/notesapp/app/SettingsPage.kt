@@ -1569,7 +1569,7 @@ private fun AccountSwitcher(account: dev.notesapp.core.Account) {
     val model = LocalModel.current
     FormSection {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Avatar(account, 48.dp)
+            Box(Modifier.besideItsName()) { Avatar(account, 48.dp) }
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Theme.text, maxLines = 1)
@@ -1582,7 +1582,7 @@ private fun AccountSwitcher(account: dev.notesapp.core.Account) {
         if (others.isNotEmpty()) Text("Switch to", Modifier.padding(start = 16.dp, top = 8.dp), fontSize = 13.sp, color = Theme.muted)
         for (other in others) {
             Row(Modifier.fillMaxWidth().clickable { model.switchTo(other) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Avatar(other, 28.dp)
+                Box(Modifier.besideItsName()) { Avatar(other, 28.dp) }
                 Column {
                     Text(other.name, fontSize = 16.sp, color = Theme.text, maxLines = 1)
                     Text(other.email, fontSize = 13.sp, color = Theme.muted, maxLines = 1)

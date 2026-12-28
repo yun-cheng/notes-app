@@ -131,6 +131,9 @@ import java.net.URI
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 @Composable
 fun Root() {
@@ -657,7 +660,7 @@ private fun Sidebar(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) Theme.accent else Theme.surface)
                                 .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                .clickable { pickFolder(tab.id) }
+                                .selectable(selected = active, role = androidx.compose.ui.semantics.Role.Tab) { pickFolder(tab.id) }
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
@@ -973,7 +976,7 @@ private fun SidebarTabButton(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(Modifier.widthIn(min = 48.dp).heightIn(min = 22.dp), contentAlignment = Alignment.Center) {
-            if (avatar != null) Avatar(avatar, 20.dp) else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            if (avatar != null) Box(Modifier.besideItsName()) { Avatar(avatar, 20.dp) } else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
             if (badge == 0 && dot) {
                 Box(
                     Modifier
@@ -1001,6 +1004,7 @@ private fun SidebarTabButton(
                 Text(
                     if (badge > 99) "99+" else "$badge",
                     Modifier
+                        .semantics { contentDescription = "$badge unread" }
                         .clip(RoundedCornerShape(999.dp))
                         .background(Theme.accent)
                         .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
@@ -1067,15 +1071,17 @@ private fun ChatVaultRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            SpaceAvatar(
-                vault = vault,
-                fallbackIcon = icon,
-                size = 28.dp,
-                selected = selected,
-                online = online && !locked,
-                telegramAvatar = if (locked) null else telegramAvatar,
-                locked = locked,
-            )
+            Box(Modifier.besideItsName(online = online && !locked)) {
+                SpaceAvatar(
+                    vault = vault,
+                    fallbackIcon = icon,
+                    size = 28.dp,
+                    selected = selected,
+                    online = online && !locked,
+                    telegramAvatar = if (locked) null else telegramAvatar,
+                    locked = locked,
+                )
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1109,7 +1115,7 @@ private fun ChatVaultRow(
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("$badge", fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
+                            Text("$badge", Modifier.semantics { contentDescription = "$badge unread" }, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
                         }
                     }
                 }
@@ -1191,7 +1197,7 @@ private fun AccountBadge(onPick: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().clickable { open = true }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Avatar(account, 32.dp)
+            Box(Modifier.besideItsName()) { Avatar(account, 32.dp) }
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Theme.text, maxLines = 1)
@@ -1356,6 +1362,9 @@ internal fun firstGraphemeMonogram(name: String, fallback: String = "?"): String
     val end = graphemes.next().takeIf { it != android.icu.text.BreakIterator.DONE } ?: trimmed.length
     return trimmed.substring(0, end).uppercase(java.util.Locale.getDefault())
 }
+
+/** For an avatar beside the name it stands for: a screen reader says the name alone, not the circle's letter first. */
+internal fun Modifier.besideItsName(online: Boolean = false): Modifier = clearAndSetSemantics { if (online) contentDescription = "Online" }
 
 /** A letter or emoji in a circle of a set size, as big as the circle allows whatever text size the phone is set to. */
 @Composable

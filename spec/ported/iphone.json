@@ -1,3 +1,8 @@
 {
-  "ui/feed-settings": "f3c2c4d1071123bffc88344236f812e50d5a9095"
+  "features/feed-ai-summaries": "4a3e17a66f7e629070f7d2eac058590f78a3187b",
+  "features/feed-likes-and-bookmarks": "f5d950899990e3e1dea83961c1554126f1d40743",
+  "ui/feed-list": "8247455410552d824fb92e2d211036bd3cc3b0d8",
+  "ui/feed-post": "fb3f05da5d2551bef839ab95c732497dc68df8d1",
+  "ui/feed-settings": "f3c2c4d1071123bffc88344236f812e50d5a9095",
+  "ui/sidebar": "7f2df06a6a601b3047843a90c111bf05e1c7116b"
 }

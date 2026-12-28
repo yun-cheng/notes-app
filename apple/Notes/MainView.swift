@@ -305,13 +305,15 @@ struct PhoneFrame: View {
             for _ in 0..<max(0, shownOver.count - path.count) { window.back() }
         })
         NavigationStack(path: over) {
-            Group {
-                // Words typed in the search field show what they find in the list's place.
-                if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Sidebar(phone: true, home: true, hideBottomBar: searching)
-                } else {
-                    SearchResults(query: query).navigationTitle("Spaces")
-                }
+            // Words typed in the search field show what they find over the list, not in its place: swapping the list
+            // out rebuilt the title bar, and the field in it lost the keyboard and the letters typed meanwhile.
+            let finding = !query.trimmingCharacters(in: .whitespaces).isEmpty
+            ZStack {
+                Sidebar(phone: true, home: true, hideBottomBar: searching)
+                    .opacity(finding ? 0 : 1)
+                    .allowsHitTesting(!finding)
+                    .accessibilityHidden(finding)
+                if finding { SearchResults(query: query) }
             }
             .phoneSidebarButton(filters: false, eye: false)
             .pageSearchBar(

@@ -1089,6 +1089,16 @@ struct JournalView: View {
         return list
     }
 
+    /// While searching on a phone, the list isn't made again as it empties and fills: that rebuilds the title bar, and
+    /// the field in it loses the keyboard as the first letter finds nothing yet.
+    private var keepsList: Bool {
+        #if os(iOS)
+        searching
+        #else
+        false
+        #endif
+    }
+
     /// One item for each story, by its best post, or on the Visual Wall each post with a picture.
     private func rankedFeedItems(_ list: [StreamItem], sortTimes: [String: Int64]?) -> [StreamItem] {
         let mode = effectiveFeedViewMode
@@ -1425,7 +1435,8 @@ struct JournalView: View {
             guard picked.isEmpty, !chrome.showFeedNewsroom else { return nil }
             #if os(iOS)
             // On iOS, liveSharedVault renders its own tappable .principal header with the subtitle.
-            if liveSharedVault != nil && chrome.showSpaceMenuRoomInfo && !searching { return nil }
+            // While searching, the field is there, with no room under it.
+            if searching || (liveSharedVault != nil && chrome.showSpaceMenuRoomInfo) { return nil }
             #endif
             return presenceSubtitle
         }()
@@ -1737,7 +1748,7 @@ struct JournalView: View {
                     .defaultScrollAnchor(chat ? .bottom : .top)
                     // Made again once there's something in it: a list laid out empty, before the cards are read, keeps
                     // an offset that the anchor doesn't move, past the end of what then arrives.
-                    .id(all.isEmpty && visibleScheduled.isEmpty)
+                    .id(!keepsList && all.isEmpty && visibleScheduled.isEmpty)
                     .focusable()
                     .focused($streamFocused)
                     .focusEffectDisabled()
@@ -3124,6 +3135,10 @@ struct PageSearchField: View {
     @Binding var query: String
     var placeholder = "Search"
     let close: () -> Void
+    /// What's in the field, passed on once typing pauses: finding it in thousands of entries takes longer than a
+    /// letter, and a redraw that late put the field's older words back over letters typed since.
+    @State private var typed = ""
+    @State private var passedOn: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -3132,14 +3147,24 @@ struct PageSearchField: View {
                 .font(.subheadline)
                 .foregroundStyle(Theme.muted)
                 .accessibilityHidden(true)
-            TextField(placeholder, text: $query)
+            TextField(placeholder, text: $typed)
                 .textFieldStyle(.plain)
                 .font(.subheadline)
                 .focused($focused)
-                .onSubmit {}
+                .onSubmit { pass(typed) }
+                .onAppear { typed = query }
+                .task(id: typed) {
+                    guard typed != query else { return }
+                    try? await Task.sleep(for: .milliseconds(120))
+                    if !Task.isCancelled { pass(typed) }
+                }
+                .onChange(of: query) { _, now in
+                    if now != passedOn { typed = now }
+                }
                 .onKeyPress(.escape) {
-                    if !query.isEmpty {
-                        query = ""
+                    if !typed.isEmpty {
+                        typed = ""
+                        pass("")
                     } else {
                         close()
                     }
@@ -3161,9 +3186,51 @@ struct PageSearchField: View {
         .frame(maxWidth: .infinity)
         #endif
         .background(Capsule().fill(Theme.surface).stroke(focused ? Theme.accent : Theme.line))
+        #if os(iOS)
+        .background { FocusFieldOnShow() }
+        #else
         .onAppear { focused = true }
+        #endif
+    }
+
+    private func pass(_ words: String) {
+        passedOn = words
+        if query != words { query = words }
     }
 }
+
+#if os(iOS)
+/// Puts the cursor in the text field it's behind once that's on screen. `@FocusState` set from code does nothing for a
+/// field in a title bar on iOS, so Search opened with no keyboard and had to be pressed again.
+private struct FocusFieldOnShow: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView { Probe() }
+    func updateUIView(_ view: UIView, context: Context) {}
+
+    private final class Probe: UIView {
+        private var done = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil, !done else { return }
+            done = true
+            // The field beside it may be added after it.
+            DispatchQueue.main.async { [weak self] in
+                var above = self?.superview
+                while let view = above {
+                    if let field = Self.field(in: view) { field.becomeFirstResponder(); return }
+                    above = view.superview is UINavigationBar ? nil : view.superview
+                }
+            }
+        }
+
+        private static func field(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField { return field }
+            for child in view.subviews { if let field = field(in: child) { return field } }
+            return nil
+        }
+    }
+}
+#endif
 
 private struct PageSearchBarModifier: ViewModifier {
     @Binding var isPresented: Bool

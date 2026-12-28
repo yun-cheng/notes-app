@@ -112,6 +112,7 @@ import dev.notesapp.core.DcardQuotedPost
 import dev.notesapp.core.DcardSubComment
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedDisplay
+import dev.notesapp.core.FeedLinks
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.PttCommentsSummaryResponse
 import dev.notesapp.core.PttFeeds
@@ -759,6 +760,7 @@ private sealed class ReaderSegment {
     data class YouTube(val info: YouTubeEmbedInfo) : ReaderSegment()
     data class QuotedPost(val post: DcardQuotedPost) : ReaderSegment()
     data class ShortMedia(val match: ShortMediaMatch) : ReaderSegment()
+    data class Link(val url: String) : ReaderSegment()
 }
 
 private sealed class ReaderBlockModel {
@@ -804,11 +806,14 @@ fun FeedReaderBody(
     val sunkenColor = Theme.sunken
     val monoFont = Theme.mono
 
-    val prepared = remember(card.id, card.updatedAt, card.content, feed, preserveLineBreaks, dark, accent, textColor, mutedColor, sunkenColor) {
+    val linkStyle = card.payload["preview"]["links"].str ?: Settings.linkStyle
+
+    val prepared = remember(card.id, card.updatedAt, card.content, feed, preserveLineBreaks, linkStyle, dark, accent, textColor, mutedColor, sunkenColor) {
         val feedImageSet = feed?.images.orEmpty().mapTo(HashSet()) { PttFeeds.normalizeImageUrl(it) ?: it }
         val archivedKeys = feed?.archivedImages.orEmpty().mapNotNull(FeedDisplay::feedImageDedupeKey).toSet()
         val quotedByPostId = feed?.dcardQuotedPosts.orEmpty().associateBy { it.postId }
-        val effectiveDoc = if (feed?.platform.equals("ptt", ignoreCase = true) && !preserveLineBreaks) {
+        val isPtt = feed?.platform.equals("ptt", ignoreCase = true)
+        val effectiveDoc = if (isPtt && !preserveLineBreaks) {
             PttReflow.reflowDoc(card.content) { raw -> FeedDisplay.resolveInlineImageUrl(raw, feedImageSet) != null }
         } else {
             card.content
@@ -818,6 +823,18 @@ fun FeedReaderBody(
         val seenVideoIds = HashSet<String>()
         val embeddedQuotedIds = HashSet<String>()
         val seenShortMediaUrls = HashSet<String>()
+        // Links shown so far, as cards or in the text, and how many more may be cards.
+        val seenLinkKeys = HashSet<String>()
+        var linkCardsLeft = if (linkStyle == "off") 0 else FeedLinks.MAX_CARDS
+        // The line before ends in a colon, naming what comes next.
+        var afterColon = false
+
+        /** Whether a link shows as a photo, a video, a quoted post or short media instead of its address. */
+        fun showsInPlace(url: String) = FeedDisplay.resolveInlineImageUrl(url, feedImageSet) != null ||
+            FeedDisplay.parseYouTubeEmbed(url) != null || ShortMediaLink.parse(url) != null ||
+            DcardParser.parsePostUrl(url)?.postId in quotedByPostId
+
+        fun linkCardKey(url: String) = if (showsInPlace(url)) null else FeedLinks.cardKey(url, feed?.url)
 
         fun pttSpanStyle(attrs: PttStyleAttrs): SpanStyle {
             val resolved = PttStyle.resolveColors(attrs, dark)
@@ -904,7 +921,9 @@ fun FeedReaderBody(
 
             fun flushText() {
                 val built = current.toAnnotatedString()
-                if (built.text.isNotBlank()) segments.add(ReaderSegment.StyledText(built))
+                if (built.text.isNotBlank()) {
+                    segments.add(ReaderSegment.StyledText(built.subSequence(0, built.text.trimEnd('\n').length)))
+                }
                 current = AnnotatedString.Builder()
             }
 
@@ -964,6 +983,8 @@ fun FeedReaderBody(
                 // Regular clickable link
                 val safe = PttFeeds.safeHttpUrl(cleanHref)
                 if (safe != null) {
+                    // Not one whose label shows nothing: written again, it's the first anyone sees.
+                    if (label == null || label.any { !it.isWhitespace() && it.category != CharCategory.FORMAT }) linkCardKey(safe)?.let(seenLinkKeys::add)
                     val linkMark = dev.notesapp.core.jobj("type" to dev.notesapp.core.j("link"), "attrs" to dev.notesapp.core.jobj("href" to dev.notesapp.core.j(safe)))
                     val effectiveMarks = if (marks.any { it["type"].str == "link" }) marks else marks + linkMark
                     appendStyledText(current, label?.takeIf { it.isNotEmpty() } ?: cleanHref, effectiveMarks)
@@ -972,52 +993,73 @@ fun FeedReaderBody(
                 }
             }
 
-            for (child in children) {
-                when (Doc.type(child)) {
-                    "hardBreak" -> current.append("\n")
-                    "image" -> {
-                        val src = child["attrs"]["src"].str.orEmpty()
-                        val shortM = ShortMediaLink.parse(src)
-                        if (shortM != null) {
-                            if (seenShortMediaUrls.add(shortM.canonicalUrl)) {
-                                flushText()
-                                segments.add(ReaderSegment.ShortMedia(shortM))
-                            }
-                        } else {
-                            val imgSrc = FeedDisplay.resolveInlineImageUrl(src, feedImageSet)
-                            val k = imgSrc?.let { FeedDisplay.feedImageDedupeKey(it) ?: it }
-                            if (imgSrc != null && k != null && seenImageKeys.add(k)) {
-                                flushText()
-                                segments.add(ReaderSegment.InlineImage(imgSrc))
-                            }
-                        }
+            val lines = FeedLinks.lines(children)
+            lines.forEachIndexed { n, written ->
+                val cards = mutableListOf<String>()
+                val onThisLine = HashSet<String>()
+                var lineEnd = true
+                val line = FeedLinks.takeLineEnd(written) decide@{ url, withWords ->
+                    val key = linkCardKey(url)
+                        ?: return@decide if (showsInPlace(url)) FeedLinks.LineEnd.PASS else FeedLinks.LineEnd.LEAVE
+                    if (isPtt && lineEnd && FeedLinks.isCutAtMargin(written, lines.getOrNull(n + 1))) return@decide FeedLinks.LineEnd.LEAVE
+                    lineEnd = false
+                    // Once each: one written again, or added at the end by its source, goes. Not from after words that name it.
+                    if (key in seenLinkKeys) {
+                        return@decide if ((withWords || afterColon) && key !in onThisLine) FeedLinks.LineEnd.LEAVE else FeedLinks.LineEnd.TAKE
                     }
-                    "cardLink" -> {
-                        val lbl = child["attrs"]["label"].str.orEmpty()
-                        if (lbl.isNotEmpty()) current.append(lbl)
-                    }
-                    "text" -> {
-                        val txt = child["text"].str.orEmpty()
-                        val marks = child["marks"].arr.orEmpty()
-                        val linkHref = marks.firstOrNull { it["type"].str == "link" }?.get("attrs")?.get("href").str
-                        if (linkHref != null) {
-                            handleUrl(linkHref, txt, marks)
-                        } else if (txt.contains("http://", ignoreCase = true) || txt.contains("https://", ignoreCase = true)) {
-                            var cursor = 0
-                            for (m in READER_URL_RE.findAll(txt)) {
-                                if (m.range.first > cursor) {
-                                    appendStyledText(current, txt.substring(cursor, m.range.first), marks)
+                    if (linkCardsLeft == 0) return@decide FeedLinks.LineEnd.LEAVE
+                    onThisLine.add(key)
+                    seenLinkKeys.add(key)
+                    linkCardsLeft--
+                    cards.add(0, url)
+                    FeedLinks.LineEnd.TAKE
+                }
+                // A line that was only a link leaves no blank one behind.
+                if (current.length > 0 && (line.isNotEmpty() || written.isEmpty())) current.append("\n")
+                for (child in line) {
+                    when (Doc.type(child)) {
+                        "image" -> {
+                            val src = child["attrs"]["src"].str.orEmpty()
+                            val shortM = ShortMediaLink.parse(src)
+                            if (shortM != null) {
+                                if (seenShortMediaUrls.add(shortM.canonicalUrl)) {
+                                    flushText()
+                                    segments.add(ReaderSegment.ShortMedia(shortM))
                                 }
-                                handleUrl(m.value, null, marks)
-                                cursor = m.range.last + 1
+                            } else {
+                                val imgSrc = FeedDisplay.resolveInlineImageUrl(src, feedImageSet)
+                                val k = imgSrc?.let { FeedDisplay.feedImageDedupeKey(it) ?: it }
+                                if (imgSrc != null && k != null && seenImageKeys.add(k)) {
+                                    flushText()
+                                    segments.add(ReaderSegment.InlineImage(imgSrc))
+                                }
                             }
-                            if (cursor < txt.length) {
-                                appendStyledText(current, txt.substring(cursor), marks)
+                        }
+                        "cardLink" -> {
+                            val lbl = child["attrs"]["label"].str.orEmpty()
+                            if (lbl.isNotEmpty()) current.append(lbl)
+                        }
+                        "text" -> {
+                            val txt = child["text"].str.orEmpty()
+                            val marks = child["marks"].arr.orEmpty()
+                            val linkHref = marks.firstOrNull { it["type"].str == "link" }?.get("attrs")?.get("href").str
+                            if (linkHref != null) {
+                                handleUrl(linkHref, txt, marks)
+                            } else if (txt.contains("http://", ignoreCase = true) || txt.contains("https://", ignoreCase = true)) {
+                                for ((part, href) in FeedLinks.split(txt)) {
+                                    if (href != null) handleUrl(href, null, marks) else appendStyledText(current, part, marks)
+                                }
+                            } else {
+                                appendStyledText(current, txt, marks)
                             }
-                        } else {
-                            appendStyledText(current, txt, marks)
                         }
                     }
+                }
+                val said = FeedLinks.textOf(line).trim()
+                if (said.isNotEmpty() || cards.isNotEmpty()) afterColon = cards.isEmpty() && (said.endsWith(':') || said.endsWith('：'))
+                if (cards.isNotEmpty()) {
+                    flushText()
+                    cards.mapTo(segments) { ReaderSegment.Link(it) }
                 }
             }
             flushText()
@@ -1042,7 +1084,7 @@ fun FeedReaderBody(
                 val ordered = Doc.type(node) == "orderedList"
                 val start = node["attrs"]["start"].str?.toIntOrNull() ?: 1
                 val items = node["content"].arr.orEmpty().map { item -> item["content"].arr.orEmpty().flatMap(::buildBlocks) }
-                if (items.isNotEmpty()) listOf(ReaderBlockModel.ListBlock(ordered, start, items)) else emptyList()
+                if (items.any { it.isNotEmpty() }) listOf(ReaderBlockModel.ListBlock(ordered, start, items)) else emptyList()
             }
             "codeBlock" -> {
                 val code = Doc.inlineText(node).trimEnd('\n')
@@ -1101,6 +1143,7 @@ fun FeedReaderBody(
                 is ReaderSegment.YouTube -> FeedYouTubeCard(seg.info)
                 is ReaderSegment.QuotedPost -> DcardQuotedPostCardView(seg.post, card.vaultId, onOpenQuotedCard)
                 is ReaderSegment.ShortMedia -> ShortMediaLinkCard(seg.match, card.createdAt, allowShortMediaPreview, onOpenImage)
+                is ReaderSegment.Link -> LinkCard(seg.url, compact = linkStyle == "compact", preview = allowShortMediaPreview, inPost = true)
             }
         }
     }
@@ -1131,6 +1174,8 @@ fun FeedReaderBody(
             is ReaderBlockModel.ListBlock -> {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     block.items.forEachIndexed { idx, children ->
+                        // One that was only a link shown before has nothing left, and the rest keep their numbers.
+                        if (children.isEmpty()) return@forEachIndexed
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (block.ordered) "${block.start + idx}." else "•", fontSize = 15.sp, color = Theme.muted)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

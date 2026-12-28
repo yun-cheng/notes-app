@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Doc
@@ -191,6 +192,8 @@ fun LinkCard(
     address: Boolean = false,
     inBubble: Boolean = false,
     fullWidth: Boolean = false,
+    /** In a feed post's text: as wide as it, and as high waiting, loaded or with nothing to show, so the text never moves. */
+    inPost: Boolean = false,
 ) {
     val model = LocalModel.current
     val uri = LocalUriHandler.current
@@ -201,9 +204,11 @@ fun LinkCard(
         !dev.notesapp.core.ShortMediaLink.isShortMediaUrl(url) &&
         !dev.notesapp.core.ShortMediaLink.isHostedUrl(url)
     // What was kept from before shows at once, however old, while the server is asked again past a week.
-    val linkPreview by produceState(if (allowPreview) LinkPreviews.kept(url) else null, url, allowPreview) {
+    val got by produceState(if (allowPreview) LinkPreviews.kept(url) else null, url, allowPreview) {
         if (allowPreview) value = LinkPreviews.preview(url, model.api)
     }
+    // A page that only asks to sign in says nothing about the link.
+    val linkPreview = got?.takeUnless { dev.notesapp.core.FeedLinks.isLoginWall(it.url, it.url, it.title) }
     var menu by remember { mutableStateOf(false) }
     val path = remember(url) { runCatching { java.net.URI(url).let { (it.path ?: "") + (it.query?.let { q -> "?$q" } ?: "") }.trimEnd('/') }.getOrDefault("") }
     Box(if (fullWidth) Modifier.fillMaxWidth() else Modifier) {
@@ -219,7 +224,11 @@ fun LinkCard(
             val rich = linkPreview?.title != null
             val accent = Theme.accent
             val widthMod = if (fullWidth) Modifier.fillMaxWidth().testTag("link-card-full") else Modifier.widthIn(max = 440.dp)
-            val cardMod = if (inBubble) {
+            val cardMod = if (inPost) {
+                Modifier.fillMaxWidth().height(68.dp).testTag("link-card-post").clip(RoundedCornerShape(12.dp))
+                    .background(Theme.sunken.copy(alpha = 0.55f)).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).then(open)
+                    .padding(start = 7.dp, end = 12.dp)
+            } else if (inBubble) {
                 widthMod
                     .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp, bottomStart = 4.dp))
                     .background(Theme.sunken.copy(alpha = 0.65f))
@@ -237,16 +246,18 @@ fun LinkCard(
             Row(
                 cardMod,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = if (rich && !fullWidth) Alignment.Top else Alignment.CenterVertically,
+                verticalAlignment = if (rich && !fullWidth && !inPost) Alignment.Top else Alignment.CenterVertically,
             ) {
                 val src = linkPreview?.image?.takeUnless { dev.notesapp.core.ShortMediaLink.isDestructiveUrl(it) }
                 val image by produceState<ImageBitmap?>(null, src) { value = src?.let { WebImages.load(it) } }
                 val img = image
-                if (img != null) Image(img, null, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
-                else Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Link, null, Modifier.size(16.dp), tint = Theme.muted) }
-                Column(if (fullWidth) Modifier.weight(1f) else Modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    linkPreview?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Theme.text) }
-                    linkPreview?.description?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                if (img != null) Image(img, null, Modifier.size(if (inPost) 52.dp else 64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+                else Box(Modifier.size(if (inPost) 52.dp else 28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Link, null, Modifier.size(16.dp), tint = Theme.muted) }
+                Column(if (fullWidth || inPost) Modifier.weight(1f) else Modifier, verticalArrangement = Arrangement.spacedBy(if (inPost) 0.dp else 1.dp)) {
+                    // One line for the title when there's a description to read too, two when it's all there is.
+                    val titleLines = if (inPost && linkPreview?.description != null) 1 else 2
+                    linkPreview?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = if (inPost) 18.sp else TextUnit.Unspecified, maxLines = titleLines, overflow = TextOverflow.Ellipsis, color = Theme.text) }
+                    linkPreview?.description?.let { Text(it, fontSize = 12.sp, lineHeight = if (inPost) 16.sp else TextUnit.Unspecified, color = Theme.muted, maxLines = if (inPost) 1 else 2, overflow = TextOverflow.Ellipsis) }
                     if (!address || !rich) Text(linkPreview?.site ?: Doc.siteName(url), fontSize = if (rich) 11.sp else 13.sp, fontWeight = if (rich) FontWeight.Medium else FontWeight.SemiBold, color = if (rich) Theme.muted else Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (address) Text(runCatching { java.net.URLDecoder.decode(url, "UTF-8") }.getOrDefault(url), fontSize = 12.sp, color = Theme.accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     else if (path.isNotEmpty() && !rich) Text(path, fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)

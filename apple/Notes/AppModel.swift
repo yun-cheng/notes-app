@@ -878,7 +878,7 @@ final class AppModel {
                 } else {
                     let fallback = picked.onlySensitiveHidden
                         ? "Sensitive posts hidden"
-                        : (v.chat?.description ?? "No posts yet")
+                        : (v.chat?.description.flatMap { $0.isEmpty ? nil : $0 } ?? "No posts yet")
                     out[v.id] = VaultPreview(
                         lastAt: last.createdAt,
                         preview: fallback,
@@ -912,7 +912,7 @@ final class AppModel {
                     timeLabel: Self.formatChatTime(hiddenLast.createdAt, now: now, nowMs: nowMs)
                 )
             } else {
-                out[v.id] = VaultPreview(lastAt: 0, preview: v.chat?.description ?? (v.isFeedSpace ? "No posts yet" : "No messages yet"), timeLabel: "")
+                out[v.id] = VaultPreview(lastAt: 0, preview: v.chat?.description.flatMap { $0.isEmpty ? nil : $0 } ?? (v.isFeedSpace ? "No posts yet" : "No messages yet"), timeLabel: "")
             }
         }
         return (out, othersByVault.mapValues(\.count))

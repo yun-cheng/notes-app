@@ -732,12 +732,12 @@ class AppModel(internal val context: Context, val site: String) {
                             "Sensitive posts hidden",
                             if (lastAt > 0L) formatTime(lastAt) else "",
                         )
-                        else -> VaultPreview(0L, v.chat?.description ?: "No posts yet", "")
+                        else -> VaultPreview(0L, v.chat?.description?.ifBlank { null } ?: "No posts yet", "")
                     }
                 }
                 else -> {
                     val last = latestByVault[v.id]
-                    if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
+                    if (last == null) VaultPreview(0L, v.chat?.description?.ifBlank { null } ?: "No messages yet", "")
                     else {
                         val own = dev.notesapp.core.SpacePresence.isOwnAuthor(last.author?.id, accountId, v)
                         val text = when {

@@ -357,6 +357,8 @@ data class CardFeedSource(
     val dcardTopics: List<String> = emptyList(),
     val dcardQuotedPosts: List<DcardQuotedPost> = emptyList(),
     val dcardComments: List<DcardComment> = emptyList(),
+    /** When the server brought it into the space: posts don't arrive in the order they were published. */
+    val importedAt: Long? = null,
 ) {
     val isPttArticle: Boolean get() = PttFeeds.isValidArticleUrl(url)
     val isDcardArticle: Boolean get() = platform.equals("dcard", ignoreCase = true) || DcardParser.parsePostUrl(url) != null
@@ -371,6 +373,7 @@ data class CardFeedSource(
             if (images.isNotEmpty()) fields["images"] = jstrings(images)
             if (archivedImages.isNotEmpty()) fields["archivedImages"] = jstrings(archivedImages)
             externalId?.takeIf { it.isNotEmpty() }?.let { fields["externalId"] = j(it) }
+            importedAt?.let { fields["importedAt"] = j(it) }
             pttBoard?.takeIf { it.isNotEmpty() }?.let { fields["pttBoard"] = j(it) }
             pttPushLabel?.takeIf { it.isNotEmpty() }?.let { fields["pttPushLabel"] = j(it) }
             pttPushScore?.let { fields["pttPushScore"] = j(it) }
@@ -435,6 +438,7 @@ data class CardFeedSource(
                 dcardTopics = topics,
                 dcardQuotedPosts = quoted,
                 dcardComments = comments,
+                importedAt = o["importedAt"].long?.takeIf { it > 0L },
             )
         }
     }
@@ -657,6 +661,8 @@ data class Card(
     fun withTelegram(source: TelegramSource?) = with("telegram", source?.json)
     /** Social / RSS / Taiwan PTT feed attribution when imported into a Feed-Linked Space. */
     val feed: CardFeedSource? get() = CardFeedSource.from(payload["feed"])
+    /** `feed?.importedAt`, without reading the rest of the post's source. */
+    val feedImportedAt: Long? get() = (payload["feed"] as? JsonObject)?.get("importedAt").long?.takeIf { it > 0L }
     /** Structured voice/video/group call record shared by live app calls and Telegram calls. */
     val call: CallInfo? get() = if (type == CardType.note) Calls.normalizeCallInfo(payload["call"]) else null
     fun withCall(info: CallInfo?) = with("call", info?.json)

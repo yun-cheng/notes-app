@@ -382,4 +382,5 @@ private fun kotlinx.coroutines.CoroutineScope.launchSync(model: AppModel) = laun
     model.refresh()
     model.sync?.sync()
     Drafts.sync()
+    model.syncFeedReads()
 }

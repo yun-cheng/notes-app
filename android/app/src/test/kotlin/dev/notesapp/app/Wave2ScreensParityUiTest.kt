@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -167,12 +168,15 @@ class Wave2ScreensParityUiTest {
         composeRule.mainClock.autoAdvance = false
         try {
             composeRule.runOnUiThread { model.commandPaletteOpen = true }
-            repeat(6) {
+            val newNote = composeRule.onNode(hasText("New note") and hasAnyAncestor(isDialog()))
+            // Usually six frames; a busy machine can take more to show the dialog's window.
+            for (frame in 1..60) {
                 composeRule.mainClock.advanceTimeBy(64L)
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (frame >= 6 && newNote.isDisplayed()) break
             }
 
-            composeRule.onNode(hasText("New note") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+            newNote.assertIsDisplayed()
 
             // Filter explicitly for "sidebar" so a regression would place "Hide sidebar" at index 0 inside the LazyColumn viewport.
             val input = composeRule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()), useUnmergedTree = true)

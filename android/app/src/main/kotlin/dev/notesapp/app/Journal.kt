@@ -61,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -507,7 +508,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val trackRead = openReadableVault != null && (
         (openReadableVault.members ?: 1) > 1 ||
             (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages) ||
-            (isFeedSpace && !feedCalmMode)
+            isFeedSpace
         )
     LaunchedEffect(model.feedQuickFilter, openReadableId, isAllFeedsView) {
         val pending = model.feedQuickFilter ?: return@LaunchedEffect
@@ -806,6 +807,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
                 timeTick = System.currentTimeMillis()
                 feedRefreshSeq++
+                model.feedRefreshes++
                 model.say(if (cleared > 0) "Refreshed feed · cleared $cleared read" else "Feed refreshed")
             } finally {
                 if (model.accountId == accId) refreshingFeed = false
@@ -847,6 +849,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
                 timeTick = System.currentTimeMillis()
                 feedRefreshSeq++
+                model.feedRefreshes++
                 val msg = when {
                     failed > 0 && imported == 0 -> "Could not sync ${if (failed == active.size) "feeds" else "$failed of ${active.size} feeds"}."
                     imported > 0 -> "Synced ${active.size} ${if (active.size == 1) "feed" else "feeds"} · $imported new ${if (imported == 1) "post" else "posts"}"
@@ -924,7 +927,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             unreadSnapVisit++
             unreadSnapDivider = null
         } else if (unfilteredAll.isNotEmpty() && openReadableVault != null) {
-            val prevSeen = model.getVaultSeen(openReadableVault.id)
+            val prevSeen = model.vaultSeen[openReadableVault.id]
             val isShared = (openReadableVault.members ?: 1) > 1
             unreadSnapKey = unreadScopeKey
             unreadSnapVisit++
@@ -936,31 +939,26 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     } else null
     // Mark a shared/Telegram/Feed space (or any space manually marked unread) read on open, and advance as new messages arrive
     // without wiping a manual "Mark as unread" flag set while the space is already open.
-    val seenSpaceRef = remember { arrayOf<Any?>("", 0L) }
     val reportedReadRef = remember { arrayOf<Any?>("", 0L) }
-    LaunchedEffect(openReadableVault?.id, isSharedOpen, isTgOpen, trackRead, unfilteredAll.size, unfilteredAll.firstOrNull()?.card?.createdAt, unfilteredAll.lastOrNull()?.card?.createdAt) {
+    LaunchedEffect(openReadableVault?.id, isSharedOpen, isTgOpen, trackRead, unfilteredAll.size, unfilteredAll.firstOrNull()?.card?.createdAt, unfilteredAll.lastOrNull()?.card?.createdAt, if (inFeedView) model.cardsVersion else 0, model.feedRefreshes) {
         val vid = openReadableVault?.id
         if (vid == null) {
-            seenSpaceRef[0] = ""
-            seenSpaceRef[1] = 0L
+            model.spaceVisit = dev.notesapp.core.SpaceVisit()
             return@LaunchedEffect
         }
-        // For E2EE vaults, locked cards only expose `updatedAt`, so advance `seen` to `max(createdAt, updatedAt)` while open.
-        val isEncryptedOpen = openVault?.isEncrypted == true
-        val latestAt = unfilteredAll.maxOfOrNull { item -> if (isEncryptedOpen) maxOf(item.card.createdAt, item.card.updatedAt) else item.card.createdAt } ?: 0L
-        val justOpened = seenSpaceRef[0] != vid
-        val grew = latestAt > (seenSpaceRef[1] as Long)
-        seenSpaceRef[0] = vid
-        seenSpaceRef[1] = latestAt
-
-        val manual = model.isVaultManuallyUnread(vid)
-        if (justOpened) {
-            if ((trackRead && latestAt > 0L) || manual) {
-                model.markVaultSeen(vid, if (latestAt > 0L) latestAt else System.currentTimeMillis())
-            }
-        } else if (grew && trackRead && !manual) {
-            model.markVaultSeen(vid, latestAt)
-        }
+        val newest = VaultSeen.newestOf(unfilteredAll.asSequence().map { it.card }, encrypted = openVault?.isEncrypted == true)
+        val latestAt = newest.at
+        val (visit, seen) = model.spaceVisit.update(
+            vaultId = vid,
+            newest = newest,
+            counts = trackRead || newest.feedAt > 0L,
+            markedUnread = model.isVaultManuallyUnread(vid),
+            refreshes = model.feedRefreshes,
+            revisitedAt = model.revisitedAt(vid),
+            now = System.currentTimeMillis(),
+        )
+        model.spaceVisit = visit
+        if (seen != null) model.markVaultSeen(vid, seen.at, seen.feedAt)
         if (isSharedOpen && latestAt > 0L) {
             if (reportedReadRef[0] != vid || latestAt > (reportedReadRef[1] as Long)) {
                 reportedReadRef[0] = vid
@@ -1346,6 +1344,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             fBoard != null && !chrome.showFeedNewsroom -> Box(Modifier.weight(1f).navigationBarsPadding().imePadding()) { BoardView(f, fBoard) }
             else -> {
                 val list = rememberLazyListState()
+                if (inFeedView) {
+                    LaunchedEffect(list) { snapshotFlow { !list.canScrollBackward }.collect { model.feedAtTop = it } }
+                    DisposableEffect(list) { onDispose { model.feedAtTop = true } }
+                }
                 val listScope = rememberCoroutineScope()
                 val scrollGate = rememberLazyListScrollGate(list)
                 val showDayHeaders = chrome.showDayBadges

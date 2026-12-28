@@ -92,6 +92,7 @@ interface LockedDisplayVectors {
 
 interface SeenSpec {
   at: number;
+  feedAt?: number;
   unread: boolean;
 }
 
@@ -119,6 +120,7 @@ interface UnreadCountsVectors {
       myAliasId?: string;
       telegramChat?: string;
       telegramSaved?: boolean;
+      mutedKeywords?: string[];
     }[];
     cards: {
       id: string;
@@ -131,10 +133,12 @@ interface UnreadCountsVectors {
       template?: boolean;
       deleted?: boolean;
       isFeed?: boolean;
+      importedAt?: number;
       sealed?: boolean;
     }[];
     sharedInto: Record<string, string[]>;
     seen: Record<string, SeenSpec>;
+    readFeedIds?: string[];
     expected: Record<string, number>;
   }[];
 }
@@ -299,7 +303,7 @@ describe('shared spec vectors (Web)', () => {
 
   it('matches spec/vectors/unread-counts.json', () => {
     const v = loadJson<UnreadCountsVectors>('unread-counts.json');
-    const toSeen = (s: SeenSpec): SeenEntry => (s.unread ? { at: s.at, unread: true } : { at: s.at });
+    const toSeen = (s: SeenSpec): SeenEntry => ({ at: s.at, ...(s.feedAt ? { feedAt: s.feedAt } : {}), ...(s.unread ? { unread: true as const } : {}) });
     for (const c of requireNonEmpty(v.mergeRemote, 'unread-counts mergeRemote')) {
       const merged = mergeRemoteSeen(c.local ? toSeen(c.local) : undefined, toSeen(c.remote));
       expect(merged !== null, c.name).toBe(c.expectedChanged);
@@ -308,6 +312,7 @@ describe('shared spec vectors (Web)', () => {
       } else {
         expect(merged, c.name).not.toBeNull();
         expect(merged!.at, c.name).toBe(c.expected.at);
+        expect(merged!.feedAt ?? 0, c.name).toBe(c.expected.feedAt ?? 0);
         expect(Boolean(merged!.unread), c.name).toBe(c.expected.unread);
       }
     }
@@ -327,9 +332,9 @@ describe('shared spec vectors (Web)', () => {
         my_alias_id: vs.myAliasId ?? null,
         notify: vs.notifyMode ? { mode: vs.notifyMode } : null,
         chat:
-          vs.calmMode || vs.telegramChat
+          vs.calmMode || vs.mutedKeywords || vs.telegramChat
             ? {
-                ...(vs.calmMode ? { feed: { calmMode: true } } : {}),
+                ...(vs.calmMode || vs.mutedKeywords ? { feed: { calmMode: vs.calmMode, mutedKeywords: vs.mutedKeywords } } : {}),
                 ...(vs.telegramChat
                   ? { telegram: { chat: vs.telegramChat, ...(vs.telegramSaved ? { saved: true as const } : {}) } }
                   : {}),
@@ -353,7 +358,7 @@ describe('shared spec vectors (Web)', () => {
           ...(cs.archived ? { archived: true } : {}),
           ...(cs.template ? { template: true } : {}),
           ...(cs.authorId ? { author: { id: cs.authorId, name: cs.authorId } } : {}),
-          ...(cs.isFeed ? { feed: { platform: 'rss' as const, externalId: cs.id } } : {}),
+          ...(cs.isFeed ? { feed: { platform: 'rss' as const, externalId: cs.id, ...(cs.importedAt ? { importedAt: cs.importedAt } : {}) } } : {}),
         };
         if (cs.type === 'tag') return { ...base, type: 'tag', pinned: false };
         if (cs.type === 'todo') return { ...base, type: 'todo', status: 'open', due: null, completedAt: null };
@@ -371,6 +376,7 @@ describe('shared spec vectors (Web)', () => {
         locked: lockedSet,
         accountId: c.accountId,
         seen,
+        readFeedIds: new Set(c.readFeedIds ?? []),
       });
       expect(Object.fromEntries(counts), c.name).toEqual(c.expected);
     }

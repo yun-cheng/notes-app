@@ -385,7 +385,7 @@ class FeedWaveBTest {
 
         val divider = VaultSeen.unreadDivider(
             items = listOf(StreamItem(normal, "2026-01-01", 2_000L), StreamItem(sensitive, "2026-01-01", 3_000L)),
-            prevSeen = 2_500L,
+            prevSeen = SeenEntry(2_500L),
             isShared = false,
             accountId = "u1",
             vault = vault,

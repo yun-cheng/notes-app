@@ -5,12 +5,28 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Per-space read watermark (`at` ms) plus optional manual `unread` flag, synced privately across the user's own
+ * Per-space read watermarks (`at` and `feedAt`, ms) plus optional manual `unread` flag, synced privately across the user's own
  * devices via Drafts (`kind = "seen"`), matching the web app's `vaultSeen.ts`.
  */
-data class SeenEntry(val at: Long = 0L, val unread: Boolean = false) {
+data class SeenEntry(
+    /** When the newest entry seen was written. */
+    val at: Long = 0L,
+    val unread: Boolean = false,
+    /**
+     * When the newest feed post seen reached the space (`importedAt`), 0 for none. Apart from `at`, as posts don't arrive
+     * in the order they were published: one from this morning fetched after a visit at noon is new, though older than what
+     * was seen then.
+     */
+    val feedAt: Long = 0L,
+) {
     val json: JsonObject
-        get() = if (unread) jobj("at" to j(at), "unread" to j(true)) else jobj("at" to j(at))
+        get() = JsonObject(
+            buildMap {
+                put("at", j(at))
+                if (feedAt > 0L) put("feedAt", j(feedAt))
+                if (unread) put("unread", j(true))
+            },
+        )
 
     companion object {
         fun parse(raw: JsonElement?): SeenEntry? {
@@ -22,8 +38,57 @@ data class SeenEntry(val at: Long = 0L, val unread: Boolean = false) {
             val obj = raw as? JsonObject ?: return null
             val at = obj["at"].long?.takeIf { it >= 0L } ?: 0L
             val unread = obj["unread"].bool == true
-            return SeenEntry(at = at, unread = unread)
+            return SeenEntry(at = at, unread = unread, feedAt = obj["feedAt"].long?.takeIf { it > 0L } ?: 0L)
         }
+    }
+}
+
+/** The newest a space holds. */
+data class Newest(
+    /** When its newest entry was written or, a feed post, published. */
+    val at: Long = 0L,
+    /** When its newest feed post reached the space. */
+    val feedAt: Long = 0L,
+    /** When its newest entry that isn't a feed post was written. */
+    val writtenAt: Long = 0L,
+)
+
+/**
+ * Works out what the open space marks as seen. Messages are read as they come in while it's open, as in a chat. Feed
+ * posts aren't: a feed left open on one screen would keep marking hundreds as seen on every device. They count from the
+ * last visit, which is opening the space, clicking it again or refreshing it, and what the sync that comes with it brings
+ * in. Mirrors the web's journal.
+ */
+data class SpaceVisit(
+    val vaultId: String = "",
+    private val writtenAt: Long = 0L,
+    private val refreshes: Int = 0,
+    private val visitedAt: Long = 0L,
+) {
+    /** The visit as it now is, and what to mark as seen, or null for nothing. */
+    data class Step(val visit: SpaceVisit, val seen: Newest?)
+
+    /** `counts` is whether the space has an unread badge at all. */
+    fun update(vaultId: String, newest: Newest, counts: Boolean, markedUnread: Boolean, refreshes: Int, revisitedAt: Long, now: Long): Step {
+        val visited = this.vaultId != vaultId || this.refreshes != refreshes
+        val next = SpaceVisit(vaultId, newest.writtenAt, refreshes, if (visited) now else maxOf(visitedAt, revisitedAt))
+        val seen = when {
+            visited -> if ((counts && newest.at > 0L) || markedUnread) (if (newest.at > 0L) newest else Newest(at = now)) else null
+            // Marked unread by hand while it's open, it stays so until it's opened again.
+            !counts || markedUnread -> null
+            now - next.visitedAt < SETTLES_MS -> newest
+            newest.writtenAt > writtenAt -> Newest(at = newest.writtenAt)
+            else -> null
+        }
+        return Step(next, seen)
+    }
+
+    companion object {
+        /**
+         * How long after a visit what arrives still belongs to it: opening the app shows this device's copy first, and the
+         * sync brings the rest a moment later.
+         */
+        const val SETTLES_MS = 15_000L
     }
 }
 
@@ -34,20 +99,54 @@ data class UnreadDivider(val beforeId: String, val count: Int) {
 
 object VaultSeen {
     /**
+     * Advances a space's watermarks to at least `at` and `feedAt` and clears any manual unread flag. Null when nothing
+     * changes.
+     */
+    fun markSeen(local: SeenEntry?, at: Long, feedAt: Long = 0L): SeenEntry? =
+        SeenEntry(at = maxOf(local?.at ?: 0L, at), feedAt = maxOf(local?.feedAt ?: 0L, feedAt)).takeIf { it != local }
+
+    /** Marks a space unread by hand, keeping how far it was seen. Null when it already is. */
+    fun markUnread(local: SeenEntry?): SeenEntry? =
+        if (local?.unread == true) null else (local ?: SeenEntry()).copy(unread = true)
+
+    /** Whether an entry came after what `seen` covers: a feed post by when it reached the space, the rest by when they were written. */
+    fun isNewSince(card: Card, feed: CardFeedSource?, seen: SeenEntry?): Boolean {
+        val importedAt = feed?.importedAt ?: return card.createdAt > (seen?.at ?: 0L)
+        return importedAt > (seen?.feedAt ?: 0L)
+    }
+
+    /** What seeing everything `vaultId` holds now marks as seen. While locked, an encrypted space knows only when its entries changed. */
+    fun newestIn(index: CardIndex, sharedInto: SharedInto, vaultId: String, encrypted: Boolean = false): Newest =
+        newestOf(index.live.asSequence().filter { it.isEntry && (it.vaultId == vaultId || vaultId in sharedInto[it.id].orEmpty()) }, encrypted)
+
+    fun newestOf(cards: Sequence<Card>, encrypted: Boolean = false): Newest {
+        var at = 0L
+        var feedAt = 0L
+        var writtenAt = 0L
+        for (card in cards) {
+            val cardAt = if (encrypted) maxOf(card.createdAt, card.updatedAt) else card.createdAt
+            at = maxOf(at, cardAt)
+            if (card.payload["feed"] == null) writtenAt = maxOf(writtenAt, cardAt)
+            feedAt = maxOf(feedAt, card.feedImportedAt ?: 0L)
+        }
+        return Newest(at, feedAt, writtenAt)
+    }
+
+    /**
      * Merges a remote `seen` watermark from another device (newer timestamp or explicit manual unread toggle wins).
      * Returns the merged entry when local state should change, or null when no update is needed.
      */
     fun mergeRemote(local: SeenEntry?, remote: SeenEntry): SeenEntry? {
-        if (local != null && local.at == remote.at && local.unread == remote.unread) return null
-        if (local != null && remote.at < local.at && !remote.unread) return null
-        val mergedAt = maxOf(local?.at ?: 0L, remote.at)
-        val merged = SeenEntry(at = mergedAt, unread = remote.unread)
+        val localFeedAt = local?.feedAt ?: 0L
+        val feedAt = maxOf(localFeedAt, remote.feedAt)
+        if (local != null && remote.at < local.at && feedAt == localFeedAt && !remote.unread) return null
+        val merged = SeenEntry(at = maxOf(local?.at ?: 0L, remote.at), unread = remote.unread, feedAt = feedAt)
         return if (merged == local) null else merged
     }
 
     /**
      * Counts entries other members wrote in each shared or visited Telegram chat space after its last-seen timestamp,
-     * plus any visible (non-withheld, non-locked-hidden) space manually marked as unread (showing at least 1). Spaces with 0 are omitted.
+     * and feed posts that reached a visited feed since (without those already read, muted or sensitive), plus any visible (non-withheld, non-locked-hidden) space manually marked as unread (showing at least 1). Spaces with 0 are omitted.
      */
     fun unreadBySpace(
         index: CardIndex,
@@ -56,6 +155,7 @@ object VaultSeen {
         locked: Set<String>,
         accountId: String,
         seen: Map<String, SeenEntry>,
+        readFeedIds: Set<String> = emptySet(),
     ): Map<String, Int> {
         val sharedIds = HashSet<String>()
         val telegramIds = HashSet<String>()
@@ -88,36 +188,41 @@ object VaultSeen {
         }
         val counts = HashMap<String, Int>()
         val vaultById = vaults.associateBy { it.id }
-        fun count(vaultId: String, createdAt: Long, authorId: String, card: Card) {
-            val isFeed = card.feed != null
+        fun count(vaultId: String, authorId: String, card: Card, feed: CardFeedSource?) {
+            val isFeed = feed != null
             val tracked = vaultId in sharedIds || vaultId in telegramIds || (isFeed && vaultId in feedEligibleIds)
             if (!tracked) return
             if (isFeed) {
                 val targetFeedSettings = vaultById[vaultId]?.chat?.feed
                 val homeFeedSettings = vaultById[card.vaultId]?.chat?.feed
                 if (
-                    SpaceFeedSettings.isFeedCardSensitive(card.feed, targetFeedSettings) ||
-                    (homeFeedSettings !== targetFeedSettings && SpaceFeedSettings.isFeedCardSensitive(card.feed, homeFeedSettings))
+                    SpaceFeedSettings.isFeedCardSensitive(feed, targetFeedSettings) ||
+                    (homeFeedSettings !== targetFeedSettings && SpaceFeedSettings.isFeedCardSensitive(feed, homeFeedSettings))
                 ) {
                     return
                 }
             }
             if (!isFeed && ownAliasByVault[vaultId] == authorId) return
-            if (createdAt > (seen[vaultId]?.at ?: 0L)) counts[vaultId] = (counts[vaultId] ?: 0) + 1
+            if (!isNewSince(card, feed, seen[vaultId])) return
+            // A muted post isn't shown in the feed, so a count holding it could never be reached.
+            if (isFeed && FeedDisplay.feedMuteReason(card, vaultById[vaultId]?.chat?.feed) != null) return
+            counts[vaultId] = (counts[vaultId] ?: 0) + 1
         }
         if (sharedIds.isNotEmpty() || telegramIds.isNotEmpty() || feedEligibleIds.isNotEmpty()) {
             for (card in index.live) {
                 if (!card.isEntry || card.archived || card.template) continue
-                val isFeed = card.feed != null
-                if (!isFeed) {
+                val feed = card.feed
+                if (feed == null) {
                     val author = card.author ?: continue
                     if (author.id == accountId) continue
+                } else if (card.id in readFeedIds) {
+                    continue
                 }
                 val authorId = card.author?.id ?: ""
-                count(card.vaultId, card.createdAt, authorId, card)
+                count(card.vaultId, authorId, card, feed)
                 for (vid in sharedInto[card.id].orEmpty()) {
                     if (vid != card.vaultId) {
-                        count(vid, card.createdAt, authorId, card)
+                        count(vid, authorId, card, feed)
                     }
                 }
             }
@@ -143,32 +248,33 @@ object VaultSeen {
      */
     fun unreadDivider(
         items: List<StreamItem>,
-        prevSeen: Long,
+        prevSeen: SeenEntry?,
         isShared: Boolean,
         accountId: String,
         vault: Vault? = null,
         vaultById: Map<String, Vault>? = null,
     ): UnreadDivider? {
-        if (!isShared && prevSeen <= 0L) return null
+        if (!isShared && (prevSeen?.at ?: 0L) <= 0L) return null
         var beforeId: String? = null
         var count = 0
         for (item in items) {
             val card = item.card
             if (SpaceEvents.isEventLine(card.id) || card.isService) continue
-            val isFeed = card.feed != null
+            val feed = card.feed
+            val isFeed = feed != null
             if (isFeed) {
                 val targetSettings = vault?.chat?.feed
                 val homeSettings = vaultById?.get(card.vaultId)?.chat?.feed
                 if (
-                    SpaceFeedSettings.isFeedCardSensitive(card.feed, targetSettings) ||
-                    (homeSettings !== targetSettings && SpaceFeedSettings.isFeedCardSensitive(card.feed, homeSettings))
+                    SpaceFeedSettings.isFeedCardSensitive(feed, targetSettings) ||
+                    (homeSettings !== targetSettings && SpaceFeedSettings.isFeedCardSensitive(feed, homeSettings))
                 ) continue
             }
             if (!isFeed) {
                 val author = card.author ?: continue
                 if (SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
             }
-            if (card.createdAt > prevSeen) {
+            if (isNewSince(card, feed, prevSeen)) {
                 if (beforeId == null) beforeId = card.id
                 count++
             }

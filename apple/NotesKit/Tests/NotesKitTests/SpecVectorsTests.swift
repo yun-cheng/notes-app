@@ -115,6 +115,7 @@ import Testing
 
     private struct SeenSpec: Decodable {
         let at: Int64
+        let feedAt: Int64?
         let unread: Bool
     }
 
@@ -138,6 +139,7 @@ import Testing
             let myAliasId: String?
             let telegramChat: String?
             let telegramSaved: Bool?
+            let mutedKeywords: [String]?
         }
         struct CardSpec: Decodable {
             let id: String
@@ -150,6 +152,7 @@ import Testing
             let template: Bool?
             let deleted: Bool?
             let isFeed: Bool?
+            let importedAt: Int64?
             let sealed: Bool?
         }
         struct UnreadCase: Decodable {
@@ -160,6 +163,7 @@ import Testing
             let cards: [CardSpec]
             let sharedInto: [String: [String]]
             let seen: [String: SeenSpec]
+            let readFeedIds: [String]?
             let expected: [String: Int]
         }
         let mergeRemote: [MergeCase]
@@ -416,13 +420,14 @@ import Testing
         let v = try Self.loadVector("unread-counts.json", as: UnreadCountsFile.self)
         #expect(!v.mergeRemote.isEmpty)
         for c in v.mergeRemote {
-            let local = c.local.map { SeenEntry(at: $0.at, unread: $0.unread ? true : nil) }
-            let remote = SeenEntry(at: c.remote.at, unread: c.remote.unread ? true : nil)
+            let local = c.local.map { SeenEntry(at: $0.at, feedAt: $0.feedAt, unread: $0.unread ? true : nil) }
+            let remote = SeenEntry(at: c.remote.at, feedAt: c.remote.feedAt, unread: c.remote.unread ? true : nil)
             let merged = VaultSeen.mergeRemote(local: local, remote: remote)
             #expect((merged != nil) == c.expectedChanged, "\(c.name): changed")
             if let expected = c.expected {
                 let actual = try #require(merged, "\(c.name)")
                 #expect(actual.at == expected.at, "\(c.name): at")
+                #expect(actual.feedAt == expected.feedAt, "\(c.name): feedAt")
                 #expect(actual.isUnread == expected.unread, "\(c.name): unread")
             } else {
                 #expect(merged == nil, "\(c.name)")
@@ -437,7 +442,7 @@ import Testing
                     return VaultNotify(mode: mode)
                 }
                 let tg = vs.telegramChat.map { Vault.TelegramMeta(chat: $0, saved: vs.telegramSaved == true ? true : nil) }
-                let feed = vs.calmMode == true ? Vault.FeedSettings(calmMode: true) : nil
+                let feed = vs.calmMode == true || vs.mutedKeywords != nil ? Vault.FeedSettings(mutedKeywords: vs.mutedKeywords, calmMode: vs.calmMode) : nil
                 let chat = (tg != nil || feed != nil) ? Vault.ChatSettings(telegram: tg, feed: feed) : nil
                 return Vault(
                     id: vs.id,
@@ -471,7 +476,9 @@ import Testing
                     payload["author"] = CardAuthor(id: authorId, name: authorId).json
                 }
                 if cs.isFeed == true {
-                    payload["feed"] = .object(["platform": .string("rss"), "externalId": .string(cs.id)])
+                    var feed: [String: JSONValue] = ["platform": .string("rss"), "externalId": .string(cs.id)]
+                    if let importedAt = cs.importedAt { feed["importedAt"] = .int(importedAt) }
+                    payload["feed"] = .object(feed)
                 }
                 return Card(
                     id: cs.id,
@@ -487,7 +494,7 @@ import Testing
             let index = CardIndex(cards, locked: lockedSet)
             var seen: [String: SeenEntry] = [:]
             for (vid, s) in c.seen {
-                seen[vid] = SeenEntry(at: s.at, unread: s.unread ? true : nil)
+                seen[vid] = SeenEntry(at: s.at, feedAt: s.feedAt, unread: s.unread ? true : nil)
             }
             let actual = VaultSeen.unreadCounts(
                 index: index,
@@ -495,9 +502,74 @@ import Testing
                 vaults: vaults,
                 locked: lockedSet,
                 accountId: c.accountId,
-                seen: seen
+                seen: seen,
+                isRead: Set(c.readFeedIds ?? []).contains
             )
             #expect(actual == c.expected, "\(c.name)")
+        }
+    }
+
+    private struct FeedReadsFile: Decodable {
+        struct Sent: Decodable {
+            let at: Int64
+            let read: Bool
+        }
+        struct MarkCase: Decodable {
+            let name: String
+            let times: [String: Int64]
+            let now: Int64
+            let cardId: String
+            let read: Bool
+            let expectedTimes: [String: Int64]
+            let expectedSent: Sent?
+        }
+        struct RemoteCase: Decodable {
+            let name: String
+            let times: [String: Int64]
+            let pending: [String]
+            let reads: [FeedReadChange]
+            let expectedTimes: [String: Int64]
+            let expectedRead: [String]
+            let expectedUnread: [String]
+        }
+        struct FirstSyncCase: Decodable {
+            let name: String
+            let now: Int64
+            let times: [String: Int64]
+            let pending: [FeedReadChange]
+            let expected: [FeedReadChange]
+        }
+        let mark: [MarkCase]
+        let applyRemote: [RemoteCase]
+        let firstSync: [FirstSyncCase]
+    }
+
+    @Test func matchesFeedReadsVectors() throws {
+        let v = try Self.loadVector("feed-reads.json", as: FeedReadsFile.self)
+        #expect(!v.mark.isEmpty && !v.applyRemote.isEmpty && !v.firstSync.isEmpty)
+        for c in v.mark {
+            var tracker = FeedReadTracker(times: c.times)
+            let sent = c.read ? tracker.markRead(c.cardId, nowMs: c.now) : tracker.markUnread(c.cardId, nowMs: c.now)
+            #expect(tracker.times == c.expectedTimes, "\(c.name): times")
+            #expect(sent == c.expectedSent.map { FeedReadChange(cardId: c.cardId, at: $0.at, read: $0.read) }, "\(c.name): sent")
+        }
+        for c in v.applyRemote {
+            var tracker = FeedReadTracker(times: c.times)
+            let change = tracker.applyRemote(c.reads, pending: Set(c.pending))
+            #expect(tracker.times == c.expectedTimes, "\(c.name): times")
+            #expect(change.read == Set(c.expectedRead), "\(c.name): read")
+            #expect(change.unread == Set(c.expectedUnread), "\(c.name): unread")
+        }
+        for c in v.firstSync {
+            var outbox = FeedReadOutbox()
+            for change in c.pending { outbox.queue(change) }
+            var later = outbox
+            outbox.startIfNeeded(times: c.times, nowMs: c.now)
+            #expect(outbox.pending == Dictionary(uniqueKeysWithValues: c.expected.map { ($0.cardId, $0) }), "\(c.name)")
+            later.received(at: 1)
+            let before = later
+            later.startIfNeeded(times: c.times, nowMs: c.now)
+            #expect(later == before, "\(c.name): only the first time")
         }
     }
 

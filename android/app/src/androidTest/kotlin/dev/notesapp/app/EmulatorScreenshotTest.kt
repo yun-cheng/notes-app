@@ -1625,6 +1625,7 @@ class EmulatorScreenshotTest {
             path == "/api/shared" -> """{"shared":[],"vaultShares":[],"commentCounts":{}}"""
             path == "/api/chat-folders" -> """{"folders":[]}"""
             path == "/api/notify-default" -> """{"mode":"all"}"""
+            path == "/api/feeds/reads" -> """{"reads":[],"at":1}"""
             path == "/api/drafts" -> """{"drafts":[]}"""
             path == "/api/photo-places" -> """{"places":[],"version":"0"}"""
             path == "/api/photo-vision" -> """{"rows":[]}"""

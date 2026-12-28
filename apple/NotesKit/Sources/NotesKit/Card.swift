@@ -555,6 +555,8 @@ public struct Card: Identifiable, Sendable, Hashable {
 
     /// Social / RSS / Taiwan PTT feed attribution when imported into a Feed-Linked Space.
     public var feed: CardFeedSource? { CardFeedSource(payload["feed"]) }
+    /// `feed?.importedAt`, without reading the rest of the post's source.
+    public var feedImportedAt: Int64? { payload["feed"]?.objectValue?["importedAt"]?.intValue.flatMap { $0 > 0 ? $0 : nil } }
 
     /// Structured call-log record for live WebRTC calls and imported/linked Telegram calls.
     public var call: CallInfo? {

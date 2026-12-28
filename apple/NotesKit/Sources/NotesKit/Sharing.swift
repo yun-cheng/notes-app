@@ -1008,6 +1008,19 @@ extension ServerAPI {
         guard (200..<300).contains(status) else { throw APIError.status(status) }
     }
 
+    /// Feed posts read or marked unread on the account's devices after `since` (all of them from 0).
+    public func feedReads(since: Int64) async throws -> (reads: [FeedReadChange], at: Int64) {
+        struct R: Decodable { let reads: [FeedReadChange]; let at: Int64 }
+        let r = try await json(R.self, "/feeds/reads?since=\(since)")
+        return (r.reads, r.at)
+    }
+
+    public func sendFeedReads(_ reads: [FeedReadChange], nowMs: Int64) async throws {
+        struct Body: Encodable { let reads: [FeedReadChange]; let now: Int64 }
+        let (_, status) = try await send("/feeds/reads", method: "PUT", body: Body(reads: reads, now: nowMs))
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+    }
+
     // MARK: - Presence, Read Receipts, Typing & Custom Avatars
 
     public func fetchChatPrivacy() async throws -> ChatPrivacy {

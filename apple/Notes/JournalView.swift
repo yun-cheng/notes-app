@@ -52,6 +52,10 @@ struct JournalView: View {
     @State private var feedSyncTask: Task<Void, Never>?
     @State private var feedRefreshToken = UUID()
     @State private var feedSyncToken = UUID()
+    /// The posts already read when the feed was opened, refreshed, or its Unread picked again: those Unread leaves out,
+    /// so one read since stays where it is. Nil until then.
+    @State private var feedReadBefore: Set<String>?
+    @State private var feedRefreshes = 0
 
     private struct FeedBriefingTarget: Identifiable {
         let vaultId: String
@@ -110,8 +114,10 @@ struct JournalView: View {
     /// Snapshot of the unread divider on entering an unfiltered written-order chat space, before `markVaultSeen` runs.
     @State private var unreadSnapshot: (key: String, visit: Int, divider: VaultSeen.UnreadDivider?)?
     @State private var unreadDismissedVisit = 0
-    /// Tracks which space is currently open and its latest visible entry timestamp, so background sync doesn't clear a manual Mark as unread flag.
-    @State private var seenSpace: (vaultId: String, latestAt: Int64) = ("", 0)
+    /// What the space that's open marks as seen.
+    @State private var visit = SpaceVisit()
+    /// The space reads were last reported for, to tell opening it from what arrives while it's open.
+    @State private var reportedSpace = ""
 
     static let pageSize = 150
     private static let holdUntilCancelled: Duration = .seconds(86_400 * 365)
@@ -603,6 +609,7 @@ struct JournalView: View {
             ForEach(FeedReadFilter.allCases, id: \.self) { mode in
                 Button {
                     feedReadFilter = mode
+                    leaveOutReadPosts()
                 } label: {
                     if feedReadFilter == mode {
                         Label(mode.label, systemImage: "checkmark")
@@ -810,6 +817,7 @@ struct JournalView: View {
         if hasActiveFilter {
             Button("Clear all") {
                 feedReadFilter = defaultReadFilter
+                leaveOutReadPosts()
                 feedTimeRange = .all
                 feedSourceFilter = nil
                 feedCategoryFilter = nil
@@ -914,6 +922,7 @@ struct JournalView: View {
         let token = UUID()
         feedRefreshToken = token
         refreshingFeed = true
+        let cleared = feedReadsToClear
         feedRefreshTask = Task { @MainActor in
             defer {
                 if feedRefreshToken == token {
@@ -949,7 +958,9 @@ struct JournalView: View {
             }
             guard !Task.isCancelled, feedRefreshToken == token, model.accountId == expectedAccount,
                   openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
-            model.say("Feed refreshed")
+            leaveOutReadPosts()
+            feedRefreshes += 1
+            model.say(cleared > 0 ? "Refreshed feed · cleared \(cleared) read" : "Feed refreshed")
         }
     }
 
@@ -993,6 +1004,8 @@ struct JournalView: View {
                 await model.sync?.sync()
                 guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
                       !model.lockedVaults.contains(vaultId) else { return }
+                leaveOutReadPosts()
+                feedRefreshes += 1
                 if syncable.isEmpty {
                     model.say("No active RSS feeds to sync")
                 } else if totalImported > 0 {
@@ -1137,6 +1150,29 @@ struct JournalView: View {
         return items
     }
 
+    /// Whether Unread leaves a post out: read before this visit or refresh, and still read.
+    private func isLeftOutAsRead(_ cardId: String) -> Bool {
+        model.isFeedCardRead(cardId) && feedReadBefore?.contains(cardId) != false
+    }
+
+    private func leaveOutReadPosts() {
+        feedReadBefore = Set(model.feedReadTracker.times.keys)
+    }
+
+    /// Posts read since the last refresh, which the next one takes out of Unread.
+    private var feedReadsToClear: Int {
+        guard feedReadFilter == .unread, !feedSavedOnly, !feedPinnedOnly, let before = feedReadBefore else { return 0 }
+        return baseFeedSpaceItems.count { model.isFeedCardRead($0.card.id) && !before.contains($0.card.id) }
+    }
+
+    /// Posts read on another device leave Unread as the app is opened or come back to, while nothing is being read yet.
+    /// After that they're only marked, and go at the next refresh, as those read here do.
+    private func takeRemoteReads(_ change: AppModel.RemoteFeedReads) {
+        guard isFeedSpaceStream, !awayFromEnd, window.openEntry == nil,
+              Repository.milliseconds() - model.activeSince < SpaceVisit.settlesMs, let before = feedReadBefore else { return }
+        feedReadBefore = before.union(change.read).subtracting(change.unread)
+    }
+
     private func matchesFeedFilters(
         _ item: StreamItem,
         savedMap: [String: Int64],
@@ -1161,7 +1197,7 @@ struct JournalView: View {
             case .all: break
             case .unread:
                 // Saved or pinned filters bypass unread auto-hide so saved/pinned read posts stay visible.
-                if !feedSavedOnly && !feedPinnedOnly && model.isFeedCardRead(item.card.id) {
+                if !feedSavedOnly && !feedPinnedOnly && isLeftOutAsRead(item.card.id) {
                     return false
                 }
             case .read:
@@ -2148,6 +2184,8 @@ struct JournalView: View {
             try? await Task.sleep(for: Self.holdUntilCancelled)
         }
         .task(id: readStateTaskID(all: all)) { updateReadState(all: all) }
+        .onAppear { if feedReadBefore == nil { leaveOutReadPosts() } }
+        .onChange(of: model.remoteFeedReads) { _, change in takeRemoteReads(change) }
         .onChange(of: model.accountId) { _, _ in
             resetFeedTransientState()
             syncFeedSpaceModeIfNeeded(force: true)
@@ -2187,6 +2225,7 @@ struct JournalView: View {
         feedRefreshTask = nil
         feedSyncTask?.cancel()
         feedSyncTask = nil
+        leaveOutReadPosts()
         feedReadFilter = resolveSpaceChromeVisibility().defaultFeedReadFilter
         feedTimeRange = .all
         feedSourceFilter = nil
@@ -2219,9 +2258,11 @@ struct JournalView: View {
     }
     #endif
 
-    /// What the read-state task depends on: the space, the unread scope, and the newest entry shown.
+    /// What the read-state task depends on: the space, the unread scope, the newest entry shown and, in a feed, whose
+    /// filters can hide what came, the cards and refreshes.
     private func readStateTaskID(all: [StreamItem]) -> String {
-        "\(model.loaded)|\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)"
+        let feed = isFeedSpaceStream ? "\(model.cardsVersion)|\(feedRefreshes)" : ""
+        return "\(model.loaded)|\(openReadableVault?.id ?? "")|\(unreadScopeKey ?? "")|\(all.count)|\(all.last?.card.createdAt ?? 0)|\(feed)"
     }
 
     /// Snapshots the unread divider on entering a space, then marks it seen and reports reads to members or Telegram.
@@ -2229,7 +2270,7 @@ struct JournalView: View {
         guard model.loaded else { return }
         if let scope = unreadScopeKey {
             if unreadSnapshot?.key != scope, !all.isEmpty, let vault = openReadableVault {
-                let prevSeen = model.vaultSeenAt(vault.id)
+                let prevSeen = model.vaultSeen[vault.id]
                 let divider = VaultSeen.unreadDivider(items: all, vault: vault, prevSeen: prevSeen, accountId: model.accountId)
                 unreadSnapshot = (key: scope, visit: (unreadSnapshot?.visit ?? 0) + 1, divider: divider)
             }
@@ -2237,23 +2278,21 @@ struct JournalView: View {
             unreadSnapshot = nil
         }
         guard let vault = openReadableVault else {
-            seenSpace = ("", 0)
+            visit = SpaceVisit()
+            reportedSpace = ""
             return
         }
-        // For E2EE vaults, locked cards only expose `updatedAt`, so advance `seen` to `max(createdAt, updatedAt)` while open.
-        let latestAt = all.map { vault.isEncrypted ? max($0.card.createdAt, $0.card.updatedAt) : $0.card.createdAt }.max() ?? 0
-        let justOpened = seenSpace.vaultId != vault.id
-        let grew = latestAt > seenSpace.latestAt
-        seenSpace = (vault.id, latestAt)
-
+        // A feed's filters hide posts that count all the same (sensitive ones, say), so it goes by all it holds.
+        let newest = isFeedSpaceStream ? model.newest(in: vault.id) : VaultSeen.newest(of: all.lazy.map(\.card), encrypted: vault.isEncrypted)
+        let latestAt = newest.at
+        let justOpened = reportedSpace != vault.id
+        reportedSpace = vault.id
         let manual = model.isVaultManuallyUnread(vault.id)
-        if justOpened {
-            if (tracksReadState && latestAt > 0) || manual {
-                let at = latestAt > 0 ? latestAt : Repository.milliseconds()
-                model.markVaultSeen(vault.id, at: at)
-            }
-        } else if grew && tracksReadState && !manual {
-            model.markVaultSeen(vault.id, at: latestAt)
+        if let seen = visit.update(
+            vaultId: vault.id, newest: newest, counts: tracksReadState || newest.feedAt > 0, markedUnread: manual,
+            refreshes: feedRefreshes, revisitedAt: model.revisitedAt(vault.id), now: Repository.milliseconds()
+        ) {
+            model.markVaultSeen(vault.id, at: seen.at, feedAt: seen.feedAt)
         }
         let canReportRead = !filter.isNarrowed && (!manual || justOpened)
         if canReportRead && liveSharedVault?.id == vault.id && latestAt > 0 {

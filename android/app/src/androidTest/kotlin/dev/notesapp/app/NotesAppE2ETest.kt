@@ -1246,6 +1246,7 @@ class NotesAppE2ETest {
                     Triple(200, "application/json", jobj("results" to JsonArray(results)).toString())
                 }
                 purePath == "/api/sync/events" -> Triple(200, "text/event-stream", ": ok\n\n")
+                purePath == "/api/feeds/reads" -> Triple(200, "application/json", """{"reads":[],"at":1}""")
                 purePath == "/api/drafts" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/versions" -> Triple(200, "application/json", """{"versions":[],"total":0}""")
                 purePath == "/api/ai/apps" -> Triple(200, "application/json", """{"apps":[],"default_access":"off","settings":false}""")

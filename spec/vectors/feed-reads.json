@@ -1,0 +1,111 @@
+{
+  "mark": [
+    {
+      "name": "a first read is stamped now and sent",
+      "times": {}, "now": 1766900000000, "cardId": "a", "read": true,
+      "expectedTimes": { "a": 1766900000000 },
+      "expectedSent": { "at": 1766900000000, "read": true }
+    },
+    {
+      "name": "a read in the same moment as another goes after it",
+      "times": { "a": 1766900000000 }, "now": 1766900000000, "cardId": "b", "read": true,
+      "expectedTimes": { "a": 1766900000000, "b": 1766900000001 },
+      "expectedSent": { "at": 1766900000001, "read": true }
+    },
+    {
+      "name": "the post read last isn't read again within a second",
+      "times": { "a": 1766900000000 }, "now": 1766900000900, "cardId": "a", "read": true,
+      "expectedTimes": { "a": 1766900000000 },
+      "expectedSent": null
+    },
+    {
+      "name": "read again within a second after another, it moves to the front",
+      "times": { "a": 1766900000000, "b": 1766900000200 }, "now": 1766900000500, "cardId": "a", "read": true,
+      "expectedTimes": { "a": 1766900000500, "b": 1766900000200 },
+      "expectedSent": { "at": 1766900000500, "read": true }
+    },
+    {
+      "name": "a time far ahead of this clock isn't followed",
+      "times": { "a": 1766900060000 }, "now": 1766900000000, "cardId": "b", "read": true,
+      "expectedTimes": { "a": 1766900060000, "b": 1766900000000 },
+      "expectedSent": { "at": 1766900000000, "read": true }
+    },
+    {
+      "name": "marked unread, it's forgotten and sent",
+      "times": { "a": 1766900000000, "b": 1766900000200 }, "now": 1766900005000, "cardId": "a", "read": false,
+      "expectedTimes": { "b": 1766900000200 },
+      "expectedSent": { "at": 1766900005000, "read": false }
+    },
+    {
+      "name": "marked unread after a reading stamped ahead, it's sent as after that",
+      "times": { "a": 1766900000300 }, "now": 1766900000000, "cardId": "a", "read": false,
+      "expectedTimes": {},
+      "expectedSent": { "at": 1766900000301, "read": false }
+    },
+    {
+      "name": "marking unread what isn't read does nothing",
+      "times": { "a": 1766900000000 }, "now": 1766900005000, "cardId": "b", "read": false,
+      "expectedTimes": { "a": 1766900000000 },
+      "expectedSent": null
+    }
+  ],
+  "applyRemote": [
+    {
+      "name": "read on another device becomes read here, at its time",
+      "times": { "a": 1766900000000 }, "pending": [],
+      "reads": [{ "cardId": "b", "at": 1766800000000, "read": true }],
+      "expectedTimes": { "a": 1766900000000, "b": 1766800000000 },
+      "expectedRead": ["b"], "expectedUnread": []
+    },
+    {
+      "name": "marked unread on another device becomes unread here, even if read here later by this clock",
+      "times": { "a": 1766900000000 }, "pending": [],
+      "reads": [{ "cardId": "a", "at": 1766800000000, "read": false }],
+      "expectedTimes": {},
+      "expectedRead": [], "expectedUnread": ["a"]
+    },
+    {
+      "name": "what was done here since and isn't sent yet stands",
+      "times": { "a": 1766900000000 }, "pending": ["a", "b"],
+      "reads": [
+        { "cardId": "a", "at": 1766890000000, "read": false },
+        { "cardId": "b", "at": 1766890000000, "read": true }
+      ],
+      "expectedTimes": { "a": 1766900000000 },
+      "expectedRead": [], "expectedUnread": []
+    },
+    {
+      "name": "this device's own read coming back keeps its time",
+      "times": { "a": 1766900000000 }, "pending": [],
+      "reads": [{ "cardId": "a", "at": 1766900001900, "read": true }],
+      "expectedTimes": { "a": 1766900000000 },
+      "expectedRead": [], "expectedUnread": []
+    },
+    {
+      "name": "read again on another device, its time moves but it didn't become read",
+      "times": { "a": 1766900000000 }, "pending": [],
+      "reads": [{ "cardId": "a", "at": 1766900002000, "read": true }],
+      "expectedTimes": { "a": 1766900002000 },
+      "expectedRead": [], "expectedUnread": []
+    },
+    {
+      "name": "unread for a post not read here does nothing",
+      "times": {}, "pending": [],
+      "reads": [{ "cardId": "a", "at": 1766900000000, "read": false }],
+      "expectedTimes": {},
+      "expectedRead": [], "expectedUnread": []
+    }
+  ],
+  "firstSync": [
+    {
+      "name": "the last 30 days of reads go up, and what's waiting stands over them",
+      "now": 1766900000000,
+      "times": { "recent": 1766800000000, "just-too-old": 1764308000000, "old": 1700000000000, "changed": 1766700000000 },
+      "pending": [{ "cardId": "changed", "at": 1766850000000, "read": false }],
+      "expected": [
+        { "cardId": "changed", "at": 1766850000000, "read": false },
+        { "cardId": "recent", "at": 1766800000000, "read": true }
+      ]
+    }
+  ]
+}

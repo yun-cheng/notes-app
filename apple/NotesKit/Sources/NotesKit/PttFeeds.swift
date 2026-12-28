@@ -782,6 +782,8 @@ public struct CardFeedSource: Sendable, Hashable {
     public let images: [String]
     public let archivedImages: [String]
     public let externalId: String?
+    /// When the server brought it into the space: posts don't arrive in the order they were published.
+    public let importedAt: Int64?
     public let pttBoard: String?
     public let pttPushLabel: String?
     public let pttPushScore: Int?
@@ -807,6 +809,7 @@ public struct CardFeedSource: Sendable, Hashable {
         images: [String] = [],
         archivedImages: [String] = [],
         externalId: String? = nil,
+        importedAt: Int64? = nil,
         pttBoard: String? = nil,
         pttPushLabel: String? = nil,
         pttPushScore: Int? = nil,
@@ -831,6 +834,7 @@ public struct CardFeedSource: Sendable, Hashable {
         self.images = images
         self.archivedImages = archivedImages
         self.externalId = externalId
+        self.importedAt = importedAt
         self.pttBoard = pttBoard
         self.pttPushLabel = pttPushLabel
         self.pttPushScore = pttPushScore
@@ -861,6 +865,7 @@ public struct CardFeedSource: Sendable, Hashable {
         if !images.isEmpty { obj["images"] = .array(images.map(JSONValue.string)) }
         if !archivedImages.isEmpty { obj["archivedImages"] = .array(archivedImages.map(JSONValue.string)) }
         if let externalId, !externalId.isEmpty { obj["externalId"] = .string(externalId) }
+        if let importedAt { obj["importedAt"] = .int(importedAt) }
         if let pttBoard, !pttBoard.isEmpty { obj["pttBoard"] = .string(pttBoard) }
         if let pttPushLabel, !pttPushLabel.isEmpty { obj["pttPushLabel"] = .string(pttPushLabel) }
         if let pttPushScore { obj["pttPushScore"] = .int(Int64(pttPushScore)) }
@@ -904,6 +909,7 @@ public struct CardFeedSource: Sendable, Hashable {
             images: images,
             archivedImages: archivedImages,
             externalId: obj["externalId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            importedAt: obj["importedAt"]?.intValue.flatMap { $0 > 0 ? $0 : nil },
             pttBoard: obj["pttBoard"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             pttPushLabel: obj["pttPushLabel"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             pttPushScore: obj["pttPushScore"]?.intValue.map(Int.init),

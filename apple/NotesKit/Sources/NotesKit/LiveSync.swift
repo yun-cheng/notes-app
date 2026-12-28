@@ -23,22 +23,28 @@ public actor LiveSync {
     private let token: String
     private let getCursor: @Sendable () async -> Int64
     private let onSync: @Sendable (LiveNews) async -> Bool
+    /// Something was read, or marked unread, on one of the account's devices, now or since last heard. Says if it was fetched.
+    private let onReads: @Sendable () async -> Bool
     private var task: Task<Void, Never>?
     private var runId: UInt64 = 0
     private var desiredRunning = false
     private var lastComments: Int64 = 0
     private var lastMark: Int64?
+    /// The account's read mark (`users.read_mark`) as last heard.
+    private var lastReads: Int64?
 
     public init(
         site: URL,
         token: String,
         getCursor: @escaping @Sendable () async -> Int64,
-        onSync: @escaping @Sendable (LiveNews) async -> Bool
+        onSync: @escaping @Sendable (LiveNews) async -> Bool,
+        onReads: @escaping @Sendable () async -> Bool = { true }
     ) {
         self.site = site
         self.token = token
         self.getCursor = getCursor
         self.onSync = onSync
+        self.onReads = onReads
     }
 
     public func start() {
@@ -74,6 +80,17 @@ public actor LiveSync {
         let id = runId
         let next = Task { await self.loop(runId: id) }
         task = next
+    }
+
+    /// Has what changed fetched, without holding up the stream. If that fails, the next stream's `hello`, seconds later,
+    /// has it tried again.
+    private func heardReads(_ reads: Int64) {
+        guard reads != lastReads else { return }
+        let before = lastReads
+        lastReads = reads
+        Task {
+            if await !onReads(), lastReads == reads { lastReads = before }
+        }
     }
 
     private func finishLoop(runId id: UInt64) {
@@ -145,6 +162,10 @@ public actor LiveSync {
                             }
                             if let mark = (json["mark"] as? NSNumber)?.int64Value {
                                 observedMark = max(observedMark ?? mark, mark)
+                            }
+                            if currentEvent == "hello" || currentEvent == "reads",
+                               let reads = (json["reads"] as? NSNumber)?.int64Value {
+                                heardReads(reads)
                             }
                             if currentEvent == "sync" {
                                 if let seq = (json["seq"] as? NSNumber)?.int64Value { latestSeq = seq }

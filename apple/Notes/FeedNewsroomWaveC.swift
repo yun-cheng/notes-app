@@ -377,8 +377,10 @@ struct FeedNewsroomBriefingSheet: View {
                 Button {
                     Task { await loadBriefing(force: true) }
                 } label: {
-                    Label(briefingLoading ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
+                    // "Refreshing…" broke onto two lines on an iPhone; "Generating briefing…" shows below meanwhile.
+                    Label("Refresh", systemImage: "arrow.clockwise")
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

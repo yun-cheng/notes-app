@@ -1505,7 +1505,7 @@ struct JournalView: View {
     }
 
     private func isGrouped(_ item: StreamItem, after prev: StreamItem?) -> Bool {
-        ChatDisplay.isGrouped(current: item, after: prev, accountId: model.accountId, sort: filter.sort)
+        !isFeedSpaceStream && ChatDisplay.isGrouped(current: item, after: prev, accountId: model.accountId, sort: filter.sort)
     }
 
     private var presenceSubtitle: String? {

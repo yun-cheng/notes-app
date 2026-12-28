@@ -95,6 +95,7 @@ import dev.notesapp.core.SaveOptions
 import dev.notesapp.core.SaveResult
 import dev.notesapp.core.Stream
 import dev.notesapp.core.StreamFilter
+import dev.notesapp.core.TimeKey
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.TextStyle
@@ -475,7 +476,7 @@ private fun DayAgenda(day: String, all: List<Span>, modifier: Modifier) {
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TodoCheck(s.card)
                 Text(s.card.displayTitle, Modifier.weight(1f).clickable { model.openEntry = s.card.id }, color = if (s.card.isDone) Theme.muted else Theme.text)
-                Text(if (s.from != s.to) "${DateKey.relativeDay(s.from, model.today)} – ${DateKey.relativeDay(s.to, model.today)}" else s.card.dueTime ?: "", fontSize = 13.sp, color = Theme.muted)
+                Text(if (s.from != s.to) "${DateKey.relativeDay(s.from, model.today)} – ${DateKey.relativeDay(s.to, model.today)}" else s.card.dueTime?.let { TimeKey.format(it) } ?: "", fontSize = 13.sp, color = Theme.muted, textAlign = TextAlign.End)
             }
             HorizontalDivider(color = Theme.line)
         }

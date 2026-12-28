@@ -5,7 +5,7 @@ import { canWriteIn, diaryVault, permissions } from '../../domain/access';
 import { lanes, shiftDates, spanOn, spans, type Span } from '../../domain/calendar';
 import { effectiveExpiresAt } from '../../domain/chatSettings';
 import { displayTitle } from '../../domain/content';
-import { addDays, addMonths, daysBetween, formatDate, formatDay, formatMonth, isDateKey, monthGrid, monthKey, parseDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
+import { addDays, addMonths, daysBetween, formatDate, formatDay, formatMonth, formatTime, isDateKey, monthGrid, monthKey, parseDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { entryMatcher, filterParams, type StreamFilter } from '../../domain/stream';
 import type { TodoCard } from '../../domain/types';
 import { useCards, useServices, useToday } from '../../state/CardsContext';
@@ -387,7 +387,7 @@ function DayAgenda({ day, all, filter }: { day: string; all: Span[]; filter: Str
               {displayTitle(card)}
             </button>
             <span className="agenda__when">
-              {from !== to ? `${relativeDay(from, today)} – ${relativeDay(to, today)}` : card.dueTime ?? ''}
+              {from !== to ? `${relativeDay(from, today)} – ${relativeDay(to, today)}` : card.dueTime ? formatTime(card.dueTime) : ''}
             </span>
           </li>
         ))}

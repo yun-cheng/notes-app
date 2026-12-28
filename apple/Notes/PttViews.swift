@@ -71,7 +71,7 @@ struct FeedSourceHeaderView: View {
     var body: some View {
         FlowLayout(spacing: 6, fits: true) {
             Text(feed.platformLabel)
-                .font(.system(size: 11, weight: .semibold))
+                .scaledFont(11, weight: .semibold)
                 .foregroundStyle(isPtt ? PttPalette.badgeFg : Theme.text)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 1)
@@ -80,7 +80,7 @@ struct FeedSourceHeaderView: View {
 
             if isPtt, let board = feed.pttBoard, !board.isEmpty {
                 Text(board)
-                    .font(.system(size: 11, weight: .semibold))
+                    .scaledFont(11, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
@@ -94,21 +94,21 @@ struct FeedSourceHeaderView: View {
 
             if let who {
                 Text(who)
-                    .font(.system(size: 12, weight: .semibold))
+                    .scaledFont(12, weight: .semibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
             }
 
             if let secondary {
                 Text("· \(secondary)")
-                    .font(.system(size: 11.5))
+                    .scaledFont(11.5)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
 
             if let url = PttFeeds.safeHttpURL(feed.url) {
                 Link("Open ↗", destination: url)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .scaledFont(11.5, weight: .medium)
                     .foregroundStyle(Theme.accent)
             }
         }
@@ -133,7 +133,7 @@ struct PttBubbleCommentsToggle: View {
                     open.toggle()
                 } label: {
                     Text(buttonLabel)
-                        .font(.system(size: 12, weight: .medium))
+                        .scaledFont(12, weight: .medium)
                         .foregroundStyle(open ? Theme.accent : Theme.text)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3)
@@ -190,7 +190,7 @@ struct PttSeriesView: View {
                     open.toggle()
                 } label: {
                     Text("Related posts (\(currentIdx + 1)/\(items.count)) \(open ? "▴" : "▾")")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .scaledFont(12.5, weight: .medium)
                         .foregroundStyle(open ? Theme.accent : Theme.text)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
@@ -212,13 +212,13 @@ struct PttSeriesView: View {
                                         .foregroundStyle(Theme.muted)
                                     PttPushBadgeView(label: sib.feed?.pttPushLabel, score: sib.feed?.pttPushScore)
                                     Text(sib.title.isEmpty ? "(Untitled)" : sib.title)
-                                        .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
+                                        .scaledFont(12.5, weight: isCurrent ? .semibold : .regular)
                                         .foregroundStyle(Theme.text)
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
                                     if isCurrent {
                                         Text("Current")
-                                            .font(.system(size: 10, weight: .bold))
+                                            .scaledFont(10, weight: .bold)
                                             .foregroundStyle(Theme.accent)
                                     }
                                 }
@@ -930,7 +930,7 @@ struct PttFeedSourcesSection: View {
                     }
                 } label: {
                     Text("[\(tag)]")
-                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                        .scaledFont(11.5, weight: active ? .semibold : .regular)
                         .foregroundStyle(active ? Theme.text : Theme.muted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -953,7 +953,7 @@ struct PttFeedSourcesSection: View {
                     errorMessage = nil
                 } label: {
                     Text("\(preset.board) \(preset.label)")
-                        .font(.system(size: 12, weight: active ? .semibold : .regular))
+                        .scaledFont(12, weight: active ? .semibold : .regular)
                         .foregroundStyle(active ? Theme.text : Theme.muted)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -974,7 +974,7 @@ struct PttFeedSourcesSection: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(PttFeeds.platformLabel(feed.platform))
-                    .font(.system(size: 11, weight: .semibold))
+                    .scaledFont(11, weight: .semibold)
                     .foregroundStyle(isPtt ? PttPalette.badgeFg : Theme.text)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 1)

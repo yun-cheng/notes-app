@@ -297,6 +297,7 @@ struct VoicePlayer: View {
             HStack(spacing: 10) {
                 Button { press(current: current) } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .iconInFixedFrame()
                         .frame(width: 34, height: 34)
                         .background(Circle().fill(Theme.accent))
                         .foregroundStyle(Theme.onAccent)
@@ -776,6 +777,7 @@ struct VoiceRecordButton: View {
     var body: some View {
         Button(action: begin) {
             Image(systemName: recording.isRecording ? "mic.fill" : "mic")
+                .iconInFixedFrame()
                 .frame(width: 32, height: 32)
                 .background(Circle().fill(recording.isRecording ? Theme.accentSoft : .clear))
                 .foregroundStyle(recording.isRecording ? Theme.accent : Theme.muted)

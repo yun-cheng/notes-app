@@ -2457,6 +2457,7 @@ struct DcardQuotedPostCardView: View {
 
 struct FeedStreamCardView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(WindowState.self) private var window
     let card: Card
     let currentSpaceName: String?
@@ -2599,11 +2600,13 @@ struct FeedStreamCardView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 headerRow(header)
+                // Beside the name there's only room for a letter or two of each.
+                if largeText { HStack(spacing: 5) { headerPlace(header) } }
                 if let ai, !summary.isEmpty { expandableAiSummaryBox(ai) }
 
                 if !displayTitle.isEmpty {
                     Text(displayTitle)
-                        .font(.system(size: 15.5, weight: isRead ? .medium : .semibold))
+                        .scaledFont(15.5, weight: isRead ? .medium : .semibold)
                         .foregroundStyle(isRead ? Theme.muted : Theme.text)
                         .lineLimit(latest ? 2 : nil)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2611,7 +2614,7 @@ struct FeedStreamCardView: View {
 
                 if !excerpt.isEmpty, excerpt.lowercased() != summary.lowercased() {
                     Text(excerpt)
-                        .font(.system(size: 14))
+                        .scaledFont(14)
                         .foregroundStyle(isRead ? Theme.muted.opacity(0.85) : Theme.text.opacity(0.88))
                         .lineLimit(related ? 3 : 5)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2687,9 +2690,11 @@ struct FeedStreamCardView: View {
             }
             VStack(alignment: .leading, spacing: 7) {
                 headerRow(header)
+                // Beside the name there's only room for a letter or two of each.
+                if largeText { HStack(spacing: 5) { headerPlace(header) } }
                 if !caption.isEmpty {
                     Text(caption)
-                        .font(.system(size: 13, weight: isRead ? .regular : .medium))
+                        .scaledFont(13, weight: isRead ? .regular : .medium)
                         .foregroundStyle(isRead ? Theme.muted : Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -2722,6 +2727,37 @@ struct FeedStreamCardView: View {
         return Array(feed.images.compactMap { FeedDisplay.resolveInlineImageUrl($0, feedImageSet: all) }.prefix(limit))
     }
 
+    private var largeText: Bool { typeSize.isAccessibilitySize }
+
+    /// Where a post is from, after its author's name: its board or site, then its category there.
+    @ViewBuilder
+    private func headerPlace(_ header: FeedHeaderInfo) -> some View {
+        if let dest = header.destination {
+            Text("›").font(.caption).foregroundStyle(Theme.muted)
+            Button {
+                onFilterSource?()
+            } label: {
+                Text(dest)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+        }
+        if let cat = header.category {
+            Text("›").font(.caption).foregroundStyle(Theme.muted)
+            Button {
+                onFilterCategory?(cat)
+            } label: {
+                Text(cat)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     /// Who › board › category, its age and marks; at the right its score and ⋯.
     private func headerRow(_ header: FeedHeaderInfo) -> some View {
         HStack(spacing: 5) {
@@ -2733,50 +2769,29 @@ struct FeedStreamCardView: View {
             } else {
                 who.lineLimit(1)
             }
-            if let dest = header.destination {
-                Text("›").font(.caption).foregroundStyle(Theme.muted)
-                Button {
-                    onFilterSource?()
-                } label: {
-                    Text(dest)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-            }
-            if let cat = header.category {
-                Text("›").font(.caption).foregroundStyle(Theme.muted)
-                Button {
-                    onFilterCategory?(cat)
-                } label: {
-                    Text(cat)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-            }
+            if !largeText { headerPlace(header) }
             if place != .latest {
                 Text("·").font(.caption).foregroundStyle(Theme.muted)
                 Text(FeedDisplay.formatRelativeTime(ms: card.createdAt))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .fixedSize()
             }
             if isRead {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .scaledFont(10, weight: .semibold)
                     .foregroundStyle(Theme.muted)
                     .help("Read")
             }
             if card.pinnedAt != nil {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 10))
+                    .scaledFont(10)
                     .foregroundStyle(Theme.accent)
             }
             if isSensitive {
                 Text("Sensitive")
-                    .font(.system(size: 10, weight: .semibold))
+                    .scaledFont(10, weight: .semibold)
                     .foregroundStyle(Theme.alert)
                     .lineLimit(1)
                     .fixedSize()
@@ -2786,7 +2801,7 @@ struct FeedStreamCardView: View {
             }
             if allowProxy, place != .latest, let ai, let kindLabel = FeedDigest.kindLabel(ai.kind) {
                 Text(kindLabel)
-                    .font(.system(size: 10, weight: .semibold))
+                    .scaledFont(10, weight: .semibold)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
                     .fixedSize()
@@ -2799,7 +2814,7 @@ struct FeedStreamCardView: View {
             if let ranked, place != .related, place != .wall {
                 Button { whyOpen.toggle() } label: {
                     Text("★ \(ranked.score)")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .scaledFont(10.5, weight: .semibold)
                         .monospacedDigit()
                         .lineLimit(1)
                         .fixedSize()
@@ -2827,7 +2842,7 @@ struct FeedStreamCardView: View {
                     openURL(url)
                 } label: {
                     Image(systemName: "arrow.up.right")
-                        .font(.system(size: 12, weight: .semibold))
+                        .scaledFont(12, weight: .semibold)
                         .foregroundStyle(Theme.muted)
                         .frame(width: 26, height: 24)
                         .contentShape(Rectangle())
@@ -3086,7 +3101,7 @@ struct FeedStreamCardView: View {
             feedMenuItems
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 13, weight: .semibold))
+                .scaledFont(13, weight: .semibold)
                 .foregroundStyle(Theme.muted)
                 .frame(width: 26, height: 24)
                 .contentShape(Rectangle())
@@ -3107,13 +3122,13 @@ struct FeedStreamCardView: View {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(summaryText)
-                        .font(.system(size: 13.5))
+                        .scaledFont(13.5)
                         .foregroundStyle(Theme.text)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: isAiExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .scaledFont(10, weight: .semibold)
                         .foregroundStyle(Theme.muted)
                 }
                 .contentShape(Rectangle())
@@ -3126,7 +3141,7 @@ struct FeedStreamCardView: View {
                     .overlay(Theme.accent.opacity(0.22))
                 if !detailText.isEmpty {
                     Text(detailText)
-                        .font(.system(size: 13))
+                        .scaledFont(13)
                         .foregroundStyle(Theme.text.opacity(0.9))
                         .lineSpacing(3)
                         .multilineTextAlignment(.leading)
@@ -3422,8 +3437,8 @@ struct FeedPostDetailView: View {
     private func barButton(_ name: String, icon: String, says: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: barHasRoom ? 12 : 16, weight: .medium))
-                if barHasRoom { Text(name).font(.system(size: 13, weight: .medium)) }
+                Image(systemName: icon).scaledFont(barHasRoom ? 12 : 16, weight: .medium)
+                if barHasRoom { Text(name).scaledFont(13, weight: .medium) }
             }
             .foregroundStyle(Theme.muted)
             .frame(minWidth: 34, minHeight: 34)
@@ -3465,6 +3480,7 @@ struct FeedPostDetailView: View {
                 Button { closeView() } label: {
                     Label("Back", systemImage: "chevron.left")
                         .font(.body.weight(.medium))
+                        .lineLimit(1).fixedSize()
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.accent)
@@ -3552,7 +3568,7 @@ struct FeedPostDetailView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 18))
+                            .scaledFont(18)
                             .foregroundStyle(Theme.muted)
                     }
                     .menuStyle(.borderlessButton)
@@ -3561,6 +3577,8 @@ struct FeedPostDetailView: View {
                     .accessibilityLabel("More options")
                 }
             }
+            // As far as the system's own bars grow with larger text.
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(Theme.surface)
@@ -3580,26 +3598,21 @@ struct FeedPostDetailView: View {
                                 allowProxy: allowAvatarProxy
                             )
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text(header.primary).font(.subheadline.weight(.semibold))
-                                    if let dest = header.destination {
-                                        Text("›").foregroundStyle(Theme.muted)
-                                        Text(dest).foregroundStyle(Theme.muted)
-                                    }
-                                    if let cat = header.category {
-                                        Text("›").foregroundStyle(Theme.muted)
-                                        Text(cat).foregroundStyle(Theme.accent)
-                                    }
-                                }
+                                // One run of text, so a long name and place wrap as a sentence does.
+                                (Text(header.primary).font(.subheadline.weight(.semibold))
+                                    + Text(header.destination.map { "  ›  \($0)" } ?? "").foregroundStyle(Theme.muted)
+                                    + Text(header.category == nil ? "" : "  ›  ").foregroundStyle(Theme.muted)
+                                    + Text(header.category ?? "").foregroundStyle(Theme.accent))
                                 .font(.caption)
                                 .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                                 HStack(spacing: 8) {
                                     Text("\(FeedDisplay.formatRelativeTime(ms: card.createdAt)) · Synced \(syncedLabel(card.feedSyncedAt))")
                                         .font(.caption)
                                         .foregroundStyle(Theme.muted)
                                     if FeedDigest.isFeedCardSensitive(feed, settings: vault?.chat?.feed) {
                                         Text("Sensitive")
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .scaledFont(10, weight: .semibold)
                                             .foregroundStyle(Theme.alert)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1)
@@ -3648,7 +3661,7 @@ struct FeedPostDetailView: View {
                                         closeView()
                                     } label: {
                                         Text("#\(topic)")
-                                            .font(.system(size: 12))
+                                            .scaledFont(12)
                                             .foregroundStyle(Theme.muted)
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
@@ -4186,7 +4199,7 @@ struct CommentMediaTextView: View {
         VStack(alignment: .leading, spacing: 6) {
             if !String(data.attr.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(data.attr)
-                    .font(.system(size: 13.5))
+                    .scaledFont(13.5)
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
             }

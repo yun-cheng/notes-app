@@ -15,7 +15,7 @@ struct FeedMenuChip<Name: View, Choices: View>: View {
         } label: {
             HStack(spacing: 4) {
                 name
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "chevron.down").scaledFont(9, weight: .semibold)
             }
             .feedChip(set: set)
         }
@@ -62,7 +62,7 @@ struct FeedPickedChip: View {
         Button(action: clear) {
             HStack(spacing: 4) {
                 Text(label)
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "xmark").scaledFont(9, weight: .semibold)
             }
             .feedChip(set: true)
         }

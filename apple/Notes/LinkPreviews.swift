@@ -113,6 +113,11 @@ struct LinkCard: View {
     var fullWidth = false
     /// In a feed post's text, the same height waiting, loaded, or with only the site and path, so nothing moves.
     var inPost = false
+    #if os(iOS)
+    @ScaledMetric private var inPostHeight: CGFloat = 68
+    #else
+    private let inPostHeight: CGFloat = 68
+    #endif
     /// What the server said this time; until then, what was kept from before shows at once, however old.
     @State private var fetched: LinkPreview?
     private var shortMedia: ParsedShortMediaLink? { ShortMediaLink.parse(url) }
@@ -204,7 +209,7 @@ struct LinkCard: View {
                 ))
                 .frame(maxWidth: (embedded || fullWidth || inPost) ? .infinity : 440, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: !inPost)
-                .frame(height: inPost ? 68 : nil)
+                .frame(height: inPost ? max(68, inPostHeight) : nil)
                 .clipped()
                 .contentShape(Rectangle())
                 .background(RoundedRectangle(cornerRadius: embedded ? 8 : 12).fill(embedded ? Theme.sunken.opacity(0.6) : Theme.surface))

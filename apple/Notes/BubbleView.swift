@@ -271,7 +271,7 @@ struct BubbleView: View {
             let blank = BubbleMemo.value(model, card, "blank\(shown)") { Doc.isBlank(doc) }
             if !heading.isEmpty || blank {
                 HStack(spacing: 6) {
-                    Image(systemName: "square.stack").foregroundStyle(Theme.accent).font(.system(size: 13))
+                    Image(systemName: "square.stack").foregroundStyle(Theme.accent).scaledFont(13)
                     Text(heading.isEmpty ? "Stack" : heading).fontWeight(.semibold)
                 }
             }
@@ -633,9 +633,9 @@ private struct ForwardedHeaderView: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "arrowshape.turn.up.right.fill")
-                .font(.system(size: 10))
+                .scaledFont(10)
             Text("Forwarded from \(from)")
-                .font(.system(size: 11, weight: .medium))
+                .scaledFont(11, weight: .medium)
                 .lineLimit(1)
         }
         .foregroundStyle(Theme.muted)
@@ -920,7 +920,7 @@ struct MediaBubbleView: View {
                 LoopingMutedVideoView(file: gifFile)
                     .overlay(alignment: .topLeading) {
                         Text("GIF")
-                            .font(.system(size: 10, weight: .bold))
+                            .scaledFont(10, weight: .bold)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Capsule().fill(.black.opacity(0.6)))
@@ -1050,7 +1050,7 @@ private struct CompactPillMeta: View {
                 Text(Date(ms: card.createdAt), format: .dateTime.hour().minute())
                 ReadReceiptMark(card: card)
             }
-            .font(.system(size: 10))
+            .scaledFont(10)
             .foregroundStyle(Theme.muted)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -1191,7 +1191,7 @@ private struct SenderHeaderView: View {
                 size: 18
             )
             Text(author.name)
-                .font(.system(size: 12, weight: .semibold))
+                .scaledFont(12, weight: .semibold)
                 .foregroundStyle(color)
                 .lineLimit(1)
         }
@@ -1230,9 +1230,9 @@ private struct ReplyQuoteView: View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 1) {
                     if let who, !who.isEmpty {
-                        Text(who).font(.system(size: 11, weight: .semibold)).foregroundStyle(accent).lineLimit(1)
+                        Text(who).scaledFont(11, weight: .semibold).foregroundStyle(accent).lineLimit(1)
                     }
-                    Text(snippet).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+                    Text(snippet).scaledFont(12).foregroundStyle(Theme.muted).lineLimit(1)
                 }
                 .quoteBar(color: accent)
                 Spacer(minLength: 0)
@@ -1270,7 +1270,7 @@ struct PageEdges: View {
 
     private func edge(_ icon: String, _ label: String, _ go: @escaping () -> Void) -> some View {
         Button { withAnimation(.easeOut(duration: 0.2)) { go() } } label: {
-            Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+            Image(systemName: icon).scaledFont(12, weight: .semibold)
                 .frame(width: 20).frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
         }
@@ -1294,7 +1294,7 @@ struct CopyCorner: View {
     let card: Card
 
     private func iconLabel(active: Bool) -> some View {
-        Image(systemName: "doc.on.doc").font(.system(size: 11))
+        Image(systemName: "doc.on.doc").scaledFont(11)
             .frame(width: 24, height: 24)
             .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.accentSoft : Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Theme.accent : Theme.line))
@@ -1400,7 +1400,7 @@ struct TodoCheck: View {
             if let sched { sched.onToggleTodo?() } else { model.setDone(card, !card.isDone) }
         } label: {
             Image(systemName: card.isDone ? "checkmark.square.fill" : card.waiting ? "square.dashed" : "square")
-                .font(.system(size: 17))
+                .scaledFont(17)
                 .foregroundStyle(card.isDone ? Theme.accent : Theme.muted)
                 .frame(height: 22)
         }
@@ -1610,7 +1610,7 @@ struct CodeSnippet: View {
         VStack(alignment: .leading, spacing: 2) {
             if let label = CodeHighlight.languageLabel(language) { Text(label).font(.caption2).foregroundStyle(Theme.muted) }
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(Self.highlighted(text, language: language)).font(.system(size: 13, design: .monospaced)).textSelection(.enabled).fixedSize()
+                Text(Self.highlighted(text, language: language)).scaledFont(13, design: .monospaced).textSelection(.enabled).fixedSize()
             }
         }
         .padding(.horizontal, 10)
@@ -1661,7 +1661,7 @@ struct StackPreview: View {
                         Image(systemName: entry.type == .todo ? (entry.isDone ? "checkmark.square" : "square") : "doc.text").imageScale(.small).foregroundStyle(Theme.muted)
                         Text(entry.displayTitle).lineLimit(1).foregroundStyle(Theme.muted)
                     }
-                    .font(.system(size: 14))
+                    .scaledFont(14)
                 }
                 if entries.count > Self.peek {
                     Text("and \(entries.count - Self.peek) more").font(.caption).foregroundStyle(Theme.muted)
@@ -1699,7 +1699,7 @@ struct StackCardsView: View {
                         HStack(alignment: .top, spacing: 6) {
                             if canReorder {
                                 Image(systemName: "line.3.horizontal")
-                                    .font(.system(size: 12))
+                                    .scaledFont(12)
                                     .foregroundStyle(Theme.muted)
                                     .frame(width: 18, height: 28)
                                     .contentShape(Rectangle())
@@ -1881,7 +1881,7 @@ struct BubbleTags: View {
                     DueLabel(card: card)
                 }
             }
-            .font(.system(size: 11))
+            .scaledFont(11)
             .foregroundStyle(Theme.muted)
             .padding(.top, 4)
             .padding(.bottom, 2)
@@ -1898,7 +1898,7 @@ struct TagChip: View {
     var body: some View {
         let grouped = model.index.tagGroups.groupOf[tag.id] != nil
         Text(tag.displayTitle)
-            .font(.system(size: large ? 13 : 12, weight: grouped ? .semibold : .regular))
+            .scaledFont(large ? 13 : 12, weight: grouped ? .semibold : .regular)
             .lineLimit(1)
             .padding(.horizontal, large ? 10 : 8)
             .frame(minHeight: large ? 28 : 18)
@@ -1957,16 +1957,16 @@ struct BubbleMeta: View {
                     Button { fold.unfolded.toggle() } label: {
                         Label(fold.unfolded ? "Less" : "More", systemImage: fold.unfolded ? "chevron.up" : "chevron.down").labelStyle(.titleAndIcon)
                     }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain).scaledFont(12, weight: .semibold).foregroundStyle(Theme.accent)
                 }
                 if pages > 1 {
                     Text("\(page + 1)/\(pages)")
-                        .font(.system(size: 12, weight: .semibold))
+                        .scaledFont(12, weight: .semibold)
                         .foregroundStyle(Theme.accent)
                 }
                 if let loc = card.location {
                     Image(systemName: "mappin.and.ellipse")
-                        .font(.system(size: 10))
+                        .scaledFont(10)
                         .help("Location: \(loc.displayName)")
                 }
                 if let spaceName = sched.spaceName {
@@ -1984,9 +1984,9 @@ struct BubbleMeta: View {
                 if !sched.locked && !sched.readOnly {
                     Button(action: sched.onReschedule) {
                         HStack(spacing: 3) {
-                            Image(systemName: "clock").font(.system(size: 9))
+                            Image(systemName: "clock").scaledFont(9)
                             Text(EntryReminders.formatReminderBadge(sched.item.sendAt))
-                                .font(.system(size: 11, weight: .semibold))
+                                .scaledFont(11, weight: .semibold)
                         }
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 6)
@@ -1997,7 +1997,7 @@ struct BubbleMeta: View {
                     .help("Sends \(EntryReminders.formatReminderTime(sched.item.sendAt)) · Click to reschedule")
                     Button("Send now", action: sched.onSendNow)
                         .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .semibold))
+                        .scaledFont(11, weight: .semibold)
                         .foregroundStyle(Theme.text)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -2005,9 +2005,9 @@ struct BubbleMeta: View {
                         .disabled(sched.busy)
                 } else {
                     HStack(spacing: 3) {
-                        Image(systemName: "clock").font(.system(size: 9))
+                        Image(systemName: "clock").scaledFont(9)
                         Text(EntryReminders.formatReminderBadge(sched.item.sendAt))
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold)
                     }
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 6)
@@ -2015,7 +2015,7 @@ struct BubbleMeta: View {
                     .background(Capsule().fill(Theme.accentSoft.opacity(0.75)))
                 }
             }
-            .font(.system(size: 11))
+            .scaledFont(11)
             .foregroundStyle(Theme.muted)
             .frame(minHeight: 20)
         } else {
@@ -2027,7 +2027,7 @@ struct BubbleMeta: View {
                     Label("\(count) \(count == 1 ? "card" : "cards")", systemImage: expanded ? "chevron.up" : "chevron.down").labelStyle(.titleAndIcon)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .semibold))
+                .scaledFont(12, weight: .semibold)
                 .foregroundStyle(Theme.accent)
                 .help(expanded ? "Close the stack" : "Open the stack")
             }
@@ -2036,7 +2036,7 @@ struct BubbleMeta: View {
             // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet (one
             // that has some shows their count instead).
             if !compact, !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
-                Button { window.openEntry = card.id } label: { Image(systemName: "bubble.left").font(.system(size: 12)) }
+                Button { window.openEntry = card.id } label: { Image(systemName: "bubble.left").scaledFont(12) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.muted)
                     .help("Comment")
@@ -2045,7 +2045,7 @@ struct BubbleMeta: View {
             if !compact && !card.deleted && !card.archived && !model.viewOnly {
                 Button {
                     window.startReply(to: card)
-                } label: { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11)) }
+                } label: { Image(systemName: "arrowshape.turn.up.left").scaledFont(11) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.muted.opacity(0.7))
                     .help("Reply")
@@ -2067,14 +2067,14 @@ struct BubbleMeta: View {
                     .help(comments == 1 ? "1 open comment: show" : "\(comments) open comments: show")
             }
             if pages > 1 {
-                Text("\(page + 1)/\(pages)").font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(Theme.accent)
+                Text("\(page + 1)/\(pages)").scaledFont(12, weight: .semibold).monospacedDigit().foregroundStyle(Theme.accent)
                     .help("Page \(page + 1) of \(pages)")
             }
             if fold.long {
                 Button { fold.unfolded.toggle() } label: {
                     Label(fold.unfolded ? "Less" : "More", systemImage: fold.unfolded ? "chevron.up" : "chevron.down").labelStyle(.titleAndIcon)
                 }
-                .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
+                .buttonStyle(.plain).scaledFont(12, weight: .semibold).foregroundStyle(Theme.accent)
             }
             if !hideWaiting, card.type != .todo || (card.due == nil && card.start == nil), card.waiting && !card.isDone { WaitingMark() }
             VaultLabel(card: card)
@@ -2087,7 +2087,7 @@ struct BubbleMeta: View {
             }
             if card.silent {
                 Image(systemName: "bell.slash")
-                    .font(.system(size: 10))
+                    .scaledFont(10)
                     .foregroundStyle(Theme.muted)
                     .help("Sent silently")
             }
@@ -2097,7 +2097,7 @@ struct BubbleMeta: View {
                 ReadReceiptMark(card: card)
             }
         }
-        .font(.system(size: 11))
+        .scaledFont(11)
         .foregroundStyle(Theme.muted)
         .frame(minHeight: compact ? 0 : 20)
         }
@@ -2115,7 +2115,7 @@ struct BubblePlace: View {
     var body: some View {
         let name = pointed ? PlaceNames.shared.name(location) : location.displayName
         Button { model.showOnMap(location.place, cardId: cardId) } label: {
-            Image(systemName: "mappin.and.ellipse").font(.system(size: 11)).padding(.horizontal, 3).padding(.vertical, 2).contentShape(Rectangle())
+            Image(systemName: "mappin.and.ellipse").scaledFont(11).padding(.horizontal, 3).padding(.vertical, 2).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { if $0 { pointed = true } }
@@ -2147,7 +2147,7 @@ struct ReadReceiptMark: View {
     var body: some View {
         if let state = receiptState {
             Text(state.read ? "✓✓" : "✓")
-                .font(.system(size: 10, weight: .semibold))
+                .scaledFont(10, weight: .semibold)
                 .foregroundStyle(state.read ? Theme.accent : Theme.muted)
                 .help(state.label)
                 .accessibilityLabel(state.label)
@@ -2254,6 +2254,10 @@ struct Reactions: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The smiley grows with the text beside it.
+    @ScaledMetric private var textScale: CGFloat = 1
+    #else
+    private let textScale: CGFloat = 1
     #endif
     let card: Card
     var large = false
@@ -2286,8 +2290,8 @@ struct Reactions: View {
                 }
             } label: {
                 HStack(spacing: 3) {
-                    Text(emoji).font(.system(size: large ? 16 : 13))
-                    Text("\(by.count)").font(.system(size: large ? 13 : 11, weight: .medium)).monospacedDigit()
+                    Text(emoji).scaledFont(large ? 16 : 13)
+                    Text("\(by.count)").scaledFont(large ? 13 : 11, weight: .medium).monospacedDigit()
                 }
                 .padding(.leading, large ? 8 : 5).padding(.trailing, large ? 10 : 7)
                 .frame(height: large ? 28 : 20)
@@ -2328,8 +2332,8 @@ struct Reactions: View {
         }
         if canReact && showPicker {
             Button { picking = true } label: {
-                SmileyIcon(size: large ? 16 : 13)
-                    .frame(width: large ? 28 : 20, height: large ? 28 : 20)
+                SmileyIcon(size: (large ? 16 : 13) * textScale)
+                    .frame(width: (large ? 28 : 20) * textScale, height: (large ? 28 : 20) * textScale)
                     .contentShape(Circle())
                     .opacity(picking ? 1 : 0.55)
             }
@@ -2455,7 +2459,7 @@ struct ReactionPicker: View {
                             #endif
                         }
                     } label: {
-                        Image(systemName: more ? "chevron.up" : "plus").font(.system(size: 14, weight: .medium))
+                        Image(systemName: more ? "chevron.up" : "plus").scaledFont(14, weight: .medium)
                             .frame(width: 36, height: 36).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).foregroundStyle(Theme.muted)

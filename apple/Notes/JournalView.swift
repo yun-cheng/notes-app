@@ -1353,14 +1353,14 @@ struct JournalView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 12))
+                        .scaledFont(12)
                         .foregroundStyle(Theme.accent)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(pinned.count > 1 ? "Pinned message \(safeIdx + 1) of \(pinned.count)" : "Pinned message")
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold)
                             .foregroundStyle(Theme.accent)
                         Text(preview)
-                            .font(.system(size: 13))
+                            .scaledFont(13)
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
                     }
@@ -1372,7 +1372,7 @@ struct JournalView: View {
             if pinned.count > 1 {
                 Button { showAllPinned = true } label: {
                     Image(systemName: "list.bullet")
-                        .font(.system(size: 13))
+                        .scaledFont(13)
                         .foregroundStyle(Theme.muted)
                 }
                 .buttonStyle(.plain)
@@ -1384,7 +1384,7 @@ struct JournalView: View {
                     model.pin([current], false)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12))
+                        .scaledFont(12)
                         .foregroundStyle(Theme.muted)
                 }
                 .buttonStyle(.plain)
@@ -3198,7 +3198,7 @@ struct ViewOnlyBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "eye").font(.system(size: 17)).foregroundStyle(Theme.muted)
+            Image(systemName: "eye").scaledFont(17).foregroundStyle(Theme.muted)
             Text("View only. Entries can be read and copied, not changed.").foregroundStyle(Theme.muted)
             Spacer(minLength: 8)
             Button("Turn off") { model.viewOnly = false }.buttonStyle(.borderless)
@@ -3229,7 +3229,7 @@ struct PickRow<Content: View>: View {
                     ZStack {
                         Circle().fill(picked ? Theme.accent : Theme.bg)
                         Circle().strokeBorder(picked ? Theme.accent : Theme.muted, lineWidth: 2)
-                        if picked { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onAccent) }
+                        if picked { Image(systemName: "checkmark").scaledFont(10, weight: .bold).foregroundStyle(Theme.onAccent) }
                     }
                     .frame(width: 20, height: 20)
                 }

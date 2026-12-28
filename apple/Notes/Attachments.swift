@@ -2842,7 +2842,7 @@ struct TrashedAttachments: View {
             Text(left == 0 ? "Deleted at the next check" : left == 1 ? "1 day left" : "\(left) days left").font(.caption).foregroundStyle(Theme.muted)
             if model.vault(a.vault_id).map({ $0.role != .viewer }) ?? false {
                 HStack(spacing: 4) {
-                    Button { AttachmentKeeper.shared.putBack(a, model: model) } label: { Label("Restore", systemImage: "arrow.uturn.backward") }
+                    Button { AttachmentKeeper.shared.putBack(a, model: model) } label: { Label("Restore", systemImage: "arrow.uturn.backward").lineLimit(1).minimumScaleFactor(0.6) }
                         .buttonStyle(.bordered)
                     Button(role: .destructive) { confirming = a } label: { Image(systemName: "trash") }
                         .buttonStyle(.borderless).foregroundStyle(Theme.muted).accessibilityLabel("Delete for good")

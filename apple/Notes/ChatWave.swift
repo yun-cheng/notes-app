@@ -251,9 +251,9 @@ struct DisappearingMarkView: View {
             let urgent = rem <= 60_000
             HStack(spacing: 2) {
                 Image(systemName: "hourglass")
-                    .font(.system(size: 10))
+                    .scaledFont(10)
                 Text(Vault.ChatSettings.formatCountdown(rem))
-                    .font(.system(size: 11))
+                    .scaledFont(11)
                     .monospacedDigit()
             }
             .foregroundStyle(urgent ? Theme.alert : Theme.muted)
@@ -357,7 +357,7 @@ struct ViewOnceBubbleView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Image(systemName: (consumed || viewedByOther) ? "eye.slash" : "eye")
-                    .font(.system(size: 16, weight: .semibold))
+                    .scaledFont(16, weight: .semibold)
                     .foregroundStyle((consumed || viewedByOther) ? Theme.muted : Theme.accent)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill((consumed || viewedByOther) ? Theme.sunken : Theme.accentSoft))
@@ -376,7 +376,7 @@ struct ViewOnceBubbleView: View {
                     DisappearingMarkView(expiresAt: exp)
                 }
                 Text(Date(ms: card.createdAt).formatted(date: .omitted, time: .shortened))
-                    .font(.system(size: 11))
+                    .scaledFont(11)
                     .foregroundStyle(Theme.muted)
             }
         }
@@ -761,7 +761,7 @@ struct RoomInfoPopoverView: View {
     private func quickPill(icon: String, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 15))
+                Image(systemName: icon).scaledFont(15)
                 Text(title).font(.caption2)
             }
             .foregroundStyle(Theme.text)
@@ -980,7 +980,7 @@ private struct GifGridCell: View {
                 .clipped()
 
                 Text("GIF")
-                    .font(.system(size: 9, weight: .bold))
+                    .scaledFont(9, weight: .bold)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)

@@ -105,7 +105,38 @@ struct EntryBodyFontModifier: ViewModifier {
     }
 }
 
+/// The system font at `size`, which on an iPhone or iPad grows and shrinks with the text size set there. A fixed
+/// `.system(size:)` stays small for someone who needs large text, so it's only for what has no room to grow.
+private struct ScaledFontModifier: ViewModifier {
+    #if os(iOS)
+    @ScaledMetric private var size: CGFloat
+    #else
+    private let size: CGFloat
+    #endif
+    private let weight: Font.Weight
+    private let design: Font.Design
+
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design) {
+        #if os(iOS)
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        #else
+        self.size = size
+        #endif
+        self.weight = weight
+        self.design = design
+    }
+
+    func body(content: Content) -> some View { content.font(.system(size: size, weight: weight, design: design)) }
+}
+
 extension View {
+    func scaledFont(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
+        modifier(ScaledFontModifier(size: size, weight: weight, design: design))
+    }
+
+    /// For an icon in a circle or a box of a set size, which a larger one would spill out of.
+    func iconInFixedFrame() -> some View { dynamicTypeSize(...DynamicTypeSize.xLarge) }
+
     func entryBodyFont() -> some View { modifier(EntryBodyFontModifier()) }
 }
 

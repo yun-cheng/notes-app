@@ -644,6 +644,13 @@ struct Sidebar: View {
 
     @AppStorage("sidebarTab") private var savedTab = ""
     @State private var archivedExpanded = false
+    #if os(iOS)
+    @ScaledMetric private var rowAvatar: CGFloat = 24
+    @ScaledMetric private var rowIcon: CGFloat = 24
+    #else
+    private let rowAvatar: CGFloat = 24
+    private let rowIcon: CGFloat = 24
+    #endif
 
     /// The tab picked last, as the web's `shownTab`: Account is the phone's list of spaces' only, as a computer has the
     /// account at the sidebar's foot, so there it shows Spaces. No Tags tab: tags are filtered in the filter row.
@@ -665,7 +672,7 @@ struct Sidebar: View {
                 Spacer()
                 if badge > 0 {
                     Text("\(badge)")
-                        .font(.system(size: 11, weight: .bold))
+                        .scaledFont(11, weight: .bold)
                         .monospacedDigit()
                         .foregroundStyle(Theme.onAccent)
                         .padding(.horizontal, 6)
@@ -786,7 +793,7 @@ struct Sidebar: View {
                                 go(.settings)
                             } label: {
                                 Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 15))
+                                    .scaledFont(15)
                                     .foregroundStyle(window.page == .settings ? Theme.accent : Theme.muted)
                                     .frame(width: 32, height: 32)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(window.page == .settings ? Theme.accentSoft : .clear))
@@ -845,14 +852,14 @@ struct Sidebar: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "archivebox")
-                            .font(.system(size: 12))
+                            .scaledFont(12)
                             .foregroundStyle(Theme.muted)
                         Text("Archived (\(archivedVaults.count))")
-                            .font(.system(size: 12, weight: .semibold))
+                            .scaledFont(12, weight: .semibold)
                             .foregroundStyle(Theme.muted)
                         Spacer()
                         Image(systemName: archivedExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold)
                             .foregroundStyle(Theme.muted)
                     }
                     .contentShape(Rectangle())
@@ -877,11 +884,11 @@ struct Sidebar: View {
                 Button { go(d.page) } label: {
                     HStack(spacing: 12) {
                         Image(systemName: d.icon)
-                            .font(.system(size: 18))
+                            .scaledFont(18)
                             .foregroundStyle(Theme.muted)
-                            .frame(width: 24)
+                            .frame(width: rowIcon)
                         Text(d.title)
-                            .font(.system(size: 17))
+                            .scaledFont(17)
                             .foregroundStyle(Theme.text)
                         Spacer()
                         if count > 0 {
@@ -979,7 +986,7 @@ struct Sidebar: View {
             window.showNewSpace = true
         } label: {
             Label("New", systemImage: "plus")
-                .font(.system(size: 12, weight: .semibold))
+                .scaledFont(12, weight: .semibold)
                 .foregroundStyle(Theme.accent)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -990,7 +997,7 @@ struct Sidebar: View {
         .help("New space (notes or feed source)")
         .accessibilityLabel("New space")
         let editButton = Button("Edit") { go(.vaults) }
-            .font(.system(size: 13, weight: .semibold))
+            .scaledFont(13, weight: .semibold)
             .foregroundStyle(Theme.accent)
             .buttonStyle(.plain)
             .padding(.trailing, 14)
@@ -1010,7 +1017,7 @@ struct Sidebar: View {
                 VStack(spacing: 2) {
                     HStack(spacing: 6) {
                         Text("Spaces")
-                            .font(.system(size: 12, weight: .semibold))
+                            .scaledFont(12, weight: .semibold)
                             .foregroundStyle(Theme.muted)
                             .padding(.leading, 14)
                         Spacer(minLength: 4)
@@ -1076,7 +1083,7 @@ struct Sidebar: View {
     private func folderPill(_ id: String, _ label: String, active: Bool) -> some View {
         Button { window.pickedFolderId = id } label: {
             Text(label)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .scaledFont(11, weight: active ? .semibold : .medium)
                 .foregroundStyle(active ? Theme.onAccent : Theme.muted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
@@ -1119,41 +1126,41 @@ struct Sidebar: View {
         }
         return Button(action: action) {
             HStack(alignment: .top, spacing: 8) {
-                SpaceAvatar(vault: vault, fallbackIcon: icon, telegramAvatarData: tgAvatar, size: 24, locked: isLocked, online: isOnline)
+                SpaceAvatar(vault: vault, fallbackIcon: icon, telegramAvatarData: tgAvatar, size: rowAvatar, locked: isLocked, online: isOnline)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(display.name)
-                            .font(.system(size: 13.5, weight: badge > 0 ? .semibold : .regular))
+                            .scaledFont(13.5, weight: badge > 0 ? .semibold : .regular)
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
                         if muted {
                             Image(systemName: "bell.slash")
-                                .font(.system(size: 10))
+                                .scaledFont(10)
                                 .foregroundStyle(Theme.muted)
                         }
                         if pinned {
                             Image(systemName: "pin.fill")
-                                .font(.system(size: 10))
+                                .scaledFont(10)
                                 .foregroundStyle(Theme.accent)
                         }
                         Spacer(minLength: 4)
                         if let t = preview?.timeLabel, !t.isEmpty {
                             Text(t)
-                                .font(.system(size: 10.5))
+                                .scaledFont(10.5)
                                 .foregroundStyle(Theme.muted)
                                 .monospacedDigit()
                         }
                     }
                     HStack(spacing: 6) {
                         Text(preview?.preview ?? "")
-                            .font(.system(size: 11.5))
+                            .scaledFont(11.5)
                             .foregroundStyle(Theme.muted)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         if badge > 0 {
                             Text("\(badge)")
-                                .font(.system(size: 10.5, weight: .bold))
+                                .scaledFont(10.5, weight: .bold)
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.onAccent)
                                 .padding(.horizontal, 5)

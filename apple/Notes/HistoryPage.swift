@@ -85,7 +85,7 @@ struct HistoryPage: View {
                                 .foregroundStyle(Theme.muted).padding(.vertical, 24)
                         }
                         ForEach(days, id: \.key) { day, groups in
-                            Text(DateKey.relativeDay(day, today: model.today)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
+                            Text(DateKey.relativeDay(day, today: model.today)).scaledFont(13, weight: .semibold).foregroundStyle(Theme.muted)
                                 .padding(.top, 14).padding(.bottom, 4)
                             ForEach(groups.sorted { $0.at > $1.at }) { row in groupView(row) }
                         }
@@ -375,7 +375,7 @@ struct SettingsHistoryView: View {
                         let days = Self.groupByDay(visibleChanges)
                         ForEach(days, id: \.day) { group in
                             Text(DateKey.relativeDay(group.day, today: model.today))
-                                .font(.system(size: 13, weight: .semibold))
+                                .scaledFont(13, weight: .semibold)
                                 .foregroundStyle(Theme.muted)
                                 .padding(.top, 14)
                                 .padding(.bottom, 4)

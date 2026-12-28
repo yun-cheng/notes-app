@@ -62,14 +62,14 @@ struct FeedCardCommentSummaryView: View {
     var body: some View {
         if let summary = FeedCommentSummaries.shared.summary(account: model.accountId, cardId: card.id, langKey: langKey) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Comments (\(summary.commentCount))").font(.system(size: 13, weight: .semibold))
+                Text("Comments (\(summary.commentCount))").scaledFont(13, weight: .semibold)
                 Text(summary.summary)
                 ForEach(Array(summary.highlights.enumerated()), id: \.offset) { _, line in Text("• \(line)") }
                 if !summary.contrarian.isEmpty {
                     Text("\(Text("Different angle:").bold()) \(summary.contrarian)").foregroundStyle(Theme.muted)
                 }
             }
-            .font(.system(size: 13))
+            .scaledFont(13)
             .foregroundStyle(Theme.text.opacity(0.9))
             .lineSpacing(3)
             .textSelection(.enabled)

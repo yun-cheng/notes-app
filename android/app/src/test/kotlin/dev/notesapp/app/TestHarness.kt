@@ -159,6 +159,8 @@ class FakeNotesHttpServer : AutoCloseable {
     @Volatile var feedAiAvailable = true
     @Volatile var failNextTasteSave = false
     @Volatile var failNextFeedFeedback = false
+    /** Holds a vote's answer back until it's opened. */
+    @Volatile var voteGate: java.util.concurrent.CountDownLatch? = null
     val enrichRequests = CopyOnWriteArrayList<JsonObject>()
     val tasteRequests = CopyOnWriteArrayList<JsonObject>()
     val feedbackRequests = CopyOnWriteArrayList<JsonObject>()
@@ -234,6 +236,7 @@ class FakeNotesHttpServer : AutoCloseable {
             }
             val body = bodyBytes.decodeToString()
             val (status, contentType, respBody) = route(method, target, body, bearerToken)
+            if ("\"vote_" in body) voteGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
             val payload = respBody.toByteArray(Charsets.UTF_8)
             val header = buildString {
                 append("HTTP/1.1 ").append(status).append(" OK\r\n")

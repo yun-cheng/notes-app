@@ -23,6 +23,7 @@ import dev.notesapp.core.VaultChatSettings
 import dev.notesapp.core.j
 import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -105,6 +106,24 @@ class FeedListSpecUiTest {
         waitFor(item)
         composeRule.onNodeWithText(item).performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun aSaveDoesNotWaitForALikeStillBeingSent() {
+        open(mapOf("p-1" to post("One", 5)))
+        waitFor("One")
+        val gate = java.util.concurrent.CountDownLatch(1).also { server.voteGate = it }
+        try {
+            val card = model.card("p-1")!!
+            composeRule.runOnUiThread {
+                model.scope.launch { FeedInteractionsStore.setVote(model.accountId, card, model.vault(card.vaultId), false, 1, model.api) }
+                model.scope.launch { FeedInteractionsStore.setSaved(model.accountId, card, model.vault(card.vaultId), false, true, model.api) }
+            }
+            NotesUiTestEnv.waitUntil { server.feedbackRequests.any { (it["signal"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "save" } }
+        } finally {
+            gate.countDown()
+        }
+        NotesUiTestEnv.waitUntil { server.feedVotesByCard["p-1"] == 1 && server.feedSavedByCard.containsKey("p-1") }
     }
 
     @Test

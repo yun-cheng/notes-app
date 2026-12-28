@@ -126,7 +126,8 @@ object FeedInteractionsStore {
         val saveSeq = HashMap<String, Long>()
         val inflightVotes = HashMap<String, Int>()
         val inflightSaves = HashMap<String, Int>()
-        val cardTail = HashMap<String, CompletableDeferred<Unit>>()
+        val voteTail = HashMap<String, CompletableDeferred<Unit>>()
+        val saveTail = HashMap<String, CompletableDeferred<Unit>>()
         val topFeedCardByVault = LinkedHashMap<String, String>()
     }
 
@@ -1114,8 +1115,8 @@ object FeedInteractionsStore {
             st.inflightVotes[cardId] = (st.inflightVotes[cardId] ?: 0) + 1
             st.cardVaults[cardId] = vaultId
             if (clamped == 0) st.votes.remove(cardId) else st.votes[cardId] = clamped
-            prevTail = st.cardTail[cardId]
-            st.cardTail[cardId] = myDone
+            prevTail = st.voteTail[cardId]
+            st.voteTail[cardId] = myDone
         }
         if (clamped != 0) FeedSignalCollector.markEngaged(accountId, cardId)
         version++
@@ -1182,7 +1183,7 @@ object FeedInteractionsStore {
             synchronized(lock) {
                 val st = states[accountId]
                 if (st === startState) {
-                    if (st.cardTail[cardId] === myDone) st.cardTail.remove(cardId)
+                    if (st.voteTail[cardId] === myDone) st.voteTail.remove(cardId)
                     val rem = (st.inflightVotes[cardId] ?: 1) - 1
                     if (rem <= 0) {
                         st.inflightVotes.remove(cardId)
@@ -1233,8 +1234,8 @@ object FeedInteractionsStore {
             st.inflightSaves[cardId] = (st.inflightSaves[cardId] ?: 0) + 1
             st.cardVaults[cardId] = vaultId
             if (nextSaved) st.saved[cardId] = System.currentTimeMillis() else st.saved.remove(cardId)
-            prevTail = st.cardTail[cardId]
-            st.cardTail[cardId] = myDone
+            prevTail = st.saveTail[cardId]
+            st.saveTail[cardId] = myDone
         }
         if (nextSaved) FeedSignalCollector.markEngaged(accountId, cardId)
         version++
@@ -1303,7 +1304,7 @@ object FeedInteractionsStore {
             synchronized(lock) {
                 val st = states[accountId]
                 if (st === startState) {
-                    if (st.cardTail[cardId] === myDone) st.cardTail.remove(cardId)
+                    if (st.saveTail[cardId] === myDone) st.saveTail.remove(cardId)
                     val rem = (st.inflightSaves[cardId] ?: 1) - 1
                     if (rem <= 0) {
                         st.inflightSaves.remove(cardId)

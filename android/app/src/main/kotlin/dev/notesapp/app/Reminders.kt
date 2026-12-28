@@ -46,6 +46,28 @@ object Reminders {
         scheduledEntryReminders = "-"
     }
 
+    /** Whether a notification would show here: turned on in the app, and still allowed by the system. */
+    fun reach(c: Context) = on(c) && c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    /** Says a reminder was set, and offers to turn notifications on while this device wouldn't show it. */
+    fun saySet(message: String, model: AppModel) {
+        if (reach(model.context)) return model.say(message)
+        model.showToast(
+            Toast("$message. Notifications are off on this device.", undo = false, action = "Turn on" to {
+                if (on(model.context)) {
+                    // On in the app, so it's the system that holds them back.
+                    val system = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, model.context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { model.context.startActivity(system) }
+                } else {
+                    model.settingsRoute = SettingsRoute.Notifications
+                    model.page = Page.Settings
+                }
+            }),
+        )
+    }
+
     /** When a todo reminds, in milliseconds, or null. */
     fun fireAt(c: Context, card: Card): Long? {
         if (card.type != CardType.todo || card.isDone || card.waiting || card.archived || card.template) return null

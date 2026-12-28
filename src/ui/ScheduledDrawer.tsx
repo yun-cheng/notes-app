@@ -29,6 +29,7 @@ import { Icon } from './Icon';
 import { entryPath } from './paths';
 import { PlacePicker } from './PlacePicker';
 import { ReminderDialog } from './ReminderPicker';
+import { useSayReminderSet } from './useSayReminderSet';
 import { useToast } from './Toast';
 import { useBackToClose } from './backStack';
 import { SelectionProvider } from './selection';
@@ -882,6 +883,7 @@ function EntryReminderRow({
   onJump: (cardId: string) => void;
 }) {
   const toast = useToast();
+  const sayReminderSet = useSayReminderSet();
   const card = useCardsSelect((v) => v.index.byId.get(item.cardId));
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -938,7 +940,7 @@ function EntryReminderRow({
           submitLabel="Save"
           onPick={async ({ at, scope }) => {
             await rescheduleEntryReminder(item.id, { remindAt: at, scope });
-            toast(`Reminder updated · ${formatReminderTime(at)}`);
+            sayReminderSet(`Reminder updated · ${formatReminderTime(at)}`);
             setEditing(false);
           }}
           onClear={async () => {

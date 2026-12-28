@@ -59,6 +59,7 @@ import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuIte
 import { rememberRecentEmoji, searchEmojiEntries } from './emojiData';
 import { Icon } from './Icon';
 import { LockedVault } from './LockedVault';
+import { useSayReminderSet } from './useSayReminderSet';
 import { useToast } from './Toast';
 import { useKeptHere } from './useKeptHere';
 import { useUndo } from './useUndo';
@@ -188,6 +189,7 @@ export function JournalBox({
   const keptHere = useKeptHere();
   useKeyboardLift();
   const toast = useToast();
+  const sayReminderSet = useSayReminderSet();
   const { said } = useUndo();
   const { saveEntries } = useSaveEntries();
   const menu = useTypeaheadMenu();
@@ -654,7 +656,7 @@ export function JournalBox({
               title: previewTitle,
             })
               .then(() =>
-                toast(
+                sayReminderSet(
                   afterSaveReminder.scope === 'everyone'
                     ? `Sent · reminder set for everyone (${formatReminderTime(afterSaveReminder.at)})`
                     : `Sent · reminder set (${formatReminderTime(afterSaveReminder.at)})`,

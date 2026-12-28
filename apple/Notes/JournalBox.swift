@@ -1374,7 +1374,7 @@ struct JournalBox: View {
                 title: cardTitle,
                 model: model
             )
-            model.say("Sent · Reminder \(EntryReminders.formatReminderTime(pick.at))")
+            Reminders.saySet("Sent · Reminder \(EntryReminders.formatReminderTime(pick.at))", model: model)
         } catch {
             model.say("Sent, but couldn’t set reminder.")
         }

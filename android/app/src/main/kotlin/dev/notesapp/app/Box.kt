@@ -625,7 +625,7 @@ fun JournalBox(
                 scope = pick.scope,
                 title = title,
             )
-            model.say("Sent · Reminder ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}")
+            Reminders.saySet("Sent · Reminder ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}", model)
         }.onFailure { model.say(it.message ?: "Sent, but couldn’t set reminder.") }
     }
 

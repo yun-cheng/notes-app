@@ -1188,7 +1188,7 @@ object PhotoVision {
         return runCatching { Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
-    private fun cosineSimilarity(a: ByteArray, b: ByteArray): Double {
+    fun cosineSimilarity(a: ByteArray, b: ByteArray): Double {
         val n = minOf(a.size, b.size)
         if (n == 0) return 0.0
         var dot = 0.0

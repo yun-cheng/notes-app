@@ -2392,7 +2392,7 @@ public enum FeedDigest {
     /// Minimum plain-text characters on a post before auto-summarizing on open (manual click still works).
     public static let autoSummarizePostMinChars = 120
 
-    private static let supportedPlatforms: Set<String> = [
+    static let supportedPlatforms: Set<String> = [
         "instagram", "threads", "x", "facebook", "youtube", "reddit", "bluesky", "mastodon", "ptt", "dcard", "rss", "web",
     ]
     private static let bareSocialPlatforms: Set<String> = ["instagram", "threads", "x", "facebook"]
@@ -2780,17 +2780,17 @@ public enum FeedDigest {
     private static let feedPreviewHalfLifeMs: Double = 18 * 3_600_000
     private static let forYouHalfLifeMs: Double = 24 * 3_600_000
 
-    /// Normalizes a feed topic/label string for consistent keys and deduplication.
+    /// A topic as it's shown: a plain lowercase word gets a capital, "AI" and 美食 stay as they are.
     public static func normalizeFeedLabel(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let stripped = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
-        guard !stripped.isEmpty else { return "" }
-        return String(collapseSpaces(stripped).prefix(32))
+        let clean = collapseSpaces(
+            raw.trimmingCharacters(in: .whitespacesAndNewlines).replacing(#/^#+/#, with: "")
+        ).utf16Prefix(32)
+        guard clean.utf8.allSatisfy({ $0 < 0x80 }), !clean.contains(where: \.isUppercase) else { return clean }
+        return clean.replacing(#/\b[a-z]/#) { $0.output.uppercased() }
     }
 
     public static func feedLabelKey(_ raw: String) -> String {
-        normalizeFeedLabel(raw).lowercased()
+        collapseSpaces(raw.trimmingCharacters(in: .whitespacesAndNewlines).replacing(#/^#+/#, with: "")).utf16Prefix(32).lowercased()
     }
 
     /// Comparable engagement score across PTT & Dcard, or `nil` when the source reports no engagement metrics.

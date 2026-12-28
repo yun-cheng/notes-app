@@ -279,7 +279,7 @@ import Testing
         return try #require(formatter.date(from: iso), "Invalid ISO timestamp '\(iso)' in \(context)")
     }
 
-    private static func loadVector<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
+    static func loadVector<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
         // Walk up from `#filePath` to find the repo root containing `spec/vectors/<name>`.
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         while dir.path != "/" {

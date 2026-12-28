@@ -61,6 +61,8 @@ data class FeedTasteProfile(
     val learnedKinds: Map<String, Double> = emptyMap(),
     val learnedKeywords: Map<String, Double> = emptyMap(),
     val sourceStats: Map<String, FeedSourceStat> = emptyMap(),
+    val posVec: String = "",
+    val negVec: String = "",
     val readingBudget: FeedReadingBudget? = null,
     val serendipity: Double = 0.15,
     val autoDigest: Boolean = false,
@@ -116,6 +118,8 @@ data class FeedDigestStateResponse(
     val usage: FeedAiUsage = FeedAiUsage(),
     val aiAvailable: Boolean = false,
     val latestMorningBriefing: FeedBriefing? = null,
+    /** What each post is about, as numbers, to rank it by what was read before. */
+    val embeddings: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -272,6 +276,8 @@ object FeedDigest {
     private const val BANDIT_PRIOR_B = 2.0
     private const val LN2 = 0.6931471805599453
 
+    fun isKnownPlatform(platform: String): Boolean = platform in KNOWN_PLATFORMS
+
     private val KNOWN_PLATFORMS = setOf("rss", "youtube", "reddit", "ptt", "dcard", "instagram", "threads", "x", "facebook", "web")
     private val PTT_URL_BOARD_RE = Regex("^https?://(?:www\\.)?ptt\\.cc/bbs/([A-Za-z0-9_.-]+)(?:/|\$)", RegexOption.IGNORE_CASE)
     private val REDDIT_SRC_RE = Regex("^r/([A-Za-z0-9_]+)$", RegexOption.IGNORE_CASE)
@@ -287,6 +293,7 @@ object FeedDigest {
     private val PTT_PUSH_DIGITS_RE = Regex("^\\d+$")
     private val PTT_BOO_LABEL_RE = Regex("^X(\\d|X)$", RegexOption.IGNORE_CASE)
     private val ASCII_ONLY_RE = Regex("^[\\x00-\\x7f]+$")
+    private const val ASCII_WORD_EDGE = "(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"
     private val NEG_CLAUSE_RE = Regex("\\b(?:less|no|avoid|hide|skip|mute|downrank|without|don'?t|not)\\b|(?:少看|不要|避免|隱藏|過濾)", RegexOption.IGNORE_CASE)
     private val CLAUSE_SPLIT_RE = Regex("[;\\n]+|,\\s*(?=(?:less|no|avoid|hide|skip|mute|downrank|without|not|don'?t)\\b|(?:少看|不要|避免|隱藏|過濾))|\\b(?:but|except)\\b", RegexOption.IGNORE_CASE)
     private val TOKEN_SPLIT_RE = Regex("[,，、/|]+|\\s+")
@@ -351,26 +358,21 @@ object FeedDigest {
         "ptt:japan_travel" to 1.3,
         "ptt:home-sale" to 1.5,
         "dcard:trending" to 6.5,
-        "dcard:mood" to 5.2,
-        "dcard:relationship" to 5.4,
-        "dcard:talk" to 4.4,
-        "dcard:funny" to 5.0,
-        "dcard:girl" to 4.2,
-        "dcard:food" to 3.4,
-        "dcard:travel" to 2.6,
         "dcard:tech_job" to 2.2,
+        "dcard:softwareengineer" to 1.6,
+        "dcard:stock" to 3.4,
+        "dcard:money" to 2.4,
         "dcard:job" to 2.6,
-        "dcard:stock" to 3.2,
-        "dcard:money" to 2.8,
-        "dcard:house" to 2.4,
-        "dcard:3c" to 2.5,
-        "dcard:acg" to 2.8,
-        "dcard:game" to 3.0,
-        "dcard:makeup" to 3.4,
-        "dcard:dressup" to 3.2,
-        "dcard:entertainer" to 4.0,
-        "dcard:pet" to 3.2,
-        "dcard:sex" to 4.6,
+        "dcard:house" to 1.8,
+        "dcard:3c" to 2.0,
+        "dcard:apple" to 2.1,
+        "dcard:relationship" to 4.6,
+        "dcard:mood" to 4.2,
+        "dcard:talk" to 3.6,
+        "dcard:funny" to 4.0,
+        "dcard:food" to 2.5,
+        "dcard:travel" to 2.2,
+        "dcard:acg" to 2.3,
     )
 
     /** Sanitizes a normalized source/board key (`ptt:stock`, `dcard:tech_job`, `rss:stratechery.com`). */
@@ -792,12 +794,22 @@ object FeedDigest {
         )
     }
 
-    private fun parseInterestPromptTerms(prompt: String): Pair<List<Pair<String, Regex?>>, List<Pair<String, Regex?>>> {
-        val cleaned = prompt.trim().lowercase()
-        if (cleaned.isEmpty()) return emptyList<Pair<String, Regex?>>() to emptyList()
+    class InterestTerm(val text: String) {
+        // JavaScript's `\b`: a Chinese character isn't part of a word, so "AI" is one in "台積電AI", and isn't in "main".
+        private val word = if (ASCII_ONLY_RE.matches(text)) {
+            Regex("$ASCII_WORD_EDGE${Regex.escape(text)}$ASCII_WORD_EDGE", RegexOption.IGNORE_CASE)
+        } else null
+
+        fun matches(hay: String): Boolean = word?.containsMatchIn(hay) ?: hay.contains(text)
+    }
+
+    data class InterestTerms(val positive: List<InterestTerm>, val negative: List<InterestTerm>)
+
+    fun interestTerms(prompt: String): InterestTerms {
         val positive = ArrayList<String>()
         val negative = ArrayList<String>()
-        for (clause in cleaned.split(CLAUSE_SPLIT_RE)) {
+        val cleaned = prompt.trim().lowercase()
+        for (clause in if (cleaned.isEmpty()) emptyList() else cleaned.split(CLAUSE_SPLIT_RE)) {
             val isNeg = NEG_CLAUSE_RE.containsMatchIn(clause)
             val target = if (isNeg) negative else positive
             for (rawTok in clause.split(TOKEN_SPLIT_RE)) {
@@ -806,10 +818,26 @@ object FeedDigest {
                 if (tok !in target && target.size < 24) target.add(tok)
             }
         }
-        fun compile(term: String): Pair<String, Regex?> =
-            if (ASCII_ONLY_RE.matches(term)) term to Regex("\\b${Regex.escape(term)}\\b", RegexOption.IGNORE_CASE)
-            else term to null
-        return positive.map(::compile) to negative.map(::compile)
+        return InterestTerms(positive.map(::InterestTerm), negative.map(::InterestTerm))
+    }
+
+    /** What was liked and disliked before, as numbers. */
+    class TasteVectors(val liked: ByteArray? = null, val disliked: ByteArray? = null)
+
+    private fun scoreSemanticAffinity(vector: ByteArray?, taste: TasteVectors): Pair<Int, String?> {
+        if (vector == null) return 0 to null
+        fun similarity(other: ByteArray?) = other?.takeIf { it.size == vector.size }?.let { PhotoVision.cosineSimilarity(vector, it) }
+        val pos = similarity(taste.liked)
+        val neg = similarity(taste.disliked)
+        val raw = when {
+            pos != null && neg != null -> (pos - neg) * 58 + (pos - 0.48) * 18
+            pos != null -> (pos - 0.46) * 55
+            neg != null -> -(neg - 0.46) * 52
+            else -> return 0 to null
+        }
+        val delta = raw.coerceIn(-16.0, 20.0).roundToInt()
+        if (abs(delta) < 3) return 0 to null
+        return delta to if (delta > 0) "Semantically similar to posts you read" else "Similar to posts you skipped"
     }
 
     /** Normalizes a learned keyword key (`" TSMC "` -> `"tsmc"`, `"台積電"` -> `"台積電"`). */
@@ -934,6 +962,9 @@ object FeedDigest {
         vote: Int,
         now: Long,
         velocityBaselines: Map<String, Double>? = null,
+        terms: InterestTerms = interestTerms(profile.interestPrompt),
+        vector: ByteArray? = null,
+        taste: TasteVectors = TasteVectors(),
     ): ScoredFeedCard {
         val reasons = ArrayList<FeedRankReason>(6)
         val quality = (ai?.quality ?: 3).coerceIn(1, 5)
@@ -1000,27 +1031,16 @@ object FeedDigest {
             }
         }
 
-        if (profile.interestPrompt.isNotBlank()) {
-            val (posTerms, negTerms) = parseInterestPromptTerms(profile.interestPrompt)
-            if (posTerms.isNotEmpty() || negTerms.isNotEmpty()) {
-                val hay = buildString {
-                    append(card.title).append(' ')
-                    if (!ai?.summary.isNullOrBlank()) append(ai?.summary).append(' ')
-                    for (l in inferredSignals.labels) append(l).append(' ')
-                    for (e in inferredSignals.entities) append(e).append(' ')
-                    append(card.feed?.author.orEmpty()).append(' ')
-                    append(Doc.plainText(card.content).take(400))
-                }.lowercase()
-                val posHit = posTerms.firstOrNull { (term, re) -> re?.containsMatchIn(hay) ?: hay.contains(term) }?.first
-                val negHit = negTerms.firstOrNull { (term, re) -> re?.containsMatchIn(hay) ?: hay.contains(term) }?.first
-                if (posHit != null) {
-                    score += 14.0
-                    reasons.add(FeedRankReason("Matches \"$posHit\"", 14))
-                }
-                if (negHit != null) {
-                    score -= 18.0
-                    reasons.add(FeedRankReason("Avoids \"$negHit\"", -18))
-                }
+        if (terms.positive.isNotEmpty() || terms.negative.isNotEmpty()) {
+            val hay = (listOf(card.title, ai?.summary.orEmpty()) + inferredSignals.labels + inferredSignals.entities +
+                listOf(card.feed?.author.orEmpty(), Doc.plainText(card.content).take(400))).joinToString(" ").lowercase()
+            terms.positive.firstOrNull { it.matches(hay) }?.let {
+                score += 14.0
+                reasons.add(FeedRankReason("Matches \"${it.text}\"", 14))
+            }
+            terms.negative.firstOrNull { it.matches(hay) }?.let {
+                score -= 18.0
+                reasons.add(FeedRankReason("Avoids \"${it.text}\"", -18))
             }
         }
 
@@ -1065,6 +1085,12 @@ object FeedDigest {
                 score += kwDelta
                 if (kwReason != null) reasons.add(FeedRankReason(kwReason, kwDelta))
             }
+        }
+
+        val (semDelta, semReason) = scoreSemanticAffinity(vector, taste)
+        if (semDelta != 0) {
+            score += semDelta
+            if (semReason != null) reasons.add(FeedRankReason(semReason, semDelta))
         }
 
         reasons.sortWith(compareByDescending<FeedRankReason> { abs(it.delta) }.thenBy { it.text })

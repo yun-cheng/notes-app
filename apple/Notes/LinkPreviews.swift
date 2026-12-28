@@ -111,6 +111,8 @@ struct LinkCard: View {
     var embedded = false
     /// On the Links page, stretches across the full reading column instead of capping at bubble width.
     var fullWidth = false
+    /// In a feed post's text, the same height waiting, loaded, or with only the site and path, so nothing moves.
+    var inPost = false
     /// What the server said this time; until then, what was kept from before shows at once, however old.
     @State private var fetched: LinkPreview?
     private var shortMedia: ParsedShortMediaLink? { ShortMediaLink.parse(url) }
@@ -122,7 +124,9 @@ struct LinkCard: View {
     }
     private var preview: LinkPreview? {
         guard canPreview else { return nil }
-        return fetched ?? LinkPreviews.shared.kept(url)
+        guard let got = fetched ?? LinkPreviews.shared.kept(url) else { return nil }
+        // The site's sign-in page isn't what was linked.
+        return LinkAddress.isLoginWall(asked: url, got: got.url, title: got.title) ? nil : got
     }
 
     private var path: String {
@@ -160,17 +164,18 @@ struct LinkCard: View {
                 .background(Capsule().fill(Theme.surface)).overlay(Capsule().stroke(Theme.line))
             } else {
                 let rich = preview?.title != nil
-                HStack(alignment: rich ? .top : .center, spacing: 10) {
+                let imageSide: CGFloat = inPost ? 52 : 64
+                HStack(alignment: rich && !inPost ? .top : .center, spacing: inPost ? 12 : 10) {
                     if let image = preview?.image.flatMap({ ShortMediaLink.isDestructiveURL($0) ? nil : URL(string: $0) }) {
                         AsyncImage(url: image) { $0.resizable().scaledToFill() } placeholder: { Theme.sunken }
-                            .frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 8))
+                            .frame(width: imageSide, height: imageSide).clipShape(RoundedRectangle(cornerRadius: 8))
                     } else {
-                        Image(systemName: "link").frame(width: 28, height: 28)
+                        Image(systemName: "link").frame(width: inPost ? imageSide : 28, height: inPost ? imageSide : 28)
                             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sunken)).foregroundStyle(Theme.muted)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        if let t = preview?.title { Text(t).font(.subheadline.weight(.semibold)).lineLimit(2).foregroundStyle(Theme.text) }
-                        if let d = preview?.description { Text(d).font(.caption).foregroundStyle(Theme.muted).lineLimit(2) }
+                        if let t = preview?.title { Text(t).font(.subheadline.weight(.semibold)).lineLimit(inPost && preview?.description != nil ? 1 : 2).foregroundStyle(Theme.text) }
+                        if let d = preview?.description { Text(d).font(.caption).foregroundStyle(Theme.muted).lineLimit(inPost ? 1 : 2) }
                         if !address || !rich {
                             Text(preview?.site ?? Doc.siteName(url))
                                 .font(rich ? .caption2.weight(.medium) : .footnote.weight(.semibold))
@@ -197,8 +202,10 @@ struct LinkCard: View {
                     bottom: rich ? 8 : 7,
                     trailing: rich ? 8 : 12
                 ))
-                .frame(maxWidth: (embedded || fullWidth) ? .infinity : 440, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: (embedded || fullWidth || inPost) ? .infinity : 440, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: !inPost)
+                .frame(height: inPost ? 68 : nil)
+                .clipped()
                 .contentShape(Rectangle())
                 .background(RoundedRectangle(cornerRadius: embedded ? 8 : 12).fill(embedded ? Theme.sunken.opacity(0.6) : Theme.surface))
                 .overlay(alignment: .leading) {

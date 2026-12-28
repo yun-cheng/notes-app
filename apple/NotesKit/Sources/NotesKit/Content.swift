@@ -149,7 +149,7 @@ extension Doc {
     // MARK: Links
 
     /// A web address in text. It stops before trailing punctuation.
-    nonisolated(unsafe) static let urlInText = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]}]/
+    nonisolated(unsafe) static let urlInText = /\bhttps?:\/\/[^\s<>"'，。、；：！？（）【】「」『』《》]*[^\s<>"'.,;:!?)\]｝}，。、；：！？（）【】「」『』《》]/
 
     /// Text cut into plain runs and web addresses.
     public static func splitLinks(_ text: String) -> [(text: String, href: String?)] {

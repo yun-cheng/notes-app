@@ -140,6 +140,19 @@ actor FakeServer: SyncAPI {
         #expect(titles == ["From A (conflict copy)", "From B"])
     }
 
+    @Test func countsOnlyThePullsThatGotThrough() async throws {
+        let server = FakeServer()
+        let sync = SyncEngine(repo: try await makeRepo(), api: server)
+        await sync.sync()
+        #expect(sync.pulls == 1)
+        await server.setReachable(false)
+        await sync.sync()
+        #expect(sync.pulls == 1)
+        await server.setReachable(true)
+        await sync.sync()
+        #expect(sync.pulls == 2)
+    }
+
     @Test func offlineKeepsChangesWaiting() async throws {
         let server = FakeServer()
         await server.setReachable(false)

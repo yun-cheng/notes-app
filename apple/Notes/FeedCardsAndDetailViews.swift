@@ -409,6 +409,7 @@ final class FeedInteractionsStore {
         cardId: String,
         vaultId: String? = nil,
         nextVote: Int,
+        saysTakenBack: Bool = true,
         api: ServerAPI,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
         onToast: (@MainActor @Sendable (String) -> Void)? = nil
@@ -416,6 +417,7 @@ final class FeedInteractionsStore {
         guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty, isCurrentAccount() else { return }
         let clamped = nextVote > 0 ? 1 : (nextVote < 0 ? -1 : 0)
         let b = bucket(for: accountId)
+        let previousVote = b.votes[cardId] ?? 0
         b.nextSeq &+= 1
         let seq = b.nextSeq
         b.voteSeq[cardId] = seq
@@ -448,8 +450,7 @@ final class FeedInteractionsStore {
                     b.voteSeq.removeValue(forKey: cardId)
                     if serverVote == 0 { b.votes.removeValue(forKey: cardId) } else { b.votes[cardId] = serverVote }
                     self.bump()
-                    if clamped > 0 { onToast?("Liked · boosts similar topics & author") }
-                    else if clamped == 0 { onToast?("Removed like") }
+                    if let said = FeedVote.toast(from: previousVote, to: clamped, saysTakenBack: saysTakenBack) { onToast?(said) }
                 }
             } catch {
                 guard isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
@@ -458,7 +459,7 @@ final class FeedInteractionsStore {
                     let confirmed = b.confirmedVotes[cardId] ?? 0
                     if confirmed == 0 { b.votes.removeValue(forKey: cardId) } else { b.votes[cardId] = confirmed }
                     self.bump()
-                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update like."))
+                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not save feedback."))
                 }
             }
         }
@@ -530,7 +531,7 @@ final class FeedInteractionsStore {
                         b.saved.removeValue(forKey: cardId)
                     }
                     self.bump()
-                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update saved state."))
+                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update saved post."))
                 }
             }
         }
@@ -2453,6 +2454,8 @@ struct FeedStreamCardView: View {
     var isSensitive: Bool = false
     var ai: FeedCardAi? = nil
     var rankScore: Int? = nil
+    /// For You says nothing when a like is taken back.
+    var inForYou: Bool = false
     var isAiExpanded: Bool = false
     var generatingFullerSummary: Bool = false
     var onToggleAiExpanded: (() -> Void)? = nil
@@ -2479,6 +2482,13 @@ struct FeedStreamCardView: View {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
     }
     private var isRead: Bool { model.isFeedCardRead(card.id) }
+    /// Cloud AI may read this post's comments, and it has some (PTT's are only known once asked for).
+    private var canSummarizeComments: Bool {
+        guard !model.viewOnly, card.seq > 0, let vault,
+              FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults),
+              !model.repo.keyring.isEncrypted(vault.id), model.repo.keyring.key(vault.id) == nil else { return false }
+        return feed.isPttArticle || (feed.isDcardPost && FeedDisplay.effectiveCommentCount(feed) > 0)
+    }
 
     var body: some View {
         let header = FeedDisplay.formatFeedHeader(feed, currentSpaceName: currentSpaceName, title: card.title)
@@ -2614,7 +2624,7 @@ struct FeedStreamCardView: View {
                             .font(.caption)
                             .buttonStyle(.borderless)
                     }
-                    feedOverflowMenu(header: header)
+                    feedOverflowMenu
                 }
 
                 // Expandable 2-tier AI summary (1-line TL;DR -> inline multi-point detailSummary)
@@ -2720,18 +2730,7 @@ struct FeedStreamCardView: View {
                     }
                     if canInteract {
                         Button {
-                            let appModel = model
-                            let accId = appModel.accountId
-                            if !isLiked { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
-                            FeedInteractionsStore.shared.setVote(
-                                accountId: accId,
-                                cardId: card.id,
-                                vaultId: card.vaultId,
-                                nextVote: isLiked ? 0 : 1,
-                                api: appModel.api,
-                                isCurrentAccount: { appModel.accountId == accId },
-                                onToast: { appModel.say($0) }
-                            )
+                            pickVote(1)
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: isLiked ? "heart.fill" : "heart")
@@ -2805,6 +2804,25 @@ struct FeedStreamCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture { openCard(scrollToComments: false) }
+        .contextMenu { feedMenuItems }
+    }
+
+    /// Like or More like this (1), Less like this (-1); picking the one that's on takes it back.
+    private func pickVote(_ picked: Int) {
+        let appModel = model
+        let accId = appModel.accountId
+        let next = FeedVote.after(FeedInteractionsStore.shared.vote(accountId: accId, cardId: card.id), picking: picked)
+        if next > 0 { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
+        FeedInteractionsStore.shared.setVote(
+            accountId: accId,
+            cardId: card.id,
+            vaultId: card.vaultId,
+            nextVote: next,
+            saysTakenBack: !inForYou,
+            api: appModel.api,
+            isCurrentAccount: { appModel.accountId == accId },
+            onToast: { appModel.say($0) }
+        )
     }
 
     private func openCard(scrollToComments: Bool) {
@@ -2818,7 +2836,7 @@ struct FeedStreamCardView: View {
     }
 
     @ViewBuilder
-    private func feedOverflowMenu(header: FeedHeaderInfo) -> some View {
+    private var feedMenuItems: some View {
         let nonFeedTargets = model.shownVaults.filter { $0.id != card.vaultId && isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
         let authorKey = feed.platform.lowercased() == "ptt" ? PttFeeds.extractAuthorId(feed.author) : (feed.author ?? "")
         let canMuteAuthor = !FeedDisplay.isGenericAnonymousAuthor(authorKey) && (vault?.isAdmin == true)
@@ -2828,54 +2846,70 @@ struct FeedStreamCardView: View {
             return (vault?.chat?.feed?.mutedAuthors ?? []).contains { $0.lowercased() == lower }
         }()
 
-        Menu {
-            Button("Open") { openCard(scrollToComments: false) }
-            if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
-                Link("Open original ↗", destination: url)
-            }
-            Button(isRead ? "Mark as unread" : "Mark as read") {
-                if isRead { model.markFeedCardUnread(card.id) } else { model.markFeedCardRead(card.id) }
-            }
-            if !nonFeedTargets.isEmpty {
-                Menu("Save to Space…") {
-                    ForEach(nonFeedTargets) { target in
-                        Button(target.name) {
-                            Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
-                        }
+        Button("Open") { openCard(scrollToComments: false) }
+        if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
+            Link("Open original ↗", destination: url)
+        }
+        Button(isRead ? "Mark as unread" : "Mark as read") {
+            if isRead { model.markFeedCardUnread(card.id) } else { model.markFeedCardRead(card.id) }
+        }
+        if !nonFeedTargets.isEmpty {
+            Menu("Save to Space…") {
+                ForEach(nonFeedTargets) { target in
+                    Button(target.name) {
+                        Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
                     }
                 }
             }
-            if model.canPin(card) {
-                Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
-                    model.pin([card], card.pinnedAt == nil)
-                }
+        }
+        if model.canPin(card) {
+            Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
+                model.pin([card], card.pinnedAt == nil)
             }
-            if !model.viewOnly {
-                Button("Remind…") { window.panel = .remind(card.id) }
-            }
+        }
+        if !model.viewOnly {
+            Button("Remind…") { window.panel = .remind(card.id) }
+        }
+        if canInteract {
+            let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
             Divider()
-            Button("Copy") {
-                let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
-                FeedClipboard.copy(text)
-                model.say("Copied")
+            Button { pickVote(1) } label: {
+                Label("More like this", systemImage: vote > 0 ? "checkmark" : "hand.thumbsup")
             }
-            if let urlStr = feed.url, !urlStr.isEmpty {
-                Button("Copy original link") {
-                    FeedClipboard.copy(urlStr)
-                    model.say("Link copied")
-                }
+            .accessibilityAddTraits(vote > 0 ? .isSelected : [])
+            Button { pickVote(-1) } label: {
+                Label("Less like this", systemImage: vote < 0 ? "checkmark" : "hand.thumbsdown")
             }
-            if canMuteAuthor, let vault {
-                Button(isAuthorMuted ? "Show posts from \(authorKey)" : "Hide posts from \(authorKey)") {
-                    toggleMuteAuthor(authorKey, in: vault, currentlyMuted: isAuthorMuted)
-                }
+            .accessibilityAddTraits(vote < 0 ? .isSelected : [])
+        }
+        Divider()
+        Button("Copy") {
+            let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            FeedClipboard.copy(text)
+            model.say("Copied")
+        }
+        if let urlStr = feed.url, !urlStr.isEmpty {
+            Button("Copy original link") {
+                FeedClipboard.copy(urlStr)
+                model.say("Link copied")
             }
-            if model.canManage(card) {
-                Divider()
-                Button("Move to Trash", role: .destructive) {
-                    model.trash([card.id])
-                }
+        }
+        if canMuteAuthor, let vault {
+            Button(isAuthorMuted ? "Show posts from \(authorKey)" : "Hide posts from \(authorKey)") {
+                toggleMuteAuthor(authorKey, in: vault, currentlyMuted: isAuthorMuted)
             }
+        }
+        if model.canManage(card) {
+            Divider()
+            Button("Move to Trash", role: .destructive) {
+                model.trash([card.id])
+            }
+        }
+    }
+
+    private var feedOverflowMenu: some View {
+        Menu {
+            feedMenuItems
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
@@ -2938,6 +2972,9 @@ struct FeedStreamCardView: View {
                         .controlSize(.small)
                         .disabled(generatingFullerSummary)
                     }
+                }
+                if canSummarizeComments {
+                    FeedCardCommentSummaryView(card: card) { openCard(scrollToComments: true) }
                 }
             }
         }
@@ -3308,6 +3345,25 @@ struct FeedPostDetailView: View {
                         if !model.viewOnly && !card.archived {
                             Button(remindLabel) { window.panel = .remind(card.id) }
                         }
+                        if canInteract {
+                            let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
+                            Toggle("Less like this", isOn: Binding(
+                                get: { vote < 0 },
+                                set: { _ in
+                                    let appModel = model
+                                    let accId = appModel.accountId
+                                    FeedInteractionsStore.shared.setVote(
+                                        accountId: accId,
+                                        cardId: card.id,
+                                        vaultId: card.vaultId,
+                                        nextVote: FeedVote.after(vote, picking: -1),
+                                        api: appModel.api,
+                                        isCurrentAccount: { appModel.accountId == accId },
+                                        onToast: { appModel.say($0) }
+                                    )
+                                }
+                            ))
+                        }
                         Divider()
                         Button("Copy") {
                             let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -3575,12 +3631,20 @@ struct FeedReaderBodyView: View {
     let shortMediaGroup: ShortMediaGroupCoordinator
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
+    // Drawn again when the device's setting changes; an entry's own comes first (`BubbleLinks.style`).
+    @AppStorage("linkStyle") private var deviceLinkStyle = LinkStyle.card.rawValue
+    private var linkStyle: LinkStyle {
+        _ = deviceLinkStyle
+        return BubbleLinks.style(card)
+    }
+
     private enum ReaderItem: Identifiable {
         case text(id: String, attr: AttributedString, isQuote: Bool, isCode: Bool, headingLevel: Int)
         case image(id: String, url: String)
         case youtube(id: String, info: YouTubeEmbedInfo)
         case shortMedia(id: String, link: ParsedShortMediaLink)
         case quotedPost(id: String, post: DcardQuotedPost)
+        case link(id: String, url: String)
 
         var id: String {
             switch self {
@@ -3589,6 +3653,7 @@ struct FeedReaderBodyView: View {
             case .youtube(let id, _): id
             case .shortMedia(let id, _): id
             case .quotedPost(let id, _): id
+            case .link(let id, _): id
             }
         }
     }
@@ -3635,6 +3700,8 @@ struct FeedReaderBodyView: View {
                     )
                 case .quotedPost(_, let post):
                     DcardQuotedPostCardView(quoted: post, vaultId: card.vaultId, allowProxy: allowAvatarProxy)
+                case .link(_, let url):
+                    LinkCard(url: url, compact: linkStyle == .compact, previewing: allowServerPreview, inPost: true)
                 }
             }
 
@@ -3672,6 +3739,7 @@ struct FeedReaderBodyView: View {
         var renderedQuotedIds = Set<String>()
         var renderedShortMedia = Set<String>()
         var renderedYouTube = Set<String>()
+        var links = FeedLinkPlacer(feed: feed, cardsAllowed: linkStyle != .off)
         var seq = 0
 
         func nextId(_ prefix: String) -> String {
@@ -3705,6 +3773,7 @@ struct FeedReaderBodyView: View {
                 }
             case "heading":
                 let level = obj["attrs"]?.objectValue?["level"]?.intValue.map(Int.init) ?? 2
+                links.noteLinks(in: obj["content"]?.arrayValue ?? [])
                 let attr = renderInlineText(obj["content"]?.arrayValue ?? [])
                 if !attr.characters.isEmpty {
                     items.append(.text(id: nextId("h"), attr: attr, isQuote: inQuote, isCode: false, headingLevel: level))
@@ -3725,7 +3794,8 @@ struct FeedReaderBodyView: View {
                     pendingLines.removeAll()
                 }
 
-                for line in lines {
+                for (at, written) in lines.enumerated() {
+                    let (line, cards) = links.place(written, next: at + 1 < lines.count ? lines[at + 1] : nil)
                     let mediaHits = extractLineEmbeds(
                         line: line,
                         feedImageSet: feedImageSet,
@@ -3739,9 +3809,10 @@ struct FeedReaderBodyView: View {
                     if !String(textAttr.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         pendingLines.append(textAttr)
                     }
-                    if !mediaHits.embeds.isEmpty {
+                    if !mediaHits.embeds.isEmpty || !cards.isEmpty {
                         flushText()
                         items.append(contentsOf: mediaHits.embeds)
+                        items.append(contentsOf: cards.map { .link(id: nextId("link"), url: $0) })
                     }
                 }
                 flushText()
@@ -4470,8 +4541,20 @@ struct DcardCommentsSection: View {
         }
     }
 
+    /// As the feed keeps it, for one made there to show here.
+    private var summaryLangKey: String {
+        FeedCommentSummaries.langKey(space: vault?.chat?.feed?.summaryLang, account: FeedAutoSummarizeStore.shared.prefs(for: model.accountId)?.lang)
+    }
+
+    /// Shows the summary made of these comments before, here or in the feed.
+    private func takeKeptSummary() {
+        guard summary == nil, !summarizing, cloudAiAllowed else { return }
+        summary = FeedCommentSummaries.shared.summary(account: model.accountId, cardId: card.id, langKey: summaryLangKey)
+    }
+
     @MainActor
     private func maybeAutoSummarizeComments() {
+        takeKeptSummary()
         guard cloudAiAllowed,
               !summarizing,
               summary == nil,
@@ -4503,6 +4586,7 @@ struct DcardCommentsSection: View {
             url: card.feed?.url,
             fallback: "zh-Hant"
         )
+        let langKey = summaryLangKey
         summarySeq += 1
         let seq = summarySeq
         autoSummarizedForCardId = targetCardId
@@ -4517,6 +4601,7 @@ struct DcardCommentsSection: View {
             let res = try await model.api.summarizeDcardComments(cardId: targetCardId, lang: lang, force: force)
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summary = res
+            FeedCommentSummaries.shared.put(account: targetAccountId, cardId: targetCardId, langKey: langKey, summary: res)
         } catch {
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summaryError = PttFeeds.friendlyError(error, fallback: "Could not summarize comments.")

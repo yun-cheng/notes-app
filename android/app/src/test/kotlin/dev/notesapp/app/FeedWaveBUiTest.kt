@@ -332,7 +332,7 @@ class FeedWaveBUiTest {
     }
 
     @Test
-    fun pinLockedAndHiddenSpacesFailClosedForPerBoardCloudAiSummaries() {
+    fun hiddenSpacesHavePerBoardAiSummaries() {
         val hiddenVault = Vault(
             id = "v-hidden-feed",
             name = "Hidden Feeds",
@@ -359,9 +359,7 @@ class FeedWaveBUiTest {
         }
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("AI summaries aren’t available in encrypted, PIN-locked, or hidden spaces.")
-                .fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Post on open").fetchSemanticsNodes().isNotEmpty()
         }
-        assertTrue(composeRule.onAllNodesWithText("Post on open").fetchSemanticsNodes().isEmpty())
     }
 }

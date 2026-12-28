@@ -2230,6 +2230,9 @@ struct FeedAlgorithmSettingsView: View {
                         Text("What do you want to read? (plain-English interest prompt)").font(.caption).foregroundStyle(Theme.muted)
                         TextField("Describe topics, industries, or writing styles you want prioritized…", text: $interestPrompt, axis: .vertical)
                             .lineLimit(3...6)
+                            .onChange(of: interestPrompt) { _, text in
+                                if text.count > 800 { interestPrompt = String(text.prefix(800)) }
+                            }
                     }
                     if let currentVault = vault, currentVault.isAdmin && !model.viewOnly {
                         Picker(

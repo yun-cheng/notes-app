@@ -1366,15 +1366,20 @@ class ServerApi(
         vaultId: String? = null,
         limit: Int? = null,
         lang: String? = null,
+        /**
+         * The unlocked ones of `unlockedPrivateFeeds`: sending it, even empty, says this app shows nothing of a space while
+         * it's locked.
+         */
+        privateSpaces: List<String>,
     ): FeedDigestStateResponse {
         val params = buildList {
             vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("vaultId" to it) }
             limit?.takeIf { it > 0 }?.let { add("limit" to it.toString()) }
             lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
                 ?.let { add("lang" to it) }
+            add("private" to privateSpaces.take(50).joinToString(","))
         }
-        val path = if (params.isEmpty()) "/feeds/digest" else "/feeds/digest" + query(params)
-        return json(FeedDigestStateResponse.serializer(), path)
+        return json(FeedDigestStateResponse.serializer(), "/feeds/digest" + query(params))
     }
 
     suspend fun enrichFeedDigest(
@@ -1452,6 +1457,7 @@ class ServerApi(
         label: String? = null,
         vaultId: String? = null,
         lang: String? = null,
+        privateSpaces: List<String> = emptyList(),
     ): FeedAskResponse {
         val fields = mutableMapOf<String, JsonElement>(
             "question" to j(question.trim().take(500)),
@@ -1461,6 +1467,7 @@ class ServerApi(
         vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["vaultId"] = j(it) }
         lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
             ?.let { fields["lang"] = j(it) }
+        fields["privateSpaces"] = jstrings(privateSpaces.take(50))
         return json(FeedAskResponse.serializer(), "/feeds/ask", "POST", JsonObject(fields))
     }
 
@@ -1470,6 +1477,7 @@ class ServerApi(
         vaultId: String? = null,
         lang: String? = null,
         force: Boolean = false,
+        privateSpaces: List<String> = emptyList(),
     ): FeedBriefingResponse {
         val fields = mutableMapOf<String, JsonElement>("windowKey" to j(windowKey))
         label?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["label"] = j(it) }
@@ -1477,6 +1485,7 @@ class ServerApi(
         lang?.trim()?.takeIf { it.isNotEmpty() && !it.equals(SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO, ignoreCase = true) }
             ?.let { fields["lang"] = j(it) }
         if (force) fields["force"] = j(true)
+        fields["privateSpaces"] = jstrings(privateSpaces.take(50))
         return json(FeedBriefingResponse.serializer(), "/feeds/briefing", "POST", JsonObject(fields))
     }
 

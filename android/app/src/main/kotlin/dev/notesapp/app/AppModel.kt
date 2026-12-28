@@ -2208,13 +2208,17 @@ class AppModel(internal val context: Context, val site: String) {
         val prevVaults = vaults
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
         val closedCloudAiVaults = HashSet<String>()
-        val prevOpen = prevVaults.filter { it.allowsOpenCloudAi }.mapTo(HashSet()) { it.id }
+        val prevOpen = prevVaults.filter(::mayUseFeedAi).mapTo(HashSet()) { it.id }
         val prevKnown = prevVaults.mapTo(HashSet()) { it.id }
         val currentVaultIds = vaults.mapTo(HashSet()) { it.id }
         var reopenedCloudAi = false
         for (v in vaults) {
-            if (!v.allowsOpenCloudAi && v.id in prevOpen) closedCloudAiVaults.add(v.id)
-            if (v.allowsOpenCloudAi && v.id in prevKnown && v.id !in prevOpen) reopenedCloudAi = true
+            if (!mayUseFeedAi(v) && v.id in prevOpen) closedCloudAiVaults.add(v.id)
+            if (mayUseFeedAi(v) && v.id in prevKnown && v.id !in prevOpen) reopenedCloudAi = true
+        }
+        // One given a PIN, or hidden, on any device: a briefing kept from before may be about it.
+        if (prevVaults.any { it.isOpenToFeedAi && vault(it.id)?.isOpenToFeedAi != true }) {
+            FeedInteractionsStore.forgetMorningBriefing(accountId)
         }
         PhotoPeopleStore.reconcileVaults(this)
         for (id in prevOpen) {
@@ -2230,7 +2234,7 @@ class AppModel(internal val context: Context, val site: String) {
         }
         if (vaults.isNotEmpty() && account != null) {
             val targetAccId = accountId
-            val openAllowedIds = vaults.filter { it.allowsOpenCloudAi }.mapTo(HashSet()) { it.id }
+            val openAllowedIds = vaults.filter { it.isOpenToFeedAi }.mapTo(HashSet()) { it.id }
             val pruneKey = targetAccId to openAllowedIds
             if (lastPrunedFeedDiskScopes != pruneKey) {
                 lastPrunedFeedDiskScopes = pruneKey
@@ -2392,6 +2396,8 @@ class AppModel(internal val context: Context, val site: String) {
     suspend fun openVault(vaultId: String) {
         openVaults = openVaults + vaultId
         touchVaults()
+        // Its summaries left memory as it locked, and one over all feeds was asked for without it.
+        if (vault(vaultId)?.allowsFeedAi == true) FeedInteractionsStore.askAgain(accountId)
         PhotoPeopleStore.onVaultUnlocked(vaultId, this)
         runCatching { repo.drainPendingConflicts(vaultId) }
         sync?.schedule(scope, 200)
@@ -2564,6 +2570,15 @@ class AppModel(internal val context: Context, val site: String) {
 
     /** Vaults with a PIN that this device hasn't opened. Their cards never reach a screen. */
     val lockedVaults: Set<String> get() = vaults.filter { it.isPrivate && it.id !in openVaults }.map { it.id }.toSet()
+
+    /** Whether what AI makes from a space's feed may be asked for and shown now: only while the space is unlocked. */
+    fun mayUseFeedAi(vaultId: String): Boolean = vault(vaultId)?.let(::mayUseFeedAi) == true
+    private fun mayUseFeedAi(v: Vault): Boolean = v.allowsFeedAi && (!v.isPrivate || v.id in openVaults)
+
+    /** Whether a feed's summaries, votes and saves may be written to the device, where they'd stay while it's locked. */
+    fun mayKeepFeedAi(vaultId: String): Boolean = vault(vaultId)?.isOpenToFeedAi == true
+
+    val unlockedPrivateFeeds: List<String> get() = dev.notesapp.core.unlockedPrivateFeeds(vaults, lockedVaults)
 
     /**
      * Opens a timed AI session on an owned space (`access`), adds `minutes` to the running one (`extend`), or ends it

@@ -212,9 +212,9 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
     }
     val canSaveToSpace = !model.viewOnly && !card.deleted && !card.viewOnce && saveDestinations.isNotEmpty()
 
-    // E2EE / withheld / view-only / PIN / hidden fail-closed guard for short-media server resolution & cloud AI summaries.
+    // E2EE / withheld / view-only fail-closed guard for short-media server resolution & cloud AI summaries.
     val allowShortMediaPreview = !model.viewOnly && vault != null && !vault.isEncrypted && !vault.isWithheld
-    val allowAvatarProxy = !model.viewOnly && vault != null && vault.allowsOpenCloudAi
+    val allowAvatarProxy = !model.viewOnly && vault != null && model.mayUseFeedAi(vault.id)
     val feedPostAiAllowed = allowAvatarProxy &&
         !card.deleted &&
         !card.archived &&
@@ -230,7 +230,9 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                 vaultId = card.vaultId,
                 spaceSummaryLang = spaceSummaryLang,
                 vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
-                isVaultAllowed = { vid -> model.vault(vid)?.allowsOpenCloudAi == true },
+                isVaultAllowed = model::mayUseFeedAi,
+                mayPersist = model::mayKeepFeedAi,
+                privateSpaces = { model.unlockedPrivateFeeds },
             )
         }
     }
@@ -1606,7 +1608,7 @@ fun DcardCommentsSection(
     val totalCount = maxOf(feed.dcardCommentCount ?: 0, allComments.size)
     val cloudAiAllowed = !model.viewOnly &&
         vault != null &&
-        vault.allowsOpenCloudAi &&
+        model.mayUseFeedAi(vault.id) &&
         !card.deleted &&
         !card.archived &&
         !card.template &&
@@ -2490,7 +2492,8 @@ fun FeedPostAiSummary(
                     maxItems = 1,
                     force = force,
                 )
-                if (seq != reqSeq || model.accountId != targetAccountId) return@launch
+                // Locked while it was being written: nothing of it is kept.
+                if (seq != reqSeq || model.accountId != targetAccountId || !model.mayUseFeedAi(targetVaultId)) return@launch
                 val match = res.enriched.firstOrNull { it.cardId == targetCardId }
                 if (match != null && match.summary.isNotBlank()) {
                     ai = match

@@ -58,9 +58,10 @@ private data class PersistedFeedDigestBlob(
  * - RAM LRU: up to 16 scopes and 600 card AI enrichments per account, with a 30s fresh TTL (`FEED_DIGEST_FRESH_MS`).
  *   Re-entering a space within 30s is a zero-network hit; past 30s (or after cold-launch disk hydration),
  *   cached summaries paint immediately at t=0ms while fresh data revalidates quietly in the background.
- * - Disk persistence (`SharedPreferences`): strictly limited to open, non-encrypted, unlocked, visible,
- *   Cloud-AI-enabled Feed Spaces (`vault.allowsOpenCloudAi`). Populated scopes are prioritized over empty
- *   ones so empty background-warmed spaces never evict active summaries.
+ * - Memory holds any unlocked space with feed AI, a PIN or hidden one too (`isVaultAllowed`); locking clears it.
+ * - Disk persistence (`SharedPreferences`), which outlasts a lock, is only for spaces with no PIN that aren't hidden
+ *   (`mayPersist`, `vault.isOpenToFeedAi`). Populated scopes are prioritized over empty ones so empty background-warmed
+ *   spaces never evict active summaries.
  * - All per-card vote/save mutations are strictly FIFO-serialized per card with optimistic UI updates
  *   and confirmed-state rollback on server error or cancellation.
  * - Cleared on sign-out/account switch and fail-closed evicted (RAM + disk) on lock/restriction.
@@ -147,13 +148,13 @@ object FeedInteractionsStore {
 
     /**
      * Eligibility gate for in-app Like / Save bookmark mutations (matches Web's `canInteractWithFeedCard`).
-     * Strictly blocks view-only, unsynced (`seq <= 0`), deleted/archived/template, encrypted, PIN-locked,
-     * personal-PIN, hidden, `members_need_pin`, withheld, or Cloud-AI-disabled spaces.
+     * Strictly blocks view-only, unsynced (`seq <= 0`), deleted/archived/template, encrypted, withheld, or
+     * Cloud-AI-disabled spaces.
      */
     fun canInteractWithFeedCard(card: Card?, vault: Vault?, viewOnly: Boolean): Boolean {
         if (viewOnly || card == null || card.feed == null) return false
         if (card.deleted || card.archived || card.template || card.seq <= 0L) return false
-        return vault != null && vault.id == card.vaultId && vault.allowsOpenCloudAi
+        return vault != null && vault.id == card.vaultId && vault.allowsFeedAi
     }
 
     fun voteOf(accountId: String?, cardId: String): Int {
@@ -299,7 +300,7 @@ object FeedInteractionsStore {
 
     /**
      * Prunes any persisted disk scopes not present in [allowedVaultIds] (e.g. a space that was converted
-     * to E2EE/PIN/hidden/Cloud-AI-off or deleted on another device while Android was closed).
+     * to E2EE/Cloud-AI-off, given a PIN, hidden or deleted on another device while Android was closed).
      */
     fun prunePersistedScopes(accountId: String?, allowedVaultIds: Set<String>) {
         if (prefs == null || accountId.isNullOrBlank() || accountId == "local") return
@@ -324,9 +325,9 @@ object FeedInteractionsStore {
         accountId: String,
         targetScopeKey: String,
         expectedSpaceSummaryLang: String,
-        isVaultAllowed: ((String) -> Boolean)?,
+        mayPersist: ((String) -> Boolean)?,
     ) {
-        if (prefs == null || isVaultAllowed == null) return
+        if (prefs == null || mayPersist == null) return
         val startState: AccountState
         val startEvictionEpoch: Long
         synchronized(lock) {
@@ -361,7 +362,7 @@ object FeedInteractionsStore {
             for ((vid, scope) in blob.scopes) {
                 if (vid.isBlank() || vid == "all") continue
                 if (vid in st.diskHydratedScopes) continue
-                if (!isVaultAllowed(vid)) continue
+                if (!mayPersist(vid)) continue
                 st.diskHydratedScopes.add(vid)
                 // Never overwrite a scope that already completed a fresh server fetch while disk IO was in flight.
                 if ((st.scopeFetchedAt[vid] ?: 0L) > 0L) continue
@@ -378,7 +379,7 @@ object FeedInteractionsStore {
                         explicitProfileLang == null ||
                         ai.lang.isBlank() ||
                         TranslationCore.sameLanguageCode(ai.lang, explicitProfileLang)
-                    if (langMatches && ai.cardId.isNotBlank() && ai.summary.isNotBlank() && (ai.vaultId.isBlank() || isVaultAllowed(ai.vaultId))) {
+                    if (langMatches && ai.cardId.isNotBlank() && ai.summary.isNotBlank() && (ai.vaultId.isBlank() || mayPersist(ai.vaultId))) {
                         if (ai.cardId !in st.cardAiById) {
                             val normalizedAi = if (ai.vaultId.isBlank()) ai.copy(vaultId = vid) else ai
                             putCardAiLocked(st, normalizedAi)
@@ -405,7 +406,7 @@ object FeedInteractionsStore {
                 }
                 st.rankingSnapshots.putIfAbsent(vid, FeedRankingSnapshot(st.profile, st.votes.toMap(), now))
             }
-            if (targetScopeKey != "all" && isVaultAllowed(targetScopeKey)) {
+            if (targetScopeKey != "all" && mayPersist(targetScopeKey)) {
                 st.diskHydratedScopes.add(targetScopeKey)
             }
         }
@@ -559,6 +560,29 @@ object FeedInteractionsStore {
         if (added) version++
     }
 
+    /**
+     * The morning briefing goes when a space it may be about is given a PIN or hidden, and one on its way isn't kept.
+     */
+    fun forgetMorningBriefing(accountId: String?) {
+        if (accountId.isNullOrBlank()) return
+        val had = synchronized(lock) {
+            val st = states[accountId] ?: return
+            (st.latestMorningBriefing != null).also { st.latestMorningBriefing = null }
+        }
+        askAgain(accountId)
+        if (had) version++
+    }
+
+    /** As a private space is unlocked: every scope is fetched again, and one on its way, asked for without it, is too. */
+    fun askAgain(accountId: String?) {
+        if (accountId.isNullOrBlank() || accountId == "local") return
+        synchronized(lock) {
+            val st = states[accountId] ?: return
+            st.evictionEpoch++
+            st.scopeFetchedAt.clear()
+        }
+    }
+
     /** Marks all scopes stale so the next `ensureHydrated` re-fetches server state (keeping cached summaries visible while revalidating). */
     fun invalidateHydration(accountId: String?) {
         if (accountId.isNullOrBlank() || accountId == "local") return
@@ -568,8 +592,7 @@ object FeedInteractionsStore {
     }
 
     /**
-     * Background boot-time warmup across open Cloud-AI Feed Spaces (strictly excluding encrypted,
-     * PIN-locked, hidden, withheld, `members_need_pin`, or Cloud-AI-off spaces). Runs once per account session.
+     * Background boot-time warmup across Feed Spaces with AI, no PIN and not hidden (`isOpenToFeedAi`). Runs once per account session.
      */
     suspend fun warmOpenFeedSpaces(
         accountId: String?,
@@ -581,10 +604,10 @@ object FeedInteractionsStore {
     ) {
         if (viewOnly || accountId.isNullOrBlank() || accountId == "local") return
         val allEligibleIds = vaults
-            .filter { it.isFeedSpace && !it.isArchived && it.allowsOpenCloudAi }
+            .filter { it.isFeedSpace && !it.isArchived && it.isOpenToFeedAi }
             .mapTo(HashSet()) { it.id }
         val eligibleVaults = vaults
-            .filter { it.isFeedSpace && !it.isArchived && it.allowsOpenCloudAi }
+            .filter { it.isFeedSpace && !it.isArchived && it.isOpenToFeedAi }
             .take(MAX_WARMUP_SPACES)
         if (eligibleVaults.isEmpty()) return
         val liveAllowed: (String) -> Boolean = { vid ->
@@ -613,6 +636,7 @@ object FeedInteractionsStore {
                     force = false,
                     vaultIdOfCard = vaultIdOfCard,
                     isVaultAllowed = liveAllowed,
+                    mayPersist = liveAllowed,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -639,6 +663,10 @@ object FeedInteractionsStore {
         force: Boolean = false,
         vaultIdOfCard: ((String) -> String?)? = null,
         isVaultAllowed: ((String) -> Boolean)? = null,
+        /** Which spaces' summaries may be written to the device. None when left out. */
+        mayPersist: ((String) -> Boolean)? = null,
+        /** The PIN, hidden and other people's Feed Spaces unlocked now, read again for each request. */
+        privateSpaces: () -> List<String> = { emptyList() },
     ) {
         if (accountId.isNullOrBlank() || accountId == "local") return
         val trimmedVaultId = vaultId?.takeIf { it.isNotBlank() }
@@ -646,7 +674,7 @@ object FeedInteractionsStore {
         if (trimmedVaultId != null && isVaultAllowed != null && !isVaultAllowed(trimmedVaultId)) return
         val scopeKey = trimmedVaultId ?: "all"
         val normalizedSpaceLang = SpaceFeedSettings.canonicalFeedLang(spaceSummaryLang)
-        ensureDiskHydrated(accountId, scopeKey, normalizedSpaceLang, isVaultAllowed)
+        ensureDiskHydrated(accountId, scopeKey, normalizedSpaceLang, mayPersist)
         var needForcedRefetch = force
         var evictionRetries = 0
         while (true) {
@@ -726,6 +754,7 @@ object FeedInteractionsStore {
                     vaultId = trimmedVaultId,
                     limit = 250,
                     lang = FeedAutoSummarizeCache.canonicalDeviceLang(),
+                    privateSpaces = privateSpaces(),
                 )
                 val filteredEnrichments = if (isVaultAllowed != null) {
                     res.enrichments.filter { it.vaultId.isBlank() || isVaultAllowed(it.vaultId) }
@@ -865,7 +894,7 @@ object FeedInteractionsStore {
                             if (!hadPriorCacheAtStart || needForcedRefetch || scopeKey !in st.rankingSnapshots) {
                                 st.rankingSnapshots[scopeKey] = FeedRankingSnapshot(st.profile, st.votes.toMap(), fetchedAtNow)
                             }
-                            if (prefs != null && trimmedVaultId != null && isVaultAllowed?.invoke(trimmedVaultId) == true) {
+                            if (prefs != null && trimmedVaultId != null && mayPersist?.invoke(trimmedVaultId) == true) {
                                 val scopeEnrichments = filteredEnrichments
                                     .filter { it.summary.isNotBlank() && (it.vaultId.isBlank() || it.vaultId == trimmedVaultId) }
                                     .take(MAX_PERSISTED_ENRICHMENTS_PER_SCOPE)
@@ -919,7 +948,7 @@ object FeedInteractionsStore {
                                             st.generation == startState.generation &&
                                             st.evictionEpoch == startEvictionEpoch &&
                                             st.langEpoch == startLangEpoch &&
-                                            isVaultAllowed?.invoke(trimmedVaultId) == true
+                                            mayPersist?.invoke(trimmedVaultId) == true
                                         if (ok) {
                                             st.diskCacheKnownEmpty = false
                                             useFetchedProfile = st.profileEpoch == startProfileEpoch
@@ -935,7 +964,7 @@ object FeedInteractionsStore {
                                             .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
                                         val transitionedExplicitToAuto = prevExplicitLang != null && finalExplicitLang == null
                                         val mergedScopes = prev.scopes
-                                            .filterKeys { k -> isVaultAllowed?.invoke(k) == true }
+                                            .filterKeys { k -> mayPersist?.invoke(k) == true }
                                             .mapValues { (_, scope) ->
                                                 if (SpaceFeedSettings.canonicalFeedLang(scope.spaceSummaryLang).isNotEmpty()) {
                                                     scope

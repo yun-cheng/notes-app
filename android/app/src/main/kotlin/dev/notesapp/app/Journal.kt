@@ -375,9 +375,20 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     val hideSensitiveChip = isSelectedSourceSensitive
 
     val feedCanInteractEarly = inFeedView && !model.viewOnly && (
-        openReadableVault?.allowsOpenCloudAi == true ||
-            (isAllFeedsView && vaultById.values.any { it.isFeedSpace && it.id !in model.lockedVaults && !it.isWithheld && it.allowsOpenCloudAi })
+        (openReadableId != null && model.mayUseFeedAi(openReadableId)) ||
+            (isAllFeedsView && vaultById.values.any { it.isFeedSpace && model.mayUseFeedAi(it.id) })
         )
+    // Over all feeds, unlocking one brings its posts in, whose summaries are asked for then.
+    val feedPrivateSpaces = if (isAllFeedsView) model.unlockedPrivateFeeds else emptyList()
+    if (isAllFeedsView) {
+        // The topic picked may be from one that has just been locked.
+        val readableFeeds = vaultById.values.filter { it.isFeedSpace && !it.isWithheld && it.id !in model.lockedVaults }.mapTo(HashSet()) { it.id }
+        var feedsBefore by remember { mutableStateOf<Set<String>>(readableFeeds) }
+        LaunchedEffect(readableFeeds) {
+            if (!readableFeeds.containsAll(feedsBefore)) selectedTopic = null
+            feedsBefore = readableFeeds
+        }
+    }
     val feedAutoSummarizeRev = FeedAutoSummarizeCache.version
     val feedSpaceSummaryLang = feedSettings?.summaryLang
     val feedProfileLang = remember(feedAutoSummarizeRev, feedInteractRev, model.accountId, feedCanInteractEarly) {
@@ -388,7 +399,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
 
-    LaunchedEffect(openReadableId, isAllFeedsView, model.accountId, inFeedView, model.viewOnly, feedCanInteractEarly, feedProfileLang, feedSpaceSummaryLang) {
+    LaunchedEffect(openReadableId, isAllFeedsView, model.accountId, inFeedView, model.viewOnly, feedCanInteractEarly, feedProfileLang, feedSpaceSummaryLang, feedPrivateSpaces) {
         if (inFeedView && feedCanInteractEarly) {
             FeedInteractionsStore.ensureHydrated(
                 accountId = model.accountId,
@@ -396,7 +407,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 vaultId = openReadableId,
                 spaceSummaryLang = feedSpaceSummaryLang,
                 vaultIdOfCard = { cid -> model.index.byId[cid]?.vaultId ?: model.index.lockedCards[cid] },
-                isVaultAllowed = { vid -> model.vault(vid)?.allowsOpenCloudAi == true },
+                isVaultAllowed = model::mayUseFeedAi,
+                mayPersist = model::mayKeepFeedAi,
+                privateSpaces = { model.unlockedPrivateFeeds },
             )
         }
     }
@@ -1191,7 +1204,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 showSensitiveChip = !hideSensitiveChip && (hasSensitiveBoards || showSensitive || sensitiveHiddenCount > 0),
                 showSensitive = showSensitive,
                 onToggleSensitive = { showSensitive = !showSensitive },
-                showNewsroomButton = feedCanInteract && openReadableVault != null,
+                showNewsroomButton = feedCanInteract && (openReadableVault != null || isAllFeedsView),
                 onOpenNewsroom = { showNewsroomSheet = true },
                 onClearAll = {
                     selectedSourceKey = null
@@ -1206,7 +1219,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     activeFeedQuickFilter = null
                 },
             )
-            if (showNewsroomSheet && openReadableVault != null) {
+            if (showNewsroomSheet && (openReadableVault != null || isAllFeedsView)) {
                 val newsroomCards = remember(unfilteredAll, feedSettings, vaultById) {
                     unfilteredAll.mapNotNull { item ->
                         val c = item.card

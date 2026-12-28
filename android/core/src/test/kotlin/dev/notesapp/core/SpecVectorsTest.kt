@@ -1,5 +1,7 @@
 package dev.notesapp.core
 
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -404,6 +406,32 @@ class SpecVectorsTest {
             val started = waiting.startIfNeeded(times(c, "times", name), requireLong(c, "now", name))
             assertEquals(changes(c, "expected", name).associateBy { it.cardId }, started.pending, name)
             assertEquals(waiting.received(1), waiting.received(1).startIfNeeded(times(c, "times", name), requireLong(c, "now", name)), "$name: only the first time")
+        }
+    }
+
+    @Test
+    fun matchesFeedPrivacyVectors() {
+        val base = jobj("id" to j("v1"), "name" to j("Feed"), "owner_id" to j("u1"), "created_at" to j(1))
+        for (c in requireArray(loadVector("feed-privacy.json"), "spaces")) {
+            val name = requireStr(c, "name", "feed-privacy")
+            val vault = json.decodeFromJsonElement(Vault.serializer(), JsonObject(base + assertNotNull(c["vault"].obj, "Missing vault in $name")))
+            assertEquals(requireBool(c, "expectedAi", name), vault.allowsFeedAi, "$name: AI")
+            assertEquals(requireBool(c, "expectedOpen", name), vault.isOpenToFeedAi, "$name: open")
+            val locked = if (requireBool(c, "locked", name)) setOf("v1") else emptySet()
+            assertEquals(requireBool(c, "expectedPrivate", name), unlockedPrivateFeeds(listOf(vault), locked) == listOf("v1"), "$name: private")
+        }
+    }
+
+    @Test
+    fun matchesFeedBoardAiVectors() {
+        for (c in requireArray(loadVector("feed-board-ai.json"), "toggles")) {
+            val name = requireStr(c, "name", "feed-board-ai")
+            fun keys(field: String) = json.decodeFromJsonElement(ListSerializer(String.serializer()), assertNotNull(c[field], "Missing $field in $name"))
+            val enabled = requireBool(c, "enabled", name)
+            val on = requireBool(c, "on", name)
+            val after = FeedDigest.toggleBatchAutoSummarize(enabled, keys("sources"), keys("known"), keys("targets"), on)
+            assertEquals(requireBool(c, "expectedEnabled", name) to keys("expectedSources"), after, name)
+            assertEquals(requireBool(c, "expectedNoRoom", name), on && FeedDigest.noRoomForSources(enabled, keys("sources"), after), "$name: room")
         }
     }
 

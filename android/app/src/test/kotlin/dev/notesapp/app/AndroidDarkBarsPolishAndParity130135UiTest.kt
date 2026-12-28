@@ -359,6 +359,7 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                 api = model!!.api,
                 vaultId = openFeed.id,
                 isVaultAllowed = { it == openFeed.id },
+                mayPersist = { it == openFeed.id },
             )
         }
         assertEquals(afterWarmCalls, server.requests.count { it.second.substringBefore('?') == "/api/feeds/digest" })
@@ -371,6 +372,7 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                 api = model!!.api,
                 vaultId = openFeed.id,
                 isVaultAllowed = { it == openFeed.id },
+                mayPersist = { it == openFeed.id },
             )
         }
         assertEquals(afterWarmCalls + 1, server.requests.count { it.second.substringBefore('?') == "/api/feeds/digest" })
@@ -384,6 +386,7 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                 api = model!!.api,
                 vaultId = openFeed.id,
                 isVaultAllowed = { it == openFeed.id },
+                mayPersist = { it == openFeed.id },
             )
         }
         assertNotNull(FeedInteractionsStore.cardAiOf(accId, "c-open-1"))
@@ -403,6 +406,7 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                 api = model!!.api,
                 vaultId = openFeed.id,
                 isVaultAllowed = { it == openFeed.id },
+                mayPersist = { it == openFeed.id },
             )
         }
         val digestReqs = server.requests.filter { it.second.substringBefore('?') == "/api/feeds/digest" }
@@ -423,6 +427,7 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                 api = model!!.api,
                 vaultId = openFeed.id,
                 isVaultAllowed = { it == openFeed.id },
+                mayPersist = { it == openFeed.id },
             )
         }
         FeedInteractionsStore.evictVaults(accId, setOf(openFeed.id))

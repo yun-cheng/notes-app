@@ -306,7 +306,7 @@ fun PttCommentsSection(
     val vault = model.vault(card.vaultId)
     // Fail closed: never query the server PTT comments endpoint for encrypted, withheld, or unresolved spaces.
     if (vault == null || vault.isEncrypted || vault.isWithheld) return
-    val cloudAiAllowed = !model.viewOnly && vault.allowsOpenCloudAi && !card.archived && !card.template
+    val cloudAiAllowed = !model.viewOnly && model.mayUseFeedAi(vault.id) && !card.archived && !card.template
     val canBlockAuthors = !model.viewOnly && vault.isAdmin && vault.isFeedSpace
     val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
     val spaceSummaryLang = vault.chat?.feed?.summaryLang.orEmpty()

@@ -1144,7 +1144,7 @@ fun FeedPostCard(
     val canPin = model.canPin(card)
     val canMuteAuthor = !model.viewOnly && vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted &&
         !FeedDisplay.isGenericAnonymousAuthor(feed.author)
-    val allowImageProxy = !model.viewOnly && homeVault != null && homeVault.allowsOpenCloudAi && (vault == null || vault.allowsOpenCloudAi)
+    val allowImageProxy = !model.viewOnly && homeVault != null && model.mayUseFeedAi(homeVault.id) && (vault == null || model.mayUseFeedAi(vault.id))
     val allowAvatarProxy = allowImageProxy
     val isSensitive = SpaceFeedSettings.isFeedCardSensitive(feed, vault?.chat?.feed) ||
         (homeVault?.chat?.feed !== vault?.chat?.feed && SpaceFeedSettings.isFeedCardSensitive(feed, homeVault?.chat?.feed))
@@ -1655,7 +1655,7 @@ private fun FeedCardExpandableAiSummary(
                                         if (loadingDetail) return@clickable
                                         val accId = model.accountId
                                         val api = model.api
-                                        if (model.viewOnly || card.vaultId in model.lockedVaults || model.vault(card.vaultId)?.allowsOpenCloudAi != true) return@clickable
+                                        if (model.viewOnly || !model.mayUseFeedAi(card.vaultId)) return@clickable
                                         val profileLang = FeedAutoSummarizeCache.peekPrefs(accId)?.lang?.takeIf { it.isNotBlank() }
                                             ?: FeedInteractionsStore.profileOf(accId).lang.trim().takeIf { it.isNotBlank() }
                                         val targetLang = dev.notesapp.core.FeedDigest.resolveFeedCardSummaryLang(
@@ -1679,8 +1679,7 @@ private fun FeedCardExpandableAiSummary(
                                                 if (
                                                     model.accountId != accId ||
                                                     model.viewOnly ||
-                                                    card.vaultId in model.lockedVaults ||
-                                                    model.vault(card.vaultId)?.allowsOpenCloudAi != true
+                                                    !model.mayUseFeedAi(card.vaultId)
                                                 ) return@launch
                                                 val match = res.enriched.firstOrNull { it.cardId == card.id }
                                                 if (match != null && match.summary.isNotBlank()) {

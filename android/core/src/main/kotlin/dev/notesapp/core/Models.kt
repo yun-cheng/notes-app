@@ -652,9 +652,13 @@ data class Vault(
     }
     val allowsCloudTranslate: Boolean get() = !isEncrypted && cloud_translate != false
     val allowsPhotoOcr: Boolean get() = !isEncrypted && photo_ocr != false
-    /** True when this space is eligible for open Cloud AI features (Feed AI summaries, interactions, avatar proxy). */
-    val allowsOpenCloudAi: Boolean
-        get() = !isEncrypted && !isPrivate && pin == null && !hidden && !needsMemberPins && !isWithheld && allowsCloudTranslate
+    /**
+     * Whether a feed's posts here may be summarized, voted on and saved. A PIN keeps a space off the screen, not from the
+     * server; only encryption does that. What shows while it's locked is up to where it's shown.
+     */
+    val allowsFeedAi: Boolean get() = !isWithheld && allowsCloudTranslate
+    /** Whether a space with feed AI also has no PIN and isn't hidden, so what's made from it may show, and be kept, at any time. */
+    val isOpenToFeedAi: Boolean get() = allowsFeedAi && !isPrivate && pin == null && !hidden && !needsMemberPins
     fun isDiary(userId: String) = id == "diary-$userId"
     fun isDefault(userId: String) = id == "vault-$userId"
     fun isReports(userId: String) = id == "reports-$userId"
@@ -879,3 +883,11 @@ object AutoArchive {
         }
     }
 }
+
+/**
+ * The Feed Spaces with a PIN, or hidden, that are unlocked now, and other people's, whose owner may have a PIN on it that
+ * isn't told here. Encrypted ones too: the server uses none of their posts, but only names what was learned while no such
+ * space is locked.
+ */
+fun unlockedPrivateFeeds(vaults: List<Vault>, locked: Set<String>): List<String> =
+    vaults.filter { it.isFeedSpace && !it.isWithheld && it.id !in locked && (!it.isOpenToFeedAi || !it.isOwner) }.map { it.id }

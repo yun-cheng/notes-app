@@ -87,7 +87,7 @@ export function useEntryActions() {
 /** "3 links, in 2 entries". */
 export function countLine(items: readonly { card: Card }[], one: string, many: string): string {
   const entries = new Set(items.map((i) => i.card.id)).size;
-  return `${items.length === 1 ? `1 ${one}` : `${items.length} ${many}`}, in ${entries === 1 ? '1 entry' : `${entries} entries`}`;
+  return `${items.length === 1 ? `1 ${one}` : `${items.length.toLocaleString()} ${many}`}, in ${entries === 1 ? '1 entry' : `${entries.toLocaleString()} entries`}`;
 }
 
 /**

@@ -378,8 +378,8 @@ struct DayAgenda: View {
                         Text(span.card.displayTitle).foregroundStyle(span.card.isDone ? Theme.muted : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
-                    Text(span.from != span.to ? "\(DateKey.relativeDay(span.from, today: model.today)) – \(DateKey.relativeDay(span.to, today: model.today))" : span.card.dueTime ?? "")
-                        .font(.footnote).foregroundStyle(Theme.muted)
+                    Text(span.from != span.to ? "\(DateKey.relativeDay(span.from, today: model.today)) – \(DateKey.relativeDay(span.to, today: model.today))" : span.card.dueTime.map { TimeKey.format($0) } ?? "")
+                        .font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.trailing)
                 }
                 .padding(.vertical, 6)
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }

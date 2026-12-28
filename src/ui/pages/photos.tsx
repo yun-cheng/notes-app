@@ -554,7 +554,7 @@ export function PhotosPage() {
             />
           )}
           <p className="photos__count">
-            {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries} entries`}
+            {mediaCount(all)}, in {entries === 1 ? '1 entry' : `${entries.toLocaleString()} entries`}
             {stacksOn && stackTotal > 0 ? ` · ${plural(stackTotal, 'stack')}` : ''}
           </p>
           <div className="photos__canvas" ref={canvas} style={{ height: layout?.height }}>

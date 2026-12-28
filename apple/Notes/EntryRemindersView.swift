@@ -925,7 +925,7 @@ struct RemindersPage: View {
                                                 Text(preview).font(.body.weight(.medium)).foregroundStyle(Theme.text).lineLimit(2)
                                                 HStack(spacing: 5) {
                                                     Image(systemName: "clock").font(.caption2).foregroundStyle(Theme.accent)
-                                                    Text("Sends \(EntryReminders.formatReminderTime(s.sendAt, now: nowMs))").font(.caption).foregroundStyle(Theme.accent)
+                                                    Text("Sends \(EntryReminders.formatReminderTime(s.sendAt, now: nowMs))").font(.caption).foregroundStyle(Theme.accent).lineLimit(1).fixedSize()
                                                     if let v { Text("· \(v.resolveLockedDisplay(locked: locked).name)").font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }
                                                 }
                                             }
@@ -950,6 +950,7 @@ struct RemindersPage: View {
                                                 .buttonStyle(.plain)
                                                 .foregroundStyle(Theme.muted)
                                                 .help("Reschedule")
+                                                .accessibilityLabel("Reschedule")
 
                                             Button(role: .destructive) {
                                                 Task { @MainActor in
@@ -962,6 +963,7 @@ struct RemindersPage: View {
                                                 .buttonStyle(.plain)
                                                 .foregroundStyle(Theme.alert)
                                                 .help("Cancel")
+                                                .accessibilityLabel("Cancel this message")
                                         }
                                     }
                                     .padding(.vertical, 2)
@@ -990,7 +992,7 @@ struct RemindersPage: View {
                                                 Text(title).font(.body.weight(.medium)).foregroundStyle(Theme.text).lineLimit(2)
                                                 HStack(spacing: 5) {
                                                     Image(systemName: "bell").font(.caption2).foregroundStyle(Theme.accent)
-                                                    Text(EntryReminders.formatReminderTime(r.remindAt, now: nowMs)).font(.caption).foregroundStyle(Theme.accent)
+                                                    Text(EntryReminders.formatReminderTime(r.remindAt, now: nowMs)).font(.caption).foregroundStyle(Theme.accent).lineLimit(1).fixedSize()
                                                     if r.scope == "everyone" { Text("· Everyone").font(.caption).foregroundStyle(Theme.muted) }
                                                     if let v { Text("· \(v.resolveLockedDisplay(locked: locked).name)").font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }
                                                 }
@@ -1005,6 +1007,7 @@ struct RemindersPage: View {
                                                 .buttonStyle(.plain)
                                                 .foregroundStyle(Theme.muted)
                                                 .help("Change time")
+                                                .accessibilityLabel("Change time")
 
                                             Button(role: .destructive) {
                                                 Task { @MainActor in
@@ -1017,6 +1020,7 @@ struct RemindersPage: View {
                                                 .buttonStyle(.plain)
                                                 .foregroundStyle(Theme.alert)
                                                 .help("Clear reminder")
+                                                .accessibilityLabel("Clear reminder")
                                         }
                                     }
                                     .padding(.vertical, 2)
@@ -1024,9 +1028,16 @@ struct RemindersPage: View {
                             }
                         }
                     }
+                    #if os(iOS)
+                    // On the app's own ground, as every other page.
+                    .scrollContentBackground(.hidden)
+                    #endif
                 }
             }
         }
+        #if os(iOS)
+        .background(Theme.bg.ignoresSafeArea())
+        #endif
         .macSerifTitle("Reminders")
         .task { model.entryReminders.refresh(model: model) }
         .onChange(of: model.lockedVaults) { _, locked in

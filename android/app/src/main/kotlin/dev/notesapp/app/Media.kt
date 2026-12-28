@@ -334,7 +334,7 @@ private const val MAX_PHOTOS = 6
 fun mediaCount(items: List<Doc.Media>): String {
     val videos = items.count { it is Doc.Media.Video }
     val photos = items.size - videos
-    fun say(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
+    fun say(n: Int, one: String) = if (n == 1) "1 $one" else "${formatCount(n)} ${one}s"
     return when {
         photos > 0 && videos > 0 -> "${say(photos, "photo")} and ${say(videos, "video")}"
         videos > 0 -> say(videos, "video")
@@ -857,28 +857,29 @@ fun MediaViewer(
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.96f))) {
             val wideViewer = maxWidth >= 600.dp
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                val entryCard = entries[currentMedia.id]
+                    ?.takeUnless { it.vaultId in locked }
+                    ?.let { model.card(it.id) ?: it }
+                    ?.takeUnless { it.sealed || it.vaultId in locked }
+                val entryButton: @Composable (Card) -> Unit = { entry ->
+                    val label = entry.displayTitle.ifBlank { currentCaption.ifBlank { model.vault(entry.vaultId)?.name ?: "Untitled" } }
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f))
+                            .clickable { dismiss(); model.openEntry = entry.id }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(label, Modifier.weight(1f, fill = false), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(DateKey.relativeDay(dev.notesapp.core.Stream.entryDay(entry), model.today), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = Color.White)
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val entryCard = entries[currentMedia.id]
-                        ?.takeUnless { it.vaultId in locked }
-                        ?.let { model.card(it.id) ?: it }
-                        ?.takeUnless { it.sealed || it.vaultId in locked }
-                    if (entryCard != null) {
-                        val label = entryCard.displayTitle.ifBlank { currentCaption.ifBlank { model.vault(entryCard.vaultId)?.name ?: "Untitled" } }
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            Row(
-                                Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f))
-                                    .clickable { dismiss(); model.openEntry = entryCard.id }.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(label, Modifier.weight(1f, fill = false), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(DateKey.relativeDay(dev.notesapp.core.Stream.entryDay(entryCard), model.today), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
-                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = Color.White)
-                            }
-                        }
+                    if (wideViewer && entryCard != null) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { entryButton(entryCard) }
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
@@ -956,6 +957,8 @@ fun MediaViewer(
                     }
                     Icon(Icons.Outlined.Close, "Close", Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(onClick = dismiss).padding(9.dp), tint = Color.White)
                 }
+                // On a phone the buttons leave little room beside them, so it has a line of its own, as on the web.
+                if (!wideViewer && entryCard != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) { entryButton(entryCard) }
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     HorizontalPager(pager, Modifier.fillMaxSize()) { i ->

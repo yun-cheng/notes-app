@@ -39,7 +39,7 @@ import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { ShortMediaGroupProvider } from './shortMediaStore';
 import { SpacePickerDialog } from './SpacePickerDialog';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
-import { normalizeFeedTopic } from './feedQuickFilter';
+import { normalizeFeedTopic } from '../domain/feedFilters';
 import { FeedAvatar } from './FeedAvatar';
 import { canProxyFeedImageForVault } from './useFeedImageSrc';
 import { useFeedVote } from './useFeedVote';

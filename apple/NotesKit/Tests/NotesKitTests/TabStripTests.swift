@@ -52,6 +52,28 @@ struct TabStripTests {
         #expect(strip.closed.isEmpty)
     }
 
+    @Test func backStaysInTheSpace() {
+        func trail(_ pages: String...) -> [String] {
+            var strip = TabStrip(initial: pages[0])
+            for page in pages.dropFirst() {
+                strip.navigate(
+                    to: page, place: { $0 },
+                    space: { $0.hasPrefix("space") ? $0.split(separator: ":").last.map(String.init) : nil }, keepsSpace: { $0.hasPrefix("tag:") }
+                )
+            }
+            return strip.activeTrail
+        }
+        #expect(trail("space:a", "space-settings:a") == ["space:a"])
+        #expect(trail("space:a", "space-settings:a", "space-trash:a") == ["space:a", "space-settings:a"])
+        #expect(trail("space:a", "space-settings:a", "space:a").isEmpty)
+        #expect(trail("space:a", "space:b").isEmpty)
+        #expect(trail("space:a", "space-settings:a", "space-settings:b").isEmpty)
+        #expect(trail("photos", "space:a").isEmpty)
+        #expect(trail("space:a", "tag:work") == ["space:a"])
+        #expect(trail("space:a", "settings").isEmpty)
+        #expect(trail("tags", "tag:work") == ["tags"])
+    }
+
     @Test func shortcutsRelativeDuplicateReorderAndBulkClose() {
         var strip = TabStrip(initial: "t1")
         let t2 = strip.openTab("t2", afterActive: false)

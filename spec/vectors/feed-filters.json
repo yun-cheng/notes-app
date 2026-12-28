@@ -1,0 +1,89 @@
+{
+  "description": "The feed list's filter chips: the boards to pick from, a category's chip and what it matches, a post's #tag, the author's gender, and the topics with how each is doing.",
+  "sources": [
+    {
+      "name": "the most posts first, then by key; a sensitive board says so",
+      "space": "Daily news",
+      "sensitive": ["ptt:sex"],
+      "feeds": [
+        { "platform": "ptt", "pttBoard": "Stock" },
+        { "platform": "ptt", "pttBoard": "Sex" },
+        { "platform": "ptt", "pttBoard": "Stock" },
+        { "platform": "instagram", "author": "natgeo" }
+      ],
+      "expected": [
+        { "key": "ptt:stock", "label": "PTT Stock", "count": 2 },
+        { "key": "instagram", "label": "Instagram", "count": 1 },
+        { "key": "ptt:sex", "label": "PTT sex · Sensitive", "count": 1 }
+      ]
+    },
+    {
+      "name": "a space named after the site leaves its name out of the boards",
+      "space": "PTT boards",
+      "sensitive": [],
+      "feeds": [{ "platform": "ptt", "pttBoard": "Stock" }, { "platform": "dcard", "dcardForum": "tech_job" }],
+      "expected": [
+        { "key": "dcard:tech_job", "label": "Dcard 科技業", "count": 1 },
+        { "key": "ptt:stock", "label": "Stock", "count": 1 }
+      ]
+    }
+  ],
+  "platforms": [
+    { "name": "always in the same order", "present": ["rss", "dcard", "ptt", "threads"], "expected": ["Threads", "PTT", "Dcard", "RSS"] }
+  ],
+  "categoryLabels": [
+    { "space": "PTT", "category": "新聞", "sourceKey": "ptt:stock", "expected": "Stock › 新聞" },
+    { "space": "Daily news", "category": "新聞", "sourceKey": "ptt:stock", "expected": "PTT Stock › 新聞" },
+    { "space": "PTT Stock", "category": "新聞", "sourceKey": "ptt:stock", "expected": "新聞" },
+    { "space": "Stock", "category": "新聞", "sourceKey": "ptt:stock", "expected": "新聞" },
+    { "space": null, "category": "新聞", "sourceKey": null, "expected": "新聞" }
+  ],
+  "categoryMatches": [
+    { "filter": { "category": "新聞", "sourceKey": "ptt:stock" }, "category": "新聞", "sourceKey": "ptt:stock", "expected": true },
+    { "filter": { "category": "新聞", "sourceKey": "ptt:stock" }, "category": "新聞", "sourceKey": "ptt:gossiping", "expected": false },
+    { "filter": { "category": "新聞", "sourceKey": "ptt:stock" }, "category": "問卦", "sourceKey": "ptt:stock", "expected": false },
+    { "filter": { "category": "新聞", "sourceKey": null }, "category": "新聞", "sourceKey": "ptt:gossiping", "expected": true },
+    { "filter": { "category": "新聞", "sourceKey": "ptt:stock" }, "category": null, "sourceKey": "ptt:stock", "expected": false }
+  ],
+  "tags": [
+    { "name": "one of the post's own tags", "tag": "leetcode", "title": "面試", "text": "", "topics": ["LeetCode"], "expected": true },
+    { "name": "written in the title", "tag": "LeetCode", "title": "聊聊 #LeetCode 刷題", "text": "", "topics": [], "expected": true },
+    { "name": "written in the text, full width", "tag": "美食", "title": "", "text": "今天（＃美食）", "topics": [], "expected": true },
+    { "name": "not part of a longer one or an address", "tag": "ai", "title": "See https://example.com/#aim and #airbnb", "text": "https://example.com/#ai", "topics": [], "expected": false },
+    { "name": "one with signs in it", "tag": "c++", "title": "學 #C++ 嗎", "text": "", "topics": [], "expected": true },
+    { "name": "no tag picked", "tag": "", "title": "", "text": "", "topics": [], "expected": true }
+  ],
+  "genders": [
+    { "filter": "M", "platform": "dcard", "gender": "M", "expected": true },
+    { "filter": "F", "platform": "dcard", "gender": "M", "expected": false },
+    { "filter": "other", "platform": "dcard", "gender": "D", "expected": true },
+    { "filter": "other", "platform": "dcard", "gender": null, "expected": true },
+    { "filter": "other", "platform": "ptt", "gender": null, "expected": false },
+    { "filter": "", "platform": "ptt", "gender": null, "expected": true }
+  ],
+  "topics": [
+    {
+      "name": "the most in the last 7 days first, with how each compares with the 7 before",
+      "now": 1790000000000,
+      "windowMs": 604800000,
+      "posts": [
+        { "id": "a", "hoursAgo": 1, "labels": ["AI", "#ai", "Chips"] },
+        { "id": "b", "hoursAgo": 30, "labels": ["ai", "Travel"] },
+        { "id": "c", "hoursAgo": 100, "labels": ["AI", "Travel"] },
+        { "id": "d", "hoursAgo": 200, "labels": ["AI", "Food"] },
+        { "id": "e", "hoursAgo": 250, "labels": ["Food", "Rail"] },
+        { "id": "f", "hoursAgo": 20, "labels": ["Food", "Rail"] },
+        { "id": "g", "hoursAgo": 400, "labels": ["Old"] },
+        { "id": "h", "hoursAgo": 260, "labels": ["Gone"] }
+      ],
+      "expected": [
+        { "label": "AI", "badge": "↑ +200%" },
+        { "label": "Travel", "badge": "NEW" },
+        { "label": "Food", "badge": "↘ -50%" },
+        { "label": "Rail", "badge": "1" },
+        { "label": "Chips", "badge": "1" },
+        { "label": "Gone", "badge": "↘ -100%" }
+      ]
+    }
+  ]
+}

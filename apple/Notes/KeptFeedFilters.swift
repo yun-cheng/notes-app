@@ -6,28 +6,12 @@ enum FeedStreamSortMode: String, CaseIterable {
     case oldest = "Oldest"
 }
 
-enum FeedGenderFilter: String, CaseIterable {
-    case all = ""
-    case male = "M"
-    case female = "F"
-    case other = "other"
-
-    var menuLabel: String {
-        switch self {
-        case .all: "All genders"
-        case .male: "Male (藍頭)"
-        case .female: "Female (粉頭)"
-        case .other: "Other / Unspecified"
-        }
-    }
-}
-
 /// What a feed is narrowed to and sorted by. Nil is the feed's own default.
 struct FeedFilters: Equatable {
     var mode: FeedNewsroomMode?
     var read: FeedReadFilter?
     var source: String?
-    var category: String?
+    var category: FeedCategoryPick?
     var time: FeedTimeRange = .all
     var gender: FeedGenderFilter = .all
     var pinnedOnly = false
@@ -37,7 +21,7 @@ struct FeedFilters: Equatable {
 }
 
 /// Each feed's filters and sort while the app is open, for coming back to it from a post, a page or another space.
-/// Sensitive, a topic and the search aren't kept, so they never show again unasked.
+/// Sensitive, a topic, a tag and the search aren't kept, so they never show again unasked.
 @MainActor
 final class KeptFeedFilters {
     static let shared = KeptFeedFilters()

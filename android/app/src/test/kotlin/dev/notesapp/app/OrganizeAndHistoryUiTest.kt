@@ -35,7 +35,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -159,7 +158,8 @@ class OrganizeAndHistoryUiTest {
         composeRule.onNodeWithContentDescription("Undo").performClick()
 
         NotesUiTestEnv.waitUntilUi(composeRule) { model.card(createdId)?.isDone == false }
-        assertEquals(SyncEngine.State.idle, model.syncStatus.state)
+        // The undo shows before it's sent.
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.syncStatus.state == SyncEngine.State.idle }
         assertFalse(model.card(createdId)!!.isDone)
     }
 

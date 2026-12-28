@@ -18,14 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,7 +52,6 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedDigest
 import dev.notesapp.core.FeedDisplay
-import dev.notesapp.core.FeedNewsroomMode
 import dev.notesapp.core.FeedStories
 import dev.notesapp.core.FeedStory
 import dev.notesapp.core.FeedTasteProfile
@@ -97,49 +89,6 @@ object FeedOrders {
     fun forgetAll() {
         synchronized(kept) { kept.clear() }
         generation++
-    }
-}
-
-/** The chip with the feed's six views. */
-@Composable
-fun FeedViewChip(mode: FeedNewsroomMode, canOpenBriefing: Boolean, onPick: (FeedNewsroomMode) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            Modifier
-                .semantics { contentDescription = "Feed view: ${mode.label}" }
-                .clip(RoundedCornerShape(999.dp))
-                .background(Theme.accentSoft)
-                .border(1.dp, Theme.accent, RoundedCornerShape(999.dp))
-                .clickable { open = true }
-                .padding(horizontal = 9.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(mode.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1)
-            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(13.dp), tint = Theme.accent)
-        }
-        DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Theme.raised) {
-            for (view in FeedNewsroomMode.entries) {
-                if (view == FeedNewsroomMode.BRIEFING && !canOpenBriefing) continue
-                val on = view == mode
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            view.label,
-                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (on) Theme.accent else Theme.text,
-                        )
-                    },
-                    trailingIcon = when {
-                        on -> ({ Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = Theme.accent) })
-                        view == FeedNewsroomMode.BRIEFING -> ({ Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = Theme.muted) })
-                        else -> null
-                    },
-                    onClick = { open = false; onPick(view) },
-                )
-            }
-        }
     }
 }
 

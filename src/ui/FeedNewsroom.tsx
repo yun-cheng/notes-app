@@ -12,6 +12,7 @@ import {
   FEED_KIND_LABELS,
   feedAuthorKey,
   feedLabelKey,
+  feedTrendBadge,
   groupAndRankFeedCards,
   hasVisualFeedMedia,
   resolveFeedCardSummaryLang,
@@ -20,7 +21,6 @@ import {
   type FeedBriefingWindow,
   type FeedCardAi,
   type FeedFeedbackSignal,
-  type FeedLabelTrend,
   type FeedStoryCluster,
   type FeedTasteProfile,
   type FeedTasteSuggestion,
@@ -36,6 +36,7 @@ import {
   parseFeedTitle,
   type FeedTimeRange,
 } from '../domain/feedDisplay';
+import { formatFeedCategoryFilterLabel, type FeedCategoryFilter, type FeedGenderFilter } from '../domain/feedFilters';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
 import type { NoteCard, TodoCard } from '../domain/types';
@@ -76,13 +77,10 @@ import {
 import { STREAM_END } from './ScrollJump';
 import { useLiveFeedCommentCounts } from './feedCommentCounts';
 import {
-  formatFeedCategoryFilterLabel,
   isFeedQuickCategoryActive,
   isFeedQuickSourceActive,
   isFeedQuickTopicActive,
   useFeedQuickFilter,
-  type FeedCategoryFilter,
-  type FeedGenderFilter,
 } from './feedQuickFilter';
 import { markFeedCardRead, useReadFeedIds, useReadFeedTimes } from './feedReadState';
 import {
@@ -182,14 +180,6 @@ const WINDOW_MS: Record<FeedBriefingWindow, number> = {
   '7d': 7 * 86_400_000,
   '30d': 30 * 86_400_000,
 };
-
-function trendBadgeText(t: FeedLabelTrend): string {
-  if (t.status === 'new') return 'NEW';
-  if (t.status === 'spiking' && t.deltaPct !== null) return `↑ +${t.deltaPct}%`;
-  if (t.status === 'rising' && t.deltaPct !== null) return `↗ +${t.deltaPct}%`;
-  if (t.status === 'cooling' && t.deltaPct !== null) return `↘ ${t.deltaPct}%`;
-  return `${t.recentCount}`;
-}
 
 function NewsroomCardMenuHost({
   card,
@@ -2238,7 +2228,7 @@ export default function FeedNewsroom({
       ...trends.slice(0, 30).map((t) => ({
         key: t.key,
         label: `#${t.label}`,
-        hint: trendBadgeText(t),
+        hint: feedTrendBadge(t),
         checked: feedLabelKey(selectedLabel) === t.key,
         onPick: () => setSelectedLabel(t.label),
       })),
@@ -2529,7 +2519,7 @@ export default function FeedNewsroom({
                           <div className="newsroom-radar__top">
                             <strong>#{t.label}</strong>
                             <span className={`newsroom-radar__badge newsroom-radar__badge--${t.status}`}>
-                              {trendBadgeText(t)}
+                              {feedTrendBadge(t)}
                             </span>
                           </div>
                           <span className="newsroom-radar__meta">

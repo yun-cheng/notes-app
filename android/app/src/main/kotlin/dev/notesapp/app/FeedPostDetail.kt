@@ -112,6 +112,8 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.DcardParser
 import dev.notesapp.core.DcardQuotedPost
 import dev.notesapp.core.Doc
+import dev.notesapp.core.FeedCategoryPick
+import dev.notesapp.core.FeedDigest
 import dev.notesapp.core.FeedDisplay
 import dev.notesapp.core.FeedLinks
 import dev.notesapp.core.ForwardEntry
@@ -601,15 +603,8 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                         fontWeight = FontWeight.Medium,
                                         color = Theme.accent,
                                         modifier = Modifier.clickable {
-                                            applyQuickFilterAndReturn(
-                                                FeedQuickFilter(
-                                                    vaultId = card.vaultId,
-                                                    kind = FeedQuickFilter.Kind.SOURCE,
-                                                    value = header.sourceLabel,
-                                                    label = dest,
-                                                    sourceKey = dev.notesapp.core.FeedDigest.feedSourceKey(feed).takeIf { it.isNotEmpty() },
-                                                ),
-                                            )
+                                            val key = FeedDigest.feedSourceKey(feed)
+                                            if (key.isNotEmpty()) applyQuickFilterAndReturn(FeedQuickFilter.Source(card.vaultId, key))
                                         },
                                     )
                                 }
@@ -624,7 +619,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(Theme.accentSoft)
                                             .clickable {
-                                                applyQuickFilterAndReturn(FeedQuickFilter(card.vaultId, FeedQuickFilter.Kind.CATEGORY, cat, cat))
+                                                applyQuickFilterAndReturn(FeedQuickFilter.Category(card.vaultId, FeedCategoryPick(cat, FeedDigest.feedSourceKey(feed).takeIf(String::isNotEmpty))))
                                             }
                                             .padding(horizontal = 6.dp, vertical = 1.dp),
                                     )
@@ -711,7 +706,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                     .background(Theme.sunken)
                                     .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
                                     .clickable {
-                                        applyQuickFilterAndReturn(FeedQuickFilter(card.vaultId, FeedQuickFilter.Kind.TOPIC, topic, "#$topic"))
+                                        applyQuickFilterAndReturn(FeedQuickFilter.Tag(card.vaultId, topic))
                                     }
                                     .padding(horizontal = 9.dp, vertical = 4.dp),
                             )

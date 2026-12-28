@@ -722,7 +722,8 @@ class AppModel(internal val context: Context, val site: String) {
                     val top = pick.card
                     when {
                         top != null -> {
-                            val text = Translations.translatedSnippetForCard(top, this) ?: top.displayTitle
+                            val text = Translations.translatedSnippetForCard(top, this)
+                                ?: dev.notesapp.core.FeedDisplay.parseFeedTitle(top.feed, top.title).second.ifBlank { top.displayTitle }
                             val displayAt = if (lastAt > 0L) lastAt else top.createdAt
                             VaultPreview(displayAt, text, formatTime(top.createdAt))
                         }
@@ -738,12 +739,16 @@ class AppModel(internal val context: Context, val site: String) {
                     val last = latestByVault[v.id]
                     if (last == null) VaultPreview(0L, v.chat?.description ?: "No messages yet", "")
                     else {
-                        val text = if (last.viewOnce) last.displayTitle else (Translations.translatedSnippetForCard(last, this) ?: last.displayTitle)
+                        val own = dev.notesapp.core.SpacePresence.isOwnAuthor(last.author?.id, accountId, v)
+                        val text = when {
+                            last.viewOnce -> last.displayTitle
+                            own && last.type == CardType.note && last.service == "pinned" -> dev.notesapp.core.SpaceEvents.pinLine("You", last.replyTo?.preview)
+                            else -> Translations.translatedSnippetForCard(last, this) ?: last.displayTitle
+                        }
                         val showAuthorPrefix = v.isChatSpace && !v.isSavedMessages && !isOneOnOne(v)
                         val author = last.author
                         val preview = if (showAuthorPrefix && !last.isService && author != null) {
-                            val prefix = if (author.id == accountId) "You" else author.name
-                            "$prefix: $text"
+                            "${if (own) "You" else author.name}: $text"
                         } else text
                         VaultPreview(last.createdAt, preview, formatTime(last.createdAt))
                     }

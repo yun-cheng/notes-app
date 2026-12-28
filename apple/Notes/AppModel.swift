@@ -886,10 +886,12 @@ final class AppModel {
                     )
                 }
             } else if let last = latestNonSensitiveByVault[v.id] {
+                let ownIds = [accountId, v.my_alias_id].compactMap(\.self)
+                let own = last.author.map { ownIds.contains($0.id) } ?? false
                 let text: String
                 if last.viewOnce {
-                    text = "View-once message"
-                } else if last.type == .note && last.serviceKind == .pinned && last.author?.id == accountId {
+                    text = last.displayTitle
+                } else if last.type == .note && last.serviceKind == .pinned && own {
                     text = SpaceEvents.pinLine(who: "You", quote: last.replyTo?.preview)
                 } else {
                     text = Translations.shared.translatedSnippetForCard(last, model: self) ?? last.displayTitle
@@ -898,8 +900,7 @@ final class AppModel {
                 let showPrefix = v.isChatSpace && !v.isSavedMessages && !v.isOneOnOne(others: others) && !last.isService
                 let preview: String
                 if showPrefix, let author = last.author {
-                    let prefix = author.id == accountId ? "You" : author.name
-                    preview = "\(prefix): \(text)"
+                    preview = "\(own ? "You" : author.name): \(text)"
                 } else {
                     preview = text
                 }

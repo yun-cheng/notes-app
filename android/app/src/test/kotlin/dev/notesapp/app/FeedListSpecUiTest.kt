@@ -2,15 +2,18 @@ package dev.notesapp.app
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.CardFeedSource
@@ -18,11 +21,13 @@ import dev.notesapp.core.DcardComment
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedCardAi
 import dev.notesapp.core.SpaceFeedSettings
+import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultChatSettings
 import dev.notesapp.core.j
 import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -105,6 +110,37 @@ class FeedListSpecUiTest {
         waitFor(item)
         composeRule.onNodeWithText(item).performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun aSaveDoesNotWaitForALikeStillBeingSent() {
+        open(mapOf("p-1" to post("One", 5)))
+        waitFor("One")
+        val gate = java.util.concurrent.CountDownLatch(1).also { server.voteGate = it }
+        try {
+            val card = model.card("p-1")!!
+            composeRule.runOnUiThread {
+                model.scope.launch { FeedInteractionsStore.setVote(model.accountId, card, model.vault(card.vaultId), false, 1, model.api) }
+                model.scope.launch { FeedInteractionsStore.setSaved(model.accountId, card, model.vault(card.vaultId), false, true, model.api) }
+            }
+            NotesUiTestEnv.waitUntil { server.feedbackRequests.any { (it["signal"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "save" } }
+        } finally {
+            gate.countDown()
+        }
+        NotesUiTestEnv.waitUntil { server.feedVotesByCard["p-1"] == 1 && server.feedSavedByCard.containsKey("p-1") }
+    }
+
+    @Test
+    fun refreshIsAtHandWhileReadPostsWaitToGo() {
+        open(mapOf("p-1" to post("One", 5), "p-2" to post("Two", 10)))
+        waitFor("One")
+        assertFalse(says("Refresh feed & scroll to top"))
+        composeRule.runOnUiThread { model.markFeedCardRead("p-1") }
+        waitToSay("Refresh feed & hide 1 read post")
+        assertTrue(shown("One"))
+        press("Refresh feed & hide 1 read post")
+        NotesUiTestEnv.waitUntilUi(composeRule) { !shown("One") && !says("Refresh feed & hide 1 read post") }
+        assertTrue(shown("Two"))
     }
 
     @Test
@@ -321,6 +357,69 @@ class FeedListSpecUiTest {
         waitFor("Manage feed sources")
         composeRule.onNodeWithText("Manage feed sources").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) { model.page == Page.SpaceSettings("v-list", SpaceSettingsSection.Feeds) }
+    }
+
+    private fun says(description: String) = composeRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
+    private fun waitToSay(description: String) = NotesUiTestEnv.waitUntilUi(composeRule) { says(description) }
+    private fun press(description: String) = composeRule.onNodeWithContentDescription(description).performSemanticsAction(SemanticsActions.OnClick)
+
+    @Test
+    fun aCategoryPressedOnAPostFiltersByItsBoardAndPressedAgainClears() {
+        open(mapOf("a" to ptt("[新聞] Alpha", 5), "b" to ptt("[心得] Beta", 6), "c" to post("Gamma", 7)))
+        waitFor("Gamma")
+        assertEquals("Alpha", model.vaultPreviews()["v-list"]?.preview)
+        composeRule.onNodeWithText("新聞").performClick()
+        waitToSay("Clear category filter: PTT Stock › 新聞")
+        assertTrue(shown("Alpha"))
+        assertFalse(shown("Beta"))
+        assertFalse(shown("Gamma"))
+        composeRule.onNodeWithText("新聞").performClick()
+        waitFor("Gamma")
+        assertFalse(says("Clear category filter: PTT Stock › 新聞"))
+
+        // Another board's posts can't be in it.
+        composeRule.onNodeWithText("新聞").performClick()
+        waitToSay("Clear category filter: PTT Stock › 新聞")
+        press("Filter by source: All")
+        composeRule.onNodeWithText("2").assertExists()
+        composeRule.onAllNodesWithText("Dcard", substring = true)[0].performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("Gamma")
+        assertFalse(says("Clear category filter: PTT Stock › 新聞"))
+        assertFalse(shown("Alpha"))
+    }
+
+    @Test
+    fun topicsAreTheSummariesAndSayHowTheyDo() {
+        server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-list", summary = "Short of it", labels = listOf("AI"), kind = "deep-dive")
+        open(mapOf("a" to post("Alpha", 5), "b" to post("Beta", 6)), forYou)
+        waitToSay("Filter by topic: All topics")
+        assertTrue(shown("Deep dive"))
+        press("Filter by topic: All topics")
+        composeRule.onAllNodesWithText("#AI").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        waitToSay("Filter by topic: #AI")
+        assertTrue(shown("Alpha"))
+        assertFalse(shown("Beta"))
+        press("Filter by read status: Unread")
+        composeRule.onNodeWithText("Read").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("No read posts yet.")
+    }
+
+    @Test
+    fun allFeedsFiltersBySiteAndHasNoTimeOrPinned() {
+        val pinned = Json.parseToJsonElement(post("Gamma", 7)).jsonObject + ("pinnedAt" to j(1_000L))
+        open(mapOf("a" to ptt("[新聞] Alpha", 5), "c" to JsonObject(pinned).toString()))
+        waitToSay("Filter by time: All time")
+        assertTrue(says("Filter pinned posts"))
+        composeRule.runOnIdle { model.page = Page.Journal(StreamFilter(feeds = true)) }
+        waitToSay("Filter by platform: All")
+        waitFor("Gamma")
+        assertFalse(says("Filter by time: All time"))
+        assertFalse(says("Filter pinned posts"))
+        // A board pressed on a post picks its site.
+        composeRule.onNodeWithText("PTT Stock").performClick()
+        waitToSay("Filter by platform: PTT")
+        assertTrue(shown("Alpha"))
+        assertFalse(shown("Gamma"))
     }
 
     private fun ptt(title: String, minutesAgo: Int, images: List<String> = emptyList()) = jobj(

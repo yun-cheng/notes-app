@@ -125,8 +125,13 @@ fun FeedNewsroomSheet(
     var askError by remember(vault?.id) { mutableStateOf<String?>(null) }
     var askReqSeq by remember(vault?.id) { mutableIntStateOf(0) }
 
-    val trends = remember(cards, cardAiById) {
-        FeedDigest.computeLabelTrends(cards, cardAiById, maxTrends = 8)
+    val trends = remember(cards, cardAiById, windowKey) {
+        val days = when (windowKey) {
+            "24h" -> 1L
+            "7d" -> 7L
+            else -> 30L
+        }
+        FeedDigest.computeLabelTrends(cards, cardAiById, System.currentTimeMillis(), days * 86_400_000L).take(8)
     }
 
     fun loadBriefing(force: Boolean) {
@@ -352,14 +357,6 @@ fun FeedNewsroomSheet(
                                 ) {
                                     for (t in trends) {
                                         val active = selectedLabel.equals(t.label, ignoreCase = true)
-                                        val pct = t.changePct
-                                        val badge = when {
-                                            pct == null -> "NEW"
-                                            pct >= 50 -> "↑ +${pct}%"
-                                            pct > 0 -> "↗ +${pct}%"
-                                            pct < -20 -> "↘ ${pct}%"
-                                            else -> "${t.recentCount}"
-                                        }
                                         Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
@@ -373,7 +370,7 @@ fun FeedNewsroomSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text("#${t.label}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.text)
-                                            Text(badge, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                                            Text(t.badge, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
                                         }
                                     }
                                 }

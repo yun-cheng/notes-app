@@ -148,4 +148,17 @@ class FeedStoriesTest {
         assertTrue(FeedDigest.InterestTerm("ai").matches("台積電ai晶片"))
         assertFalse(FeedDigest.InterestTerm("ai").matches("main street"))
     }
+
+    /** As NotesKit's `hotWeighsLikesAgainstAge`. */
+    @Test
+    fun hotWeighsLikesAgainstAge() {
+        val hour = 3_600_000L
+        val now = 1000 * hour
+        fun post(id: String, at: Long, likes: Int?) = Card(
+            id, "feed", 1, false, at,
+            jobj("type" to j("note"), "createdAt" to j(at), "feed" to buildJsonObject { put("platform", "dcard"); likes?.let { put("dcardLikeCount", it) } }),
+        )
+        val posts = listOf(post("old", now - 200 * hour, 500), post("fresh", now - hour, 60), post("none", now, null))
+        assertEquals(listOf("fresh", "old", "none"), FeedStories.byHeat(posts, now).map { it.id })
+    }
 }

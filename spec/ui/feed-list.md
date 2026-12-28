@@ -42,7 +42,7 @@ spaces) and ⋯, or a settings gear for all feeds (not in view-only). Second row
 Posts on the same story within 7 days share one card, the best first, with a button for the rest.
 
 **Latest:** the same column, but separate cards under day headings that stay in view. A card has no avatar, score, summary or
-⋯. It has ↗ to the original, a 2-line title, a 5-line preview, photos, tags, up to 3 link cards (an address with a card isn't in the
+⋯. It has ↗ to the original, a 2-line title, a 5-line preview, photos, tags, up to 3 link cards (never for the post's own photos; an address with a card isn't in the
 preview too, unless there are words with it), then Like, PTT's push score, Comments, Save,
 views and time.
 

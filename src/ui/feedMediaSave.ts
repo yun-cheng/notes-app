@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { canonicalFeedImageUrl, collectFeedEntryPhotoUrls } from '../domain/feedDisplay';
-import { normalizePttImageUrl } from '../domain/pttParser';
+import { withSavedPhotos } from '../domain/feedPostMedia';
 import type { JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { VaultClosed } from '../photos/service';
 import { useServices } from '../state/CardsContext';
@@ -11,8 +11,6 @@ import { useToast } from './Toast';
 import { usePermissions } from './viewOnly';
 
 type SaveProgress = { done: number; total: number };
-
-const MAX_ARCHIVED_URLS = 60;
 
 /**
  * Module-level per-card save lock shared across `EntryMenu` and `FeedPhotoLightbox` so unmounting a context menu
@@ -176,47 +174,13 @@ export function useSaveFeedImagesToDrive(card: NoteCard | TodoCard | undefined) 
             abortReason = 'moved';
             return null;
           }
-          const existingBlocks = (latest.content.content ?? []).filter(
-            (b) => !(b.type === 'paragraph' && (!b.content || b.content.length === 0)),
-          );
-          const nextContent: JSONNode = {
-            type: 'doc',
-            content: [...savedNodes, ...(existingBlocks.length ? existingBlocks : [{ type: 'paragraph' }])],
-          };
-          if (!latest.feed) {
-            if (myEpoch === saveEpoch) opts?.onBeforePatch?.(savedUrlToPhotoId);
-            return { content: nextContent };
-          }
-
-          const latestImages = latest.feed.images ?? [];
-          const feedImageSet = new Set(
-            latestImages.map((u) => normalizePttImageUrl(u) ?? u).filter((u): u is string => typeof u === 'string' && u.length > 0),
-          );
-          const remainingImages = latestImages.filter((u) => {
-            if (savedUrls.has(u)) return false;
-            const norm = canonicalFeedImageUrl(u, feedImageSet);
-            return !(norm && savedUrls.has(norm));
-          });
-
-          const archivedSet = new Set<string>(latest.feed.archivedImages ?? []);
-          for (const u of savedUrls) {
-            const norm = canonicalFeedImageUrl(u, feedImageSet) ?? u;
-            if (norm.startsWith('https://') || norm.startsWith('http://')) archivedSet.add(norm);
-          }
-          const nextArchived = [...archivedSet].slice(-MAX_ARCHIVED_URLS);
-
-          const { images: _drop, archivedImages: _dropArchived, ...feedRest } = latest.feed;
-          const nextFeed = {
-            ...feedRest,
-            ...(remainingImages.length ? { images: remainingImages } : {}),
-            ...(nextArchived.length ? { archivedImages: nextArchived } : {}),
-          };
+          const next = withSavedPhotos(latest, savedNodes, savedUrls);
           // Notify callers (e.g. lightbox URL->photoId remapping) inside build after guards pass so liveQuery
           // sees the remapping immediately on putCards without firing on deleted/sealed/moved cards.
           if (myEpoch === saveEpoch) {
             opts?.onBeforePatch?.(savedUrlToPhotoId);
           }
-          return { content: nextContent, feed: nextFeed };
+          return next;
         });
 
         if (!updated) {

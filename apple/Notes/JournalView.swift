@@ -2553,6 +2553,21 @@ struct JournalView: View {
 
         if isFeedSpaceStream && card.feed != nil && !isPicking {
             feedRow(card)
+        } else if isFeedSpaceStream && card.feed != nil {
+            // Picking, a post keeps its look, and anywhere on it picks it.
+            feedPostCard(card, place: effectiveFeedViewMode == .stream ? .latest : .alone)
+                .allowsHitTesting(false)
+                .overlay {
+                    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    if isPicked { shape.fill(Theme.accent.opacity(0.12)).overlay(shape.strokeBorder(Theme.accent, lineWidth: 2)) }
+                }
+                .contentShape(Rectangle())
+                #if os(iOS)
+                .onTapGesture(perform: onPick)
+                #endif
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(isPicked ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction(named: isPicked ? "Unselect" : "Select", onPick)
         } else if MediaEntry.isPureMedia(card) {
             MediaBubbleView(
                 card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
@@ -2589,7 +2604,7 @@ struct JournalView: View {
                 feedPostCard(item.card, ranked: item, place: .related)
             }
         } else {
-            feedPostCard(card, ranked: story?.primary)
+            feedPostCard(card, ranked: story?.primary, place: effectiveFeedViewMode == .stream ? .latest : .alone)
         }
     }
 
@@ -2654,7 +2669,8 @@ struct JournalView: View {
                 } else {
                     feedLabelFilter = label
                 }
-            }
+            },
+            onSelect: place == .latest ? { picked = [card.id] } : nil
         )
         .onAppear {
             guard tracksFeedSkips, place == .alone || place == .story,

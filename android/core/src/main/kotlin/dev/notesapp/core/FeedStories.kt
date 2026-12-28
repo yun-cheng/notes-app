@@ -287,4 +287,14 @@ object FeedStories {
             .thenByDescending { it.score }
             .thenByDescending { it.primary.card.createdAt },
     )
+
+    /** Hot, in Latest: the most likes and comments for its age, then the most pushes or likes, then the newer. */
+    fun byHeat(cards: List<Card>, now: Long): List<Card> {
+        fun heat(card: Card) = FeedDigest.computeRawEngagement(card.feed)?.let { FeedDigest.computePostVelocity(it, maxOf(0, now - card.createdAt)) } ?: 0.0
+        return cards.map { it to heat(it) }.sortedWith(
+            compareByDescending<Pair<Card, Double>> { it.second }
+                .thenByDescending { (card) -> card.feed?.let { it.pttPushScore ?: it.dcardLikeCount } ?: 0 }
+                .thenByDescending { it.first.createdAt }.thenByDescending { it.first.id },
+        ).map { it.first }
+    }
 }

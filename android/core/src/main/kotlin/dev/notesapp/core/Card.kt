@@ -398,7 +398,7 @@ data class CardFeedSource(
             val o = e as? JsonObject ?: return null
             val platform = o["platform"].str?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val imgs = o["images"].arr?.mapNotNull { PttFeeds.safeHttpUrl(it.str) }?.take(12) ?: emptyList()
-            val archived = o["archivedImages"].arr?.mapNotNull { PttFeeds.safeHttpUrl(it.str) }?.take(12) ?: emptyList()
+            val archived = o["archivedImages"].arr?.mapNotNull { PttFeeds.safeHttpUrl(it.str) }?.take(60) ?: emptyList()
             val topics = o["dcardTopics"].arr?.mapNotNull { it.str?.trim()?.take(30)?.takeIf { s -> s.isNotEmpty() } }?.distinct()?.take(8) ?: emptyList()
             val quoted = o["dcardQuotedPosts"].arr?.mapNotNull(DcardQuotedPost::from)?.take(3) ?: emptyList()
             val rawComments = o["dcardComments"].arr?.mapNotNull(DcardComment::from)?.take(50) ?: emptyList()

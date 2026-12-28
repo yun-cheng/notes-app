@@ -4,7 +4,7 @@ import { MediaAlbum } from './MediaAlbum';
 import { useLocation, useNavigate } from 'react-router';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
-import { displayPhotoId, fileAttachments, liveMotion, isAudio, isVideo, linkUrls, mediaItems, siteName, splitLinks, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { displayPhotoId, fileAttachments, liveMotion, isAudio, isVideo, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
 import { safeHttpHref } from '../domain/feedParser';
 import { isPureMedia } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
@@ -27,7 +27,7 @@ import { FileChip } from './files';
 import { ContextMenu, PhotoItems, Shield, VideoItems, type Point } from './EntryMenu';
 import { Icon } from './Icon';
 import { useLinkPreview } from './useLinkPreview';
-import { sameLinkKey } from '../domain/linkAddress';
+import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS } from '../domain/feedPostMedia';
 import { isShortMediaDestructiveUrl, isShortMediaHostedUrl, parseShortMediaLink } from '../domain/shortMediaLink';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useBackdropClose } from './useBackdrop';
@@ -65,37 +65,17 @@ export function mediaCount(items: readonly Media[]): string {
 }
 
 const MAX_PHOTOS = 6;
-const MAX_LINKS = 3;
-
-/** One key for the addresses of one page, or of one shared photo. */
-const cardedLinkKey = (url: string) => {
-  const sm = parseShortMediaLink(url);
-  return sm ? `sm:${sm.canonicalUrl}` : (sameLinkKey(url) ?? url);
-};
 
 /** An entry's photos and videos, its voice messages, files and web links, worked out again only when its text changes. */
 function useAttached(card: Card) {
+  const { content } = card;
+  const title = card.type === 'tag' ? '' : card.title;
+  const feed = card.type === 'tag' ? undefined : card.feed;
   return useMemo(() => {
-    const all = fileAttachments(card.content);
-    const rawLinks = linkUrls(card.content);
-    // Single-line todos store their text in `card.title`; include any `lurl.cc`/`myppt.cc` links there too,
-    // and show one page once, however its address was shared.
-    const found: string[] = [];
-    const seen = new Set<string>();
-    const addLink = (url: string) => {
-      const key = cardedLinkKey(url);
-      if (seen.has(key)) return;
-      seen.add(key);
-      found.push(url);
-    };
-    if (card.type !== 'tag' && card.title) {
-      for (const part of splitLinks(card.title)) {
-        if (part.href && parseShortMediaLink(part.href)) addLink(part.href);
-      }
-    }
-    for (const url of rawLinks) addLink(url);
-    return { photos: mediaItems(card.content), voices: all.filter(isAudio), files: all.filter((f) => !isVideo(f) && !isAudio(f)), found };
-  }, [card.content, card.type, card.type === 'tag' ? '' : card.title]);
+    const all = fileAttachments(content);
+    const found = linksToCard({ title, content, feed });
+    return { photos: mediaItems(content), voices: all.filter(isAudio), files: all.filter((f) => !isVideo(f) && !isAudio(f)), found };
+  }, [content, title, feed]);
 }
 
 /** The entry's own style, from its style menu, or else the device's setting. */
@@ -212,9 +192,6 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card, includePureMe
   );
 });
 
-/** What `previewParts` writes before a list's item. */
-const LIST_MARKER = /^(?:[•☐☑]|\d+\.)\s+/;
-
 /**
  * Whether a line of a feed post's bubble is only addresses that have their cards under the text, so they needn't be
  * written as well. A source often gives a post's links again at its end.
@@ -223,12 +200,8 @@ export function useIsCardedAddress(card: Card): (line: string) => boolean {
   const off = usePreview(card).links === 'off' || card.type === 'tag' || !card.feed;
   const { found } = useAttached(card);
   return useMemo(() => {
-    const keys = new Set(off ? [] : found.filter((url) => !isShortMediaDestructiveUrl(url)).slice(0, MAX_LINKS).map(cardedLinkKey));
-    return (line) => {
-      if (!keys.size) return false;
-      const parts = splitLinks(line.trim().replace(LIST_MARKER, ''));
-      return parts.some((p) => p.href) && parts.every((p) => (p.href ? keys.has(cardedLinkKey(p.href)) : /^[\s.。,，;；!！]*$/.test(p.text)));
-    };
+    const keys = new Set(off ? [] : found.slice(0, MAX_LINK_CARDS).map(linkCardKey));
+    return (line) => isOnlyCardedLinks(line, keys);
   }, [off, found]);
 }
 
@@ -248,7 +221,7 @@ export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card 
     return !!vault && !vault.encryption && !vault.withheld && !v.locked.has(card.vaultId) && !v.keyring.isEncrypted(card.vaultId);
   });
   const { voices, files, found } = useAttached(card);
-  const links = prefs.links === 'off' ? [] : found.filter((url) => !isShortMediaDestructiveUrl(url));
+  const links = prefs.links === 'off' ? [] : found;
   if (isPureMedia(card) || (!voices.length && !files.length && !links.length)) return null;
   return (
     <div className="attached-files">
@@ -263,7 +236,7 @@ export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card 
       {files.map((file) => (
         <FileChip key={file.id} file={file} vaultId={card.vaultId} />
       ))}
-      {links.slice(0, MAX_LINKS).map((url) => {
+      {links.slice(0, MAX_LINK_CARDS).map((url) => {
         const sm = parseShortMediaLink(url);
         if (sm) {
           return (
@@ -279,7 +252,7 @@ export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card 
         }
         return <LinkCard key={url} url={url} preview={previews} compact={prefs.links === 'compact'} />;
       })}
-      {links.length > MAX_LINKS && <span className="attachments__more">and {links.length - MAX_LINKS} more links</span>}
+      {links.length > MAX_LINK_CARDS && <span className="attachments__more">and {links.length - MAX_LINK_CARDS} more links</span>}
     </div>
   );
 });

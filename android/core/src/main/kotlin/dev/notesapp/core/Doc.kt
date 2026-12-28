@@ -395,7 +395,8 @@ object Doc {
 
     // Links
 
-    private val urlInText = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
+    /** A web address in text. It stops before trailing punctuation or CJK punctuation. */
+    private val urlInText = Regex("""\bhttps?://[^\s<>"'，。、；：！？（）【】「」『』《》]*[^\s<>"'.,;:!?)\]｝}，。、；：！？（）【】「」『』《》]""")
 
     /** Text cut into plain runs and web addresses. */
     fun splitLinks(text: String): List<Pair<String, String?>> {

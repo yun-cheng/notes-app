@@ -428,6 +428,28 @@ class SpecVectorsTest {
     }
 
     @Test
+    fun matchesFeedPostMediaVectors() {
+        for (c in requireArray(loadVector("feed-post-media.json"), "posts")) {
+            val name = requireStr(c, "name", "feed-post-media")
+            fun words(field: String) = json.decodeFromJsonElement(ListSerializer(String.serializer()), assertNotNull(c[field], "Missing $field in $name"))
+            val raw = assertNotNull(c["card"].obj, "Missing card in $name")
+            val card = Card("c1", "v1", 1, false, 1, JsonObject(raw + ("type" to j("note"))))
+            val feed = assertNotNull(card.feed, "$name: feed")
+            val links = FeedPostMedia.linksToCard(card.title, card.content, feed)
+            assertEquals(words("expectedLinks"), links, "$name: links")
+            val keys = links.take(FeedPostMedia.MAX_LINK_CARDS).map(FeedPostMedia::linkCardKey).toSet()
+            val carded = json.decodeFromJsonElement(ListSerializer(Boolean.serializer()), assertNotNull(c["expectedCarded"]))
+            assertEquals(carded, words("lines").map { FeedPostMedia.isOnlyCardedLinks(it, keys) }, "$name: lines")
+            assertEquals(words("expectedPhotos"), FeedPostMedia.photoUrls(card.content, feed), "$name: photos")
+            val urls = words("savedUrls")
+            val nodes = urls.indices.map { jobj("type" to j("photo"), "attrs" to jobj("id" to j("p$it"))) }
+            val (content, source) = FeedPostMedia.withSavedPhotos(card.content, assertNotNull(raw["feed"].obj), nodes, urls)
+            assertEquals<JsonElement?>(c["expectedSaved"]["content"], content, "$name: saved text")
+            assertEquals<JsonElement?>(c["expectedSaved"]["feed"], source, "$name: saved source")
+        }
+    }
+
+    @Test
     fun matchesFeedBoardAiVectors() {
         for (c in requireArray(loadVector("feed-board-ai.json"), "toggles")) {
             val name = requireStr(c, "name", "feed-board-ai")

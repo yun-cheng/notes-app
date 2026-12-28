@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.CardFeedSource
 import dev.notesapp.core.DcardComment
@@ -21,6 +23,9 @@ import dev.notesapp.core.VaultChatSettings
 import dev.notesapp.core.j
 import dev.notesapp.core.jarr
 import dev.notesapp.core.jobj
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,8 +96,12 @@ class FeedListSpecUiTest {
     private fun waitForToast(text: String) = NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message == text }
     private fun top(text: String) = composeRule.onNodeWithText(text).fetchSemanticsNode().positionInRoot.y
 
-    private fun pickFromMenu(item: String) {
-        composeRule.onNodeWithContentDescription("Post actions").performClick()
+    private val forYou = SpaceFeedSettings(enabled = true, defaultMode = "for-you")
+
+    /** From ⋯, or in Latest, which has none, from a long press on [longPressed]. */
+    private fun pickFromMenu(item: String, longPressed: String? = null) {
+        if (longPressed == null) composeRule.onNodeWithContentDescription("Post actions").performClick()
+        else composeRule.onNodeWithText(longPressed).performTouchInput { longClick() }
         waitFor(item)
         composeRule.onNodeWithText(item).performClick()
         composeRule.waitForIdle()
@@ -102,10 +111,10 @@ class FeedListSpecUiTest {
     fun aPostsMenuMarksItReadAndUnreadAndTheReadPostStaysInPlace() {
         open(mapOf("a" to post("Alpha", 5)))
         waitFor("Alpha")
-        pickFromMenu("Mark as read")
+        pickFromMenu("Mark as read", longPressed = "Alpha")
         assertTrue("a" in model.readFeedIds)
         assertTrue(shown("Alpha"))
-        pickFromMenu("Mark as unread")
+        pickFromMenu("Mark as unread", longPressed = "Alpha")
         assertFalse("a" in model.readFeedIds)
     }
 
@@ -114,23 +123,67 @@ class FeedListSpecUiTest {
         open(mapOf("a" to post("Alpha", 5)))
         waitFor("Alpha")
         fun vote() = FeedInteractionsStore.voteOf(model.accountId, "a")
-        pickFromMenu("More like this")
+        pickFromMenu("More like this", longPressed = "Alpha")
         waitForToast("Liked · boosts similar topics & author")
         assertEquals(1, vote())
-        pickFromMenu("More like this")
+        pickFromMenu("More like this", longPressed = "Alpha")
         waitForToast("Removed like")
         assertEquals(0, vote())
-        pickFromMenu("Less like this")
+        pickFromMenu("Less like this", longPressed = "Alpha")
         waitForToast("Dialed down similar topics & author")
         assertEquals(-1, vote())
-        pickFromMenu("Less like this")
+        pickFromMenu("Less like this", longPressed = "Alpha")
         waitForToast("No longer shown less")
         assertEquals(0, vote())
     }
 
     @Test
+    fun aCardInLatestHasItsLinksAndNoSummary() {
+        server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-list", summary = "Short of it")
+        val links = (1..4).map { "https://example.com/page-$it" }
+        val linked = Json.parseToJsonElement(post("Alpha", 5)).jsonObject + ("content" to Doc.fromText("Worth reading\n" + links.joinToString("\n")))
+        open(mapOf("a" to JsonObject(linked).toString()))
+        waitFor("and 1 more link")
+        // An address with a card isn't in the text as well.
+        assertTrue(shown("Worth reading\n${links.last()}"))
+        assertFalse(shown("Short of it"))
+        composeRule.onNodeWithContentDescription("Open original post").assertExists()
+        composeRule.onNodeWithContentDescription("Post actions").assertDoesNotExist()
+    }
+
+    @Test
+    fun latestOfOneSpaceGoesByNewestHotOrOldest() {
+        val hot = post("Hot post", 60).replace("\"platform\":", "\"dcardLikeCount\":900,\"platform\":")
+        open(mapOf("old" to post("Older post", 90), "hot" to hot, "new" to post("Newer post", 5)))
+        waitFor("Older post")
+        assertTrue(top("Newer post") < top("Hot post") && top("Hot post") < top("Older post"))
+        fun sort(from: String, to: String) {
+            composeRule.onNodeWithContentDescription("Sort posts: $from").performClick()
+            waitFor(to)
+            composeRule.onNodeWithText(to).performClick()
+            NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithContentDescription("Sort posts: $to").fetchSemanticsNodes().isNotEmpty() }
+        }
+        sort("Newest", "Oldest")
+        assertTrue(top("Older post") < top("Hot post") && top("Hot post") < top("Newer post"))
+        sort("Oldest", "Hot")
+        assertTrue(top("Hot post") < top("Newer post"))
+    }
+
+    @Test
+    fun selectingKeepsThePostsAsTheyLook() {
+        open(mapOf("a" to post("Alpha", 5), "b" to post("Beta", 9)))
+        waitFor("Beta")
+        pickFromMenu("Select", longPressed = "Alpha")
+        waitFor("1 selected")
+        assertEquals(2, composeRule.onAllNodesWithContentDescription("Open original post").fetchSemanticsNodes().size)
+        composeRule.onAllNodesWithContentDescription("Select post")[1].performClick()
+        waitFor("2 selected")
+        assertTrue(model.page !is Page.FeedPost)
+    }
+
+    @Test
     fun forYouSaysNothingWhenALikeIsTakenBack() {
-        open(mapOf("a" to post("Alpha", 5)), SpaceFeedSettings(enabled = true, defaultMode = "for-you"))
+        open(mapOf("a" to post("Alpha", 5)), forYou)
         waitFor("Alpha")
         pickFromMenu("More like this")
         waitForToast("Liked · boosts similar topics & author")
@@ -203,7 +256,7 @@ class FeedListSpecUiTest {
 
     private fun openSummary(payload: String) {
         server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-list", summary = "Short of it", detailSummary = "Long of it")
-        open(mapOf("a" to payload))
+        open(mapOf("a" to payload), forYou)
         waitFor("Short of it")
         assertFalse("a" in model.readFeedIds)
         composeRule.onNodeWithContentDescription("Expand AI summary").performClick()
@@ -299,7 +352,7 @@ class FeedListSpecUiTest {
         NotesUiTestEnv.waitUntilUi(composeRule) { more() }
         // Latest has each post on its own.
         pickView("For You", "Latest")
-        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithContentDescription("Post actions").fetchSemanticsNodes().size == 2 }
+        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithContentDescription("Open original post").fetchSemanticsNodes().size == 2 }
         assertFalse(shown("Story cluster · 2 posts (PTT)"))
     }
 

@@ -1,0 +1,414 @@
+{
+  "description": "A feed post's links as cards in Latest, and its photos as Save photos to Drive takes them (`src/domain/feedPostMedia.ts`).",
+  "posts": [
+    {
+      "name": "one page once, however shared, with its photo left out",
+      "card": {
+        "title": "Reading list",
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Start here https://www.example.com/a/?utm_source=x"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://example.com/a"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://i.imgur.com/AbCd123.jpg"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a guide",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://docs.example.org/guide"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "feed": {
+          "platform": "ptt",
+          "url": "https://www.ptt.cc/bbs/Soft_Job/M.1.A.html",
+          "images": [
+            "https://i.imgur.com/AbCd123.jpg"
+          ]
+        }
+      },
+      "lines": [
+        "https://example.com/a",
+        "1. https://docs.example.org/guide。",
+        "See https://example.com/a",
+        "https://other.example.com/b",
+        ""
+      ],
+      "savedUrls": [
+        "https://i.imgur.com/AbCd123.jpg"
+      ],
+      "expectedLinks": [
+        "https://www.example.com/a/?utm_source=x",
+        "https://docs.example.org/guide"
+      ],
+      "expectedCarded": [
+        true,
+        true,
+        false,
+        false,
+        false
+      ],
+      "expectedPhotos": [
+        "https://i.imgur.com/AbCd123.jpg"
+      ],
+      "expectedSaved": {
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "photo",
+              "attrs": {
+                "id": "p0"
+              }
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Start here https://www.example.com/a/?utm_source=x"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://example.com/a"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://i.imgur.com/AbCd123.jpg"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "a guide",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://docs.example.org/guide"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "feed": {
+          "platform": "ptt",
+          "url": "https://www.ptt.cc/bbs/Soft_Job/M.1.A.html",
+          "archivedImages": [
+            "https://i.imgur.com/AbCd123.jpg"
+          ]
+        }
+      }
+    },
+    {
+      "name": "short media once, and never a delete link; an address stops at Chinese punctuation",
+      "card": {
+        "title": "照片 https://lurl.cc/Demo01",
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://lurl.cc/Demo01，密碼1221"
+                },
+                {
+                  "type": "hardBreak"
+                },
+                {
+                  "type": "text",
+                  "text": "https://drrop.cc/d/abc123"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://a.example.com/1 https://a.example.com/2 https://a.example.com/3 https://a.example.com/4"
+                }
+              ]
+            }
+          ]
+        },
+        "feed": {
+          "platform": "dcard"
+        }
+      },
+      "lines": [
+        "https://lurl.cc/Demo01",
+        "https://lurl.cc/Demo01，密碼1221",
+        "https://a.example.com/1 https://a.example.com/2",
+        "https://a.example.com/4"
+      ],
+      "savedUrls": [],
+      "expectedLinks": [
+        "https://lurl.cc/Demo01",
+        "https://a.example.com/1",
+        "https://a.example.com/2",
+        "https://a.example.com/3",
+        "https://a.example.com/4"
+      ],
+      "expectedCarded": [
+        true,
+        false,
+        true,
+        false
+      ],
+      "expectedPhotos": [],
+      "expectedSaved": {
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://lurl.cc/Demo01，密碼1221"
+                },
+                {
+                  "type": "hardBreak"
+                },
+                {
+                  "type": "text",
+                  "text": "https://drrop.cc/d/abc123"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://a.example.com/1 https://a.example.com/2 https://a.example.com/3 https://a.example.com/4"
+                }
+              ]
+            }
+          ]
+        },
+        "feed": {
+          "platform": "dcard"
+        }
+      }
+    },
+    {
+      "name": "photos in the text first, then the rest, without those saved before",
+      "card": {
+        "title": "Trip",
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph"
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://i.imgur.com/Second2.jpg"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Words"
+                }
+              ]
+            }
+          ]
+        },
+        "feed": {
+          "platform": "ptt",
+          "source": "Travel",
+          "images": [
+            "https://cdn.example.com/first.png",
+            "https://i.imgur.com/Second2.jpg",
+            "https://cdn.example.com/before.jpg"
+          ],
+          "archivedImages": [
+            "https://cdn.example.com/before.jpg"
+          ],
+          "later": {
+            "kept": true
+          }
+        }
+      },
+      "lines": [],
+      "savedUrls": [
+        "https://i.imgur.com/Second2.jpg"
+      ],
+      "expectedLinks": [],
+      "expectedCarded": [],
+      "expectedPhotos": [
+        "https://i.imgur.com/Second2.jpg",
+        "https://cdn.example.com/first.png"
+      ],
+      "expectedSaved": {
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "photo",
+              "attrs": {
+                "id": "p0"
+              }
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "https://i.imgur.com/Second2.jpg"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Words"
+                }
+              ]
+            }
+          ]
+        },
+        "feed": {
+          "platform": "ptt",
+          "source": "Travel",
+          "later": {
+            "kept": true
+          },
+          "images": [
+            "https://cdn.example.com/first.png",
+            "https://cdn.example.com/before.jpg"
+          ],
+          "archivedImages": [
+            "https://cdn.example.com/before.jpg",
+            "https://i.imgur.com/Second2.jpg"
+          ]
+        }
+      }
+    },
+    {
+      "name": "every photo saved, and nothing written",
+      "card": {
+        "title": "Only photos",
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph"
+            }
+          ]
+        },
+        "feed": {
+          "platform": "rss",
+          "images": [
+            "https://cdn.example.com/a.jpg",
+            "https://cdn.example.com/b.jpg"
+          ]
+        }
+      },
+      "lines": [],
+      "savedUrls": [
+        "https://cdn.example.com/a.jpg",
+        "https://cdn.example.com/b.jpg"
+      ],
+      "expectedLinks": [],
+      "expectedCarded": [],
+      "expectedPhotos": [
+        "https://cdn.example.com/a.jpg",
+        "https://cdn.example.com/b.jpg"
+      ],
+      "expectedSaved": {
+        "content": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "photo",
+              "attrs": {
+                "id": "p0"
+              }
+            },
+            {
+              "type": "photo",
+              "attrs": {
+                "id": "p1"
+              }
+            },
+            {
+              "type": "paragraph"
+            }
+          ]
+        },
+        "feed": {
+          "platform": "rss",
+          "archivedImages": [
+            "https://cdn.example.com/a.jpg",
+            "https://cdn.example.com/b.jpg"
+          ]
+        }
+      }
+    }
+  ]
+}

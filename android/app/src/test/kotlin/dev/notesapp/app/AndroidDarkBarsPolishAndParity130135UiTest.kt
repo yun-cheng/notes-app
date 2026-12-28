@@ -199,6 +199,7 @@ class AndroidDarkBarsPolishAndParity130135UiTest {
                         onOpen = { opened++ },
                         onFilterSource = {},
                         onFilterCategory = {},
+                        onFilterTag = {},
                         onFilterTopic = {},
                         aiSummary = ai,
                         allowAiExpand = true,

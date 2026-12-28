@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.CardFeedSource
+import dev.notesapp.core.FeedCategoryPick
 import dev.notesapp.core.FeedReadFilter
 import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.Vault
@@ -42,11 +43,11 @@ class KeptFeedFiltersTest {
     }
 
     @Test
-    fun aTopicIsNotKeptAndLockingForgetsAll() {
+    fun lockingForgetsAll() {
         val kept = KeptFeedFilters()
-        val filters = FeedFilters(read = FeedReadFilter.ALL, quick = FeedQuickFilter("v", FeedQuickFilter.Kind.TOPIC, "AI", "#AI"))
+        val filters = FeedFilters(read = FeedReadFilter.ALL, category = FeedCategoryPick("新聞", "ptt:stock"))
         kept.keep("v", filters)
-        assertEquals(FeedFilters(read = FeedReadFilter.ALL), kept.of("v"))
+        assertEquals(filters, kept.of("v"))
         assertEquals(FeedFilters(), kept.of("other"))
         kept.clear()
         assertEquals(FeedFilters(), kept.of("v"))

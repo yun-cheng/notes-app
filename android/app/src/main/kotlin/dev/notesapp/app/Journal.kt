@@ -79,6 +79,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -94,7 +95,12 @@ import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeatureFlags
+import dev.notesapp.core.FeedCategoryPick
 import dev.notesapp.core.FeedDefaultMode
+import dev.notesapp.core.FeedDigest
+import dev.notesapp.core.FeedFilterRules
+import dev.notesapp.core.FeedGenderFilter
+import dev.notesapp.core.FeedLabelTrend
 import dev.notesapp.core.FeedNewsroomMode
 import dev.notesapp.core.FeedReadFilter
 import dev.notesapp.core.FeedTimeRange
@@ -348,13 +354,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var refreshingFeed by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
     var syncingFeeds by remember(openReadableId, model.accountId) { mutableStateOf(false) }
     var feedRefreshSeq by remember(openReadableId, isAllFeedsView, model.accountId) { mutableIntStateOf(0) }
-    // Feed Space quick filter (clickable breadcrumbs & category chips) + soft-mute peek set.
-    var activeFeedQuickFilter by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.quick) }
+    // Picked on a post.
+    var pickedCategory by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.category) }
+    var pickedTag by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<String?>(null) }
     if (inFeedView) {
         val now = FeedFilters(
             mode = feedMode.takeIf { it != defaultFeedMode },
             read = readFilter.takeIf { it != chrome.defaultFeedReadFilter },
-            source = selectedSourceKey, quick = activeFeedQuickFilter, time = timeRange, gender = genderFilter,
+            source = selectedSourceKey, category = pickedCategory, time = timeRange, gender = genderFilter,
             pinnedOnly = pinnedOnly, savedOnly = savedOnly, readSort = readSort, latestSort = latestSort,
         )
         LaunchedEffect(feedScopeKey, model.accountId, now) { model.feedFilters.keep(feedScopeKey, now) }
@@ -384,13 +391,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         return openFeedVaultSettings.any { dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(sourceKey, it) }
     }
 
-    val quickFilterSensitive = inFeedView &&
-        activeFeedQuickFilter?.kind == FeedQuickFilter.Kind.SOURCE &&
-        isSourceKeySensitiveInView(activeFeedQuickFilter?.sourceKey)
-    val isSelectedSourceSensitive = inFeedView && (
-        isSourceKeySensitiveInView(selectedSourceKey) ||
-            quickFilterSensitive
-        )
+    // Over all feeds a whole site is picked, never one board.
+    val isSelectedSourceSensitive = inFeedView && !isAllFeedsView && isSourceKeySensitiveInView(selectedSourceKey)
     val effectiveShowSensitive = showSensitive || isSelectedSourceSensitive
     val hideSensitiveChip = isSelectedSourceSensitive
 
@@ -405,7 +407,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val readableFeeds = vaultById.values.filter { it.isFeedSpace && !it.isWithheld && it.id !in model.lockedVaults }.mapTo(HashSet()) { it.id }
         var feedsBefore by remember { mutableStateOf<Set<String>>(readableFeeds) }
         LaunchedEffect(readableFeeds) {
-            if (!readableFeeds.containsAll(feedsBefore)) selectedTopic = null
+            if (!readableFeeds.containsAll(feedsBefore)) {
+                selectedTopic = null
+                pickedTag = null
+                pickedCategory = null
+            }
             feedsBefore = readableFeeds
         }
     }
@@ -543,21 +549,24 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages) ||
             isFeedSpace
         )
+    /** From the chip or a post, where the same one again clears it. A category goes with its board or site. */
+    fun pickSource(key: String?, toggle: Boolean = true) {
+        val picked = if (isAllFeedsView) key?.substringBefore(':') else key
+        selectedSourceKey = picked?.takeUnless { toggle && it == selectedSourceKey }
+        val board = pickedCategory?.sourceKey ?: return
+        if (selectedSourceKey != null && (if (isAllFeedsView) board.substringBefore(':') else board) != selectedSourceKey) pickedCategory = null
+    }
+    fun pickCategory(pick: FeedCategoryPick, toggle: Boolean = true) {
+        pickedCategory = pick.takeUnless { toggle && it == pickedCategory }
+        if (!isAllFeedsView && pick.sourceKey != null && selectedSourceKey != pick.sourceKey) selectedSourceKey = null
+    }
     LaunchedEffect(model.feedQuickFilter, openReadableId, isAllFeedsView) {
         val pending = model.feedQuickFilter ?: return@LaunchedEffect
         if (inFeedView && (isAllFeedsView || (openReadableId != null && pending.vaultId == openReadableId))) {
-            when {
-                pending.kind == FeedQuickFilter.Kind.SOURCE && !pending.sourceKey.isNullOrBlank() -> {
-                    selectedSourceKey = pending.sourceKey
-                    activeFeedQuickFilter = null
-                }
-                pending.kind == FeedQuickFilter.Kind.TOPIC -> {
-                    selectedTopic = pending.value
-                    activeFeedQuickFilter = null
-                }
-                else -> {
-                    activeFeedQuickFilter = pending
-                }
+            when (pending) {
+                is FeedQuickFilter.Source -> pickSource(pending.key, toggle = false)
+                is FeedQuickFilter.Category -> pickCategory(pending.pick, toggle = false)
+                is FeedQuickFilter.Tag -> pickedTag = pending.tag
             }
             model.feedQuickFilter = null
         }
@@ -574,71 +583,13 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         if (!feedCanInteract) emptyMap()
         else FeedInteractionsStore.cardAiSnapshot(model.accountId)
     }
-    val feedBoards = remember(inFeedView, unfilteredAll, openFeedVaultSettings) {
+    val feedSources = remember(inFeedView, isAllFeedsView, unfilteredAll, feedSettings, openReadableVault?.name) {
         if (!inFeedView) emptyList()
-        else {
-            val keys = LinkedHashSet<String>()
-            for (item in unfilteredAll) {
-                val k = dev.notesapp.core.FeedDigest.feedSourceKey(item.card.feed)
-                if (k.isNotEmpty()) keys.add(k)
-            }
-            for (cfg in openFeedVaultSettings) {
-                for (alias in cfg.dcardBoards.orEmpty()) {
-                    dev.notesapp.core.DcardParser.normalizeDcardForumAlias(alias)?.let { keys.add("dcard:$it") }
-                }
-                for (s in cfg.sensitiveSources.orEmpty()) {
-                    val norm = dev.notesapp.core.FeedDigest.normalizeSourceKey(s)
-                    if (norm.isNotEmpty()) keys.add(norm)
-                }
-            }
-            keys.map { k ->
-                FeedBoardOption(
-                    sourceKey = k,
-                    label = dev.notesapp.core.FeedDigest.formatSourceKeyLabel(k).ifBlank { k },
-                    sensitive = openFeedVaultSettings.any { dev.notesapp.core.SpaceFeedSettings.isFeedSourceKeySensitive(k, it) },
-                )
-            }.sortedBy { it.label.lowercase() }
-        }
+        else if (isAllFeedsView) FeedFilterRules.platforms(unfilteredAll.mapNotNullTo(HashSet()) { FeedFilterRules.platformOf(it.card.feed) })
+        else FeedFilterRules.sources(unfilteredAll.map { it.card.feed }, openReadableVault?.name, feedSettings)
     }
-    val feedTopics = remember(inFeedView, unfilteredAll, feedCardAiById, effectiveShowSensitive, feedSettings, vaultById) {
-        if (!inFeedView) emptyList()
-        else {
-            val eligibleCards = unfilteredAll.mapNotNull { item ->
-                val c = item.card
-                val f = c.feed ?: return@mapNotNull null
-                val homeFeed = vaultById[c.vaultId]?.chat?.feed
-                val sensitive = dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, feedSettings) ||
-                    (homeFeed !== feedSettings && dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(f, homeFeed))
-                if (sensitive && !effectiveShowSensitive) null else c
-            }
-            val trendKeys = HashSet<String>()
-            val countsByKey = LinkedHashMap<String, Pair<String, Int>>()
-            for (trend in dev.notesapp.core.FeedDigest.computeLabelTrends(eligibleCards, feedCardAiById, maxTrends = 30)) {
-                val k = dev.notesapp.core.FeedDigest.feedLabelKey(trend.label)
-                if (k.isNotEmpty()) {
-                    trendKeys.add(k)
-                    countsByKey[k] = trend.label to trend.recentCount
-                }
-            }
-            for (c in eligibleCards) {
-                val seenInCard = HashSet<String>()
-                for (raw in c.feed?.dcardTopics.orEmpty()) {
-                    val clean = raw.trim().trimStart('#')
-                    val k = dev.notesapp.core.FeedDigest.feedLabelKey(clean)
-                    if (k.isNotEmpty() && k !in trendKeys && seenInCard.add(k)) {
-                        val cur = countsByKey[k]
-                        countsByKey[k] = (cur?.first ?: clean) to ((cur?.second ?: 0) + 1)
-                    }
-                }
-            }
-            countsByKey.entries
-                .map { (k, pair) -> FeedTopicOption(key = k, label = pair.first, count = pair.second) }
-                .sortedWith(compareByDescending<FeedTopicOption> { it.count }.thenBy { it.label.lowercase() })
-                .take(30)
-        }
-    }
-    val hasPinnedInFeedSpace = remember(inFeedView, unfilteredAll, effectiveShowSensitive, feedSettings, vaultById) {
-        inFeedView && unfilteredAll.any { item ->
+    val hasPinnedInFeedSpace = remember(inFeedView, isAllFeedsView, unfilteredAll, effectiveShowSensitive, feedSettings, vaultById) {
+        inFeedView && !isAllFeedsView && unfilteredAll.any { item ->
             val c = item.card
             if (c.pinnedAt == null) return@any false
             val f = c.feed
@@ -679,6 +630,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var storyByPrimary: Map<String, FeedStory> = emptyMap()
     // Whether the filters leave any post, shown in this view or not.
     var hasFeedPosts = false
+    var feedTopics = emptyList<FeedLabelTrend>()
+    // Posts the other filters leave, of which none has the topic picked.
+    var noneOnTopic = false
     if (!inFeedView) {
         // Hide sensitive feed posts across Archive, Tags, Reminders, Today, and non-feed spaces.
         all = remember(unfilteredAll, vaultById, feedSettings) {
@@ -690,12 +644,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
         }
     } else {
-        val topicAiFilterMap = if (selectedTopic != null || activeFeedQuickFilter?.kind == FeedQuickFilter.Kind.TOPIC) feedCardAiById else null
         val feedFiltered = remember(
             unfilteredAll,
-            activeFeedQuickFilter,
-            selectedTopic,
-            topicAiFilterMap,
+            pickedCategory,
+            pickedTag,
+            isAllFeedsView,
             selectedSourceKey,
             readFilter,
             sessionReadSnapshot,
@@ -709,46 +662,21 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             effectiveShowSensitive,
             feedSettings,
             vaultById,
-            openReadableVault?.name,
         ) {
             val timeMs = dev.notesapp.core.FeedDisplay.feedTimeRangeMs(timeRange)
             val cutoff = if (timeMs > 0L) timeTick - timeMs else 0L
-            val selectedTopicKey = selectedTopic?.let { dev.notesapp.core.FeedDigest.feedLabelKey(it) }.orEmpty()
             var hiddenSensitive = 0
             val preRead = ArrayList<StreamItem>(unfilteredAll.size)
             for (item in unfilteredAll) {
                 val c = item.card
-                if (activeFeedQuickFilter != null && !activeFeedQuickFilter!!.matches(c, openReadableVault?.name, topicAiFilterMap?.get(c.id)?.labels.orEmpty())) continue
-                if (selectedTopic != null) {
-                    val effectiveLabels = dev.notesapp.core.FeedDigest.effectiveFeedCardSignals(c, topicAiFilterMap?.get(c.id)).labels
-                    val matchedTopic = c.feed?.dcardTopics.orEmpty().any {
-                        it.equals(selectedTopic, ignoreCase = true) ||
-                            (selectedTopicKey.isNotEmpty() && dev.notesapp.core.FeedDigest.feedLabelKey(it) == selectedTopicKey)
-                    } || effectiveLabels.any {
-                        it.equals(selectedTopic, ignoreCase = true) ||
-                            (selectedTopicKey.isNotEmpty() && dev.notesapp.core.FeedDigest.feedLabelKey(it) == selectedTopicKey)
-                    }
-                    if (!matchedTopic) continue
-                }
-                val selKey = selectedSourceKey
-                if (selKey != null) {
-                    val cardKey = dev.notesapp.core.FeedDigest.feedSourceKey(c.feed)
-                    val matchesSource = cardKey == selKey || (':' !in selKey && cardKey.startsWith("$selKey:"))
-                    if (!matchesSource) continue
-                }
+                val sourceKey = FeedDigest.feedSourceKey(c.feed)
+                val picked = selectedSourceKey
+                if (picked != null && (if (isAllFeedsView) FeedFilterRules.platformOf(c.feed) else sourceKey) != picked) continue
+                if (pickedCategory != null && !FeedFilterRules.matches(pickedCategory, dev.notesapp.core.FeedDisplay.parseFeedTitle(c.feed, c.title).first, sourceKey)) continue
+                if (!FeedFilterRules.matchesTag(pickedTag, c.feed) { "${c.title} ${Doc.plainText(c.content)}" }) continue
                 if (cutoff > 0L && c.createdAt < cutoff) continue
                 if (pinnedOnly && (c.pinnedAt == null || c.pinnedAt!! <= 0L)) continue
-                if (genderFilter != FeedGenderFilter.ALL) {
-                    if (c.feed?.platform.equals("dcard", ignoreCase = true) != true) continue
-                    val g = c.feed?.dcardAuthorGender?.uppercase()
-                    val ok = when (genderFilter) {
-                        FeedGenderFilter.FEMALE -> g == "F"
-                        FeedGenderFilter.MALE -> g == "M"
-                        FeedGenderFilter.OTHER -> g != "F" && g != "M"
-                        FeedGenderFilter.ALL -> true
-                    }
-                    if (!ok) continue
-                }
+                if (!FeedFilterRules.matchesGender(genderFilter, c.feed)) continue
                 if (savedOnly && c.id !in feedSavedIds) continue
                 val homeFeedSettings = vaultById[c.vaultId]?.chat?.feed
                 val isSensitive = dev.notesapp.core.SpaceFeedSettings.isFeedCardSensitive(c.feed, feedSettings) ||
@@ -783,7 +711,18 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
             Triple(kept, hiddenSensitive, hiddenRead to pendingSweep)
         }
-        all = feedFiltered.first
+        // Of the posts the other filters leave: 2 weeks', the most in the last 7 days first.
+        feedTopics = remember(feedFiltered, feedCardAiById, feedSettings, vaultById) {
+            val shown = feedFiltered.first.map { it.card }.filter {
+                dev.notesapp.core.FeedDisplay.feedMuteReason(it, feedSettings ?: vaultById[it.vaultId]?.chat?.feed) == null
+            }
+            FeedDigest.computeLabelTrends(shown, feedCardAiById, System.currentTimeMillis(), 7 * 86_400_000L).take(30)
+        }
+        all = remember(feedFiltered, selectedTopic, feedCardAiById.takeIf { selectedTopic != null }) {
+            val topic = selectedTopic?.let(FeedDigest::feedLabelKey) ?: return@remember feedFiltered.first
+            feedFiltered.first.filter { item -> feedCardAiById[item.card.id]?.labels.orEmpty().any { FeedDigest.feedLabelKey(it) == topic } }
+        }
+        noneOnTopic = all.isEmpty() && feedFiltered.first.isNotEmpty()
         sensitiveHiddenCount = feedFiltered.second
         hiddenReadCount = feedFiltered.third.first
         pendingReadSweepCount = feedFiltered.third.second
@@ -816,7 +755,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
             val view = listOf(
                 feedMode, readFilter, readSort, savedOnly, pinnedOnly, timeRange, selectedSourceKey, selectedTopic, genderFilter,
-                activeFeedQuickFilter, effectiveShowSensitive, query.trim(), snap.nowMs,
+                pickedCategory, pickedTag, effectiveShowSensitive, query.trim(), snap.nowMs,
             ).joinToString("|")
             val ready = !feedCanInteract || FeedInteractionsStore.isHydrated(model.accountId, openReadableId)
             val stories = remember(ranking, view, ready) { FeedOrders.keep("${model.accountId}:${openReadableId ?: "all"}", view, ranking.first, ready) }
@@ -944,7 +883,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         timeRange,
         selectedTopic,
         pinnedOnly,
-        activeFeedQuickFilter,
+        pickedCategory,
+        pickedTag,
         genderFilter,
         savedOnly,
         effectiveShowSensitive,
@@ -963,7 +903,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             timeRange != FeedTimeRange.ALL ||
             selectedTopic != null ||
             pinnedOnly ||
-            activeFeedQuickFilter != null ||
+            pickedCategory != null ||
+            pickedTag != null ||
             genderFilter != FeedGenderFilter.ALL ||
             savedOnly ||
             effectiveShowSensitive
@@ -981,7 +922,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
     // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
-    val unreadScopeKey = if (trackRead && openReadableId != null && !filter.isNarrowed && activeFeedQuickFilter == null && effectiveSort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
+    val unreadScopeKey = if (trackRead && openReadableId != null && !filter.isNarrowed && effectiveSort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
         "${model.accountId}:$openReadableId"
     } else null
     var unreadSnapKey by remember { mutableStateOf<String?>(null) }
@@ -1235,9 +1176,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                 },
                 canOpenBriefing = feedCanInteract && (openReadableVault != null || isAllFeedsView),
-                boards = feedBoards,
+                allFeeds = isAllFeedsView,
+                sources = feedSources,
                 selectedSourceKey = selectedSourceKey,
-                onSelectSource = { selectedSourceKey = it },
+                onSelectSource = { pickSource(it, toggle = false) },
                 readFilter = readFilter,
                 onReadFilterChange = { next ->
                     readFilter = next
@@ -1245,13 +1187,17 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     FeedOrders.forgetAll()
                 },
                 timeRange = timeRange,
-                onTimeRangeChange = { next ->
+                onTimeRangeChange = if (isAllFeedsView) null else ({ next ->
                     timeRange = next
                     timeTick = System.currentTimeMillis()
-                },
+                }),
                 topics = feedTopics,
                 selectedTopic = selectedTopic,
                 onSelectTopic = { selectedTopic = it },
+                category = pickedCategory?.let { FeedFilterRules.categoryLabel(it, openReadableVault?.name) },
+                onClearCategory = { pickedCategory = null },
+                tag = pickedTag,
+                onClearTag = { pickedTag = null },
                 showGenderFilter = showGenderFilter,
                 genderFilter = genderFilter,
                 onGenderChange = { genderFilter = it },
@@ -1278,7 +1224,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     pinnedOnly = false
                     savedOnly = false
                     showSensitive = false
-                    activeFeedQuickFilter = null
+                    pickedCategory = null
+                    pickedTag = null
                 },
             )
             if (showNewsroomSheet && (openReadableVault != null || isAllFeedsView)) {
@@ -1296,7 +1243,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     vault = openReadableVault,
                     cards = newsroomCards,
                     initialWindowKey = if (morningBriefing) "24h" else "7d",
-                    initialLabel = if (morningBriefing) null else selectedTopic ?: activeFeedQuickFilter?.takeIf { it.kind == FeedQuickFilter.Kind.TOPIC }?.value,
+                    initialLabel = if (morningBriefing) null else selectedTopic,
                     onDismiss = { showNewsroomSheet = false },
                     onOpenCard = { cid ->
                         model.index.byId[cid]?.let { c -> model.openFeedPost(c) }
@@ -1305,35 +1252,6 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         selectedTopic = lbl
                     },
                 )
-            }
-        }
-        val shownQuickFilter = if (inFeedView) activeFeedQuickFilter else null
-        if (shownQuickFilter != null) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Theme.accentSoft)
-                        .border(1.dp, Theme.accent, RoundedCornerShape(999.dp))
-                        .clickable { activeFeedQuickFilter = null }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    val prefix = when (shownQuickFilter.kind) {
-                        FeedQuickFilter.Kind.SOURCE -> "Source:"
-                        FeedQuickFilter.Kind.CATEGORY -> "Category:"
-                        FeedQuickFilter.Kind.TOPIC -> "Topic:"
-                    }
-                    Text("$prefix ${shownQuickFilter.label}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
-                    Icon(Icons.Outlined.Close, "Clear filter", Modifier.size(14.dp), tint = Theme.accent)
-                }
             }
         }
         if (openReadableVault != null && !filter.archived && !filter.template && !filter.reminder) {
@@ -1428,7 +1346,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     // A new filter or sort starts at the top: the list would otherwise stay on the post it was at, with what the filter let in above it.
                     val narrowedBy = listOf(
                         feedMode, readFilter, readSort, latestSort, savedOnly, pinnedOnly, timeRange, selectedSourceKey, selectedTopic,
-                        genderFilter, activeFeedQuickFilter, showSensitive,
+                        genderFilter, pickedCategory, pickedTag, showSensitive,
                     )
                     val lastNarrowedBy = remember(list, feedScopeKey, model.accountId) { arrayOf(narrowedBy) }
                     SideEffect {
@@ -1506,7 +1424,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     genderFilter,
                     savedOnly,
                     showSensitive,
-                    activeFeedQuickFilter,
+                    pickedCategory,
+                    pickedTag,
                     feedRefreshSeq,
                 ) {
                     if (!inFeedView || feedMode == FeedNewsroomMode.STREAM || feedMode == FeedNewsroomMode.VISUAL || !feedCanInteract) return@LaunchedEffect
@@ -1775,21 +1694,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             FeedSignalCollector.markEngaged(model.accountId, card.id)
                             model.openFeedPost(card, atComments = true)
                         },
-                        onFilterSource = { src ->
-                            val srcKey = dev.notesapp.core.FeedDigest.feedSourceKey(card.feed)
-                            if (srcKey.isNotEmpty()) {
-                                selectedSourceKey = srcKey
-                                activeFeedQuickFilter = null
-                            } else {
-                                activeFeedQuickFilter = FeedQuickFilter(openReadableId ?: card.vaultId, FeedQuickFilter.Kind.SOURCE, src, src)
-                            }
-                        },
-                        onFilterCategory = { cat ->
-                            activeFeedQuickFilter = FeedQuickFilter(openReadableId ?: card.vaultId, FeedQuickFilter.Kind.CATEGORY, cat, cat)
-                        },
+                        onFilterSource = { FeedDigest.feedSourceKey(card.feed).takeIf { it.isNotEmpty() }?.let { pickSource(it) } },
+                        onFilterCategory = { pickCategory(FeedCategoryPick(it, FeedDigest.feedSourceKey(card.feed).takeIf(String::isNotEmpty))) },
+                        onFilterTag = { tag -> pickedTag = tag.takeUnless { it.equals(pickedTag, ignoreCase = true) } },
                         onFilterTopic = { topic ->
-                            selectedTopic = topic
-                            activeFeedQuickFilter = null
+                            val same = selectedTopic?.let { FeedDigest.feedLabelKey(it) == FeedDigest.feedLabelKey(topic) } == true
+                            selectedTopic = topic.takeUnless { same }
                         },
                         aiSummary = cardAi,
                         allowAiExpand = allowCardAi,
@@ -2069,7 +1979,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                             genderFilter != FeedGenderFilter.ALL ||
                                             pinnedOnly ||
                                             savedOnly ||
-                                            activeFeedQuickFilter != null
+                                            pickedCategory != null ||
+                                            pickedTag != null
                                         Column(
                                             Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2082,6 +1993,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                 when {
                                                     searching -> "Try other words."
                                                     readFilter == FeedReadFilter.READ -> "No read posts yet."
+                                                    pickedTag != null -> if (isAllFeedsView) "No synced posts are tagged #$pickedTag." else "No synced posts in this Space are tagged #$pickedTag."
+                                                    noneOnTopic -> "No posts labeled #$selectedTopic match your current filters."
                                                     hasFeedFilters -> "No feed posts match the current filters."
                                                     isAllFeedsView -> "No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds."
                                                     else -> "No feed posts yet. Add or sync a feed source in this space’s settings to start reading."
@@ -2108,7 +2021,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     pinnedOnly = false
                                                     savedOnly = false
                                                     showSensitive = false
-                                                    activeFeedQuickFilter = null
+                                                    pickedCategory = null
+                                                    pickedTag = null
                                                 }) {
                                                     Text("Clear filters")
                                                 }
@@ -2143,11 +2057,20 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             } else list.firstVisibleItemIndex * rowSize + list.firstVisibleItemScrollOffset > awayPx
                         }
                     }
-                    // end = 48.dp clears the LazyRail drawn along the end edge.
-                    if (away) ScrollJump(chat, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 10.dp).zIndex(11f)) {
-                        listScope.launch {
-                            scrollGate.withLock {
-                                if (chat) list.scrollToFoot(latestRows) else list.scrollToItem(0)
+                    // A feed only being read has neither button.
+                    if (!inFeedView || !model.viewOnly && picked.isEmpty()) Column(
+                        // end = 48.dp clears the LazyRail drawn along the end edge.
+                        Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 10.dp).zIndex(11f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (inFeedView && (away || pendingReadSweepCount > 0 || refreshingFeed)) {
+                            FeedRefreshButton(pendingReadSweepCount, refreshingFeed) { handleRefreshFeedView() }
+                        }
+                        if (away) ScrollJump(chat) {
+                            listScope.launch {
+                                scrollGate.withLock {
+                                    if (chat) list.scrollToFoot(latestRows) else list.scrollToItem(0)
+                                }
                             }
                         }
                     }
@@ -2507,22 +2430,33 @@ private fun ViewOnlyBar() {
 
 /** The round button back to the end the journal opens at, as the web's `ScrollJump`. */
 @Composable
-private fun ScrollJump(down: Boolean, modifier: Modifier, jump: () -> Unit) {
+private fun ScrollJump(down: Boolean, jump: () -> Unit) = RoundOverList(
+    if (down) Icons.Outlined.ArrowDownward else Icons.Outlined.ArrowUpward,
+    if (down) "Scroll to bottom" else "Scroll to top",
+    onClick = jump,
+)
+
+/** Refresh within reach of the thumb, with a dot while posts read since the last one wait to go. */
+@Composable
+private fun FeedRefreshButton(reads: Int, refreshing: Boolean, refresh: () -> Unit) = Box {
+    val hides = if (reads > 0) "hide $reads read ${if (reads == 1) "post" else "posts"}" else "scroll to top"
+    RoundOverList(Icons.Outlined.Refresh, "Refresh feed & $hides", enabled = !refreshing, onClick = refresh)
+    if (reads > 0) Box(Modifier.align(Alignment.TopEnd).zIndex(1f).size(9.dp).background(Theme.accent, androidx.compose.foundation.shape.CircleShape))
+}
+
+@Composable
+private fun RoundOverList(icon: ImageVector, description: String, enabled: Boolean = true, onClick: () -> Unit) {
     androidx.compose.material3.Surface(
-        onClick = jump,
-        modifier = modifier.size(38.dp),
+        onClick = onClick,
+        modifier = Modifier.size(38.dp),
+        enabled = enabled,
         shape = androidx.compose.foundation.shape.CircleShape,
         color = Theme.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, Theme.line),
         shadowElevation = 3.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                if (down) Icons.Outlined.ArrowDownward else Icons.Outlined.ArrowUpward,
-                if (down) "Scroll to bottom" else "Scroll to top",
-                Modifier.size(20.dp),
-                tint = Theme.muted,
-            )
+            Icon(icon, description, Modifier.size(20.dp), tint = if (enabled) Theme.muted else Theme.muted.copy(alpha = 0.5f))
         }
     }
 }

@@ -146,7 +146,7 @@ class FeedWaveBUiTest {
 
         // Directly filtering into the sensitive board auto-shows its posts and hides the Sensitive chip
         composeRule.onNodeWithText("Source").performClick()
-        composeRule.onNodeWithText("Dcard 西斯 · Sensitive").performClick()
+        composeRule.onNodeWithText("西斯 · Sensitive").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Spicy Secret Story").fetchSemanticsNodes().isNotEmpty()
         }

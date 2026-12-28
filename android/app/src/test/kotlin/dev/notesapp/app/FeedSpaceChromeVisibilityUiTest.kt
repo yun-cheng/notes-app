@@ -150,10 +150,10 @@ class FeedSpaceChromeVisibilityUiTest {
         assertTrue("Feed Space must NOT show Video call button", composeRule.onAllNodesWithContentDescription("Video call").fetchSemanticsNodes().isEmpty())
         assertTrue("For You mode must NOT show Today DayBadge", composeRule.onAllNodesWithText("Today").fetchSemanticsNodes().isEmpty())
 
-        // Positive Feed Space chrome: Refresh feed in top bar, Time/Topic/Pinned chips, and ★ score pill.
+        // Positive Feed Space chrome: Refresh feed in top bar, Time/Pinned chips, and ★ score pill.
         composeRule.onNodeWithContentDescription("Refresh feed").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Filter by time: All time").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Filter by topic: Topic").assertIsDisplayed()
+        assertTrue("Topic needs topics from summaries", composeRule.onAllNodesWithContentDescription("Filter by topic: All topics").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithContentDescription("Filter pinned posts").assertIsDisplayed()
 
         // Space ⋯ menu: YES Sync feeds, Trash, Space settings, About this space (shared); NO View only, Archive (no legacy archived), History, Call, Notifications, AI session.
@@ -388,21 +388,17 @@ class FeedSpaceChromeVisibilityUiTest {
         }
         composeRule.onNodeWithContentDescription("Columns: By todo state").assertIsDisplayed()
 
-        // 2. Open Feed Space: deterministic zero-AI topic (`系統設計`) matches, `★ score` expands "Why ranked",
+        // 2. Open Feed Space: a post's own tag (`系統設計`) filters without AI, `★ score` expands "Why ranked",
         //    and opening the post -> Back keeps it visible under Unread until explicit Refresh feed.
         composeRule.runOnIdle { m.page = Page.forSpace(feedVault, locked = false) }
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Rust 分散式快取實測").fetchSemanticsNodes().isNotEmpty()
         }
-        // Selecting deterministic topic from Topic dropdown keeps the matching post visible (never filters to 0).
-        composeRule.onNodeWithContentDescription("Filter by topic: Topic").performClick()
+        composeRule.onNodeWithText("#系統設計").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("#系統設計 (1)").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithContentDescription("Clear tag filter: #系統設計").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("#系統設計 (1)").performClick()
-        NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Rust 分散式快取實測").fetchSemanticsNodes().isNotEmpty()
-        }
+        assertTrue(composeRule.onAllNodesWithText("Rust 分散式快取實測").fetchSemanticsNodes().isNotEmpty())
         // Tapping the ★ score pill expands "Why ranked #...:".
         val scoreNodes = composeRule.onAllNodes(
             androidx.compose.ui.test.hasContentDescription("Rank score ", substring = true),

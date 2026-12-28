@@ -259,6 +259,16 @@ struct FeedNewsroomBriefingSheet: View {
         }
     }
 
+    /// The PIN, hidden and other people's feeds a briefing over all feeds may be about.
+    private var privateSpaces: [String] { vaultId == nil ? model.unlockedPrivateFeeds : [] }
+
+    /// Which feeds are open, and which of those have no PIN: what's shown is asked for again when either changes.
+    private var feedsKey: String {
+        guard vaultId == nil else { return "" }
+        return model.vaults.filter { $0.isFeedSpace && !model.lockedVaults.contains($0.id) }
+            .map { "\($0.id)\($0.allowsFeedAi ? 1 : 0)\($0.isOpenToFeedAi ? 1 : 0)" }.joined(separator: ",")
+    }
+
     private var spaceSummaryLang: String {
         FeedDigest.canonicalFeedLang(vault?.chat?.feed?.summaryLang)
     }
@@ -291,7 +301,7 @@ struct FeedNewsroomBriefingSheet: View {
                     ContentUnavailableView(
                         "AI Briefing unavailable",
                         systemImage: "lock.shield",
-                        description: Text("AI Briefing and Ask My Feed require an open, unencrypted space with Cloud AI enabled.")
+                        description: Text("AI Briefing and Ask My Feed need an unlocked space that isn't end-to-end encrypted, with Cloud translation on.")
                     )
                 } else {
                     ScrollView {
@@ -319,7 +329,7 @@ struct FeedNewsroomBriefingSheet: View {
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 620, minHeight: 520, idealHeight: 680)
         #endif
-        .task(id: "\(model.accountId):\(vaultId ?? "all"):\(windowOption.rawValue):\(selectedLabel ?? ""):\(effectiveLang):\(cloudAiAllowed):\(model.lockEpoch)") {
+        .task(id: "\(model.accountId):\(vaultId ?? "all"):\(windowOption.rawValue):\(selectedLabel ?? ""):\(effectiveLang):\(cloudAiAllowed):\(model.lockEpoch):\(feedsKey)") {
             briefingSeq &+= 1
             askSeq &+= 1
             briefing = nil
@@ -333,6 +343,8 @@ struct FeedNewsroomBriefingSheet: View {
             await loadBriefing(force: false)
         }
         .onChange(of: model.lockEpoch) { _, _ in
+            // The topic picked may be from the space that was locked.
+            if vaultId == nil { selectedLabel = nil }
             if !cloudAiAllowed {
                 briefingSeq &+= 1
                 askSeq &+= 1
@@ -660,6 +672,8 @@ struct FeedNewsroomBriefingSheet: View {
            expectedVault == nil,
            windowOption == .hours24,
            expectedLabel == nil,
+           // It never has a PIN or hidden feed's posts, so it isn't the last 24 hours' while one is unlocked.
+           !model.vaults.contains(where: { $0.isFeedSpace && !$0.isOpenToFeedAi && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }),
            let cachedMorning = FeedDigestCacheStore.shared.entry(accountId: expectedAcc, vaultId: nil)?.latestMorningBriefing,
            TranslationCore.sameLanguageCode(cachedMorning.lang, lang),
            Repository.milliseconds() - cachedMorning.generatedAt <= 86_400_000,
@@ -682,6 +696,7 @@ struct FeedNewsroomBriefingSheet: View {
                 windowKey: expectedWindow,
                 label: expectedLabel,
                 vaultId: expectedVault,
+                privateSpaces: privateSpaces,
                 lang: lang,
                 force: force
             )
@@ -730,6 +745,7 @@ struct FeedNewsroomBriefingSheet: View {
                 windowKey: expectedWindow,
                 label: expectedLabel,
                 vaultId: expectedVault,
+                privateSpaces: privateSpaces,
                 lang: lang
             )
             guard !Task.isCancelled,

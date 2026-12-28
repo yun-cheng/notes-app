@@ -163,19 +163,12 @@ final class FeedInteractionsStore {
         buckets[accountId] === b
     }
 
-    /// Whether a feed card is eligible for server-synced Like & Save interactions (fail-closed for E2EE / PIN / hidden / withheld / view-only / Cloud-AI-off).
+    /// Whether a feed card is eligible for server-synced Like & Save interactions (not in an encrypted, withheld, locked or Cloud-AI-off space, or view-only).
     static func canInteract(card: Card?, vault: Vault?, viewOnly: Bool, lockedVaults: Set<String>) -> Bool {
         guard !viewOnly,
               let card, card.feed != nil, !card.deleted, !card.archived, !card.template, card.seq > 0,
               let vault,
-              !vault.isEncrypted,
-              vault.lock != .pin,
-              vault.pin == nil,
-              !vault.hidden,
-              vault.members_need_pin != true,
-              !vault.isWithheld,
-              !lockedVaults.contains(vault.id),
-              vault.allowsCloudTranslate else {
+              FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: lockedVaults) else {
             return false
         }
         return true
@@ -368,6 +361,7 @@ final class FeedInteractionsStore {
     func ensureHydrated(
         accountId: String,
         vaultId: String?,
+        privateSpaces: [String],
         api: ServerAPI,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool
     ) async {
@@ -387,7 +381,7 @@ final class FeedInteractionsStore {
                 }
             }
             do {
-                let res = try await api.fetchFeedDigest(vaultId: vaultId, limit: 250)
+                let res = try await api.fetchFeedDigest(vaultId: vaultId, limit: 250, privateSpaces: privateSpaces)
                 guard let self, !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
                 self.hydrate(
                     accountId: accountId,
@@ -633,6 +627,8 @@ final class FeedDigestCacheStore {
     private(set) var revision: Int = 0
     @ObservationIgnored private var engine = FeedDigestCacheEngine()
     @ObservationIgnored private var hydratedAccounts = Set<String>()
+    /// Each account's spaces whose summaries may be written to the device. Until they're known, nothing is.
+    @ObservationIgnored private var openVaultIds: [String: Set<String>] = [:]
     @ObservationIgnored private var warmedAccounts = Set<String>()
     @ObservationIgnored private var inflight: [String: (token: UInt64, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var nextInflightToken: UInt64 = 0
@@ -659,9 +655,9 @@ final class FeedDigestCacheStore {
     }
 
     private func persist(accountId: String) {
-        guard !accountId.isEmpty, accountId != "local" else { return }
+        guard !accountId.isEmpty, accountId != "local", let open = openVaultIds[accountId] else { return }
         let key = Self.storageKey(for: accountId)
-        if let data = engine.encodePersisted(accountId: accountId, nowMs: Repository.milliseconds()) {
+        if let data = engine.encodePersisted(accountId: accountId, openVaultIds: open, nowMs: Repository.milliseconds()) {
             UserDefaults.standard.set(data, forKey: key)
         } else {
             UserDefaults.standard.removeObject(forKey: key)
@@ -722,6 +718,7 @@ final class FeedDigestCacheStore {
         api: ServerAPI,
         expectedLang: String? = nil,
         platforms: [String] = [],
+        privateSpaces: [String],
         force: Bool = false,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
         isStillEligible: (@MainActor @Sendable () -> Bool)? = nil
@@ -792,7 +789,7 @@ final class FeedDigestCacheStore {
                 }
             }
             do {
-                let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang)
+                let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang, privateSpaces: privateSpaces)
                 guard let self, !Task.isCancelled, isCurrentAccount(), isStillEligible?() ?? true else { return }
                 self.ensureDiskHydrated(accountId: accountId)
                 let prior = self.engine.entry(accountId: accountId, vaultId: vault.id, expectedLang: nil)
@@ -889,7 +886,7 @@ final class FeedDigestCacheStore {
             let lang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang ?? TranslationCore.deviceLanguage()
             let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accId)
             do {
-                let res = try await api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang)
+                let res = try await api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang, privateSpaces: model.unlockedPrivateFeeds)
                 guard !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
                 let stillEligible = Set(
                     model.vaults
@@ -1067,7 +1064,9 @@ final class FeedDigestCacheStore {
         }
     }
 
-    func pruneIneligible(accountId: String, eligibleVaultIds: Set<String>) {
+    /// Drops what's kept of spaces that are locked or no longer allow feed AI, and from the device what isn't in `openVaultIds`:
+    /// a space given a PIN keeps its summaries in memory while it's unlocked, but not on disk.
+    func pruneIneligible(accountId: String, eligibleVaultIds: Set<String>, openVaultIds open: Set<String>) {
         guard !accountId.isEmpty, accountId != "local" else { return }
         ensureDiskHydrated(accountId: accountId)
         let prefix = "\(accountId):"
@@ -1078,10 +1077,10 @@ final class FeedDigestCacheStore {
                 inflight.removeValue(forKey: key)?.task.cancel()
             }
         }
-        if engine.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleVaultIds) {
-            persist(accountId: accountId)
-            bump()
-        }
+        let openChanged = openVaultIds.updateValue(open, forKey: accountId) != open
+        let pruned = engine.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleVaultIds)
+        if openChanged || pruned { persist(accountId: accountId) }
+        if pruned { bump() }
     }
 
     func clearMemoryOnLock(accountId: String, lockedVaultIds: Set<String>) {
@@ -1098,7 +1097,6 @@ final class FeedDigestCacheStore {
             persist(accountId: accountId)
         }
         engine.clearMemoryOnLock(lockedVaultIds: lockedVaultIds)
-        hydratedAccounts.removeAll()
         warmedAccounts.removeAll()
         bump()
     }
@@ -1123,6 +1121,7 @@ final class FeedDigestCacheStore {
                 inflight.removeValue(forKey: key)?.task.cancel()
             }
             engine.clear(accountId: accountId)
+            openVaultIds.removeValue(forKey: accountId)
             hydratedAccounts.remove(accountId)
             warmedAccounts.remove(accountId)
             UserDefaults.standard.removeObject(forKey: Self.storageKey(for: accountId))
@@ -1134,6 +1133,7 @@ final class FeedDigestCacheStore {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             engine.clear()
+            openVaultIds.removeAll()
             hydratedAccounts.removeAll()
             warmedAccounts.removeAll()
         }
@@ -1239,7 +1239,7 @@ final class FeedAutoSummarizeStore {
                 }
             }
             do {
-                let res = try await api.fetchFeedDigest(limit: 1)
+                let res = try await api.fetchFeedDigest(limit: 1, privateSpaces: [])
                 guard let self, !Task.isCancelled else { return nil }
                 if self.mutationVersion != startVersion {
                     return self.prefsByAccount[accountId]?.prefs
@@ -2473,7 +2473,7 @@ struct FeedStreamCardView: View {
     private var vault: Vault? { model.vault(card.vaultId) }
     private var allowProxy: Bool {
         guard !model.viewOnly, let v = vault else { return false }
-        return !v.isEncrypted && v.lock != .pin && v.pin == nil && !v.hidden && v.members_need_pin != true && !v.isWithheld && !model.lockedVaults.contains(v.id) && v.allowsCloudTranslate
+        return FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults)
     }
     private var canInteract: Bool {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
@@ -3008,14 +3008,7 @@ struct FeedPostDetailView: View {
     }
     private var allowAvatarProxy: Bool {
         guard !model.viewOnly, let v = vault else { return false }
-        return !v.isEncrypted
-            && v.lock != .pin
-            && v.pin == nil
-            && !v.hidden
-            && v.members_need_pin != true
-            && !v.isWithheld
-            && !model.lockedVaults.contains(v.id)
-            && v.allowsCloudTranslate
+        return FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults)
     }
     private var canInteract: Bool {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
@@ -3084,6 +3077,7 @@ struct FeedPostDetailView: View {
                 await FeedInteractionsStore.shared.ensureHydrated(
                     accountId: accId,
                     vaultId: vid,
+                    privateSpaces: appModel.unlockedPrivateFeeds,
                     api: appModel.api,
                     isCurrentAccount: { appModel.accountId == accId }
                 )

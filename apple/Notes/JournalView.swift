@@ -451,7 +451,7 @@ struct JournalView: View {
             feedTopicFilter = topic
             window.pendingFeedTopic = nil
         }
-        .task(id: "\(model.accountId):\(openReadableVault?.id ?? (filter.feeds ? "__all_feeds__" : "")):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang))") {
+        .task(id: "\(model.accountId):\(openReadableVault?.id ?? (filter.feeds ? "__all_feeds__\(model.unlockedPrivateFeeds.joined(separator: ","))" : "")):\(FeedDigest.canonicalFeedLang(openReadableVault?.chat?.feed?.summaryLang))") {
             guard isFeedSpaceStream, !model.viewOnly else { return }
             let appModel = model
             let accId = appModel.accountId
@@ -477,6 +477,7 @@ struct JournalView: View {
                     api: appModel.api,
                     expectedLang: nil,
                     platforms: platforms,
+                    privateSpaces: appModel.unlockedPrivateFeeds,
                     force: false,
                     isCurrentAccount: { appModel.accountId == accId },
                     isStillEligible: {
@@ -947,6 +948,7 @@ struct JournalView: View {
                         api: appModel.api,
                         expectedLang: nil,
                         platforms: feedSpacePlatforms(for: live),
+                        privateSpaces: appModel.unlockedPrivateFeeds,
                         force: true,
                         isCurrentAccount: { appModel.accountId == expectedAccount },
                         isStillEligible: {

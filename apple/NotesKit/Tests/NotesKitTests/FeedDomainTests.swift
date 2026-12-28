@@ -983,8 +983,10 @@ struct FeedDomainTests {
         #expect(FeedDigestCacheEngine.isVaultEligible(openFeed, lockedVaults: []))
         #expect(!FeedDigestCacheEngine.isVaultEligible(openFeed, lockedVaults: ["v-open"]))
         #expect(!FeedDigestCacheEngine.isVaultEligible(encFeed, lockedVaults: []))
-        #expect(!FeedDigestCacheEngine.isVaultEligible(pinFeed, lockedVaults: []))
-        #expect(!FeedDigestCacheEngine.isVaultEligible(hiddenFeed, lockedVaults: []))
+        #expect(FeedDigestCacheEngine.isVaultEligible(pinFeed, lockedVaults: []))
+        #expect(!FeedDigestCacheEngine.isVaultEligible(pinFeed, lockedVaults: ["v-pin"]))
+        #expect(FeedDigestCacheEngine.isVaultEligible(hiddenFeed, lockedVaults: []))
+        #expect(!FeedDigestCacheEngine.isVaultEligible(hiddenFeed, lockedVaults: ["v-hid"]))
         #expect(!FeedDigestCacheEngine.isVaultEligible(noAiFeed, lockedVaults: []))
 
         // 3. SWR 30s TTL, frozen rankingSnapshot, language invalidation, and disk hydration
@@ -1035,7 +1037,7 @@ struct FeedDomainTests {
         #expect(hit2?.profile.interestPrompt == "updated")
 
         // Disk encode + hydrate restores summaries with fetchedAt=0 (triggers 1 background revalidation)
-        let encoded = try #require(engine.encodePersisted(accountId: "u1", nowMs: t0 + 40_000))
+        let encoded = try #require(engine.encodePersisted(accountId: "u1", openVaultIds: ["v-feed"], nowMs: t0 + 40_000))
         var restored = FeedDigestCacheEngine()
         restored.hydrate(accountId: "u1", persistedData: encoded, nowMs: t0 + 50_000)
         let diskHit = restored.entry(accountId: "u1", vaultId: "v-feed", expectedLang: "zh-Hant")
@@ -1079,10 +1081,24 @@ struct FeedDomainTests {
         #expect(engine.entry(accountId: "u1", vaultId: nil)?.votes["c-1"] == 1)
         #expect(engine.entry(accountId: "u1", vaultId: nil)?.saved["c-1"] == t0)
         // Disk persistence prioritizes active space v-feed over 20 empty spaces
-        let encodedWithEmpties = try #require(engine.encodePersisted(accountId: "u1", nowMs: t0 + 45_000))
+        let encodedWithEmpties = try #require(engine.encodePersisted(accountId: "u1", openVaultIds: manyEligible, nowMs: t0 + 45_000))
         let decodedAccount = try JSONDecoder().decode(PersistedFeedDigestAccount.self, from: encodedWithEmpties)
         #expect(decodedAccount.scopes.contains { $0.scopeKey == "v-feed" })
         #expect(!decodedAccount.scopes.contains { $0.scopeKey.hasPrefix("v-empty-") })
+
+        // An unlocked PIN space's summaries are kept in memory, alone and over all feeds, and never written to the device.
+        var withPin = FeedDigestCacheEngine()
+        withPin.put(accountId: "u1", vaultId: "v-secret", response: globalResp, lang: "zh-Hant", persistable: true, preserveRankingSnapshot: false, nowMs: t0)
+        withPin.seedFromGlobal(accountId: "u1", response: globalResp, eligibleFeedVaultIds: ["v-feed", "v-secret"], lang: "zh-Hant", nowMs: t0)
+        #expect(withPin.entry(accountId: "u1", vaultId: "v-secret")?.enrichments["c-sec"] != nil)
+        #expect(withPin.entry(accountId: "u1", vaultId: nil)?.enrichments["c-sec"] != nil)
+        let written = try #require(withPin.encodePersisted(accountId: "u1", openVaultIds: ["v-feed"], nowMs: t0))
+        let writtenText = String(decoding: written, as: UTF8.self)
+        #expect(writtenText.contains("c-1"))
+        #expect(!writtenText.contains("c-sec"))
+        #expect(!writtenText.contains("v-secret"))
+        #expect(!writtenText.contains("Secret detail"))
+        #expect(withPin.encodePersisted(accountId: "u1", openVaultIds: [], nowMs: t0) == nil)
 
         // 5. pruneIneligible & patchProfile language invalidation
         let pruned = engine.pruneIneligible(accountId: "u1", eligibleVaultIds: [])

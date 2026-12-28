@@ -50,6 +50,25 @@ struct OpmlFileDocument: FileDocument {
     }
 }
 
+/// The three kinds of AI summary that are turned on board by board.
+private enum BoardAiKind: String {
+    case digest, post, comments
+
+    /// Whether turning boards on changed nothing as 40 are chosen already (`FeedDigest.noMoreSources`).
+    func hasNoRoom(from before: FeedTasteProfile, to after: FeedTasteProfile) -> Bool {
+        let (old, new) = (boards(before), boards(after))
+        return FeedDigest.noRoomForSources(before: old, after: (new.enabled == true, new.sources ?? []))
+    }
+
+    private func boards(_ profile: FeedTasteProfile) -> (enabled: Bool?, sources: [String]?) {
+        switch self {
+        case .digest: (profile.autoDigest, profile.autoDigestSources)
+        case .post: (profile.autoSummarizePosts, profile.autoSummarizePostSources)
+        case .comments: (profile.autoSummarizeComments, profile.autoSummarizeSources)
+        }
+    }
+}
+
 /// A compact hub row matching Web's Grouped Space Settings (`icon` + `title` + `summary`).
 struct SpaceSettingsHubRow: View {
     let icon: String
@@ -196,7 +215,6 @@ struct FeedSourcesHubView: View {
     @State private var clearingMode: String?
 
     // Personal AI automation preferences (per board: Auto-digest, Post on open, Comments on open)
-    private enum BoardAiKind: String { case digest, post, comments }
     @State private var aiProfile: FeedTasteProfile?
     @State private var lastConfirmedAiProfile: FeedTasteProfile?
     @State private var configuredAiSources: [FeedConfiguredSource] = []
@@ -214,22 +232,12 @@ struct FeedSourcesHubView: View {
     private var vault: Vault? { model.vault(vaultId) }
     private var remainingSlots: Int { max(0, Self.maxFeedsPerVault - feeds.count) }
     private var cloudAiEnabled: Bool {
-        guard let vault else { return false }
-        return !vault.isEncrypted
-            && vault.lock != .pin
-            && vault.pin == nil
-            && !vault.hidden
-            && vault.members_need_pin != true
-            && !vault.isWithheld
-            && vault.allowsCloudTranslate
+        vault?.allowsFeedAi == true
     }
     private var cloudAiDisabledMessage: String? {
         guard let vault else { return nil }
         if vault.isEncrypted {
             return "End-to-end encrypted spaces do not use Cloud AI summaries."
-        }
-        if vault.lock == .pin || vault.pin != nil || vault.hidden || vault.members_need_pin == true || vault.isWithheld {
-            return "PIN-locked and hidden spaces do not use Cloud AI summaries."
         }
         if !vault.allowsCloudTranslate {
             return "Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries for this space."
@@ -347,8 +355,8 @@ struct FeedSourcesHubView: View {
                     }
                 } else if feeds.isEmpty && !adding {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("No feed sources connected").font(.subheadline.weight(.medium))
-                        Text("Follow RSS websites, YouTube, Reddit, PTT boards, Dcard forums, or push bridges in this space.")
+                        Text("None connected").font(.subheadline.weight(.medium))
+                        Text("Follow RSS feeds, blogs, or boards in this space.")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
                         Button("Add feed source") { startAdding() }
@@ -506,17 +514,14 @@ struct FeedSourcesHubView: View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("One-time bridge token", systemImage: "key.fill")
+                    Label("\(revealed.title) — save this token now (shown once)", systemImage: "key.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.accent)
                     Spacer()
-                    Button("Dismiss") { revealedToken = nil }
+                    Button("Done") { revealedToken = nil }
                         .font(.caption)
                         .buttonStyle(.borderless)
                 }
-                Text("Save this token for \(revealed.title) now — it won't be shown again.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
                 Text(revealed.token)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
@@ -530,7 +535,7 @@ struct FeedSourcesHubView: View {
                     }
                     .prominentOnAccent()
                     .controlSize(.small)
-                    Button("Copy push URL") {
+                    Button("Copy URL") {
                         FeedClipboard.copy(revealed.pushUrl)
                         model.say("Push URL copied")
                     }
@@ -608,8 +613,8 @@ struct FeedSourcesHubView: View {
             }
             let statusLine: String = {
                 if isPush { return "Push bridge · \(feed.lastItemCount) imported" }
-                let polled = feed.lastPolledAt.map { " · synced \(FeedDisplay.formatRelativeTime(ms: $0))" } ?? ""
-                return "Every \(feed.intervalMinutes)m\(polled) · \(feed.lastItemCount) imported"
+                let polled = feed.lastPolledAt.map { FeedDisplay.formatRelativeTime(ms: $0) } ?? "Not synced yet"
+                return "Every \(feed.intervalMinutes)m · \(polled) · \(feed.lastItemCount) imported"
             }()
             Text(statusLine)
                 .font(.caption)
@@ -1187,8 +1192,8 @@ struct FeedSourcesHubView: View {
         var set = Set<String>()
         var openVaultIds = Set<String>()
         for v in model.vaults {
-            if v.isEncrypted || !v.allowsCloudTranslate { continue }
-            if v.id != vaultId && (v.hidden || v.lock == .pin || v.pin != nil || v.members_need_pin == true || v.isWithheld || model.lockedVaults.contains(v.id)) { continue }
+            // A locked one's too: this list isn't shown, and a board left out of it would be turned off.
+            if !v.allowsFeedAi { continue }
             openVaultIds.insert(v.id)
             for b in v.chat?.feed?.dcardBoards ?? [] {
                 let k = FeedDigest.normalizeSourceKey("dcard:\(b)")
@@ -1278,7 +1283,7 @@ struct FeedSourcesHubView: View {
 
     private static func fetchDigestIfNeeded(api: ServerAPI, vaultId targetId: String, allowed: Bool) async -> FeedDigestStateResponse? {
         guard allowed else { return nil }
-        return try? await api.fetchFeedDigest(vaultId: targetId, limit: 1)
+        return try? await api.fetchFeedDigest(vaultId: targetId, limit: 1, privateSpaces: [])
     }
 
     @MainActor
@@ -1288,13 +1293,7 @@ struct FeedSourcesHubView: View {
         let api = model.api
         let shouldLoadAi = vault.isAdmin
             && !model.viewOnly
-            && !vault.isEncrypted
-            && vault.lock != .pin
-            && vault.pin == nil
-            && !vault.hidden
-            && vault.members_need_pin != true
-            && !vault.isWithheld
-            && vault.allowsCloudTranslate
+            && vault.allowsFeedAi
         if sensitiveSavingCounts.isEmpty {
             sensitiveSourcesLocal = FeedDigest.normalizeSensitiveSources(vault.chat?.feed?.sensitiveSources)
         }
@@ -1344,9 +1343,7 @@ struct FeedSourcesHubView: View {
         guard !model.viewOnly, aiAvailable, cloudAiEnabled, !model.lockedVaults.contains(vaultId), let cur = aiProfile else { return }
         let targetVaultId = vaultId
         let expectedAccount = model.accountId
-        aiSeq &+= 1
-        let seq = aiSeq
-        let known = allBoardSourceKeys
+        let known = kind == .comments ? allBoardSourceKeys.filter { FeedDigest.sourceKeySupportsComments($0) } : allBoardSourceKeys
 
         var optimistic = cur
         switch kind {
@@ -1382,6 +1379,12 @@ struct FeedSourcesHubView: View {
             optimistic.autoSummarizeSources = next.sources
         }
 
+        if nextOn && kind.hasNoRoom(from: cur, to: optimistic) {
+            model.say(FeedDigest.noMoreSources)
+            return
+        }
+        aiSeq &+= 1
+        let seq = aiSeq
         aiProfile = optimistic
         FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: optimistic)
         FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: optimistic)
@@ -1451,7 +1454,7 @@ struct FeedSourcesHubView: View {
 
     @ViewBuilder
     private func refetchAndClearSection(_ vault: Vault) -> some View {
-        Section("Maintenance") {
+        Section("Refetch & clear") {
             let activeRss = feeds.filter { $0.kind == "rss" && !$0.paused }
             Button(refetchingAll ? "Refetching all…" : "Refetch & update posts") {
                 Task { await refetchAll(activeRss) }
@@ -1460,9 +1463,9 @@ struct FeedSourcesHubView: View {
 
             if confirmClear {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Clear imported feed posts in \(vault.name)?")
+                    Text("Clear imported feed posts in this space?")
                         .font(.subheadline.weight(.semibold))
-                    Toggle("Keep pinned posts", isOn: $clearKeepPinned)
+                    Toggle("Keep pinned and saved posts", isOn: $clearKeepPinned)
                     HStack(spacing: 10) {
                         Button(clearingMode == "clear" ? "Clearing…" : "Clear posts", role: .destructive) {
                             Task { await clearPosts(refetchAfter: false, activeRss: activeRss) }
@@ -1840,8 +1843,13 @@ struct FeedSourcesHubView: View {
             if refetchAfter && !activeRss.isEmpty {
                 await refetchAll(activeRss)
             } else {
-                let keptNote = res.keptPinned > 0 ? " (kept \(res.keptPinned) pinned)" : ""
-                model.say("Cleared \(res.cleared) feed posts\(keptNote)")
+                let kept = res.keptPinned + (res.keptSaved ?? 0)
+                let posts = "\(res.cleared) feed \(res.cleared == 1 ? "post" : "posts")"
+                if res.cleared == 0 {
+                    model.say(kept > 0 ? "No feed posts cleared (\(kept) pinned or saved kept)" : "No feed posts to clear")
+                } else {
+                    model.say("Cleared \(posts)" + (kept > 0 ? " (\(kept) pinned or saved kept)" : ""))
+                }
             }
         } catch {
             guard !Task.isCancelled, targetId == vaultId else { return }
@@ -1931,23 +1939,23 @@ struct FeedReaderSettingsView: View {
                             }
                         )) {
                             Text("Calm mode")
-                            Text("Hides automatic unread badges and unread dividers for this space.")
+                            Text("Hide unread counts and unread dividers on this space")
                         }
                         .disabled(saving)
                     } header: {
                         Text("Reader preferences")
                     } footer: {
-                        Text("Auto-prune always keeps pinned, commented, reminded, tagged, todo, and Drive-saved posts.")
+                        Text("Auto-prune always keeps saved, pinned, commented, reacted, reminded, tagged, archived, shared, todo, and Drive-saved posts.")
                     }
 
                     Section {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Soft-mute keywords").font(.caption).foregroundStyle(Theme.muted)
+                            Text("Soft-mute keywords (comma-separated)").font(.caption).foregroundStyle(Theme.muted)
                             TextField("spoilers, giveaway, …", text: $keywordsText, axis: .vertical)
                                 .lineLimit(2...4)
                         }
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Soft-mute authors or sources").font(.caption).foregroundStyle(Theme.muted)
+                            Text("Soft-mute authors (comma-separated)").font(.caption).foregroundStyle(Theme.muted)
                             TextField("@noisybrand, spammer, …", text: $authorsText, axis: .vertical)
                                 .lineLimit(2...4)
                                 .autocorrectionDisabled()
@@ -2028,7 +2036,6 @@ struct FeedAlgorithmSettingsView: View {
     }
 
     private enum WeightBucket { case sources, kinds, labels, authors }
-    private enum BoardAiKind: String { case digest, post, comments }
 
     private static let langOptions: [(code: String, label: String)] =
         [("", "Auto (follow post / device language)")] + TranslationCore.languages.map { ($0.code, $0.nativeLabel) }
@@ -2062,22 +2069,13 @@ struct FeedAlgorithmSettingsView: View {
         guard !model.viewOnly else { return false }
         guard let vaultId else { return true }
         guard let v = model.vault(vaultId) else { return false }
-        return !v.isEncrypted
-            && v.lock != .pin
-            && v.pin == nil
-            && !v.hidden
-            && v.members_need_pin != true
-            && !v.isWithheld
-            && v.allowsCloudTranslate
+        return v.allowsFeedAi
     }
 
     private var cloudAiDisabledMessage: String? {
         guard let vaultId, let v = model.vault(vaultId) else { return nil }
         if v.isEncrypted {
             return "End-to-end encrypted spaces do not use Cloud AI summaries."
-        }
-        if v.lock == .pin || v.pin != nil || v.hidden || v.members_need_pin == true || v.isWithheld {
-            return "PIN-locked and hidden spaces do not use Cloud AI summaries."
         }
         if !v.allowsCloudTranslate {
             return "Enable Cloud AI in Privacy & AI to turn on per-board auto-digest and on-open summaries for this space."
@@ -2096,7 +2094,7 @@ struct FeedAlgorithmSettingsView: View {
                             UnlockView(vault: vault)
                         }
                     } else if vault.isWithheld || model.viewOnly {
-                        ContentUnavailableView("Feed algorithm unavailable", systemImage: "lock")
+                        unavailable
                     } else {
                         algorithmForm
                     }
@@ -2104,7 +2102,7 @@ struct FeedAlgorithmSettingsView: View {
                     ContentUnavailableView("Space not found", systemImage: "questionmark.folder")
                 }
             } else if model.viewOnly {
-                ContentUnavailableView("Feed algorithm unavailable", systemImage: "lock")
+                unavailable
             } else {
                 algorithmForm
             }
@@ -2119,6 +2117,14 @@ struct FeedAlgorithmSettingsView: View {
             mutationQueue?.cancel()
             mutationQueue = nil
         }
+    }
+
+    private var unavailable: some View {
+        ContentUnavailableView(
+            "Feed algorithm unavailable",
+            systemImage: "lock",
+            description: model.viewOnly ? Text("Turn off view-only mode to change feed algorithm preferences.") : nil
+        )
     }
 
     private func resetTransientState() {
@@ -2221,7 +2227,7 @@ struct FeedAlgorithmSettingsView: View {
 
                 Section("Personalization") {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Interest prompt").font(.caption).foregroundStyle(Theme.muted)
+                        Text("What do you want to read? (plain-English interest prompt)").font(.caption).foregroundStyle(Theme.muted)
                         TextField("Describe topics, industries, or writing styles you want prioritized…", text: $interestPrompt, axis: .vertical)
                             .lineLimit(3...6)
                     }
@@ -2275,7 +2281,7 @@ struct FeedAlgorithmSettingsView: View {
                 } else if aiAvailable {
                     perBoardAiSummariesSection(profile: profile)
 
-                    Section("Scheduled Morning Briefing") {
+                    Section("Scheduled Morning Briefing (local time)") {
                         Picker("Daily briefing time", selection: $morningHour) {
                             Text("Off").tag(-1)
                             ForEach(0..<24, id: \.self) { h in
@@ -2320,7 +2326,7 @@ struct FeedAlgorithmSettingsView: View {
             }
         }
         .themedForm()
-        .task(id: "\(model.accountId):\(vaultId ?? "__global__")") { await loadState() }
+        .task(id: "\(model.accountId):\(vaultId ?? "__global__\(model.unlockedPrivateFeeds.joined(separator: ","))")") { await loadState() }
     }
 
     private func normalizedSourceMap(_ raw: [String: Double], allowed: Set<String>) -> [String: Double] {
@@ -2335,12 +2341,10 @@ struct FeedAlgorithmSettingsView: View {
         return out
     }
 
-    /// Open, non-encrypted, non-PIN, Cloud-AI-allowed Feed Spaces eligible for global `Settings → Feeds` aggregation.
+    /// The Feed Spaces `Settings → Feeds` is about: those that allow feed AI and aren't locked, as nothing of a locked one shows.
     private func openGlobalCloudAiFeedVaults() -> [Vault] {
         model.vaults.filter { v in
-            v.isFeedSpace && !v.isEncrypted && !v.isWithheld && !v.hidden
-                && v.lock != .pin && v.pin == nil && v.members_need_pin != true
-                && !model.lockedVaults.contains(v.id) && v.allowsCloudTranslate
+            v.isFeedSpace && FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults)
         }
     }
 
@@ -2409,8 +2413,8 @@ struct FeedAlgorithmSettingsView: View {
 
         var openVaultIds = Set<String>()
         for v in model.vaults {
-            if v.isEncrypted || !v.allowsCloudTranslate { continue }
-            if v.id != vaultId && (v.hidden || v.lock == .pin || v.pin != nil || v.members_need_pin == true || v.isWithheld || model.lockedVaults.contains(v.id)) { continue }
+            // A locked one's too: this list isn't shown, and a board left out of it would be turned off.
+            if !v.allowsFeedAi { continue }
             openVaultIds.insert(v.id)
             for alias in v.chat?.feed?.dcardBoards ?? [] { add("dcard:\(alias)") }
         }
@@ -2730,7 +2734,7 @@ struct FeedAlgorithmSettingsView: View {
         loadError = nil
         async let feedsResult = Self.fetchSpaceFeedsForScope(api: api, vaultId: targetVaultId, allowed: canLoadFeeds)
         do {
-            let res = try await api.fetchFeedDigest(vaultId: targetVaultId, limit: 100)
+            let res = try await api.fetchFeedDigest(vaultId: targetVaultId, limit: 100, privateSpaces: model.unlockedPrivateFeeds)
             let loadedFeeds = await feedsResult
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId, isTargetUnlocked(targetVaultId) else { return }
             profile = res.profile
@@ -2757,7 +2761,8 @@ struct FeedAlgorithmSettingsView: View {
     @MainActor
     private func toggleSingleBoardAiSetting(sourceKey: String, boardLabel: String, kind: BoardAiKind, nextOn: Bool) {
         guard spaceCloudAiAllowed, aiAvailable, let cur = profile else { return }
-        let known = allUserSourceKeys(for: cur)
+        let all = allUserSourceKeys(for: cur)
+        let known = kind == .comments ? all.filter { FeedDigest.sourceKeySupportsComments($0) } : all
         var optimistic = cur
         switch kind {
         case .digest:
@@ -2772,6 +2777,10 @@ struct FeedAlgorithmSettingsView: View {
             let next = FeedDigest.togglePerBoardAutoSummarize(enabled: cur.autoSummarizeComments, selectedSources: cur.autoSummarizeSources, allKnownKeys: known, rawBoardKey: sourceKey, nextOn: nextOn)
             optimistic.autoSummarizeComments = next.enabled
             optimistic.autoSummarizeSources = next.sources
+        }
+        if nextOn && kind.hasNoRoom(from: cur, to: optimistic) {
+            model.say(FeedDigest.noMoreSources)
+            return
         }
         let kindText: String = switch kind {
         case .digest: "auto-digest"
@@ -2788,7 +2797,8 @@ struct FeedAlgorithmSettingsView: View {
     @MainActor
     private func toggleBatchAiSetting(targets: [String], kind: BoardAiKind, nextOn: Bool) {
         guard spaceCloudAiAllowed, aiAvailable, !targets.isEmpty, let cur = profile else { return }
-        let known = allUserSourceKeys(for: cur)
+        let all = allUserSourceKeys(for: cur)
+        let known = kind == .comments ? all.filter { FeedDigest.sourceKeySupportsComments($0) } : all
         var optimistic = cur
         switch kind {
         case .digest:
@@ -2803,6 +2813,10 @@ struct FeedAlgorithmSettingsView: View {
             let next = FeedDigest.toggleBatchAutoSummarize(enabled: cur.autoSummarizeComments, selectedSources: cur.autoSummarizeSources, allKnownKeys: known, rawTargetKeys: targets, nextOn: nextOn)
             optimistic.autoSummarizeComments = next.enabled
             optimistic.autoSummarizeSources = next.sources
+        }
+        if nextOn && kind.hasNoRoom(from: cur, to: optimistic) {
+            model.say(FeedDigest.noMoreSources)
+            return
         }
         let kindText: String = switch kind {
         case .digest: "auto-digest"

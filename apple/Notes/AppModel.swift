@@ -118,6 +118,9 @@ final class AppModel {
         markAllSeen(vaultId)
     }
 
+    /// What the server is told so its briefings, answers and summaries may use them (`Vault.unlockedPrivateFeeds`).
+    var unlockedPrivateFeeds: [String] { Vault.unlockedPrivateFeeds(vaults, locked: lockedVaults) }
+
     func revisitedAt(_ vaultId: String) -> Int64 { lastRevisit.vaultId == vaultId ? lastRevisit.at : 0 }
 
     func markVaultUnread(_ vaultId: String) {
@@ -1878,7 +1881,11 @@ final class AppModel {
         if !sorted.isEmpty {
             let eligibleFeedCacheIds = Set(sorted.filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: lockedVaults) }.map(\.id))
             let ineligibleFeedIds = Set(sorted.map(\.id)).subtracting(eligibleFeedCacheIds)
-            FeedDigestCacheStore.shared.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleFeedCacheIds)
+            FeedDigestCacheStore.shared.pruneIneligible(
+                accountId: accountId,
+                eligibleVaultIds: eligibleFeedCacheIds,
+                openVaultIds: Set(sorted.filter(\.isOpenToFeedAi).map(\.id))
+            )
             let spaceLangMap = Dictionary(
                 uniqueKeysWithValues: sorted.map { ($0.id, FeedDigest.canonicalFeedLang($0.chat?.feed?.summaryLang)) }
             )
@@ -3389,8 +3396,6 @@ enum Page: Codable, Hashable, Sendable {
         .init(key: "settings", title: "Settings", icon: "slider.horizontal.3", page: .settings, listed: false),
     ]
 
-    /// The page to open when picking a space: its configured `defaultLayout` when unlocked, else its List journal.
-    /// Dedicated Feed Spaces default to top-to-bottom newest-first ordering.
     /// Whether this is the layout, other than the journal's, that `vault` opens in.
     func isOpeningLayout(of vault: Vault) -> Bool {
         switch (self, Self.forSpace(vault, locked: false)) {
@@ -3399,6 +3404,8 @@ enum Page: Codable, Hashable, Sendable {
         }
     }
 
+    /// The page to open when picking a space: its configured `defaultLayout` when unlocked, else its List journal.
+    /// Dedicated Feed Spaces default to top-to-bottom newest-first ordering.
     static func forSpace(_ vault: Vault, locked: Bool) -> Page {
         if locked { return .journal(StreamFilter(vaultId: vault.id)) }
         if vault.isFeedSpace { return .journal(StreamFilter(sort: .newest, vaultId: vault.id)) }

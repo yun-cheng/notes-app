@@ -573,6 +573,63 @@ import Testing
         }
     }
 
+    private struct FeedBoardAiFile: Decodable {
+        struct Case: Decodable {
+            let name: String
+            let enabled: Bool
+            let sources: [String]
+            let known: [String]
+            let targets: [String]
+            let on: Bool
+            let expectedEnabled: Bool
+            let expectedSources: [String]
+            let expectedNoRoom: Bool
+        }
+        let toggles: [Case]
+    }
+
+    @Test func matchesFeedBoardAiVectors() throws {
+        let v = try Self.loadVector("feed-board-ai.json", as: FeedBoardAiFile.self)
+        #expect(!v.toggles.isEmpty)
+        for c in v.toggles {
+            let after = FeedDigest.toggleBatchAutoSummarize(
+                enabled: c.enabled, selectedSources: c.sources, allKnownKeys: c.known, rawTargetKeys: c.targets, nextOn: c.on
+            )
+            #expect(after.enabled == c.expectedEnabled, "\(c.name)")
+            #expect(after.sources == c.expectedSources, "\(c.name)")
+            let noRoom = c.on && FeedDigest.noRoomForSources(before: (c.enabled, c.sources), after: after)
+            #expect(noRoom == c.expectedNoRoom, "\(c.name): room")
+        }
+    }
+
+    private struct FeedPrivacyFile: Decodable {
+        struct Case: Decodable {
+            let name: String
+            let vault: [String: JSONValue]
+            let locked: Bool
+            let expectedAi: Bool
+            let expectedOpen: Bool
+            let expectedPrivate: Bool
+        }
+        let spaces: [Case]
+    }
+
+    @Test func matchesFeedPrivacyVectors() throws {
+        let v = try Self.loadVector("feed-privacy.json", as: FeedPrivacyFile.self)
+        #expect(!v.spaces.isEmpty)
+        let base: [String: JSONValue] = [
+            "id": .string("v1"), "name": .string("Feed"), "owner_id": .string("u1"), "lock": .string("none"),
+            "ai_access": .string("off"), "created_at": .int(1), "hidden": .bool(false),
+        ]
+        for c in v.spaces {
+            let data = try JSONEncoder().encode(JSONValue.object(base.merging(c.vault) { $1 }))
+            let vault = try JSONDecoder().decode(Vault.self, from: data)
+            #expect(vault.allowsFeedAi == c.expectedAi, "\(c.name): AI")
+            #expect(vault.isOpenToFeedAi == c.expectedOpen, "\(c.name): open")
+            #expect(Vault.unlockedPrivateFeeds([vault], locked: c.locked ? ["v1"] : []) == (c.expectedPrivate ? ["v1"] : []), "\(c.name): private")
+        }
+    }
+
     @Test func matchesTodosAndRepeatVectors() throws {
         let v = try Self.loadVector("todos-and-repeat.json", as: TodosAndRepeatFile.self)
         #expect(!v.isOverdue.isEmpty)

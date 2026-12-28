@@ -1901,8 +1901,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                     }
                                                 } else if (inFeedView && item.card.feed != null) {
                                                     val id = item.card.id
+                                                    val hidden = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, (openReadableVault ?: vaultById[item.card.vaultId])?.chat?.feed)
                                                     FeedPickableCard(id in picked, onPick = { picked = if (id in picked) picked - id else picked + id }) {
-                                                        feedCard(item.card, null, if (feedMode == FeedNewsroomMode.STREAM) FeedCardPlace.LATEST else FeedCardPlace.ALONE)
+                                                        if (hidden != null && id !in peekedMuffled) FeedMuffledRow(hidden) {}
+                                                        else feedCard(item.card, null, if (feedMode == FeedNewsroomMode.STREAM) FeedCardPlace.LATEST else FeedCardPlace.ALONE)
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {
                                                     MediaBubbleView(

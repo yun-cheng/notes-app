@@ -93,7 +93,7 @@ fun FeedCardCommentSummary(card: Card, spaceSummaryLang: String?, onOpenComments
         val accId = model.accountId
         val api = model.api
         fun allowed() = model.accountId == accId && !model.viewOnly && card.vaultId !in model.lockedVaults &&
-            model.vault(card.vaultId)?.allowsOpenCloudAi == true
+            model.vault(card.vaultId)?.allowsFeedAi == true
         if (busy || !allowed()) return
         busy = true
         none = false

@@ -792,13 +792,17 @@ public enum DcardFeeds {
             return nil
         }
         let comps = url.path().split(separator: "/").map(String.init)
-        if comps.count >= 4, comps[0].lowercased() == "f", comps[2].lowercased() == "p",
-           isDcardPostId(comps[3]) {
-            let forum = comps[1].lowercased()
-            return (forum, comps[3], "https://www.dcard.tw/f/\(forum)/p/\(comps[3])")
+        // The title may follow the number: `/p/250000999-some-title`.
+        func postId(_ part: String) -> String? {
+            let id = String(part.prefix { $0 != "-" })
+            return isDcardPostId(id) ? id : nil
         }
-        if comps.count >= 2, comps[0].lowercased() == "p", isDcardPostId(comps[1]) {
-            return (nil, comps[1], "https://www.dcard.tw/p/\(comps[1])")
+        if comps.count >= 4, comps[0].lowercased() == "f", comps[2].lowercased() == "p", let id = postId(comps[3]) {
+            let forum = comps[1].lowercased()
+            return (forum, id, "https://www.dcard.tw/f/\(forum)/p/\(id)")
+        }
+        if comps.count >= 2, comps[0].lowercased() == "p", let id = postId(comps[1]) {
+            return (nil, id, "https://www.dcard.tw/p/\(id)")
         }
         return nil
     }

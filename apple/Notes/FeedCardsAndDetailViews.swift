@@ -3637,12 +3637,20 @@ struct FeedReaderBodyView: View {
     let shortMediaGroup: ShortMediaGroupCoordinator
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
+    // Drawn again when the device's setting changes; an entry's own comes first (`BubbleLinks.style`).
+    @AppStorage("linkStyle") private var deviceLinkStyle = LinkStyle.card.rawValue
+    private var linkStyle: LinkStyle {
+        _ = deviceLinkStyle
+        return BubbleLinks.style(card)
+    }
+
     private enum ReaderItem: Identifiable {
         case text(id: String, attr: AttributedString, isQuote: Bool, isCode: Bool, headingLevel: Int)
         case image(id: String, url: String)
         case youtube(id: String, info: YouTubeEmbedInfo)
         case shortMedia(id: String, link: ParsedShortMediaLink)
         case quotedPost(id: String, post: DcardQuotedPost)
+        case link(id: String, url: String)
 
         var id: String {
             switch self {
@@ -3651,6 +3659,7 @@ struct FeedReaderBodyView: View {
             case .youtube(let id, _): id
             case .shortMedia(let id, _): id
             case .quotedPost(let id, _): id
+            case .link(let id, _): id
             }
         }
     }
@@ -3697,6 +3706,8 @@ struct FeedReaderBodyView: View {
                     )
                 case .quotedPost(_, let post):
                     DcardQuotedPostCardView(quoted: post, vaultId: card.vaultId, allowProxy: allowAvatarProxy)
+                case .link(_, let url):
+                    LinkCard(url: url, compact: linkStyle == .compact, previewing: allowServerPreview, inPost: true)
                 }
             }
 
@@ -3734,6 +3745,7 @@ struct FeedReaderBodyView: View {
         var renderedQuotedIds = Set<String>()
         var renderedShortMedia = Set<String>()
         var renderedYouTube = Set<String>()
+        var links = FeedLinkPlacer(feed: feed, cardsAllowed: linkStyle != .off)
         var seq = 0
 
         func nextId(_ prefix: String) -> String {
@@ -3767,6 +3779,7 @@ struct FeedReaderBodyView: View {
                 }
             case "heading":
                 let level = obj["attrs"]?.objectValue?["level"]?.intValue.map(Int.init) ?? 2
+                links.noteLinks(in: obj["content"]?.arrayValue ?? [])
                 let attr = renderInlineText(obj["content"]?.arrayValue ?? [])
                 if !attr.characters.isEmpty {
                     items.append(.text(id: nextId("h"), attr: attr, isQuote: inQuote, isCode: false, headingLevel: level))
@@ -3787,7 +3800,8 @@ struct FeedReaderBodyView: View {
                     pendingLines.removeAll()
                 }
 
-                for line in lines {
+                for (at, written) in lines.enumerated() {
+                    let (line, cards) = links.place(written, next: at + 1 < lines.count ? lines[at + 1] : nil)
                     let mediaHits = extractLineEmbeds(
                         line: line,
                         feedImageSet: feedImageSet,
@@ -3801,9 +3815,10 @@ struct FeedReaderBodyView: View {
                     if !String(textAttr.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         pendingLines.append(textAttr)
                     }
-                    if !mediaHits.embeds.isEmpty {
+                    if !mediaHits.embeds.isEmpty || !cards.isEmpty {
                         flushText()
                         items.append(contentsOf: mediaHits.embeds)
+                        items.append(contentsOf: cards.map { .link(id: nextId("link"), url: $0) })
                     }
                 }
                 flushText()

@@ -730,8 +730,6 @@ struct Sidebar: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                // The lists' own ground, under the tabs too.
-                .background(Color(uiColor: .systemGroupedBackground))
                 #endif
             } else {
                 List {
@@ -765,6 +763,9 @@ struct Sidebar: View {
         }
         .listStyle(.sidebar)
         #if os(iOS)
+        // A phone's three tabs on the app's own ground, as its pages are, under the folder tabs too.
+        .scrollContentBackground(home ? .hidden : .automatic)
+        .background { if home { Theme.bg.ignoresSafeArea() } }
         .navigationTitle(home ? Self.tabLabel(tab) : phone ? "Tags and spaces" : "Notes")
         .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
         #endif
@@ -777,7 +778,7 @@ struct Sidebar: View {
                 if !phone { newNoteAndSearch }
                 if tab == "vaults" { folderTabs }
             }
-            .background(.bar)
+            .background(home ? AnyShapeStyle(Theme.bg) : AnyShapeStyle(.bar))
         }
         .safeAreaInset(edge: .bottom) {
             if !hideBottomBar {

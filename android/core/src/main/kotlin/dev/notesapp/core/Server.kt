@@ -2156,6 +2156,23 @@ data class FolderInviteLink(
     val uses: Int = 0,
 )
 
+/** What a folder link's role lets people do, and how much of the link is left, in the web's words. */
+object FolderInviteWords {
+    fun role(role: String) = if (role == "viewer") "Can view and comment" else "Can edit"
+
+    fun used(link: FolderInviteLink) = "Used ${link.uses}${link.maxUses?.let { "/$it" }.orEmpty()} ${if (link.uses == 1) "time" else "times"}"
+
+    /** "Expires Jan 4, 2027 · 3 uses left"; null for a link without limits. */
+    fun limits(preview: FolderInvitePreview, locale: java.util.Locale = java.util.Locale.getDefault(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String? =
+        listOfNotNull(
+            preview.expiresAt?.let {
+                val day = java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate()
+                "Expires " + java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale).format(day)
+            },
+            preview.remainingUses?.let { "$it ${if (it == 1) "use" else "uses"} left" },
+        ).joinToString(" · ").ifEmpty { null }
+}
+
 @Serializable
 data class FolderInviteLinksResponse(val links: List<FolderInviteLink> = emptyList())
 

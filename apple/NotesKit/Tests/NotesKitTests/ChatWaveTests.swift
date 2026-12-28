@@ -114,4 +114,17 @@ struct ChatWaveTests {
         #expect(payload["liveLocation"] == nil)
         #expect(payload["location"] != nil)
     }
+
+    @Test func aFolderLinkSaysWhatItAllowsAndWhatIsLeft() throws {
+        #expect(FolderInviteWords.role("viewer") == "Can view and comment")
+        #expect(FolderInviteWords.role("editor") == "Can edit")
+        #expect(FolderInviteWords.used(FolderInviteLink(token: "t", name: "n", maxUses: 5, uses: 1)) == "Used 1/5 time")
+        #expect(FolderInviteWords.used(FolderInviteLink(token: "t", name: "n")) == "Used 0 times")
+        let us = Locale(identifier: "en_US"), utc = TimeZone(identifier: "UTC")!
+        func preview(_ json: String) throws -> FolderInvitePreview { try JSONDecoder().decode(FolderInvitePreview.self, from: Data(json.utf8)) }
+        let limited = try preview(#"{"name":"n","role":"viewer","spaces":[],"expiresAt":1799064000000,"remainingUses":1}"#)
+        #expect(FolderInviteWords.limits(limited, locale: us, timeZone: utc) == "Expires Jan 4, 2027 · 1 use left")
+        let open = try preview(#"{"name":"n","role":"viewer","spaces":[],"expiresAt":null,"remainingUses":null}"#)
+        #expect(FolderInviteWords.limits(open, locale: us, timeZone: utc) == nil)
+    }
 }

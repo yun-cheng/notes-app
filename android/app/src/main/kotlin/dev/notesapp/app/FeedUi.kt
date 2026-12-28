@@ -1182,6 +1182,7 @@ fun FeedPostCard(
     aiSummary: FeedCardAi? = null,
     allowAiExpand: Boolean = false,
     onExpandSummary: (() -> Unit)? = null,
+    onOpenComments: () -> Unit = onOpen,
     rankScore: Int? = null,
     rankReasons: List<FeedRankReason> = emptyList(),
     /** Whether taking back a like, or a Less like this, says so: in Latest, where nothing else shows it. */
@@ -1536,6 +1537,8 @@ fun FeedPostCard(
                         card = card,
                         ai = aiSummary,
                         spaceSummaryLang = homeVault?.chat?.feed?.summaryLang,
+                        hasComments = feed.isPttArticle || (feed.isDcardArticle && (commentCount ?: 0) > 0),
+                        onOpenComments = onOpenComments,
                         onExpand = onExpandSummary,
                     )
                 }
@@ -1644,6 +1647,7 @@ fun FeedPostCard(
                 // Footer stats & interactive Like / Save row (synced across For You, Latest, and Detail)
                 FeedStatsStrip(
                     card = card, commentCount = commentCount, vault = homeVault, interactive = true, sayTakenBack = sayTakenBack,
+                    onOpenComments = onOpenComments,
                 )
             }
         }
@@ -1672,6 +1676,8 @@ private fun FeedCardExpandableAiSummary(
     card: Card,
     ai: FeedCardAi,
     spaceSummaryLang: String? = null,
+    hasComments: Boolean = false,
+    onOpenComments: () -> Unit = {},
     onExpand: (() -> Unit)? = null,
 ) {
     val model = LocalModel.current
@@ -1701,7 +1707,12 @@ private fun FeedCardExpandableAiSummary(
                 .clickable(role = Role.Button) {
                     val opening = !expanded
                     expanded = opening
-                    if (opening) onExpand?.invoke()
+                    if (opening) {
+                        // The summary is the post, for many. One already read keeps its time, or it would jump in the Read
+                        // list, which goes by that, while it's being read.
+                        if (card.id !in model.readFeedIds) model.markFeedCardRead(card.id)
+                        onExpand?.invoke()
+                    }
                 }
                 .padding(horizontal = 9.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1817,6 +1828,7 @@ private fun FeedCardExpandableAiSummary(
                     }
                 }
                 detailError?.let { Text(it, fontSize = 11.5.sp, color = Theme.alert) }
+                if (hasComments) FeedCardCommentSummary(card, spaceSummaryLang, onOpenComments)
             }
         }
     }
@@ -1845,6 +1857,7 @@ fun FeedStatsStrip(
     vault: Vault? = null,
     interactive: Boolean = false,
     sayTakenBack: Boolean = true,
+    onOpenComments: (() -> Unit)? = null,
 ) {
     val feed = card.feed ?: return
     val model = LocalModel.current
@@ -1933,7 +1946,16 @@ fun FeedStatsStrip(
             }
         }
         if (commentCount != null && commentCount > 0) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = if (onOpenComments != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClickLabel = "Open comments", role = Role.Button, onClick = onOpenComments)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                } else Modifier,
+            ) {
                 Icon(Icons.AutoMirrored.Outlined.Comment, "Comments", Modifier.size(13.5.dp), tint = Theme.muted)
                 Text(
                     if (isDcard) DcardParser.formatCountLabel(commentCount) else commentCount.toString(),

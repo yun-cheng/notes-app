@@ -72,18 +72,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -102,6 +101,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DcardComment
@@ -127,7 +129,10 @@ import dev.notesapp.core.YouTubeEmbedInfo
 import dev.notesapp.core.arr
 import dev.notesapp.core.get
 import dev.notesapp.core.str
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 
@@ -515,12 +520,19 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
             }
         }
 
+        val scroll = rememberScrollState()
+        var commentsTop by remember(card.id) { mutableIntStateOf(-1) }
+        LaunchedEffect(card.id) {
+            if (model.feedPostAtComments != card.id) return@LaunchedEffect
+            model.feedPostAtComments = null
+            scroll.scrollTo(snapshotFlow { commentsTop }.first { it >= 0 })
+        }
         CompositionLocalProvider(LocalShortMediaGroup provides shortMediaGroup) {
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -671,21 +683,23 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                 }
 
                 // Comments section
-                if (isDcard) {
-                    DcardCommentsSection(
-                        card = card,
-                        vault = vault,
-                        allowShortMediaPreview = allowShortMediaPreview,
-                        onOpenImage = { lightboxUrl = it },
-                    )
-                } else if (feed?.isPttArticle == true) {
-                    PttCommentsSection(
-                        card = card,
-                        compact = false,
-                        allowShortMediaPreview = allowShortMediaPreview,
-                        refreshSeq = pttCommentsRefreshSeq,
-                        onOpenImage = { lightboxUrl = it },
-                    )
+                if (isDcard || feed?.isPttArticle == true) Box(Modifier.onPlaced { commentsTop = it.positionInParent().y.roundToInt() }) {
+                    if (isDcard) {
+                        DcardCommentsSection(
+                            card = card,
+                            vault = vault,
+                            allowShortMediaPreview = allowShortMediaPreview,
+                            onOpenImage = { lightboxUrl = it },
+                        )
+                    } else {
+                        PttCommentsSection(
+                            card = card,
+                            compact = false,
+                            allowShortMediaPreview = allowShortMediaPreview,
+                            refreshSeq = pttCommentsRefreshSeq,
+                            onOpenImage = { lightboxUrl = it },
+                        )
+                    }
                 }
             }
         }
@@ -1636,7 +1650,8 @@ fun DcardCommentsSection(
     var expandedReplies by remember(card.id) { mutableStateOf<Set<Int>>(emptySet()) }
     var peekedBlocked by remember(card.id) { mutableStateOf<Set<String>>(emptySet()) }
 
-    var summary by remember(card.id) { mutableStateOf<PttCommentsSummaryResponse?>(null) }
+    val summaryLangKey = FeedCommentSummaries.langKey(spaceSummaryLang, autoSummarizePrefs?.lang)
+    val summary = model.commentSummaries.of(card.id, summaryLangKey)
     var summarizing by remember(card.id) { mutableStateOf(false) }
     var summaryError by remember(card.id) { mutableStateOf<String?>(null) }
     var summarySeq by remember(card.id) { mutableIntStateOf(0) }
@@ -1688,6 +1703,7 @@ fun DcardCommentsSection(
     fun runSummary(force: Boolean) {
         if (!cloudAiAllowed || summarizing) return
         val seq = ++summarySeq
+        val langKey = summaryLangKey
         val targetId = card.id
         val targetAccountId = model.accountId
         autoSummarizedFor = targetId
@@ -1697,7 +1713,7 @@ fun DcardCommentsSection(
             try {
                 // Omit `lang` so server resolves `vault.chat.feed.summaryLang` -> `profile.lang` -> `zh-Hant` (PR #136).
                 val res = model.api.summarizeDcardComments(targetId, lang = null, force = force)
-                if (seq == summarySeq && model.accountId == targetAccountId) summary = res
+                if (seq == summarySeq && model.accountId == targetAccountId) model.commentSummaries.put(card, langKey, res)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1714,7 +1730,6 @@ fun DcardCommentsSection(
     val normProfileLang = SpaceFeedSettings.canonicalFeedLang(autoSummarizePrefs?.lang)
     LaunchedEffect(normSpaceLang, normProfileLang) {
         summarySeq++
-        summary = null
         summarizing = false
         summaryError = null
         autoSummarizedFor = null
@@ -1723,7 +1738,7 @@ fun DcardCommentsSection(
     LaunchedEffect(cloudAiAllowed) {
         if (!cloudAiAllowed) {
             summarySeq++
-            summary = null
+            model.commentSummaries.drop(card.id)
             summarizing = false
             summaryError = null
         }
@@ -2370,13 +2385,7 @@ internal fun FeedCommentSummaryBox(
                 )
             }
         }
-        Text(summary.summary, fontSize = 13.sp, lineHeight = 19.sp, color = Theme.text)
-        for (h in summary.highlights) {
-            Text("• $h", fontSize = 12.5.sp, lineHeight = 18.sp, color = Theme.text)
-        }
-        if (summary.contrarian.isNotBlank()) {
-            Text("Different angle: ${summary.contrarian}", fontSize = 12.5.sp, lineHeight = 18.sp, color = Theme.muted)
-        }
+        FeedCommentSummaryText(summary)
     }
 }
 

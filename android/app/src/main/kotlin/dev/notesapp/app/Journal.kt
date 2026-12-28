@@ -1802,6 +1802,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                                 FeedSignalCollector.markEngaged(model.accountId, item.card.id)
                                                                 model.openFeedPost(item.card)
                                                             },
+                                                            onOpenComments = {
+                                                                FeedSignalCollector.markEngaged(model.accountId, item.card.id)
+                                                                model.openFeedPost(item.card, atComments = true)
+                                                            },
                                                             onFilterSource = { src ->
                                                                 val srcKey = dev.notesapp.core.FeedDigest.feedSourceKey(item.card.feed)
                                                                 if (srcKey.isNotEmpty()) {

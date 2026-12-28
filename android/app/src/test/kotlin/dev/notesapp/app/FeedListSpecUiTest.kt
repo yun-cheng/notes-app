@@ -12,7 +12,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.CardFeedSource
+import dev.notesapp.core.DcardComment
 import dev.notesapp.core.Doc
+import dev.notesapp.core.FeedCardAi
 import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultChatSettings
@@ -55,11 +57,13 @@ class FeedListSpecUiTest {
         FeedInteractionsStore.clear()
     }
 
-    private fun post(title: String, minutesAgo: Int, forum: String = "tech_job") = jobj(
+    private fun post(title: String, minutesAgo: Int, forum: String = "tech_job", comments: Int? = null, synced: Boolean = false) = jobj(
         "type" to j("note"), "title" to j(title), "createdAt" to j(System.currentTimeMillis() - minutesAgo * 60_000L),
         "tags" to jarr(emptyList()), "content" to Doc.fromText("Body of $title"),
         "feed" to CardFeedSource(
             platform = "dcard", dcardForum = forum, dcardAuthorGender = "M", author = "Someone",
+            dcardCommentCount = comments,
+            dcardComments = if (synced) listOf(DcardComment(floor = 1, author = "B1", content = "First comment")) else emptyList(),
             url = "https://www.dcard.tw/f/$forum/p/${title.hashCode().toUInt()}",
         ).json,
     ).toString()
@@ -195,5 +199,59 @@ class FeedListSpecUiTest {
         waitFor("1 post from sensitive boards is hidden.")
         composeRule.onNodeWithText("Show sensitive").performClick()
         waitFor("Alpha")
+    }
+
+    private fun openSummary(payload: String) {
+        server.feedCardAiByCard["a"] = FeedCardAi(cardId = "a", vaultId = "v-list", summary = "Short of it", detailSummary = "Long of it")
+        open(mapOf("a" to payload))
+        waitFor("Short of it")
+        assertFalse("a" in model.readFeedIds)
+        composeRule.onNodeWithContentDescription("Expand AI summary").performClick()
+        waitFor("Long of it")
+    }
+
+    private val summaryRequests get() = server.requests.count { it.second.endsWith("/comments/summarize") }
+
+    @Test
+    fun openingASummaryMarksThePostReadInPlaceAndItsCommentsCanBeSummarized() {
+        openSummary(post("Alpha", 5, comments = 12, synced = true))
+        assertTrue("a" in model.readFeedIds)
+        val readAt = model.feedReadTimes["a"]
+        composeRule.onNodeWithText("Summarize comments").performScrollTo().performClick()
+        waitFor("Comments (12)")
+        assertTrue(shown("Most commenters agree on the core takeaway."))
+        assertEquals(1, summaryRequests)
+
+        // Closed and opened again, it's still there, and the post keeps the time it was read.
+        composeRule.onNodeWithContentDescription("Collapse AI summary").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Expand AI summary").performClick()
+        waitFor("Comments (12)")
+        assertEquals(1, summaryRequests)
+        assertEquals(readAt, model.feedReadTimes["a"])
+
+        // The post's page shows the same one without asking for it again.
+        composeRule.runOnIdle { model.openFeedPost(model.card("a")!!) }
+        waitFor("Comment summary")
+        assertEquals(1, summaryRequests)
+
+        composeRule.runOnIdle { model.commentSummaries.dropVaults(setOf("v-list")) }
+        NotesUiTestEnv.waitUntilUi(composeRule) { !shown("Comment summary") }
+    }
+
+    @Test
+    fun aDcardPostNotOpenedYetOffersToLoadItsComments() {
+        openSummary(post("Alpha", 5, comments = 12))
+        assertFalse(shown("Summarize comments"))
+        composeRule.onNodeWithText("Open post to load comments").performScrollTo().performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.page is Page.FeedPost && model.feedPostAtComments == null }
+        assertEquals(0, summaryRequests)
+    }
+
+    @Test
+    fun aPostWithoutCommentsHasNothingToSummarize() {
+        openSummary(post("Alpha", 5))
+        assertFalse(shown("Summarize comments"))
+        assertFalse(shown("Open post to load comments"))
     }
 }

@@ -1937,7 +1937,7 @@ struct BubbleTags: View {
         let tags = model.index.resolveTags(model.index.tagGroups.order(card.tags))
         let dated = dates && card.type == .todo && (card.due != nil || card.start != nil)
         if !tags.isEmpty || dated {
-            FlowLayout(spacing: 6) {
+            FlowLayout(spacing: 6, fills: dated) {
                 // As on the web, a tag on a bubble is only a label: pressing it does what pressing the bubble does.
                 ForEach(tags) { tag in TagChip(tag: tag) }
                 if dated {

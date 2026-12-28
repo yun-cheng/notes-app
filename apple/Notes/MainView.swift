@@ -315,6 +315,8 @@ struct PhoneFrame: View {
                     .accessibilityHidden(finding)
                 if finding { SearchResults(query: query) }
             }
+            // Placed below, before Search, as on every page. Always there, so the bar isn't rebuilt around the field.
+            .preference(key: PlacesPageStatus.self, value: true)
             .phoneSidebarButton(filters: false, eye: false)
             .pageSearchBar(
                 isPresented: $searching,
@@ -323,6 +325,7 @@ struct PhoneFrame: View {
                 placeholder: "Search notes, todos and tags"
             )
             .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) { PageStatus(eye: false) }
                 if savedTab != "account" && !searching {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { window.newNote(in: model) } label: { Label("New note", systemImage: "square.and.pencil") }

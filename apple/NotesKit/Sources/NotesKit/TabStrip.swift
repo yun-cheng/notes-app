@@ -55,11 +55,20 @@ public struct TabStrip<Value: Equatable & Sendable>: Equatable, Sendable {
 
     /// Updates the active tab's value, recording the previous value on its back trail when `place` changed
     /// (unless moving to or from a root list view, which clears the trail).
-    public mutating func navigate(to next: Value, place: (Value) -> String, isRoot: (Value) -> Bool = { _ in false }) {
+    ///
+    /// Back never goes from one space to another, so opening a space, or leaving one, clears it too. Only a page that
+    /// `keepsSpace`, a tag's, still goes back to the space it was opened from.
+    public mutating func navigate(
+        to next: Value, place: (Value) -> String, isRoot: (Value) -> Bool = { _ in false },
+        space: (Value) -> String? = { _ in nil }, keepsSpace: (Value) -> Bool = { _ in false }
+    ) {
         let idx = activeIndex
         let old = tabs[idx].value
         guard old != next else { return }
-        if isRoot(old) || isRoot(next) {
+        let from = space(old), to = space(next)
+        let opensSpace = to.map { place(next) == "space:\($0)" } ?? false
+        let leavesSpace = from != nil && from != to && !keepsSpace(next)
+        if isRoot(old) || isRoot(next) || opensSpace || leavesSpace {
             tabs[idx].trail = []
         } else if place(old) != place(next) {
             tabs[idx].trail.append(old)

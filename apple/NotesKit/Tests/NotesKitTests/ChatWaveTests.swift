@@ -45,6 +45,8 @@ struct ChatWaveTests {
         #expect(c.viewOnce)
         #expect(c.displayTitle == "View-once message")
         #expect(CardReply.of(c).preview == "View-once message")
+        #expect(makeEntry(id: "vo2", extra: ["viewOnce": .bool(true), "media": .string("photo")]).displayTitle == "View-once photo")
+        #expect(makeEntry(id: "vo3", extra: ["viewOnce": .bool(true), "media": .string("video")]).displayTitle == "View-once video")
         #expect(!Stream.contains(c, .location))
 
         let idx = CardIndex([c])

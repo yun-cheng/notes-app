@@ -640,7 +640,13 @@ public struct Card: Identifiable, Sendable, Hashable {
 
     /// The title, or for a card without one, its first line of text; a pure media entry names itself, a stack is Stack.
     public var displayTitle: String {
-        if viewOnce { return "View-once message" }
+        if viewOnce {
+            return switch media {
+            case "photo": "View-once photo"
+            case "video": "View-once video"
+            default: "View-once message"
+            }
+        }
         if type == .note && serviceKind == .pinned {
             return SpaceEvents.pinLine(who: author?.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "Someone", quote: replyTo?.preview)
         }

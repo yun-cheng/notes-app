@@ -57,7 +57,9 @@ final class WindowState: Identifiable {
             if case .spaceSettings = old, newValue != old {
                 spaceSettingsRoute = nil
             }
-            tabStrip.navigate(to: newValue, place: \.place, isRoot: \.isList)
+            tabStrip.navigate(to: newValue, place: \.place, isRoot: \.isList, space: \.spaceVaultId) { page in
+                if case .journal(let filter) = page { filter.tagId != nil } else { false }
+            }
             recordLastSpace(for: newValue)
             persistTabsIfNeeded()
             notifyFocusChange(from: old)

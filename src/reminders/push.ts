@@ -1,4 +1,17 @@
-import { removePushSubscription } from '../sync/http';
+import { pushKey, removePushSubscription } from '../sync/http';
+
+/** Whether this browser could show notifications and doesn't. False where it can't, or while that can't be told. */
+export async function notificationsOff(): Promise<boolean> {
+  try {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return false;
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration) return false;
+    if (Notification.permission === 'granted' && (await registration.pushManager.getSubscription())) return false;
+    return !!(await pushKey());
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Stops this browser getting the signed-in account's reminders, as it signs out: the server forgets this browser for

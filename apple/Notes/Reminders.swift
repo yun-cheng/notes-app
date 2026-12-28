@@ -28,6 +28,34 @@ enum Reminders {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// Says a reminder was set, and offers to turn notifications on while this device wouldn't show it.
+    static func saySet(_ message: String, model: AppModel) {
+        model.say(message)
+        guard let said = model.toast?.id else { return }
+        Task {
+            guard await !reach(), model.toast?.id == said else { return }
+            model.toast = Toast(message: "\(message). Notifications are off on this device.", undo: false, action: .init(name: "Turn on") { [weak model] in
+                guard let model else { return }
+                Task { await turnOnAndSay(model: model) }
+            })
+        }
+    }
+
+    /// Whether a notification would show here: turned on in the app, and still allowed by the system.
+    private static func reach() async -> Bool {
+        guard on else { return false }
+        return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus != .denied
+    }
+
+    static func turnOnAndSay(model: AppModel) async {
+        guard await turnOn() else { return model.say("Notifications are off for this app. Turn them on in Settings.") }
+        reschedule(
+            model.index, vaults: model.vaults, locked: model.lockedVaults, entryReminders: model.entryReminders.reminders,
+            entryRemindersLoaded: model.entryReminders.loaded, clockOffsetMs: model.entryReminders.clockOffsetMs, accountId: model.accountId
+        )
+        model.say("Reminders are on on this device")
+    }
+
     static func turnOn() async -> Bool {
         let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         UserDefaults.standard.set(granted, forKey: onKey)
@@ -378,14 +406,7 @@ struct RemindersSettings: View {
                     .buttonStyle(.bordered)
                 } else {
                     Button("Turn on reminders") {
-                        Task {
-                            if await Reminders.turnOn() {
-                                Reminders.reschedule(model.index, vaults: model.vaults, locked: model.lockedVaults, entryReminders: model.entryReminders.reminders, entryRemindersLoaded: model.entryReminders.loaded, clockOffsetMs: model.entryReminders.clockOffsetMs, accountId: model.accountId)
-                                model.say("Reminders are on on this device")
-                            } else {
-                                model.say("Notifications are off for this app. Turn them on in Settings.")
-                            }
-                        }
+                        Task { await Reminders.turnOnAndSay(model: model) }
                     }
                     .prominentOnAccent()
                 }

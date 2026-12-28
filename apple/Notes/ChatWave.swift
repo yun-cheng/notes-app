@@ -265,7 +265,36 @@ struct DisappearingMarkView: View {
 
 // MARK: - View-Once Bubble & Reveal Sheet
 
-/// Sealed pill for view-once entries: consumes immediately on open and reveals text/media once in a modal sheet.
+/// What a view-once entry shows, fetched before it counts as opened: from then on the server refuses its photos and
+/// videos, so opening first would lose them unseen.
+struct ViewOnceMedia: Identifiable {
+    let id = UUID()
+    var photos: [String: PlatformImage] = [:]
+    var videos: [String: URL] = [:]
+
+    /// Nil when any of it can't be fetched.
+    @MainActor
+    static func load(
+        _ media: [Doc.Media],
+        photo: @MainActor (String) async -> PlatformImage?,
+        video: @MainActor (Doc.FileInfo) async -> URL?
+    ) async -> ViewOnceMedia? {
+        var loaded = ViewOnceMedia()
+        for item in media {
+            switch item {
+            case .photo(let id):
+                guard let image = await photo(id) else { return nil }
+                loaded.photos[id] = image
+            case .video(let file):
+                guard let url = await video(file) else { return nil }
+                loaded.videos[file.id] = url
+            }
+        }
+        return Task.isCancelled ? nil : loaded
+    }
+}
+
+/// Sealed pill for view-once entries: fetches what it holds, then counts as opened and shows it once in a sheet.
 struct ViewOnceBubbleView: View {
     @Environment(AppModel.self) private var model
     let card: Card
@@ -275,7 +304,28 @@ struct ViewOnceBubbleView: View {
     let highlighted: Bool
     let onPick: () -> Void
 
-    @State private var revealing = false
+    @State private var opening = false
+    @State private var revealed: ViewOnceMedia?
+
+    private func open() async {
+        let media = Doc.media(card.content)
+        let loaded = await ViewOnceMedia.load(
+            media,
+            photo: { await Attachments.shared.thumbnail($0, pixels: 1600, model: model) },
+            video: { await Attachments.shared.fileURL($0.id, name: $0.name, model: model) }
+        )
+        // Gone from the screen, or its space locked or the account switched meanwhile: it hasn't been seen.
+        guard !Task.isCancelled else { return }
+        opening = false
+        guard let now = model.card(card.id), !now.deleted, !model.lockedVaults.contains(now.vaultId) else { return }
+        guard let loaded else {
+            model.say("Couldn’t load media. Check your connection and try again.")
+            return
+        }
+        // Before it's shown, so closing or crashing never allows a second look.
+        ViewOnceStore.shared.consume(card.id, model: model)
+        revealed = loaded
+    }
 
     private var kindLabel: String {
         let media = Doc.media(card.content)
@@ -290,7 +340,9 @@ struct ViewOnceBubbleView: View {
     var body: some View {
         let store = ViewOnceStore.shared
         let _ = store.revision
-        let isSender = card.author.map { Presence.isOwnAuthor($0.id, accountId: model.accountId, vault: model.vault(card.vaultId)) } ?? true
+        // Alone in a space, it's for oneself to open.
+        let shared = (model.vault(card.vaultId)?.members ?? 1) > 1
+        let isSender = shared && (card.author.map { Presence.isOwnAuthor($0.id, accountId: model.accountId, vault: model.vault(card.vaultId)) } ?? true)
         let viewedByMe = store.isViewedByMe(card.id)
         let viewedByOther = store.isViewedByOther(card.id)
         let consumed = !isSender && viewedByMe
@@ -299,6 +351,7 @@ struct ViewOnceBubbleView: View {
             if isSender && viewedByOther { return "Opened" }
             if isSender { return "Sent · View once" }
             if consumed { return "Opened" }
+            if opening { return "Loading…" }
             return "Tap to view once"
         }()
 
@@ -338,9 +391,7 @@ struct ViewOnceBubbleView: View {
             if picking {
                 onPick()
             } else if canOpen {
-                // Consume immediately on open so closing/crashing never allows replay.
-                ViewOnceStore.shared.consume(card.id, model: model)
-                revealing = true
+                opening = true
             } else if isSender {
                 model.say("View-once entries can only be opened by recipients.")
             } else {
@@ -356,15 +407,18 @@ struct ViewOnceBubbleView: View {
                 }
             }
         }
-        .sheet(isPresented: $revealing) {
-            ViewOnceRevealSheet(card: card)
+        .task(id: opening) {
+            if opening { await open() }
         }
+        .onDisappear { opening = false }
+        .sheet(item: $revealed) { ViewOnceRevealSheet(card: card, loaded: $0) }
     }
 }
 
 private struct ViewOnceRevealSheet: View {
     @Environment(\.dismiss) private var dismiss
     let card: Card
+    let loaded: ViewOnceMedia
 
     var body: some View {
         let media = Doc.media(card.content)
@@ -385,10 +439,17 @@ private struct ViewOnceRevealSheet: View {
                     }
                     ForEach(media, id: \.id) { m in
                         switch m {
-                        case .photo:
-                            PhotoThumb(media: m, vaultId: card.vaultId, size: 280)
+                        case .photo(let id):
+                            if let image = loaded.photos[id] {
+                                Image(platform: image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity, maxHeight: 620)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .accessibilityLabel("View-once photo")
+                            }
                         case .video(let file):
-                            ViewOnceVideoPlayerView(file: file)
+                            if let url = loaded.videos[file.id] { ViewOnceVideoPlayerView(url: url) }
                         }
                     }
                     ForEach(files, id: \.id) { f in
@@ -431,8 +492,7 @@ private struct ViewOnceRevealSheet: View {
 }
 
 private struct ViewOnceVideoPlayerView: View {
-    @Environment(AppModel.self) private var model
-    let file: Doc.FileInfo
+    let url: URL
     @State private var player: AVPlayer?
 
     var body: some View {
@@ -447,12 +507,10 @@ private struct ViewOnceVideoPlayerView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 260)
-        .task(id: file.id) {
-            if let url = await Attachments.shared.fileURL(file.id, name: file.name, model: model), !Task.isCancelled {
-                let p = AVPlayer(url: url)
-                player = p
-                p.play()
-            }
+        .onAppear {
+            let p = AVPlayer(url: url)
+            player = p
+            p.play()
         }
         .onDisappear {
             player?.pause()

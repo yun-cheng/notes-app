@@ -1653,9 +1653,10 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
                         title = if (isEncrypted) "" else cardLabel,
                     )
                 }
-                model.say(
+                Reminders.saySet(
                     if (pick.scope == "everyone") "Reminder set for everyone · ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}"
                     else "Reminder set · ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}",
+                    model,
                 )
                 dismiss()
             },

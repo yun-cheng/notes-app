@@ -126,6 +126,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -407,8 +408,31 @@ fun DisappearingMark(expiresAt: Long) {
 }
 
 /**
- * View-once message bubble: hides plaintext/media behind a sealed pill until tapped, consumes immediately on open,
- * and shows a "Viewed" state once consumed.
+ * What a view-once entry shows, fetched before it counts as opened: from then on the server refuses its photos and
+ * videos, so opening first would lose them unseen.
+ */
+internal class ViewOnceMedia(val photos: Map<String, android.graphics.Bitmap>, val videos: Map<String, java.io.File>) {
+    companion object {
+        /** Null when any of it can't be fetched. */
+        suspend fun load(
+            media: List<Doc.Media>,
+            photo: suspend (String) -> android.graphics.Bitmap?,
+            video: suspend (Doc.Media.Video) -> java.io.File?,
+        ): ViewOnceMedia? {
+            val photos = mutableMapOf<String, android.graphics.Bitmap>()
+            val videos = mutableMapOf<String, java.io.File>()
+            for (m in media) when (m) {
+                is Doc.Media.Photo -> photos[m.id] = photo(m.id) ?: return null
+                is Doc.Media.Video -> videos[m.file.id] = video(m) ?: return null
+            }
+            return ViewOnceMedia(photos, videos)
+        }
+    }
+}
+
+/**
+ * View-once message bubble: hides plaintext/media behind a sealed pill until tapped, fetches what it holds, then counts
+ * as opened, shows it once, and says "Opened" from then on.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -425,7 +449,10 @@ fun ViewOnceBubbleView(
     val rev = ViewOnceState.revision
     val viewedByMe = remember(card.id, rev) { ViewOnceState.isViewedByMe(card.id) }
     val viewedByOther = remember(card.id, rev) { ViewOnceState.isViewedByOther(card.id) }
-    var revealing by remember(card.id) { mutableStateOf(false) }
+    var opening by remember(card.id) { mutableStateOf(false) }
+    var revealed by remember(card.id) { mutableStateOf<ViewOnceMedia?>(null) }
+    // Goes with the bubble, so one scrolled away while it loads hasn't been opened.
+    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
 
     val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
@@ -435,12 +462,15 @@ fun ViewOnceBubbleView(
         Doc.files(card.content).any { it.isAudio } -> "View-once voice"
         else -> "View-once message"
     }
-    val isSender = card.author == null || SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
+    // Alone in a space, it's for oneself to open.
+    val shared = (model.vault(card.vaultId)?.members ?: 1) > 1
+    val isSender = shared && (card.author == null || SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId)))
     val consumed = if (isSender) false else viewedByMe
     val subtitle = when {
         isSender && viewedByOther -> "Opened"
         isSender -> "Sent · View once"
         consumed -> "Opened"
+        opening -> "Loading…"
         else -> "Tap to view once"
     }
     val canOpen = !isSender && !consumed
@@ -467,10 +497,27 @@ fun ViewOnceBubbleView(
                     onClick = {
                         when {
                             picking -> onPick()
-                            canOpen -> {
-                                // Consume immediately on open so closing/crashing/backgrounding never allows replay.
-                                ViewOnceState.consume(card.id, model)
-                                revealing = true
+                            canOpen -> if (!opening) {
+                                opening = true
+                                scope.launch {
+                                    val loaded = ViewOnceMedia.load(
+                                        media,
+                                        photo = { Attachments.bitmap(it, model, 1600) },
+                                        video = { Attachments.fileFor(it.file.id, it.file.name, model) },
+                                    )
+                                    ensureActive()
+                                    opening = false
+                                    // Deleted, or its space locked, meanwhile: it hasn't been seen.
+                                    val now = model.card(card.id)
+                                    if (now == null || now.deleted || now.vaultId in model.lockedVaults) return@launch
+                                    if (loaded == null) {
+                                        model.say("Couldn’t load media. Check your connection and try again.")
+                                        return@launch
+                                    }
+                                    // Before it's shown, so closing or crashing never allows a second look.
+                                    ViewOnceState.consume(card.id, model)
+                                    revealed = loaded
+                                }
                             }
                             isSender -> model.say("View-once entries can only be opened by recipients.")
                             else -> model.say("This view-once message has already been opened.")
@@ -545,14 +592,12 @@ fun ViewOnceBubbleView(
         }
     }
 
-    if (revealing) {
-        ViewOnceRevealDialog(card = card, onClose = { revealing = false })
-    }
+    revealed?.let { ViewOnceRevealDialog(card = card, loaded = it, onClose = { revealed = null }) }
 }
 
 /** One-time modal that renders a view-once message's text, photos, videos, or files, then permanently closes. */
 @Composable
-private fun ViewOnceRevealDialog(card: Card, onClose: () -> Unit) {
+private fun ViewOnceRevealDialog(card: Card, loaded: ViewOnceMedia, onClose: () -> Unit) {
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -598,36 +643,28 @@ private fun ViewOnceRevealDialog(card: Card, onClose: () -> Unit) {
                 }
                 val media = remember(card.id, card.updatedAt) { Doc.media(card.content) }
                 val files = remember(card.id, card.updatedAt) { Doc.files(card.content).filterNot { it.isVideo } }
-                val model = LocalModel.current
                 for (m in media) {
                     when (m) {
                         is Doc.Media.Photo -> {
-                            var bmp by remember(m.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
-                            LaunchedEffect(m.id) { bmp = Attachments.bitmap(m.id, model, 1280) }
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 180.dp, max = 380.dp)
+                                    .heightIn(min = 180.dp, max = 620.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Theme.sunken),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                val b = bmp
-                                if (b != null) {
+                                loaded.photos[m.id]?.let { b ->
                                     androidx.compose.foundation.Image(
                                         bitmap = b.asImageBitmap(),
                                         contentDescription = "View-once photo",
                                         contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                } else {
-                                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                                 }
                             }
                         }
                         is Doc.Media.Video -> {
-                            var file by remember(m.file.id) { mutableStateOf<java.io.File?>(null) }
-                            LaunchedEffect(m.file.id) { file = Attachments.fileFor(m.file.id, m.file.name, model) }
                             Box(
                                 Modifier
                                     .fillMaxWidth()
@@ -636,8 +673,7 @@ private fun ViewOnceRevealDialog(card: Card, onClose: () -> Unit) {
                                     .background(Color.Black),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                val f = file
-                                if (f != null) {
+                                loaded.videos[m.file.id]?.let { f ->
                                     androidx.compose.ui.viewinterop.AndroidView(
                                         factory = { ctx ->
                                             android.widget.VideoView(ctx).apply {
@@ -650,8 +686,6 @@ private fun ViewOnceRevealDialog(card: Card, onClose: () -> Unit) {
                                         },
                                         modifier = Modifier.fillMaxSize(),
                                     )
-                                } else {
-                                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = Color.White)
                                 }
                             }
                         }

@@ -56,6 +56,8 @@ the top are icons only.
 - Top: "Back", "Summarize" / "Summarizing…", "Refetch" / "Refetching…", "Original", "More options".
 - ⋯: "Save to Space…", "Original line breaks" (PTT), "Pin" / "Unpin", "Remind…", "Less like this"; "Copy", "Copy original link", "Share"; "Move to
   Trash".
+- Setting a reminder says when it is; where notifications are off, it adds "Notifications are off in this browser." with **Turn on**
+  (the apps: "on this device").
 - Comments: "Comments (24)", "Sort" (Dcard), "Filter", "Search comments", "Summarize", "Refresh".
   - PTT: "All comments", "Upvoted (↑)", "Downvoted (↓)", "Author (OP)".
   - Dcard: "All comments", "Popular", "Author (OP)"; sorted by "Dcard default", "Oldest (B1…)", "Newest", "Most liked". Groups:

@@ -1624,7 +1624,7 @@ struct VaultDetail: View {
                         roomControls(vault)
                     }
                     if !vault.isFeedSpace {
-                        archiveDoneRows(vault)
+                        retentionRows(vault)
                     }
                 }
                 if !vault.isFeedSpace, vault.chat?.telegram != nil {
@@ -1861,18 +1861,6 @@ struct VaultDetail: View {
                     Text(opt.label).tag(opt.seconds)
                 }
             }
-            Picker("Auto-delete messages", selection: Binding(
-                get: { chat.autoDeleteSeconds ?? 0 },
-                set: { sec in
-                    var next = chat
-                    next.autoDeleteSeconds = sec > 0 ? sec : nil
-                    change(vault, VaultChanges(chat: .some(next.normalized)), done: sec > 0 ? "Auto-delete set to \(Vault.ChatSettings.formatDuration(sec))" : "Auto-delete off")
-                }
-            )) {
-                ForEach(Vault.ChatSettings.autoDeleteOptions, id: \.seconds) { opt in
-                    Text(opt.label).tag(opt.seconds)
-                }
-            }
         } else {
             let rules: [String] = [
                 chat.onlyAdminsPost == true ? "Only admins can post" : nil,
@@ -1886,7 +1874,7 @@ struct VaultDetail: View {
     }
 
     @ViewBuilder
-    private func archiveDoneRows(_ vault: Vault) -> some View {
+    private func retentionRows(_ vault: Vault) -> some View {
         let chat = vault.chat ?? Vault.ChatSettings()
         let days = chat.archiveDoneDays ?? 0
         if vault.isAdmin {
@@ -1907,6 +1895,23 @@ struct VaultDetail: View {
                 }
             }
             Text("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+                .font(.caption).foregroundStyle(Theme.muted)
+            Picker("Auto-delete messages", selection: Binding(
+                get: { chat.autoDeleteSeconds ?? 0 },
+                set: { sec in
+                    var next = chat
+                    next.autoDeleteSeconds = sec > 0 ? sec : nil
+                    change(vault, VaultChanges(chat: .some(next.normalized)), done: sec > 0 ? "Auto-delete set to \(Vault.ChatSettings.formatDuration(sec))" : "Auto-delete off")
+                }
+            )) {
+                ForEach(Vault.ChatSettings.autoDeleteOptions, id: \.seconds) { opt in
+                    Text(opt.label).tag(opt.seconds)
+                }
+                if let seconds = chat.autoDeleteSeconds, seconds > 0, !Vault.ChatSettings.autoDeleteOptions.contains(where: { $0.seconds == seconds }) {
+                    Text("After \(Vault.ChatSettings.formatDuration(seconds))").tag(seconds)
+                }
+            }
+            Text("Automatically deletes unpinned entries after this time for everyone in this space.")
                 .font(.caption).foregroundStyle(Theme.muted)
         } else if days > 0 {
             Text("Done todos left unchanged move to the Archive \(Vault.ChatSettings.archiveDoneLabel(days).lowercased()).")

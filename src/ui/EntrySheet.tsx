@@ -60,6 +60,7 @@ import { currentHistoryIdx, getActiveSpaceHistory, hasPendingSpaceSwitch } from 
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { refetchFeedCard } from '../sync/http';
+import { useSayReminderSet } from './useSayReminderSet';
 import { useToast } from './Toast';
 import {
   effectiveFeedCommentCount,
@@ -462,6 +463,7 @@ function EntryDetail({
   const editableReminder = canEditActiveReminder ? activeReminder : null;
   const safeFeedUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
   const toast = useToast();
+  const sayReminderSet = useSayReminderSet();
   const canInteractFeed = canInteractWithFeedCard(card, homeVault, viewOnly);
   const { votes: feedVotes, saved: feedSavedMap } = useFeedInteractions(accountId);
   const isFeedLiked = (feedVotes.get(card.id) ?? 0) === 1;
@@ -965,7 +967,7 @@ function EntryDetail({
                 title: homeVault?.encryption ? '' : label,
               });
             }
-            toast(`Reminder set · ${formatReminderTime(remindAt)}`);
+            sayReminderSet(`Reminder set · ${formatReminderTime(remindAt)}`);
             setReminding(false);
           }}
           onClear={

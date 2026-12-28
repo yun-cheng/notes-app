@@ -495,4 +495,19 @@ describe('D1 row-read hardening invariants', () => {
     expect(empty.next).toBe(res.next);
     expect(empty.more).toBe(false);
   });
+
+  it('starts a device over when its place is past anything the server has, as after a restore', async () => {
+    const { ann, push, db } = await people();
+    await push(ann.cookie, [rec(ann.vault, 'before')]);
+    const { value } = (await db.prepare(`SELECT value FROM seq_counter WHERE id = 1`).first<{ value: number }>())!;
+
+    // Up to date: nothing is sent again.
+    expect((await pullRecords(db, ann.user.id, value)).records).toEqual([]);
+
+    const restored = await pullRecords(db, ann.user.id, value + 500);
+    expect(restored.records.map((r) => r.id)).toEqual(['before']);
+    expect(restored.next).toBeLessThanOrEqual(value);
+    await push(ann.cookie, [rec(ann.vault, 'after')]);
+    expect((await pullRecords(db, ann.user.id, restored.next)).records.map((r) => r.id)).toEqual(['after']);
+  });
 });

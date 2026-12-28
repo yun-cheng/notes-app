@@ -369,23 +369,25 @@ fun BubbleReminderBadge(card: Card) {
             )
             if (canEdit) {
                 HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text("Snooze 15 min") },
-                    onClick = {
-                        menuOpen = false
-                        val nextAt = maxOf(System.currentTimeMillis(), active.remindAt) + 15 * 60_000L
-                        scope.launch {
-                            try {
-                                model.entryReminders.rescheduleReminder(active.id, remindAt = nextAt)
-                                model.say("Snoozed · ${EntryReminders.formatReminderTime(nextAt)}")
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (err: Exception) {
-                                model.say(err.message ?: "Couldn’t snooze reminder.")
+                for ((label, minutes) in listOf("Snooze 15 min" to 15, "Snooze 1 hour" to 60)) {
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = {
+                            menuOpen = false
+                            val nextAt = maxOf(System.currentTimeMillis(), active.remindAt) + minutes * 60_000L
+                            scope.launch {
+                                try {
+                                    model.entryReminders.rescheduleReminder(active.id, remindAt = nextAt)
+                                    model.say("Snoozed · ${EntryReminders.formatReminderTime(nextAt)}")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (err: Exception) {
+                                    model.say(err.message ?: "Couldn’t snooze reminder.")
+                                }
                             }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Change time…") },
                     onClick = {
@@ -1249,7 +1251,7 @@ fun RemindersPage(openDrawer: (() -> Unit)?) {
                 onDismiss = { reschedRemId = null },
                 onPick = { pick ->
                     model.entryReminders.rescheduleReminder(r.id, remindAt = pick.at, scope = pick.scope)
-                    model.say("Reminder updated · ${EntryReminders.formatReminderTime(pick.at)}")
+                    Reminders.saySet("Reminder updated · ${EntryReminders.formatReminderTime(pick.at)}", model)
                     reschedRemId = null
                 },
                 onClear = {

@@ -1858,6 +1858,8 @@ struct JournalView: View {
                             }
                         }
                         .padding(.horizontal, 16)
+                        // Clear of the filter bar above the first post.
+                        .padding(.top, isFeedSpaceStream ? 8 : 0)
                         .padding(.bottom, 10)
                         .frame(maxWidth: 720)
                         .frame(maxWidth: .infinity)

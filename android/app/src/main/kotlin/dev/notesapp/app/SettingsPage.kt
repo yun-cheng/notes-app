@@ -1578,7 +1578,9 @@ private fun AccountSwitcher(account: dev.notesapp.core.Account) {
                 Text(account.email, fontSize = 14.sp, color = Theme.muted, maxLines = 1)
             }
         }
-        for (other in model.accounts.filter { it.id != account.id }) {
+        val others = model.accounts.filter { it.id != account.id }
+        if (others.isNotEmpty()) Text("Switch to", Modifier.padding(start = 16.dp, top = 8.dp), fontSize = 13.sp, color = Theme.muted)
+        for (other in others) {
             Row(Modifier.fillMaxWidth().clickable { model.switchTo(other) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Avatar(other, 28.dp)
                 Column {

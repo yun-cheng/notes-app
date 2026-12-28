@@ -64,7 +64,9 @@ struct SettingsPage: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    ForEach(model.accounts.filter { $0.id != account.id }) { other in
+                    let others = model.accounts.filter { $0.id != account.id }
+                    if !others.isEmpty { Text("Switch to").font(.caption).foregroundStyle(Theme.muted) }
+                    ForEach(others) { other in
                         Button { model.switchTo(other) } label: {
                             HStack(spacing: 12) {
                                 Avatar(account: other, size: 28)

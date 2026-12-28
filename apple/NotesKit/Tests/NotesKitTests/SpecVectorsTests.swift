@@ -602,6 +602,30 @@ import Testing
         }
     }
 
+    private struct FeedMuteFile: Decodable {
+        struct Case: Decodable {
+            let name: String
+            let feed: [String: String]
+            let text: String
+            let mutedAuthors: [String]?
+            let mutedKeywords: [String]?
+            let reason: String?
+        }
+        let cases: [Case]
+    }
+
+    @Test func matchesFeedMuteVectors() throws {
+        let v = try Self.loadVector("feed-mute.json", as: FeedMuteFile.self)
+        #expect(!v.cases.isEmpty)
+        for c in v.cases {
+            let feed = CardFeedSource(platform: "rss", source: c.feed["source"], author: c.feed["author"])
+            var settings = Vault.FeedSettings()
+            settings.mutedAuthors = c.mutedAuthors
+            settings.mutedKeywords = c.mutedKeywords
+            #expect(FeedDisplay.feedMuteReason(feed: feed, textHaystack: c.text, settings: settings) == c.reason, "\(c.name)")
+        }
+    }
+
     private struct FeedPrivacyFile: Decodable {
         struct Case: Decodable {
             let name: String

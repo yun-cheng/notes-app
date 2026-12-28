@@ -154,6 +154,7 @@ class FakeNotesHttpServer : AutoCloseable {
     val reports = mutableListOf<Report>()
     val feedsByVault = java.util.concurrent.ConcurrentHashMap<String, MutableList<dev.notesapp.core.SpaceFeedItem>>()
     val pttCommentsByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.PttCommentsResponse>()
+    @Volatile var failPttComments = false
     var feedTasteProfile = dev.notesapp.core.FeedTasteProfile()
     @Volatile var feedAiAvailable = true
     @Volatile var failNextTasteSave = false
@@ -655,7 +656,8 @@ class FakeNotesHttpServer : AutoCloseable {
                         articleId = "M.1700000000.A.001",
                         url = "https://www.ptt.cc/bbs/Soft_Job/M.1700000000.A.001.html",
                     )
-                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.PttCommentsResponse.serializer(), res))
+                    if (failPttComments) Triple(503, "application/json", """{"error":"PTT is not answering."}""")
+                    else Triple(200, "application/json", json.encodeToString(dev.notesapp.core.PttCommentsResponse.serializer(), res))
                 }
                 (purePath == "/api/feeds/ptt/comments/summarize" || purePath == "/api/feeds/dcard/comments/summarize") && method == "POST" -> {
                     val resp = dev.notesapp.core.PttCommentsSummaryResponse(

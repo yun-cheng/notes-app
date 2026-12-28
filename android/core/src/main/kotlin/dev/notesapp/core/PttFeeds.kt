@@ -299,7 +299,7 @@ object PttFeeds {
     }
 
     fun friendlyError(err: Throwable, fallback: String): String = when (err) {
-        is ApiError.Offline -> "You are offline — reconnect and try again."
+        is ApiError.Offline -> "The server could not be reached."
         is ApiError.SignedOut -> "Your session expired — sign in again."
         is ApiError.Status -> err.error?.takeIf { it.isNotBlank() } ?: fallback
         else -> err.message?.takeIf { it.isNotBlank() } ?: fallback

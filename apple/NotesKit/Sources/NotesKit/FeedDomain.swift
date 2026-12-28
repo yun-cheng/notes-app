@@ -595,6 +595,15 @@ public enum DcardCommentFilterMode: String, CaseIterable, Sendable {
         case .host: "OP only"
         }
     }
+
+    /// What its menu says; `label` is for the button, once it's picked.
+    public var menuLabel: String {
+        switch self {
+        case .all: "All comments"
+        case .popular: "Popular"
+        case .host: "Author (OP)"
+        }
+    }
 }
 
 public enum DcardCommentSectionKind: String, Sendable, Equatable {
@@ -936,15 +945,7 @@ public enum DcardFeeds {
         sort: DcardCommentSortMode = .dcard,
         filter: DcardCommentFilterMode = .all
     ) -> [OrderedDcardCommentSection] {
-        let filtered: [DcardComment]
-        switch filter {
-        case .all:
-            filtered = comments
-        case .popular:
-            filtered = comments.filter { $0.isPopular == true || ($0.likeCount ?? 0) >= 5 }
-        case .host:
-            filtered = comments.filter { $0.isHost == true || $0.subComments.contains(where: { $0.isHost == true }) }
-        }
+        let filtered = comments.filter { FeedComments.passes($0, filter) }
         guard !filtered.isEmpty else { return [] }
 
         switch sort {
@@ -1375,6 +1376,22 @@ public enum ShortMediaLink {
         return Array(out.prefix(4))
     }
 
+    /// The password to take along when a link has to be opened outside: what opened it, what was typed, then its dates.
+    public static func likelyPassword(
+        unlockedWith: String?, typed: String, uploadDate: String?, postCreatedAt: Int64?,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> String? {
+        for said in [unlockedWith ?? "", typed] {
+            let clean = said.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { return clean }
+        }
+        if let m = uploadDate?.firstMatch(of: #/(?:20\d{2}[\/-])?(\d{1,2})[\/-](\d{1,2})/#),
+           let month = Int(m.1), let day = Int(m.2), (1 ... 12).contains(month), (1 ... 31).contains(day) {
+            return String(format: "%02d%02d", month, day)
+        }
+        return buildDatePasswordCandidates(postCreatedAt: postCreatedAt, nowMs: nowMs).first
+    }
+
     public static func formatTaipeiMmdd(ms: Int64) -> String {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
@@ -1761,32 +1778,17 @@ public enum FeedDisplay {
 
     /// Evaluates Tapestry soft-mute mufflers (`mutedAuthors` then `mutedKeywords`).
     public static func feedMuteReason(feed: CardFeedSource?, textHaystack: String, settings: Vault.FeedSettings?) -> String? {
-        guard let settings else { return nil }
-        if let mutedAuthors = settings.mutedAuthors, !mutedAuthors.isEmpty, let feed {
-            let rawAuthor = feed.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let authorAllowed = !isGenericAnonymousAuthor(rawAuthor)
-            let authorNorm = stripLeadingAt(rawAuthor).lowercased()
-            let authorBase = PttFeeds.extractAuthorId(rawAuthor).lowercased()
-            let sourceNorm = (feed.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            for muted in mutedAuthors {
-                let m = stripLeadingAt(muted).lowercased()
-                let mBase = PttFeeds.extractAuthorId(muted).lowercased()
-                guard !m.isEmpty else { continue }
-                if authorAllowed && (authorNorm == m || (!authorBase.isEmpty && (authorBase == m || authorBase == mBase))) {
-                    return "@\(stripLeadingAt(muted))"
-                }
-                if !sourceNorm.isEmpty && sourceNorm == m {
-                    return stripLeadingAt(muted)
-                }
-            }
+        guard let feed, let settings else { return nil }
+        let author = isGenericAnonymousAuthor(feed.author ?? "") ? "" : FeedComments.authorMatchKey(feed.author)
+        let source = stripLeadingAt(feed.source ?? "").lowercased()
+        for muted in settings.mutedAuthors ?? [] {
+            let key = FeedComments.authorMatchKey(muted)
+            guard !key.isEmpty else { continue }
+            if author == key { return "@\(FeedComments.withoutNickname(muted))" }
+            if source == stripLeadingAt(muted).lowercased() { return stripLeadingAt(muted) }
         }
-        if let mutedKeywords = settings.mutedKeywords, !mutedKeywords.isEmpty {
-            let hay = textHaystack.lowercased()
-            for kw in mutedKeywords where !kw.isEmpty {
-                if hay.contains(kw.lowercased()) { return kw }
-            }
-        }
-        return nil
+        let text = textHaystack.lowercased()
+        return settings.mutedKeywords?.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty && text.contains($0.lowercased()) }
     }
 
     private static func stripLeadingAt(_ s: String) -> String {

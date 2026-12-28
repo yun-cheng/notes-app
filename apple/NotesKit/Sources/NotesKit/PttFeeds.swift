@@ -503,7 +503,7 @@ public enum PttFeeds {
     public static func friendlyError(_ error: Error, fallback: String) -> String {
         if let apiErr = error as? APIError {
             switch apiErr {
-            case .offline: return "You are offline — reconnect and try again."
+            case .offline: return "The server could not be reached."
             case .signedOut: return "Your session expired — sign in again."
             case .status: return fallback
             }

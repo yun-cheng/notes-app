@@ -1,0 +1,13 @@
+{
+  "description": "Why a feed post is folded as muted: a muted author (as @name, without a PTT nickname), a muted source, then a muted word in the title or text. A name everyone shares, like Dcard's 匿名, never mutes.",
+  "cases": [
+    { "name": "an author, however it's written", "feed": { "author": "@noisybrand", "source": "Brand" }, "text": "Hi", "mutedAuthors": ["@NoisyBrand"], "reason": "@NoisyBrand" },
+    { "name": "a PTT author under another nickname", "feed": { "author": "alice99 (new name)", "source": "Stock" }, "text": "Hi", "mutedAuthors": ["alice99 (old name)"], "reason": "@alice99" },
+    { "name": "part of a name isn't the name", "feed": { "author": "alice99", "source": "Stock" }, "text": "Hi", "mutedAuthors": ["alice"], "reason": null },
+    { "name": "a source", "feed": { "source": "SpamNews" }, "text": "Daily roundup", "mutedAuthors": ["@SpamNews"], "reason": "SpamNews" },
+    { "name": "a shared name never mutes", "feed": { "author": "匿名", "source": "Dcard" }, "text": "Hi", "mutedAuthors": ["匿名"], "reason": null },
+    { "name": "a word, in any case", "feed": { "author": "bob", "source": "TV" }, "text": "Huge SPOILERS tonight", "mutedKeywords": ["Spoilers"], "reason": "Spoilers" },
+    { "name": "the author comes before a word", "feed": { "author": "bob", "source": "TV" }, "text": "spoilers", "mutedAuthors": ["bob"], "mutedKeywords": ["spoilers"], "reason": "@bob" },
+    { "name": "nothing muted", "feed": { "author": "bob", "source": "TV" }, "text": "Hi", "reason": null }
+  ]
+}

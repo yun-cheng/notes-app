@@ -557,6 +557,25 @@ enum class FeedReadSort { TIME, RANK }
 /** How Latest, in one space, orders its posts. */
 enum class FeedLatestSort(val label: String) { NEWEST("Newest"), HOT("Hot"), OLDEST("Oldest") }
 
+/** Saves a post in the feed's bookmarks, or takes it out, and says so. */
+internal fun saveFeedPost(model: AppModel, card: Card, vault: Vault?, save: Boolean) {
+    val accId = model.accountId
+    val api = model.api
+    val viewOnly = model.viewOnly
+    model.scope.launch {
+        if (model.accountId != accId) return@launch
+        val error = FeedInteractionsStore.setSaved(accId, card, vault, viewOnly, save, api).exceptionOrNull()
+        if (model.accountId != accId) return@launch
+        model.say(
+            when {
+                error != null -> PttFeeds.friendlyError(error, "Could not save feedback.")
+                save -> "Saved post"
+                else -> "Removed from saved"
+            },
+        )
+    }
+}
+
 /** Likes a post (1), shows its like less (-1) or takes either back (0), and says so. */
 fun voteOnFeedPost(model: AppModel, card: Card, vault: Vault?, next: Int, sayTakenBack: Boolean) {
     val accId = model.accountId
@@ -1069,6 +1088,7 @@ fun FeedSpaceFilterBar(
 @Composable
 fun FeedMuffledRow(
     reason: String,
+    author: String?,
     onPeek: () -> Unit,
 ) {
     Row(
@@ -1081,9 +1101,9 @@ fun FeedMuffledRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(reason, Modifier.weight(1f), fontSize = 12.5.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("Muted ($reason)" + if (author.isNullOrBlank()) "" else " · $author", Modifier.weight(1f), fontSize = 12.5.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            "Show",
+            "Peek",
             fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
             color = Theme.accent,
@@ -1932,23 +1952,7 @@ fun FeedStatsStrip(
                     .clip(RoundedCornerShape(999.dp))
                     .background(if (isSaved) Theme.accentSoft else Color.Transparent)
                     .clickable(role = Role.Button) {
-                        val nextSaved = !isSaved
-                        val accId = model.accountId
-                        val api = model.api
-                        val viewOnly = model.viewOnly
-                        model.scope.launch {
-                            if (model.accountId != accId) return@launch
-                            val res = FeedInteractionsStore.setSaved(accId, card, vault, viewOnly, nextSaved, api)
-                            if (model.accountId != accId) return@launch
-                            val error = res.exceptionOrNull()
-                            model.say(
-                                when {
-                                    error != null -> PttFeeds.friendlyError(error, "Could not save feedback.")
-                                    nextSaved -> "Saved post"
-                                    else -> "Removed from saved"
-                                },
-                            )
-                        }
+                        saveFeedPost(model, card, vault, !isSaved)
                     }
                     .padding(horizontal = 5.dp, vertical = 2.dp),
             ) {

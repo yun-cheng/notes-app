@@ -2,6 +2,7 @@ package dev.notesapp.app
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -34,16 +36,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
 import androidx.compose.material.icons.automirrored.outlined.Forward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Notifications
@@ -78,11 +80,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -105,27 +109,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.notesapp.core.Card
-import dev.notesapp.core.CardType
-import dev.notesapp.core.DcardComment
 import dev.notesapp.core.DcardParser
 import dev.notesapp.core.DcardQuotedPost
-import dev.notesapp.core.DcardSubComment
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedDisplay
 import dev.notesapp.core.FeedLinks
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.PttCommentsSummaryResponse
 import dev.notesapp.core.PttFeeds
+import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.PttReflow
 import dev.notesapp.core.PttStyle
 import dev.notesapp.core.PttStyleAttrs
 import dev.notesapp.core.ShortMediaLink
 import dev.notesapp.core.ShortMediaMatch
 import dev.notesapp.core.ShortMediaResolveResponse
-import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.Vault
-import dev.notesapp.core.VaultChanges
-import dev.notesapp.core.VaultChatSettings
 import dev.notesapp.core.YouTubeEmbedInfo
 import dev.notesapp.core.arr
 import dev.notesapp.core.get
@@ -137,11 +136,48 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 
+/** Like and Save, under a post's text. */
+@Composable
+private fun FeedPostActions(card: Card, vault: Vault?) {
+    val model = LocalModel.current
+    val version = FeedInteractionsStore.version
+    val liked = remember(version, model.accountId, card.id) { FeedInteractionsStore.voteOf(model.accountId, card.id) == 1 }
+    val saved = remember(version, model.accountId, card.id) { FeedInteractionsStore.isSaved(model.accountId, card.id) }
+
+    @Composable
+    fun action(label: String, icon: ImageVector, on: Boolean, tint: Color, description: String, act: () -> Unit) = Row(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (on) tint.copy(alpha = 0.12f) else Color.Transparent)
+            .border(1.dp, if (on) tint.copy(alpha = 0.35f) else Theme.line, RoundedCornerShape(8.dp))
+            .semantics { contentDescription = description }
+            .toggleable(on, role = Role.Button) { act() }
+            .heightIn(min = 34.dp)
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(15.dp), tint = if (on) tint else Theme.muted)
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (on) tint else Theme.muted)
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        action(if (liked) "Liked" else "Like", if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, liked, Theme.alert, if (liked) "Unlike post" else "Like post") {
+            voteOnFeedPost(model, card, vault, if (liked) 0 else 1, sayTakenBack = true)
+        }
+        action(if (saved) "Saved" else "Save", if (saved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, saved, Theme.accent, if (saved) "Remove bookmark" else "Bookmark post") {
+            saveFeedPost(model, card, vault, !saved)
+        }
+    }
+}
+
 /** Shared password broadcast bus so unlocking one `lurl.cc`/`myppt.cc` link unlocks sibling locked links in the same post. */
 private class ShortMediaGroupState {
     var sharedPassword by mutableStateOf<String?>(null)
     var lockedCount by mutableIntStateOf(0)
 }
+
+private const val SYNCED_FORMAT = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR or DateUtils.FORMAT_SHOW_TIME
 
 private val LocalShortMediaGroup = androidx.compose.runtime.compositionLocalOf<ShortMediaGroupState?> { null }
 
@@ -208,6 +244,9 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
     val displayTitle = parsedTitle.ifBlank { card.displayTitle }
     val safeUrl = PttFeeds.safeHttpUrl(feed?.url)
     val relTime = remember(card.createdAt) { FeedDisplay.formatRelativeFeedTime(card.createdAt) }
+    val syncedAt = remember(card) {
+        card.feedSyncedAt.takeIf { it > 0L }?.let { DateUtils.formatDateTime(context, it, SYNCED_FORMAT) }.orEmpty()
+    }
     val commentCount = FeedDisplay.effectiveFeedCommentCount(card, model.liveFeedCommentCounts[card.id])
 
     var preserveLineBreaks by remember(card.id) { mutableStateOf(false) }
@@ -411,7 +450,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Outlined.MoreHoriz, "More actions", tint = Theme.text)
+                    Icon(Icons.Outlined.MoreHoriz, "More options", tint = Theme.text)
                 }
                 DropdownMenu(
                     expanded = menuOpen,
@@ -591,16 +630,30 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                     )
                                 }
                             }
-                            Text(
-                                text = buildString {
-                                    if (!header.primaryTitle.isNullOrBlank()) append("${header.primaryTitle} · ")
-                                    append(relTime.full)
-                                },
-                                fontSize = 12.sp,
-                                color = Theme.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (SpaceFeedSettings.isFeedCardSensitive(feed, vault?.chat?.feed)) {
+                                    Text(
+                                        "Sensitive",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Theme.alert,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Theme.alert.copy(alpha = 0.12f))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                                Text(
+                                    text = buildString {
+                                        append(relTime.label)
+                                        if (syncedAt.isNotEmpty()) append(" · Synced $syncedAt")
+                                    },
+                                    fontSize = 12.sp,
+                                    color = Theme.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -618,33 +671,6 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     }
                 }
 
-                // Stats strip + interactive Like/Save (Summarize/Refetch/Original live in the sticky top bar)
-                FeedStatsStrip(card = card, commentCount = commentCount, vault = vault, interactive = true)
-
-                // Dcard clickable #topic chips
-                if (feed != null && feed.dcardTopics.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (topic in feed.dcardTopics) {
-                            Text(
-                                text = "#$topic",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Theme.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Theme.accentSoft)
-                                    .clickable {
-                                        applyQuickFilterAndReturn(FeedQuickFilter(card.vaultId, FeedQuickFilter.Kind.TOPIC, topic, "#$topic"))
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-
                 // In-post AI summary card (unmounts cleanly when disallowed so toggling viewOnly re-hydrates cache fresh)
                 if (feedPostAiAllowed) {
                     FeedPostAiSummary(
@@ -659,8 +685,6 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     )
                 }
 
-                HorizontalDivider(color = Theme.line)
-
                 // Rich Feed Reader Body (PTT ANSI + reflow + interleaved images / YouTube / quoted posts / short-media)
                 FeedReaderBody(
                     card = card,
@@ -670,7 +694,35 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     onOpenQuotedCard = { quotedId -> model.page = Page.FeedPost(quotedId, card.vaultId) },
                 )
 
-                // PTT same-title series navigator
+                // Dcard clickable #topic chips
+                if (feed != null && feed.dcardTopics.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (topic in feed.dcardTopics) {
+                            Text(
+                                text = "#$topic",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Theme.muted,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Theme.sunken)
+                                    .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        applyQuickFilterAndReturn(FeedQuickFilter(card.vaultId, FeedQuickFilter.Kind.TOPIC, topic, "#$topic"))
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                // What Dcard counted. Like and Save are the only buttons under the post.
+                if (isDcard) FeedStatsStrip(card = card, commentCount = commentCount, vault = vault)
+                if (canInteract) FeedPostActions(card, vault)
+
                 if (isPtt) {
                     PttSeriesSection(card)
                 }
@@ -1253,17 +1305,18 @@ fun FeedReaderBody(
 
 /** Privacy-enhanced YouTube card showing `hqdefault.jpg` facade + play badge + start timestamp. */
 @Composable
-fun FeedYouTubeCard(info: YouTubeEmbedInfo) {
+fun FeedYouTubeCard(info: YouTubeEmbedInfo, compact: Boolean = false) {
     val uriHandler = LocalUriHandler.current
     Column(
         modifier = Modifier
+            .then(if (compact) Modifier.widthIn(max = 260.dp) else Modifier)
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(Theme.surface)
             .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
             .clickable { runCatching { uriHandler.openUri(info.watchUrl) } },
     ) {
-        Box(Modifier.fillMaxWidth().height(190.dp).background(Color.Black)) {
+        Box(Modifier.fillMaxWidth().height(if (compact) 146.dp else 190.dp).background(Color.Black)) {
             FeedRemoteImage(
                 url = info.thumbnailUrl,
                 contentDescription = "YouTube video thumbnail",
@@ -1296,7 +1349,7 @@ fun FeedYouTubeCard(info: YouTubeEmbedInfo) {
                 )
             }
         }
-        Row(
+        if (!compact) Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1356,7 +1409,7 @@ fun DcardQuotedPostCardView(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                if (syncedCard != null) "Quoted post" else "Dcard ↗",
+                if (syncedCard != null) "In Space" else "Dcard ↗",
                 fontSize = 11.sp,
                 color = Theme.accent,
                 fontWeight = FontWeight.Medium,
@@ -1396,6 +1449,7 @@ fun ShortMediaLinkCard(
 ) {
     val model = LocalModel.current
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val group = LocalShortMediaGroup.current
 
@@ -1415,7 +1469,7 @@ fun ShortMediaLinkCard(
             Icon(Icons.Outlined.Lock, null, Modifier.size(16.dp), tint = Theme.muted)
             Column(Modifier.weight(1f)) {
                 Text(match.displayPath, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Theme.text)
-                Text("Preview disabled in encrypted or view-only mode · Open externally ↗", fontSize = 11.5.sp, color = Theme.muted)
+                Text("Open ↗", fontSize = 11.5.sp, color = Theme.muted)
             }
         }
         return
@@ -1478,6 +1532,14 @@ fun ShortMediaLinkCard(
         }
     }
 
+    // One password often opens every link in a post, so each says how many are still locked.
+    val isLocked = state?.status == "password_required"
+    DisposableEffect(group, isLocked) {
+        if (isLocked) group?.let { it.lockedCount++ }
+        onDispose { if (isLocked) group?.let { it.lockedCount-- } }
+    }
+    val locked = group?.lockedCount ?: 0
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1522,9 +1584,9 @@ fun ShortMediaLinkCard(
             } else if (res?.status == "external_only" && res.reason == "expired") {
                 Text("Expired", fontSize = 11.sp, color = Theme.alert, fontWeight = FontWeight.SemiBold)
             }
-            if (!autoLoad && !loading && state == null && error == null) {
+            if (!loading && res?.status != "ok" && res?.reason != "expired") {
                 Text(
-                    "Preview",
+                    if (res?.status == "password_required") "Retry date" else "Load preview",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = Theme.accent,
@@ -1541,16 +1603,17 @@ fun ShortMediaLinkCard(
         }
 
         when {
-            loading -> Text("Loading ${match.host} preview…", fontSize = 12.5.sp, color = Theme.muted)
-            error != null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(error!!, Modifier.weight(1f), fontSize = 12.5.sp, color = Theme.alert)
-                TextButton(onClick = { scope.launch { resolve() } }) { Text("Retry") }
-            }
+            loading -> Text(
+                if (passwordInput.isNotBlank()) "Unlocking ${match.host}…" else "Checking ${match.host} & trying date password…",
+                fontSize = 12.5.sp,
+                color = Theme.muted,
+            )
+            error != null -> Text(error!!, fontSize = 12.5.sp, color = Theme.alert)
             state?.status == "password_required" -> {
                 val res = state!!
                 Text(
                     if (res.wrongPassword) "Incorrect password. Try another password for ${match.displayPath}."
-                    else "This ${match.host} link is password-protected.",
+                    else res.message?.takeIf { it.isNotBlank() } ?: "This link requires a password to view.",
                     fontSize = 12.5.sp,
                     color = if (res.wrongPassword) Theme.alert else Theme.muted,
                 )
@@ -1584,7 +1647,10 @@ fun ShortMediaLinkCard(
                                 scope.launch { resolve(explicitPassword = pwd) }
                             }
                         },
-                    ) { Text("Unlock") }
+                    ) { Text(if (locked > 1) "Unlock all ($locked)" else "Unlock") }
+                }
+                if (locked > 1) {
+                    Text("Applies the same password to all $locked locked links in this entry.", fontSize = 11.5.sp, color = Theme.muted)
                 }
             }
             state?.status == "external_only" -> {
@@ -1597,22 +1663,44 @@ fun ShortMediaLinkCard(
                     fontSize = 12.5.sp,
                     color = Theme.muted,
                 )
-                if (res.reason != "expired") {
-                    TextButton(onClick = { scope.launch { resolve() } }) { Text("Retry") }
+                if (res.reason == "video") {
+                    val password = ShortMediaLink.likelyPassword(res.unlockedWith, passwordInput, res.uploadDate, postCreatedAt)
+                    Text(
+                        if (password != null) "Open & unlock ($password) ↗" else "Open on ${match.host} ↗",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Theme.accent,
+                        modifier = Modifier.clickable {
+                            if (password != null) {
+                                copyToClipboard(context, password)
+                                model.say("Copied date password $password — paste on ${match.host}")
+                            }
+                            runCatching { uriHandler.openUri(match.canonicalUrl) }
+                        },
+                    )
                 }
             }
             state?.status == "ok" -> {
                 val res = state!!
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    val meta = listOfNotNull(res.uploadDate, res.fileSize, res.expiresText).joinToString(" · ")
+                    val meta = listOfNotNull(
+                        res.uploadDate,
+                        res.fileSize,
+                        res.images.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "photo" else "photos"}" },
+                        res.videos.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "video" else "videos"}" },
+                        res.expiresText?.let { "Expires $it" },
+                    ).joinToString(" · ")
                     if (meta.isNotBlank()) Text(meta, fontSize = 11.5.sp, color = Theme.muted) else Spacer(Modifier.width(1.dp))
                     Text(
-                        if (mediaHidden) "Show media" else "Hide",
+                        if (!mediaHidden) "Hide" else if (res.images.isEmpty()) "Show video" else "Show media",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = Theme.accent,
                         modifier = Modifier.clickable { mediaHidden = !mediaHidden },
                     )
+                }
+                res.description?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, fontSize = 12.5.sp, color = Theme.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 if (!mediaHidden) {
                     for (vid in res.videos) {
@@ -1649,741 +1737,88 @@ fun ShortMediaLinkCard(
     }
 }
 
-// --- Full Dcard Comments Section ---
+private class CommentMedia(val images: List<String>, val videos: List<YouTubeEmbedInfo>, val links: List<ShortMediaMatch>)
 
-private enum class DcardCommentFilter { ALL, POPULAR, HOST }
+private const val COMMENT_IMAGES = 3
+private const val COMMENT_VIDEOS = 2
+private const val COMMENT_LINKS = 2
 
-private const val INITIAL_VISIBLE_DCARD_COMMENTS = 40
-private const val INITIAL_VISIBLE_DCARD_REPLIES = 2
-private val DCARD_EXPLICIT_FLOOR_RE = Regex("^(?:#|b)(\\d+)(?:-(\\d+))?$", RegexOption.IGNORE_CASE)
-private val DCARD_BARE_DIGITS_RE = Regex("^(\\d+)$")
-
-/**
- * Full Dcard comments section matching Web's `DcardComments.tsx`:
- * - OP-pinned -> Popular -> All B1..BN ordering + sort switcher (`Default`, `Oldest`, `Newest`, `Most liked`)
- * - Nested subcomments (`B1-1`) with vertical thread line and expand/collapse
- * - Author highlight & block/unblock (for uniquely identifiable OP / `@persona` authors) + blocked tombstones
- * - Dcard AI comment summary (`POST /api/feeds/dcard/comments/summarize`)
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun DcardCommentsSection(
-    card: Card,
-    vault: Vault?,
-    allowShortMediaPreview: Boolean,
-    onOpenImage: (String) -> Unit,
-) {
-    val feed = card.feed ?: return
-    val model = LocalModel.current
-    val scope = rememberCoroutineScope()
-    val uriHandler = LocalUriHandler.current
-    val allComments = feed.dcardComments
-    val totalCount = maxOf(feed.dcardCommentCount ?: 0, allComments.size)
-    val cloudAiAllowed = !model.viewOnly &&
-        vault != null &&
-        model.mayUseFeedAi(vault.id) &&
-        !card.deleted &&
-        !card.archived &&
-        !card.template &&
-        card.seq > 0L
-    val canBlockAuthors = !model.viewOnly && vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted
-    val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
-    val spaceSummaryLang = vault?.chat?.feed?.summaryLang.orEmpty()
-
-    var sortMode by remember(card.id) { mutableStateOf("dcard") }
-    var filterMode by remember(card.id) { mutableStateOf(DcardCommentFilter.ALL) }
-    var query by remember(card.id) { mutableStateOf("") }
-    var highlightedKey by remember(card.id) { mutableStateOf<String?>(null) }
-    var focusIdentity by remember(card.id) { mutableStateOf<Pair<String, String>?>(null) } // key to display label
-    var showAll by remember(card.id) { mutableStateOf(false) }
-    var expandedReplies by remember(card.id) { mutableStateOf<Set<Int>>(emptySet()) }
-    var peekedBlocked by remember(card.id) { mutableStateOf<Set<String>>(emptySet()) }
-
-    val summaryLangKey = FeedCommentSummaries.langKey(spaceSummaryLang, autoSummarizePrefs?.lang)
-    val summary = model.commentSummaries.of(card.id, summaryLangKey)
-    var summarizing by remember(card.id) { mutableStateOf(false) }
-    var summaryError by remember(card.id) { mutableStateOf<String?>(null) }
-    var summarySeq by remember(card.id) { mutableIntStateOf(0) }
-    var autoSummarizedFor by remember(card.id) { mutableStateOf<String?>(null) }
-
-    val mutedAuthors = remember(vault?.chat?.feed?.mutedAuthors) {
-        vault?.chat?.feed?.mutedAuthors.orEmpty().map { it.trim().trimStart('@').lowercase() }.toSet()
-    }
-
-    fun authorMuteToken(author: String, authorKey: String?): String? {
-        if (authorKey != null && authorKey.startsWith("persona:", ignoreCase = true)) {
-            return authorKey.substringAfter(':').trim().trimStart('@').takeIf { it.isNotEmpty() }
-        }
-        val m = Regex("@([A-Za-z0-9._-]{2,60})").find(author)
-        return m?.groupValues?.getOrNull(1)
-    }
-
-    fun isAuthorBlocked(author: String, isHost: Boolean, authorKey: String?): Boolean {
-        if (isHost) return false
-        val tok = authorMuteToken(author, authorKey)?.lowercase() ?: return false
-        return tok in mutedAuthors
-    }
-
-    fun toggleBlockAuthor(author: String, authorKey: String?, block: Boolean) {
-        val targetVaultId = vault?.id ?: return
-        val tok = authorMuteToken(author, authorKey) ?: return
-        scope.launch {
-            val fresh = model.vault(targetVaultId) ?: return@launch
-            val curChat = fresh.chat ?: VaultChatSettings()
-            val curFeed = curChat.feed ?: SpaceFeedSettings(enabled = true)
-            val curList = curFeed.mutedAuthors.orEmpty()
-            val nextList = if (block) {
-                SpaceFeedSettings.normalizeMuteList(curList + tok, stripLeadingAt = true)
-            } else {
-                curList.filterNot { it.trim().trimStart('@').equals(tok, ignoreCase = true) }.ifEmpty { null }
-            }
-            val nextChat = curChat.copy(feed = curFeed.copy(enabled = true, mutedAuthors = nextList)).normalized()
-            try {
-                VaultEncryption(model).save(fresh, VaultChanges(chat = nextChat))
-                model.say(if (block) "Blocked @$tok" else "Unblocked @$tok")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                model.say("Couldn't update blocked authors.")
-            }
-        }
-    }
-
-    fun runSummary(force: Boolean) {
-        if (!cloudAiAllowed || summarizing) return
-        val seq = ++summarySeq
-        val langKey = summaryLangKey
-        val targetId = card.id
-        val targetAccountId = model.accountId
-        autoSummarizedFor = targetId
-        summarizing = true
-        summaryError = null
-        scope.launch {
-            try {
-                // Omit `lang` so server resolves `vault.chat.feed.summaryLang` -> `profile.lang` -> `zh-Hant` (PR #136).
-                val res = model.api.summarizeDcardComments(targetId, lang = null, force = force)
-                if (seq == summarySeq && model.accountId == targetAccountId) model.commentSummaries.put(card, langKey, res)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (seq == summarySeq && model.accountId == targetAccountId) {
-                    summaryError = PttFeeds.friendlyError(e, "Could not summarize comments.")
-                }
-            } finally {
-                if (seq == summarySeq && model.accountId == targetAccountId) summarizing = false
-            }
-        }
-    }
-
-    val normSpaceLang = SpaceFeedSettings.canonicalFeedLang(spaceSummaryLang)
-    val normProfileLang = SpaceFeedSettings.canonicalFeedLang(autoSummarizePrefs?.lang)
-    LaunchedEffect(normSpaceLang, normProfileLang) {
-        summarySeq++
-        summarizing = false
-        summaryError = null
-        autoSummarizedFor = null
-    }
-
-    LaunchedEffect(cloudAiAllowed) {
-        if (!cloudAiAllowed) {
-            summarySeq++
-            model.commentSummaries.drop(card.id)
-            summarizing = false
-            summaryError = null
-        }
-    }
-
-    LaunchedEffect(cloudAiAllowed, autoSummarizePrefs, card.id, allComments.size) {
-        if (!cloudAiAllowed || summary != null || summarizing || autoSummarizedFor == card.id) return@LaunchedEffect
-        if (dev.notesapp.core.FeedDigest.shouldAutoSummarizeComments(
-                autoSummarizePrefs?.autoSummarizeComments == true,
-                autoSummarizePrefs?.autoSummarizeSources,
-                feed,
-                allComments.size,
-            )
-        ) {
-            runSummary(force = false)
-        }
-    }
-
-    val filtered = remember(allComments, filterMode, query, focusIdentity, mutedAuthors) {
-        val q = query.trim()
-        val explicitFloorMatch = if (q.isNotEmpty()) DCARD_EXPLICIT_FLOOR_RE.matchEntire(q) else null
-        val explicitFloor = explicitFloorMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val explicitSubFloor = explicitFloorMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
-        val bareDigitsFloor = if (explicitFloor == null && q.isNotEmpty()) DCARD_BARE_DIGITS_RE.matchEntire(q)?.groupValues?.getOrNull(1)?.toIntOrNull() else null
-        val qLower = q.lowercase()
-        val focusKey = focusIdentity?.first
-
-        allComments.filter { c ->
-            val key = DcardParser.uniqueCommentAuthorKey(c.author, c.isHost, c.authorKey)
-            val blocked = isAuthorBlocked(c.author, c.isHost, c.authorKey)
-            val passFilter = when (filterMode) {
-                DcardCommentFilter.ALL -> true
-                DcardCommentFilter.POPULAR -> c.isPopular || (c.likeCount ?: 0) >= 5
-                DcardCommentFilter.HOST -> c.isHost || c.subComments.any { it.isHost }
-            }
-            if (!passFilter) return@filter false
-            if (focusKey != null) {
-                val matchMain = key == focusKey
-                val matchSub = c.subComments.any { DcardParser.uniqueCommentAuthorKey(it.author, it.isHost, it.authorKey) == focusKey }
-                if (!matchMain && !matchSub) return@filter false
-            }
-            if (q.isNotEmpty()) {
-                if (explicitFloor != null) {
-                    if (c.floor != explicitFloor) return@filter false
-                    if (explicitSubFloor != null && c.subComments.none { it.subFloor == explicitSubFloor }) return@filter false
-                } else {
-                    val floorHit = bareDigitsFloor != null && c.floor == bareDigitsFloor
-                    val mainHit = !blocked && (c.content.lowercase().contains(qLower) || c.author.lowercase().contains(qLower))
-                    val subHit = c.subComments.any { sub ->
-                        !isAuthorBlocked(sub.author, sub.isHost, sub.authorKey) &&
-                            (sub.content.lowercase().contains(qLower) || sub.author.lowercase().contains(qLower))
-                    }
-                    if (!floorHit && !mainHit && !subHit) return@filter false
-                }
-            }
-            true
-        }
-    }
-
-    val sections = remember(filtered, sortMode) { DcardParser.orderComments(filtered, sortMode) }
-    val showSectionHeaders = sections.size > 1
-    val totalFiltered = sections.sumOf { it.comments.size }
-    val autoExpandReplies = focusIdentity != null || query.isNotBlank() || filterMode == DcardCommentFilter.HOST
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Theme.sunken)
-            .border(1.dp, Theme.line, RoundedCornerShape(12.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        // Header row
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Comments${if (totalCount > 0) " ($totalCount)" else ""}",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Theme.text,
-            )
-            // Sort picker
-            var sortMenuOpen by remember { mutableStateOf(false) }
-            val sortLabel = when (sortMode) {
-                "oldest" -> "Oldest"
-                "newest" -> "Newest"
-                "likes" -> "Most liked"
-                else -> "Dcard order"
-            }
-            Box {
-                FeedSmallChip("Sort: $sortLabel ▾", false) { sortMenuOpen = true }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }, containerColor = Theme.raised) {
-                    MenuCheck("Dcard order (Pinned → Popular → All)", sortMode == "dcard") { sortMode = "dcard"; sortMenuOpen = false }
-                    MenuCheck("Oldest first", sortMode == "oldest") { sortMode = "oldest"; sortMenuOpen = false }
-                    MenuCheck("Newest first", sortMode == "newest") { sortMode = "newest"; sortMenuOpen = false }
-                    MenuCheck("Most liked", sortMode == "likes") { sortMode = "likes"; sortMenuOpen = false }
-                }
-            }
-            if (cloudAiAllowed && allComments.isNotEmpty()) {
-                FeedSmallChip(if (summarizing) "Summarizing…" else "AI summary", summary != null) {
-                    if (!summarizing) runSummary(force = false)
-                }
-            }
-        }
-
-        if (cloudAiAllowed) {
-            summaryError?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
-            summary?.let { s ->
-                FeedCommentSummaryBox(
-                    summary = s,
-                    summarizing = summarizing,
-                    onRefresh = { runSummary(force = true) },
-                )
-            }
-        }
-
-        if (allComments.isEmpty()) {
-            Text("No comments synced for this post yet.", fontSize = 13.sp, color = Theme.muted)
-            PttFeeds.safeHttpUrl(feed.url)?.let { safe ->
-                Text(
-                    "View comments on Dcard ↗",
-                    fontSize = 12.5.sp,
-                    color = Theme.accent,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable { runCatching { uriHandler.openUri(safe) } },
-                )
-            }
-        } else {
-            // Filter chips (shown when >= 6 comments or focus active)
-            if (allComments.size >= 6 || focusIdentity != null) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (allComments.size >= 6) {
-                        FeedSmallChip("All (${allComments.size})", filterMode == DcardCommentFilter.ALL) { filterMode = DcardCommentFilter.ALL }
-                        FeedSmallChip("Popular", filterMode == DcardCommentFilter.POPULAR) { filterMode = DcardCommentFilter.POPULAR }
-                        FeedSmallChip("OP", filterMode == DcardCommentFilter.HOST) { filterMode = DcardCommentFilter.HOST }
-                    }
-                    focusIdentity?.let { (_, lbl) ->
-                        FeedSmallChip("Only $lbl ×", true) { focusIdentity = null }
-                    }
-                }
-            }
-
-            // Search input
-            BasicTextField(
-                value = query,
-                onValueChange = { query = it.take(64) },
-                singleLine = true,
-                textStyle = TextStyle(color = Theme.text, fontSize = 12.5.sp),
-                cursorBrush = SolidColor(Theme.accent),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Theme.surface)
-                    .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                decorationBox = { inner ->
-                    if (query.isEmpty()) Text("Search comments or jump to B5…", fontSize = 12.sp, color = Theme.muted)
-                    inner()
-                },
-            )
-
-            if (totalFiltered == 0) {
-                Text("No comments match this filter.", fontSize = 12.5.sp, color = Theme.muted)
-            } else {
-                var remaining = if (showAll) Int.MAX_VALUE else INITIAL_VISIBLE_DCARD_COMMENTS
-                for (sec in sections) {
-                    if (remaining <= 0) break
-                    val shownInSection = sec.comments.take(remaining)
-                    remaining -= shownInSection.size
-                    if (showSectionHeaders) {
-                        Text(
-                            sec.title,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Theme.muted,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (comment in shownInSection) {
-                            key("${sec.kind}-${comment.floor}") {
-                                DcardCommentItemView(
-                                    card = card,
-                                    comment = comment,
-                                    highlightedKey = highlightedKey,
-                                    isBlocked = isAuthorBlocked(comment.author, comment.isHost, comment.authorKey),
-                                    isPeeked = "c:${comment.floor}" in peekedBlocked,
-                                    canBlock = canBlockAuthors,
-                                    repliesExpanded = autoExpandReplies || comment.floor in expandedReplies,
-                                    isSubBlocked = { sub -> isAuthorBlocked(sub.author, sub.isHost, sub.authorKey) },
-                                    isSubPeeked = { sub -> "s:${comment.floor}-${sub.subFloor}" in peekedBlocked },
-                                    allowShortMediaPreview = allowShortMediaPreview,
-                                    onToggleHighlight = { k -> highlightedKey = if (highlightedKey == k) null else k },
-                                    onFocusAuthor = { k, lbl -> focusIdentity = k to lbl },
-                                    onToggleBlock = { author, key, blk -> toggleBlockAuthor(author, key, blk) },
-                                    onTogglePeek = { itemKey ->
-                                        peekedBlocked = if (itemKey in peekedBlocked) peekedBlocked - itemKey else peekedBlocked + itemKey
-                                    },
-                                    onToggleReplies = {
-                                        expandedReplies = if (comment.floor in expandedReplies) expandedReplies - comment.floor else expandedReplies + comment.floor
-                                    },
-                                    onOpenImage = onOpenImage,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                val hiddenCount = (totalFiltered - INITIAL_VISIBLE_DCARD_COMMENTS).coerceAtLeast(0)
-                if (!showAll && hiddenCount > 0) {
-                    Text(
-                        "Show all $totalFiltered comments ($hiddenCount more)",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Theme.accent,
-                        modifier = Modifier.clickable { showAll = true }.padding(top = 4.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DcardCommentItemView(
-    card: Card,
-    comment: DcardComment,
-    highlightedKey: String?,
-    isBlocked: Boolean,
-    isPeeked: Boolean,
-    canBlock: Boolean,
-    repliesExpanded: Boolean,
-    isSubBlocked: (DcardSubComment) -> Boolean,
-    isSubPeeked: (DcardSubComment) -> Boolean,
-    allowShortMediaPreview: Boolean,
-    onToggleHighlight: (String) -> Unit,
-    onFocusAuthor: (String, String) -> Unit,
-    onToggleBlock: (String, String?, Boolean) -> Unit,
-    onTogglePeek: (String) -> Unit,
-    onToggleReplies: () -> Unit,
-    onOpenImage: (String) -> Unit,
-) {
-    val uriHandler = LocalUriHandler.current
-    val authorKey = remember(comment.author, comment.isHost, comment.authorKey) {
-        DcardParser.uniqueCommentAuthorKey(comment.author, comment.isHost, comment.authorKey)
-    }
-    val isHighlighted = authorKey != null && authorKey == highlightedKey
-    val peekKey = "c:${comment.floor}"
-    var menuOpen by remember(comment.floor) { mutableStateOf(false) }
-
-    if (isBlocked && !isPeeked) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(Theme.surface.copy(alpha = 0.7f))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("B${comment.floor}", fontSize = 11.sp, color = Theme.muted)
-            Text("This comment is blocked", Modifier.weight(1f), fontSize = 12.5.sp, color = Theme.muted)
-            Text("Show", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.accent, modifier = Modifier.clickable { onTogglePeek(peekKey) })
-            if (canBlock) {
-                Text("Unblock", fontSize = 12.sp, color = Theme.muted, modifier = Modifier.clickable { onToggleBlock(comment.author, comment.authorKey, false) })
-            }
-        }
-        return
-    }
-
-    val subs = comment.subComments
-    val hasSubs = subs.isNotEmpty() || (comment.subCommentCount ?: 0) > 0
-    val visibleSubs = if (repliesExpanded) subs else subs.take(INITIAL_VISIBLE_DCARD_REPLIES)
-    val relTime = remember(comment.createdAt) { comment.createdAt?.let { FeedDisplay.formatRelativeFeedTime(it) } }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isHighlighted) Theme.accentSoft else Theme.surface)
-            .border(1.dp, if (isHighlighted) Theme.accent else Theme.line.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Left avatar + vertical thread line when replies exist
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FeedAvatar(
-                    name = comment.author,
-                    gender = comment.gender,
-                    avatarUrl = comment.avatar,
-                    seed = authorKey ?: comment.author,
-                    size = 28.dp,
-                )
-                if (hasSubs && visibleSubs.isNotEmpty()) {
-                    Box(
-                        Modifier
-                            .padding(top = 4.dp)
-                            .width(2.dp)
-                            .weight(1f)
-                            .background(Theme.line),
-                    )
-                }
-            }
-
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text("B${comment.floor}", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                    Text(
-                        text = comment.author,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (authorKey != null) Theme.accent else Theme.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .then(if (authorKey != null) Modifier.clickable { onToggleHighlight(authorKey) } else Modifier),
-                    )
-                    if (comment.isHost) {
-                        Text(
-                            "OP",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Theme.accent,
-                            modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Theme.accentSoft).padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                    }
-                    if (comment.isPinned) {
-                        Text("Pinned", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (relTime != null && relTime.label.isNotEmpty()) {
-                        Text(relTime.label, fontSize = 11.sp, color = Theme.muted)
-                    }
-                    if ((comment.likeCount ?: 0) > 0) {
-                        Text("♥ ${DcardParser.formatCountLabel(comment.likeCount)}", fontSize = 11.5.sp, color = Theme.muted)
-                    }
-                    if (isBlocked) {
-                        Text("Hide", fontSize = 11.5.sp, color = Theme.accent, modifier = Modifier.clickable { onTogglePeek(peekKey) })
-                    }
-                    if (authorKey != null) {
-                        Box {
-                            Icon(
-                                Icons.Outlined.MoreHoriz,
-                                "Comment actions",
-                                Modifier.size(18.dp).clickable { menuOpen = true },
-                                tint = Theme.muted,
-                            )
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Theme.raised) {
-                                DropdownMenuItem(
-                                    text = { Text(if (isHighlighted) "Remove highlight" else "Highlight comments by ${comment.author}") },
-                                    onClick = { menuOpen = false; onToggleHighlight(authorKey) },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Only comments by ${comment.author}") },
-                                    onClick = { menuOpen = false; onFocusAuthor(authorKey, comment.author) },
-                                )
-                                if (canBlock && !comment.isHost && authorKey.startsWith("persona:")) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (isBlocked) "Unblock ${comment.author}" else "Block ${comment.author}", color = if (isBlocked) Theme.text else Theme.alert) },
-                                        onClick = { menuOpen = false; onToggleBlock(comment.author, comment.authorKey, !isBlocked) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                CommentBodyWithMedia(
-                    content = comment.content,
-                    postCreatedAt = card.createdAt,
-                    allowShortMediaPreview = allowShortMediaPreview,
-                    onOpenImage = onOpenImage,
-                )
-            }
-        }
-
-        // Nested subcomments (`B{floor}-{subFloor}`)
-        if (visibleSubs.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(start = 26.dp, top = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (sub in visibleSubs) {
-                    val subBlocked = isSubBlocked(sub)
-                    val subPeekKey = "s:${comment.floor}-${sub.subFloor}"
-                    val subPeeked = isSubPeeked(sub)
-                    if (subBlocked && !subPeeked) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Theme.sunken)
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("B${comment.floor}-${sub.subFloor}", fontSize = 10.5.sp, color = Theme.muted)
-                            Text("This reply is blocked", Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted)
-                            Text("Show", fontSize = 11.5.sp, color = Theme.accent, modifier = Modifier.clickable { onTogglePeek(subPeekKey) })
-                        }
-                    } else {
-                        val subKey = DcardParser.uniqueCommentAuthorKey(sub.author, sub.isHost, sub.authorKey)
-                        val subHi = subKey != null && subKey == highlightedKey
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (subHi) Theme.accentSoft else Theme.sunken.copy(alpha = 0.7f))
-                                .padding(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            FeedAvatar(
-                                name = sub.author,
-                                gender = sub.gender,
-                                avatarUrl = sub.avatar,
-                                seed = subKey ?: sub.author,
-                                size = 22.dp,
-                            )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text("B${comment.floor}-${sub.subFloor}", fontSize = 11.sp, color = Theme.muted)
-                                    Text(
-                                        sub.author,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (subKey != null) Theme.accent else Theme.text,
-                                        modifier = if (subKey != null) Modifier.clickable { onToggleHighlight(subKey) } else Modifier,
-                                    )
-                                    if (sub.isHost) {
-                                        Text("OP", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Theme.accent)
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    if ((sub.likeCount ?: 0) > 0) {
-                                        Text("♥ ${DcardParser.formatCountLabel(sub.likeCount)}", fontSize = 11.sp, color = Theme.muted)
-                                    }
-                                    if (subBlocked) {
-                                        Text("Hide", fontSize = 11.sp, color = Theme.accent, modifier = Modifier.clickable { onTogglePeek(subPeekKey) })
-                                    }
-                                }
-                                CommentBodyWithMedia(
-                                    content = sub.content,
-                                    postCreatedAt = card.createdAt,
-                                    allowShortMediaPreview = allowShortMediaPreview,
-                                    onOpenImage = onOpenImage,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        val totalSubs = maxOf(comment.subCommentCount ?: 0, subs.size)
-        val hiddenLoaded = (subs.size - visibleSubs.size).coerceAtLeast(0)
-        if (hiddenLoaded > 0 || (repliesExpanded && subs.size > INITIAL_VISIBLE_DCARD_REPLIES)) {
-            Text(
-                text = if (repliesExpanded) "Hide replies" else "View $hiddenLoaded more ${if (hiddenLoaded == 1) "reply" else "replies"}",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = Theme.accent,
-                modifier = Modifier.padding(start = 34.dp).clickable(onClick = onToggleReplies),
-            )
-        } else if (totalSubs > subs.size) {
-            PttFeeds.safeHttpUrl(card.feed?.url)?.let { safe ->
-                Text(
-                    text = "View all $totalSubs replies on Dcard ↗",
-                    fontSize = 12.sp,
-                    color = Theme.accent,
-                    modifier = Modifier.padding(start = 34.dp).clickable { runCatching { uriHandler.openUri(safe) } },
-                )
-            }
-        }
-    }
-}
-
-/** Shared comment body renderer supporting clickable links + inline images (max 3), YouTube (max 2), and short-media cards (max 2). */
+/** A comment's words, then its photos, videos and short-media links, each instead of its address. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CommentBodyWithMedia(
     content: String,
     postCreatedAt: Long?,
     allowShortMediaPreview: Boolean,
-    allowImageProxy: Boolean = allowShortMediaPreview,
-    showImages: Boolean = true,
     onOpenImage: (String) -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
     val accent = Theme.accent
-    val linked = remember(content, accent) {
-        buildAnnotatedString {
+    val (linked, media) = remember(content, accent) {
+        val images = LinkedHashMap<String, String>()
+        val videos = LinkedHashMap<String, YouTubeEmbedInfo>()
+        val links = LinkedHashMap<String, ShortMediaMatch>()
+
+        /** Whether it shows under the words: one of the first few, or the same as one of them. */
+        fun <T> MutableMap<String, T>.takes(key: String, value: T, most: Int): Boolean {
+            if (key !in this && size < most) put(key, value)
+            return key in this
+        }
+
+        fun isShown(href: String): Boolean {
+            ShortMediaLink.parse(href)?.let { return links.takes(it.canonicalUrl, it, COMMENT_LINKS) }
+            FeedDisplay.parseYouTubeEmbed(href)?.let { return videos.takes(it.videoId, it, COMMENT_VIDEOS) }
+            return FeedDisplay.resolveInlineImageUrl(href)?.let { images.takes(FeedDisplay.feedImageDedupeKey(it) ?: it, it, COMMENT_IMAGES) } == true
+        }
+        val words = buildAnnotatedString {
             for ((piece, href) in Doc.splitLinks(content)) {
                 val safeHref = PttFeeds.safeHttpUrl(href)
-                if (safeHref != null) {
-                    withLink(
+                when {
+                    href != null && isShown(href) -> Unit
+                    safeHref != null -> withLink(
                         LinkAnnotation.Url(
                             url = safeHref,
                             styles = TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
                             linkInteractionListener = { runCatching { uriHandler.openUri(safeHref) } },
                         ),
                     ) { append(piece) }
-                } else {
-                    append(piece)
+                    else -> append(piece)
                 }
             }
         }
+        words.trimmed() to CommentMedia(images.values.toList(), videos.values.toList(), links.values.toList())
     }
 
-    val extracted = remember(content) {
-        val imgs = mutableListOf<String>()
-        val seenImg = HashSet<String>()
-        val yts = mutableListOf<YouTubeEmbedInfo>()
-        val seenYt = HashSet<String>()
-        val shorts = mutableListOf<ShortMediaMatch>()
-        val seenShort = HashSet<String>()
-        for (m in READER_URL_RE.findAll(content)) {
-            val raw = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', '】', '」', '）', '。', '，', '、')
-            val shortM = ShortMediaLink.parse(raw)
-            if (shortM != null) {
-                if (shorts.size < 2 && seenShort.add(shortM.canonicalUrl)) shorts.add(shortM)
-                continue
-            }
-            val yt = FeedDisplay.parseYouTubeEmbed(raw)
-            if (yt != null) {
-                if (yts.size < 2 && seenYt.add(yt.videoId)) yts.add(yt)
-                continue
-            }
-            val img = FeedDisplay.resolveInlineImageUrl(raw)
-            if (img != null) {
-                val k = FeedDisplay.feedImageDedupeKey(img) ?: img
-                if (imgs.size < 3 && seenImg.add(k)) imgs.add(img)
-            }
-        }
-        Triple(imgs, yts, shorts)
-    }
-
-    SelectionContainer {
+    if (linked.isNotEmpty()) SelectionContainer {
         Text(linked, fontSize = 13.5.sp, lineHeight = 19.sp, color = Theme.text)
     }
-
-    val (imgs, yts, shorts) = extracted
-    if ((showImages && imgs.isNotEmpty()) || yts.isNotEmpty()) {
+    if (media.images.isNotEmpty() || media.videos.isNotEmpty()) {
         FlowRow(
+            Modifier.padding(top = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (showImages) {
-                for (img in imgs) {
-                    val isSticker = FeedDisplay.isDcardStickerUrl(img)
-                    FeedRemoteImage(
-                        url = img,
-                        contentDescription = if (isSticker) "View sticker" else "Comment image",
-                        contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
-                        allowProxy = allowImageProxy,
-                        isSticker = isSticker,
-                        modifier = if (isSticker) {
-                            Modifier.widthIn(max = 120.dp).heightIn(max = 120.dp)
-                        } else {
-                            Modifier.widthIn(max = 160.dp).heightIn(max = 120.dp)
-                        },
-                        maxDim = 480,
-                        showBrokenLink = false,
-                        onClick = { onOpenImage(img) },
-                    )
-                }
-            }
-            for (yt in yts) {
-                Text(
-                    text = "▶ YouTube",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Theme.alert,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Theme.alert.copy(alpha = 0.14f))
-                        .clickable { runCatching { uriHandler.openUri(yt.watchUrl) } }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+            for (img in media.images) {
+                val isSticker = FeedDisplay.isDcardStickerUrl(img)
+                FeedRemoteImage(
+                    url = img,
+                    contentDescription = if (isSticker) "View sticker" else "Comment image",
+                    contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
+                    allowProxy = allowShortMediaPreview,
+                    isSticker = isSticker,
+                    modifier = if (isSticker) {
+                        Modifier.widthIn(max = 120.dp).heightIn(max = 120.dp)
+                    } else {
+                        Modifier.widthIn(max = 220.dp).heightIn(max = 180.dp)
+                    },
+                    maxDim = 480,
+                    onClick = { onOpenImage(img) },
                 )
             }
+            for (yt in media.videos) FeedYouTubeCard(yt, compact = true)
         }
     }
-    for (sm in shorts) {
+    for (sm in media.links) {
         ShortMediaLinkCard(
             match = sm,
             postCreatedAt = postCreatedAt,
@@ -2391,6 +1826,11 @@ internal fun CommentBodyWithMedia(
             onOpenImage = onOpenImage,
         )
     }
+}
+
+private fun AnnotatedString.trimmed(): AnnotatedString {
+    val end = indexOfLast { !it.isWhitespace() } + 1
+    return if (end == 0) AnnotatedString("") else subSequence(indexOfFirst { !it.isWhitespace() }, end)
 }
 
 /** Shared AI comment summary card for both PTT and Dcard comments (with Refresh `force = true`). */
@@ -2403,11 +1843,11 @@ internal fun FeedCommentSummaryBox(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(Theme.surface)
-            .border(1.dp, Theme.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .background(Theme.sunken)
+            .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),

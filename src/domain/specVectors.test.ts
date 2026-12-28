@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
-import { parseVaultChatSettings, type SpaceFeedSettings } from './chatSettings';
+import { feedMuteReason, parseVaultChatSettings, type SpaceFeedSettings } from './chatSettings';
 import { plainText } from './content';
 import { addDays, addMonths, daysBetween, isDateKey, monthGrid, parseTime } from './dates';
 import { dcardForumDisplayName } from './dcardParser';
@@ -538,6 +538,24 @@ describe('spec/vectors/feed-board-ai.json', () => {
     const after = toggleBatchAutoSummarize(c.enabled, c.sources, c.known, c.targets, c.on);
     expect(after).toEqual({ enabled: c.expectedEnabled, sources: c.expectedSources });
     expect(c.on && noRoomForSources({ enabled: c.enabled, sources: c.sources }, after)).toBe(c.expectedNoRoom);
+  });
+});
+
+describe('spec/vectors/feed-mute.json', () => {
+  const { cases } = loadJson<{
+    cases: {
+      name: string;
+      feed: { author?: string; source?: string };
+      text: string;
+      mutedAuthors?: string[];
+      mutedKeywords?: string[];
+      reason: string | null;
+    }[];
+  }>('feed-mute.json');
+
+  it.each(requireNonEmpty(cases, 'cases'))('$name', (c) => {
+    const settings: SpaceFeedSettings = { enabled: true, mutedAuthors: c.mutedAuthors, mutedKeywords: c.mutedKeywords };
+    expect(feedMuteReason(c.feed, c.text, settings)).toBe(c.reason);
   });
 });
 

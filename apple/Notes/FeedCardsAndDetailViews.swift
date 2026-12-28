@@ -2064,6 +2064,7 @@ struct FeedYouTubeCardView: View {
 
 struct ShortMediaLinkCardView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     let link: ParsedShortMediaLink
     let allowServerPreview: Bool
     var postCreatedAt: Int64? = nil
@@ -2090,7 +2091,8 @@ struct ShortMediaLinkCardView: View {
         let vidCount = (r.videos ?? []).filter { FeedDisplay.cleanPublicHttpUrl($0) != nil }.count
         if imgCount > 0 { parts.append("\(imgCount) \(imgCount == 1 ? "photo" : "photos")") }
         if vidCount > 0 { parts.append("\(vidCount) \(vidCount == 1 ? "video" : "videos")") }
-        if let exp = r.expiresText, !exp.isEmpty { parts.append("Expires \(exp)") }
+        if r.status != "ok", r.mediaKind == "video" { parts.append("Video") }
+        if let exp = r.expiresText, !exp.isEmpty, r.reason != "expired" { parts.append("Expires \(exp)") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -2201,11 +2203,11 @@ struct ShortMediaLinkCardView: View {
                 if loading {
                     ProgressView().controlSize(.small)
                 } else if result?.status == "ok" {
-                    Button(showMedia ? "Hide" : "Show media") { showMedia.toggle() }
+                    Button(showMedia ? "Hide" : result?.mediaKind == "video" ? "Show video" : "Show media") { showMedia.toggle() }
                         .font(.caption)
                         .buttonStyle(.borderless)
                 } else if result?.reason != "expired" {
-                    Button(result == nil && !autoLoad ? "Preview" : "Retry") {
+                    Button(result?.status == "password_required" ? "Retry date" : "Load preview") {
                         Task { await resolve(password: nil, candidates: ShortMediaLink.buildDatePasswordCandidates(postCreatedAt: postCreatedAt)) }
                     }
                     .font(.caption)
@@ -2219,15 +2221,20 @@ struct ShortMediaLinkCardView: View {
             if let desc = result?.description, !desc.isEmpty {
                 Text(desc).font(.caption).foregroundStyle(Theme.text).lineLimit(3)
             }
-            if let errorMessage {
+            if loading {
+                Text(passwordInput.isEmpty ? "Checking \(link.host) & trying date password…" : "Unlocking \(link.host)…")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            } else if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(Theme.alert)
             }
 
-            if result?.status == "password_required" {
+            if result?.status == "password_required", !loading {
                 VStack(alignment: .leading, spacing: 6) {
-                    if result?.wrongPassword == true {
-                        Text("Incorrect password. Try another password.").font(.caption).foregroundStyle(Theme.alert)
-                    }
+                    let wrong = result?.wrongPassword == true
+                    Text(wrong ? "Incorrect password. Try another password." : result?.message.flatMap { $0.isEmpty ? nil : $0 } ?? "This link requires a password to view.")
+                        .font(.caption)
+                        .foregroundStyle(wrong ? Theme.alert : Theme.muted)
                     HStack(spacing: 8) {
                         // Plain TextField (never SecureField) matching Web's non-password input invariant.
                         TextField("Enter password (e.g. 1221)", text: $passwordInput)
@@ -2244,7 +2251,10 @@ struct ShortMediaLinkCardView: View {
                         }
                         .prominentOnAccent()
                         .controlSize(.small)
-                        .disabled(loading || passwordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(passwordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let locked = group?.lockedCount, locked > 1 {
+                        Text("Applies the same password to all \(locked) locked links in this entry.").font(.caption2).foregroundStyle(Theme.muted)
                     }
                 }
             }
@@ -2297,8 +2307,27 @@ struct ShortMediaLinkCardView: View {
                         }
                     }
                 }
-            } else if result?.status == "external_only", let msg = result?.message, !msg.isEmpty {
-                Text(msg).font(.caption).foregroundStyle(Theme.muted)
+            } else if result?.status == "external_only", !loading, errorMessage == nil {
+                Text(
+                    result?.reason == "expired" ? "This \(link.host) link has expired or been removed."
+                        : result?.message.flatMap { $0.isEmpty ? nil : $0 } ?? "Open \(link.host) directly to view."
+                )
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+                if result?.reason == "video", let url = URL(string: link.canonicalUrl) {
+                    let password = ShortMediaLink.likelyPassword(
+                        unlockedWith: result?.unlockedWith, typed: passwordInput, uploadDate: result?.uploadDate, postCreatedAt: postCreatedAt
+                    )
+                    Button(password.map { "Open & unlock (\($0)) ↗" } ?? "Open on \(link.host) ↗") {
+                        if let password {
+                            FeedClipboard.copy(password)
+                            model.say("Copied date password \(password) — paste on \(link.host)")
+                        }
+                        openURL(url)
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                }
             }
         }
         .padding(10)
@@ -2533,7 +2562,7 @@ struct FeedStreamCardView: View {
             Image(systemName: "speaker.slash")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
-            Text("Muted (\(reason)) · \(author)")
+            Text(author.isEmpty ? "Muted (\(reason))" : "Muted (\(reason)) · \(author)")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
                 .lineLimit(1)
@@ -3180,6 +3209,9 @@ struct FeedPostDetailView: View {
     @Environment(WindowState.self) private var window
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let cardId: String
     var scrollToComments: Bool = false
     var onClose: (() -> Void)? = nil
@@ -3247,6 +3279,8 @@ struct FeedPostDetailView: View {
         .sheet(item: Binding(get: { window.panel }, set: { window.panel = $0 })) { panel in
             EntryPanelView(panel: panel)
         }
+        // The window's own messages are behind this sheet.
+        .overlay(alignment: .bottom) { ToastView() }
         #endif
         .task(id: "\(model.accountId):\(cardId)") {
             originalLineBreaks = false
@@ -3402,6 +3436,35 @@ struct FeedPostDetailView: View {
         if let onClose { onClose() } else { window.openEntry = nil }
     }
 
+    /// The bar's buttons say their names where there's room.
+    private func barButton(_ name: String, icon: String, says: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: barHasRoom ? 12 : 16, weight: .medium))
+                if barHasRoom { Text(name).font(.system(size: 13, weight: .medium)) }
+            }
+            .foregroundStyle(Theme.muted)
+            .frame(minWidth: 34, minHeight: 34)
+            .padding(.horizontal, barHasRoom ? 6 : 0)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(says)
+        .help(says)
+    }
+
+    private var barHasRoom: Bool {
+        #if os(macOS)
+        true
+        #else
+        sizeClass == .regular
+        #endif
+    }
+
+    private func syncedLabel(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+
     private func detailContent(card: Card, feed: CardFeedSource) -> some View {
         let header = FeedDisplay.formatFeedHeader(feed, currentSpaceName: vault?.name, alwaysShowSource: true, title: card.title)
         let parsedTitle = FeedDisplay.parseFeedTitle(feed: feed, rawTitle: card.title)
@@ -3432,82 +3495,43 @@ struct FeedPostDetailView: View {
 
                 HStack(spacing: 6) {
                     if feedPostAiAllowed && !postSummaryStatus.hasSummary {
-                        Button {
-                            postSummaryTrigger = ManualPostSummaryTrigger(
-                                cardId: card.id,
-                                seq: (postSummaryTrigger?.seq ?? 0) + 1
-                            )
-                        } label: {
-                            #if os(macOS)
-                            Label(postSummaryStatus.summarizing ? "Summarizing…" : "Summarize", systemImage: "sparkles")
-                                .font(.caption.weight(.medium))
-                            #else
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 14, weight: .medium))
-                                .frame(width: 30, height: 30)
-                            #endif
+                        barButton(postSummaryStatus.summarizing ? "Summarizing…" : "Summarize", icon: "sparkles", says: "Summarize post") {
+                            postSummaryTrigger = ManualPostSummaryTrigger(cardId: card.id, seq: (postSummaryTrigger?.seq ?? 0) + 1)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .disabled(postSummaryStatus.summarizing)
-                        .accessibilityLabel("Summarize post")
-                        .help("Summarize post")
                     }
-
                     if canRefetchFeedPost {
-                        Button {
+                        barButton(refetchingPost ? "Refetching…" : "Refetch", icon: "arrow.clockwise", says: "Refetch post") {
                             Task { await refetchCurrentPost(card) }
-                        } label: {
-                            #if os(macOS)
-                            Label(refetchingPost ? "Refetching…" : "Refetch", systemImage: "arrow.clockwise")
-                                .font(.caption.weight(.medium))
-                            #else
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14, weight: .medium))
-                                .frame(width: 30, height: 30)
-                            #endif
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .disabled(refetchingPost)
-                        .accessibilityLabel("Refetch post")
-                        .help("Refetch latest post content")
                     }
-
                     if let safeFeedUrl {
-                        Button {
-                            openURL(safeFeedUrl)
-                        } label: {
-                            #if os(macOS)
-                            Label("Original", systemImage: "arrow.up.right")
-                                .font(.caption.weight(.medium))
-                            #else
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 14, weight: .medium))
-                                .frame(width: 30, height: 30)
-                            #endif
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityLabel("Open original")
-                        .help("Open original ↗")
+                        barButton("Original", icon: "arrow.up.right", says: "Open original") { openURL(safeFeedUrl) }
                     }
 
                     Menu {
+                        if !model.viewOnly && !card.deleted && !card.viewOnce && !nonFeedTargets.isEmpty {
+                            Menu("Save to Space…", systemImage: "folder.badge.plus") {
+                                ForEach(nonFeedTargets) { target in
+                                    Button(target.name) { Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) } }
+                                }
+                            }
+                        }
                         if feed.platform.lowercased() == "ptt" {
-                            Toggle("Original line breaks", isOn: $originalLineBreaks)
+                            Toggle("Original line breaks", systemImage: "text.alignleft", isOn: $originalLineBreaks)
                         }
                         if model.canPin(card) {
-                            Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
+                            Button(card.pinnedAt == nil ? "Pin" : "Unpin", systemImage: card.pinnedAt == nil ? "pin" : "pin.slash") {
                                 model.pin([card], card.pinnedAt == nil)
                             }
                         }
                         if !model.viewOnly && !card.archived {
-                            Button(remindLabel) { window.panel = .remind(card.id) }
+                            Button(remindLabel, systemImage: "bell") { window.panel = .remind(card.id) }
                         }
                         if canInteract {
                             let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
-                            Toggle("Less like this", isOn: Binding(
+                            Toggle("Less like this", systemImage: "hand.thumbsdown", isOn: Binding(
                                 get: { vote < 0 },
                                 set: { _ in
                                     let appModel = model
@@ -3525,21 +3549,21 @@ struct FeedPostDetailView: View {
                             ))
                         }
                         Divider()
-                        Button("Copy") {
+                        Button("Copy", systemImage: "doc.on.doc") {
                             let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
                             FeedClipboard.copy(text)
                             model.say("Copied")
                         }
                         if let urlStr = feed.url, !urlStr.isEmpty {
-                            Button("Copy original link") {
+                            Button("Copy original link", systemImage: "link") {
                                 FeedClipboard.copy(urlStr)
                                 model.say("Link copied")
                             }
                         }
                         if model.canManage(card) {
-                            Button("Share") { window.panel = .share(card.id) }
+                            Button("Share", systemImage: "square.and.arrow.up") { window.panel = .share(card.id) }
                             Divider()
-                            Button("Move to Trash", role: .destructive) {
+                            Button("Move to Trash", systemImage: "trash", role: .destructive) {
                                 model.trash([card.id])
                                 closeView()
                             }
@@ -3550,7 +3574,9 @@ struct FeedPostDetailView: View {
                             .foregroundStyle(Theme.muted)
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
+                    .accessibilityLabel("More options")
                 }
             }
             .padding(.horizontal, 16)
@@ -3586,12 +3612,9 @@ struct FeedPostDetailView: View {
                                 .font(.caption)
                                 .lineLimit(2)
                                 HStack(spacing: 8) {
-                                    Text(FeedDisplay.formatRelativeTime(ms: card.createdAt))
+                                    Text("\(FeedDisplay.formatRelativeTime(ms: card.createdAt)) · Synced \(syncedLabel(card.feedSyncedAt))")
                                         .font(.caption)
                                         .foregroundStyle(Theme.muted)
-                                    if feed.platform.lowercased() == "ptt" {
-                                        PttPushBadgeView(label: feed.pttPushLabel, score: feed.pttPushScore)
-                                    }
                                     if FeedDigest.isFeedCardSensitive(feed, settings: vault?.chat?.feed) {
                                         Text("Sensitive")
                                             .font(.system(size: 10, weight: .semibold))
@@ -3643,11 +3666,12 @@ struct FeedPostDetailView: View {
                                         closeView()
                                     } label: {
                                         Text("#\(topic)")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(Theme.accent)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.muted)
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
-                                            .background(Theme.accentSoft, in: Capsule())
+                                            .background(Theme.sunken, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -3678,70 +3702,52 @@ struct FeedPostDetailView: View {
                             .foregroundStyle(Theme.muted)
                         }
 
-                        // Bottom action bar: Like, Save, Save to Space (Summarize / Refetch / Original live in sticky header; Pin / Remind in More menu)
+                        // Like and Save are the only buttons under the post: the rest are at the top and in its menu.
                         let isLiked = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id) > 0
                         let isSaved = FeedInteractionsStore.shared.isSaved(accountId: model.accountId, cardId: card.id)
-                        if canInteract || (!model.viewOnly && !nonFeedTargets.isEmpty) {
-                            FlowLayout(spacing: 8, fits: true) {
-                                if canInteract {
-                                    Button {
-                                        let appModel = model
-                                        let accId = appModel.accountId
-                                        FeedInteractionsStore.shared.setVote(
-                                            accountId: accId,
-                                            cardId: card.id,
-                                            vaultId: card.vaultId,
-                                            nextVote: isLiked ? 0 : 1,
-                                            api: appModel.api,
-                                            isCurrentAccount: { appModel.accountId == accId },
-                                            onToast: { appModel.say($0) }
-                                        )
-                                    } label: {
-                                        Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
-                                            .foregroundStyle(isLiked ? Theme.alert : Theme.text)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                        if canInteract {
+                            HStack(spacing: 8) {
+                                Button {
+                                    let appModel = model
+                                    let accId = appModel.accountId
+                                    FeedInteractionsStore.shared.setVote(
+                                        accountId: accId,
+                                        cardId: card.id,
+                                        vaultId: card.vaultId,
+                                        nextVote: isLiked ? 0 : 1,
+                                        api: appModel.api,
+                                        isCurrentAccount: { appModel.accountId == accId },
+                                        onToast: { appModel.say($0) }
+                                    )
+                                } label: {
+                                    Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
+                                        .foregroundStyle(isLiked ? Theme.alert : Theme.text)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
 
-                                    Button {
-                                        let appModel = model
-                                        let accId = appModel.accountId
-                                        FeedInteractionsStore.shared.setSaved(
-                                            accountId: accId,
-                                            cardId: card.id,
-                                            vaultId: card.vaultId,
-                                            nextSaved: !isSaved,
-                                            api: appModel.api,
-                                            isCurrentAccount: { appModel.accountId == accId },
-                                            onToast: { appModel.say($0) }
-                                        )
-                                    } label: {
-                                        Label(isSaved ? "Saved" : "Save", systemImage: isSaved ? "bookmark.fill" : "bookmark")
-                                            .foregroundStyle(isSaved ? Theme.accent : Theme.text)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                                Button {
+                                    let appModel = model
+                                    let accId = appModel.accountId
+                                    FeedInteractionsStore.shared.setSaved(
+                                        accountId: accId,
+                                        cardId: card.id,
+                                        vaultId: card.vaultId,
+                                        nextSaved: !isSaved,
+                                        api: appModel.api,
+                                        isCurrentAccount: { appModel.accountId == accId },
+                                        onToast: { appModel.say($0) }
+                                    )
+                                } label: {
+                                    Label(isSaved ? "Saved" : "Save", systemImage: isSaved ? "bookmark.fill" : "bookmark")
+                                        .foregroundStyle(isSaved ? Theme.accent : Theme.text)
                                 }
-                                if !model.viewOnly && !nonFeedTargets.isEmpty {
-                                    Menu {
-                                        ForEach(nonFeedTargets) { target in
-                                            Button(target.name) {
-                                                Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
-                                            }
-                                        }
-                                    } label: {
-                                        Label("Save to Space", systemImage: "folder.badge.plus")
-                                    }
-                                    .menuStyle(.button)
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
+                            .tint(Theme.muted)
                         }
 
-                        Divider()
-
-                        // Comments & Series sections
                         VStack(alignment: .leading, spacing: 12) {
                             if feed.isPttArticle {
                                 PttSeriesView(card: card)
@@ -3760,12 +3766,13 @@ struct FeedPostDetailView: View {
                                     shortMediaGroup: shortMediaGroup,
                                     onTapImage: { lightbox = $0 }
                                 )
+                                .id("\(model.accountId):\(card.id)")
                             }
                         }
                         .id("feed-comments-anchor")
                     }
                     .padding(16)
-                    .frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: 640, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .onAppear {
@@ -4139,636 +4146,6 @@ struct FeedReaderBodyView: View {
 }
 
 // MARK: - Dcard Comments Section (`DcardComments.tsx`)
-
-struct DcardCommentsSection: View {
-    @Environment(AppModel.self) private var model
-    let card: Card
-    let feed: CardFeedSource
-    let allowServerPreview: Bool
-    var allowAvatarProxy: Bool = false
-    let shortMediaGroup: ShortMediaGroupCoordinator
-    var onTapImage: ((FeedLightboxItem) -> Void)? = nil
-
-    private static let initialVisibleComments = 40
-    private static let initialVisibleReplies = 2
-
-    @State private var sortMode: DcardCommentSortMode = .dcard
-    @State private var filterMode: DcardCommentFilterMode = .all
-    @State private var showSearch = false
-    @State private var searchQuery = ""
-    @State private var highlightedAuthorKey: String?
-    @State private var focusAuthor: (key: String, label: String)?
-    @State private var expandedFloors: Set<Int> = []
-    @State private var peekedBlockedKeys: Set<String> = []
-    @State private var showAll = false
-
-    @State private var summary: PttCommentsSummaryResponse?
-    @State private var summarizing = false
-    @State private var summaryError: String?
-    @State private var summarySeq = 0
-    @State private var autoSummarizedForCardId: String?
-
-    private var vault: Vault? { model.vault(card.vaultId) }
-    private var cloudAiAllowed: Bool {
-        guard let v = vault, !model.viewOnly else { return false }
-        guard !v.isEncrypted, !v.isWithheld, !model.lockedVaults.contains(v.id), v.allowsCloudTranslate else { return false }
-        guard !model.repo.keyring.isEncrypted(card.vaultId) && model.repo.keyring.key(card.vaultId) == nil else { return false }
-        return !card.deleted && !card.archived && !card.template && card.seq > 0
-    }
-    private var mutedAuthorsLower: Set<String> {
-        Set((vault?.chat?.feed?.mutedAuthors ?? []).map { $0.lowercased() })
-    }
-
-    private func isBlocked(authorKey: String?, author: String) -> Bool {
-        guard let key = authorKey, key != "op" else { return false }
-        let handle = key.hasPrefix("persona:") ? String(key.dropFirst(8)) : author.lowercased()
-        return mutedAuthorsLower.contains(handle.lowercased()) || mutedAuthorsLower.contains(author.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).lowercased())
-    }
-
-    private func matchesSearch(_ comment: DcardComment, query: String) -> Bool {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return true }
-        // Floor syntax: B5 or B5-2
-        if q.hasPrefix("b") {
-            let rest = String(q.dropFirst())
-            let parts = rest.split(separator: "-")
-            if parts.count == 2, let f = Int(parts[0]), let sf = Int(parts[1]) {
-                return comment.floor == f && comment.subComments.contains { $0.subFloor == sf }
-            }
-            if parts.count == 1, let f = Int(parts[0]) {
-                return comment.floor == f
-            }
-        }
-        if comment.content.lowercased().contains(q) || comment.author.lowercased().contains(q) { return true }
-        return comment.subComments.contains {
-            $0.content.lowercased().contains(q) || $0.author.lowercased().contains(q)
-        }
-    }
-
-    private var filteredSections: [OrderedDcardCommentSection] {
-        var base = feed.dcardComments
-        if let focus = focusAuthor {
-            base = base.filter { c in
-                let k = DcardFeeds.uniqueCommentAuthorKey(isHost: c.isHost, authorKey: c.authorKey, author: c.author)
-                if k == focus.key { return true }
-                return c.subComments.contains {
-                    DcardFeeds.uniqueCommentAuthorKey(isHost: $0.isHost, authorKey: $0.authorKey, author: $0.author) == focus.key
-                }
-            }
-        }
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty {
-            base = base.filter { matchesSearch($0, query: q) }
-        }
-        return DcardFeeds.orderComments(base, sort: sortMode, filter: filterMode)
-    }
-
-    var body: some View {
-        let totalCount = FeedDisplay.effectiveCommentCount(feed)
-        let sections = filteredSections
-        let allOrderedCount = sections.reduce(0) { $0 + $1.comments.count }
-        let showSectionHeaders = sections.count > 1
-
-        VStack(alignment: .leading, spacing: 10) {
-            // Header toolbar
-            HStack(spacing: 8) {
-                Text("Comments (\(totalCount))")
-                    .font(.headline)
-                Spacer()
-                Menu {
-                    ForEach(DcardCommentSortMode.allCases, id: \.self) { mode in
-                        Button {
-                            sortMode = mode
-                        } label: {
-                            if sortMode == mode {
-                                Label(mode.label, systemImage: "checkmark")
-                            } else {
-                                Text(mode.label)
-                            }
-                        }
-                    }
-                } label: {
-                    Label(sortMode.label, systemImage: "arrow.up.arrow.down")
-                        .font(.caption)
-                }
-                .menuStyle(.borderlessButton)
-
-                Button {
-                    showSearch.toggle()
-                    if !showSearch { searchQuery = "" }
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(showSearch ? Theme.accent : Theme.muted)
-                }
-                .buttonStyle(.plain)
-
-                if cloudAiAllowed && !feed.dcardComments.isEmpty {
-                    Button {
-                        Task { await runSummary(force: summary != nil) }
-                    } label: {
-                        Label(summarizing ? "Summarizing…" : "Summarize", systemImage: "sparkles")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(summarizing)
-                }
-            }
-
-            if feed.dcardComments.count >= 6 || focusAuthor != nil {
-                HStack(spacing: 6) {
-                    if feed.dcardComments.count >= 6 {
-                        ForEach(DcardCommentFilterMode.allCases, id: \.self) { mode in
-                            let active = filterMode == mode
-                            Button(mode.label) { filterMode = mode }
-                                .font(.caption.weight(active ? .semibold : .regular))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                                .foregroundStyle(active ? Theme.accent : Theme.muted)
-                                .buttonStyle(.plain)
-                        }
-                    }
-                    if let focus = focusAuthor {
-                        Button {
-                            focusAuthor = nil
-                        } label: {
-                            Label("Author: \(focus.label)", systemImage: "xmark.circle.fill")
-                                .font(.caption)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Theme.accentSoft, in: Capsule())
-                                .foregroundStyle(Theme.accent)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer()
-                }
-            }
-
-            if showSearch {
-                TextField("Search comments, author, or floor (e.g. B5, B5-2)…", text: $searchQuery)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            if let summaryError {
-                Text(summaryError).font(.caption).foregroundStyle(Theme.alert)
-            }
-
-            if let summary {
-                dcardSummaryCard(summary)
-            }
-
-            if feed.dcardComments.isEmpty {
-                Text("No synced Dcard comments for this post yet.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.vertical, 4)
-            } else if sections.isEmpty {
-                Text("No comments match the current filter.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.vertical, 4)
-            } else {
-                let visibleSections = Self.sliceSections(sections, limit: showAll ? Int.max : Self.initialVisibleComments)
-                ForEach(visibleSections, id: \.kind) { section in
-                    if showSectionHeaders {
-                        Text(section.kind.label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.muted)
-                            .padding(.top, 4)
-                    }
-                    ForEach(section.comments) { comment in
-                        dcardCommentRow(comment)
-                    }
-                }
-                if !showAll && allOrderedCount > Self.initialVisibleComments {
-                    Button("Show all \(allOrderedCount) comments (\(allOrderedCount - Self.initialVisibleComments) more)") {
-                        showAll = true
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                }
-            }
-        }
-        .padding(12)
-        .background(Theme.sunken.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
-        .task(id: "\(model.accountId):\(card.id)") {
-            summarySeq += 1
-            summary = nil
-            summaryError = nil
-            summarizing = false
-            autoSummarizedForCardId = nil
-            focusAuthor = nil
-            highlightedAuthorKey = nil
-            expandedFloors = []
-            peekedBlockedKeys = []
-            showAll = false
-            guard cloudAiAllowed else { return }
-            _ = await FeedAutoSummarizeStore.shared.ensurePrefsLoaded(accountId: model.accountId, api: model.api)
-            guard !Task.isCancelled else { return }
-            maybeAutoSummarizeComments()
-        }
-        .onChange(of: FeedAutoSummarizeStore.shared.revision) { _, _ in
-            maybeAutoSummarizeComments()
-        }
-        .onChange(of: vault?.chat?.feed?.summaryLang) { _, _ in
-            summarySeq += 1
-            summary = nil
-            summaryError = nil
-            summarizing = false
-            autoSummarizedForCardId = nil
-            maybeAutoSummarizeComments()
-        }
-        .onChange(of: feed.dcardComments.count) { _, _ in
-            maybeAutoSummarizeComments()
-        }
-    }
-
-    private static func sliceSections(_ sections: [OrderedDcardCommentSection], limit: Int) -> [OrderedDcardCommentSection] {
-        var remaining = limit
-        var out: [OrderedDcardCommentSection] = []
-        for section in sections {
-            guard remaining > 0 else { break }
-            let slice = Array(section.comments.prefix(remaining))
-            if !slice.isEmpty {
-                out.append(OrderedDcardCommentSection(kind: section.kind, comments: slice))
-                remaining -= slice.count
-            }
-        }
-        return out
-    }
-
-    @ViewBuilder
-    private func dcardSummaryCard(_ res: PttCommentsSummaryResponse) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("Comment summary", systemImage: "sparkles")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
-                Spacer()
-                if res.cached == true {
-                    Text("Cached")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.muted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Theme.sunken, in: Capsule())
-                        .help("Loaded from cache (0 AI quota used)")
-                }
-                Text("\(res.commentCount) comments · AI \(res.usage.used)/\(res.usage.limit)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(Theme.muted)
-                Button(summarizing ? "Refreshing…" : "Refresh") { Task { await runSummary(force: true) } }
-                    .font(.caption2)
-                    .buttonStyle(.borderless)
-                    .disabled(summarizing)
-            }
-            Text(res.summary).font(.callout).foregroundStyle(Theme.text)
-            if !res.highlights.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(res.highlights, id: \.self) { h in
-                        Text("• \(h)").font(.caption).foregroundStyle(Theme.text)
-                    }
-                }
-            }
-            if !res.contrarian.isEmpty {
-                Text("Different angle: \(res.contrarian)")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-            }
-        }
-        .padding(10)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private func dcardCommentRow(_ c: DcardComment) -> some View {
-        let key = DcardFeeds.uniqueCommentAuthorKey(isHost: c.isHost, authorKey: c.authorKey, author: c.author)
-        let blocked = isBlocked(authorKey: key, author: c.author)
-        let peekKey = "\(c.floor)"
-        let peeking = peekedBlockedKeys.contains(peekKey)
-        let highlighted = key != nil && highlightedAuthorKey == key
-
-        VStack(alignment: .leading, spacing: 6) {
-            if blocked && !peeking {
-                HStack(spacing: 8) {
-                    Text("B\(c.floor) · This comment is blocked")
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                    Spacer()
-                    Button("Show") { peekedBlockedKeys.insert(peekKey) }
-                        .font(.caption)
-                        .buttonStyle(.borderless)
-                    if let key, vault?.isAdmin == true {
-                        Button("Unblock") { toggleBlockAuthor(authorKey: key, author: c.author, currentlyBlocked: true) }
-                            .font(.caption)
-                            .buttonStyle(.borderless)
-                    }
-                }
-                .padding(8)
-                .background(Theme.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-            } else {
-                HStack(alignment: .top, spacing: 8) {
-                    FeedAvatarView(name: c.author, gender: c.gender, avatarUrl: c.avatar, size: 28, allowProxy: allowAvatarProxy)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Text("B\(c.floor)").font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
-                            if let key {
-                                Button {
-                                    highlightedAuthorKey = highlightedAuthorKey == key ? nil : key
-                                } label: {
-                                    Text(c.author).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                Text(c.author).font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
-                            }
-                            if c.isHost == true {
-                                Text("OP")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(Theme.accent)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 4))
-                            }
-                            if c.isPinned == true {
-                                Text("Pinned")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(Theme.muted)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 4))
-                            }
-                            if let ts = c.createdAt {
-                                Text(FeedDisplay.formatRelativeTime(ms: ts))
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                            Spacer(minLength: 4)
-                            if let likes = c.likeCount, likes > 0 {
-                                Label(DcardFeeds.formatCountLabel(likes), systemImage: "heart")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                            if blocked && peeking {
-                                Button("Hide") { peekedBlockedKeys.remove(peekKey) }
-                                    .font(.caption2)
-                                    .buttonStyle(.borderless)
-                            }
-                            if let key {
-                                commentAuthorMenu(authorKey: key, author: c.author, isBlocked: blocked)
-                            }
-                        }
-                        CommentMediaTextView(
-                            text: c.content,
-                            allowServerPreview: allowServerPreview,
-                            postCreatedAt: card.createdAt,
-                            shortMediaGroup: shortMediaGroup,
-                            onTapImage: onTapImage
-                        )
-                    }
-                }
-                .padding(8)
-                .background(highlighted ? Theme.accentSoft : Theme.surface, in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            // Nested subcomments (B1-1)
-            let totalSubCount = max(c.subCommentCount ?? 0, c.subComments.count)
-            if totalSubCount > 0 {
-                let autoExpand = expandedFloors.contains(c.floor) || focusAuthor != nil || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filterMode == .host
-                let visibleSubs = autoExpand ? c.subComments : Array(c.subComments.prefix(Self.initialVisibleReplies))
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(visibleSubs, id: \.subFloor) { sub in
-                        dcardSubCommentRow(parentFloor: c.floor, sub: sub)
-                    }
-                    let hiddenLocal = c.subComments.count - visibleSubs.count
-                    let uncached = max(0, totalSubCount - c.subComments.count)
-                    HStack(spacing: 10) {
-                        if hiddenLocal > 0 {
-                            Button("View \(hiddenLocal) more \(hiddenLocal == 1 ? "reply" : "replies")") {
-                                expandedFloors.insert(c.floor)
-                            }
-                            .font(.caption)
-                            .buttonStyle(.borderless)
-                        } else if expandedFloors.contains(c.floor) && c.subComments.count > Self.initialVisibleReplies {
-                            Button("Hide replies") {
-                                expandedFloors.remove(c.floor)
-                            }
-                            .font(.caption)
-                            .buttonStyle(.borderless)
-                        }
-                        if uncached > 0, let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
-                            Link("View \(uncached) more on Dcard ↗", destination: url)
-                                .font(.caption)
-                        }
-                    }
-                }
-                .padding(.leading, 32)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func dcardSubCommentRow(parentFloor: Int, sub: DcardSubComment) -> some View {
-        let key = DcardFeeds.uniqueCommentAuthorKey(isHost: sub.isHost, authorKey: sub.authorKey, author: sub.author)
-        let blocked = isBlocked(authorKey: key, author: sub.author)
-        let peekKey = "\(parentFloor)-\(sub.subFloor)"
-        let peeking = peekedBlockedKeys.contains(peekKey)
-        let highlighted = key != nil && highlightedAuthorKey == key
-
-        if blocked && !peeking {
-            HStack(spacing: 8) {
-                Text("B\(parentFloor)-\(sub.subFloor) · This reply is blocked")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
-                Spacer()
-                Button("Show") { peekedBlockedKeys.insert(peekKey) }
-                    .font(.caption2)
-                    .buttonStyle(.borderless)
-                if let key, vault?.isAdmin == true {
-                    Button("Unblock") { toggleBlockAuthor(authorKey: key, author: sub.author, currentlyBlocked: true) }
-                        .font(.caption2)
-                        .buttonStyle(.borderless)
-                }
-            }
-            .padding(6)
-            .background(Theme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-        } else {
-            HStack(alignment: .top, spacing: 6) {
-                FeedAvatarView(name: sub.author, gender: sub.gender, avatarUrl: sub.avatar, size: 22, allowProxy: allowAvatarProxy)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text("B\(parentFloor)-\(sub.subFloor)").font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
-                        if let key {
-                            Button {
-                                highlightedAuthorKey = highlightedAuthorKey == key ? nil : key
-                            } label: {
-                                Text(sub.author).font(.caption2.weight(.semibold)).foregroundStyle(Theme.accent)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Text(sub.author).font(.caption2.weight(.semibold)).foregroundStyle(Theme.text)
-                        }
-                        if sub.isHost == true {
-                            Text("OP")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Theme.accent)
-                                .padding(.horizontal, 4)
-                                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 3))
-                        }
-                        if let ts = sub.createdAt {
-                            Text(FeedDisplay.formatRelativeTime(ms: ts)).font(.caption2).foregroundStyle(Theme.muted)
-                        }
-                        Spacer(minLength: 4)
-                        if let likes = sub.likeCount, likes > 0 {
-                            Label(DcardFeeds.formatCountLabel(likes), systemImage: "heart")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.muted)
-                        }
-                        if blocked && peeking {
-                            Button("Hide") { peekedBlockedKeys.remove(peekKey) }
-                                .font(.caption2)
-                                .buttonStyle(.borderless)
-                        }
-                        if let key {
-                            commentAuthorMenu(authorKey: key, author: sub.author, isBlocked: blocked)
-                        }
-                    }
-                    CommentMediaTextView(
-                        text: sub.content,
-                        allowServerPreview: allowServerPreview,
-                        postCreatedAt: card.createdAt,
-                        shortMediaGroup: shortMediaGroup,
-                        onTapImage: onTapImage
-                    )
-                }
-            }
-            .padding(6)
-            .background(highlighted ? Theme.accentSoft : Theme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
-        }
-    }
-
-    @ViewBuilder
-    private func commentAuthorMenu(authorKey: String, author: String, isBlocked: Bool) -> some View {
-        Menu {
-            Button(highlightedAuthorKey == authorKey ? "Clear highlight" : "Highlight comments by \(author)") {
-                highlightedAuthorKey = highlightedAuthorKey == authorKey ? nil : authorKey
-            }
-            Button(focusAuthor?.key == authorKey ? "Show all authors" : "Only comments by \(author)") {
-                focusAuthor = focusAuthor?.key == authorKey ? nil : (authorKey, author)
-            }
-            if authorKey != "op", vault?.isFeedSpace == true, vault?.isAdmin == true, !model.viewOnly {
-                Divider()
-                Button(isBlocked ? "Unblock \(author)" : "Block \(author)", role: isBlocked ? nil : .destructive) {
-                    toggleBlockAuthor(authorKey: authorKey, author: author, currentlyBlocked: isBlocked)
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.caption2)
-                .foregroundStyle(Theme.muted)
-                .frame(width: 22, height: 18)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-    }
-
-    private func toggleBlockAuthor(authorKey: String, author: String, currentlyBlocked: Bool) {
-        guard let vault, vault.isFeedSpace, vault.isAdmin, !model.viewOnly else { return }
-        let handle = authorKey.hasPrefix("persona:") ? String(authorKey.dropFirst(8)) : author.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
-        guard !handle.isEmpty else { return }
-        Task {
-            var chat = vault.chat ?? Vault.ChatSettings()
-            var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
-            var list = fs.mutedAuthors ?? []
-            if currentlyBlocked {
-                list.removeAll { $0.lowercased() == handle.lowercased() }
-            } else if !list.contains(where: { $0.lowercased() == handle.lowercased() }) {
-                list.append(handle)
-            }
-            fs.mutedAuthors = list.isEmpty ? nil : list
-            chat.feed = fs.normalized ?? Vault.FeedSettings(enabled: true)
-            do {
-                try await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
-                model.say(currentlyBlocked ? "Unblocked \(author)" : "Blocked \(author)")
-            } catch {
-                model.say(PttFeeds.friendlyError(error, fallback: "Could not update blocked authors."))
-            }
-        }
-    }
-
-    /// As the feed keeps it, for one made there to show here.
-    private var summaryLangKey: String {
-        FeedCommentSummaries.langKey(space: vault?.chat?.feed?.summaryLang, account: FeedAutoSummarizeStore.shared.prefs(for: model.accountId)?.lang)
-    }
-
-    /// Shows the summary made of these comments before, here or in the feed.
-    private func takeKeptSummary() {
-        guard summary == nil, !summarizing, cloudAiAllowed else { return }
-        summary = FeedCommentSummaries.shared.summary(account: model.accountId, cardId: card.id, langKey: summaryLangKey)
-    }
-
-    @MainActor
-    private func maybeAutoSummarizeComments() {
-        takeKeptSummary()
-        guard cloudAiAllowed,
-              !summarizing,
-              summary == nil,
-              autoSummarizedForCardId != card.id,
-              let prefs = FeedAutoSummarizeStore.shared.prefs(for: model.accountId) else { return }
-        guard FeedDigest.shouldAutoSummarizeComments(
-            autoSummarizeComments: prefs.autoSummarizeComments,
-            autoSummarizeSources: prefs.autoSummarizeSources,
-            feed: card.feed,
-            commentCount: feed.dcardComments.count
-        ) else { return }
-        autoSummarizedForCardId = card.id
-        Task { await runSummary(force: false) }
-    }
-
-    @MainActor
-    private func runSummary(force: Bool) async {
-        guard cloudAiAllowed, !summarizing else { return }
-        let targetCardId = card.id
-        let targetAccountId = model.accountId
-        let profileLang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.lang
-        let lang = FeedDigest.resolveFeedCardSummaryLang(
-            spaceSummaryLang: vault?.chat?.feed?.summaryLang,
-            profileLang: profileLang,
-            browserLang: TranslationCore.deviceLanguage(),
-            platform: "dcard",
-            title: card.title,
-            text: Doc.plainText(card.content),
-            url: card.feed?.url,
-            fallback: "zh-Hant"
-        )
-        let langKey = summaryLangKey
-        summarySeq += 1
-        let seq = summarySeq
-        autoSummarizedForCardId = targetCardId
-        summarizing = true
-        summaryError = nil
-        defer {
-            if seq == summarySeq && targetCardId == card.id && targetAccountId == model.accountId {
-                summarizing = false
-            }
-        }
-        do {
-            let res = try await model.api.summarizeDcardComments(cardId: targetCardId, lang: lang, force: force)
-            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
-            summary = res
-            FeedCommentSummaries.shared.put(account: targetAccountId, cardId: targetCardId, langKey: langKey, summary: res)
-        } catch {
-            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
-            summaryError = PttFeeds.friendlyError(error, fallback: "Could not summarize comments.")
-        }
-    }
-}
 
 // MARK: - Shared Comment Media Body (inline images, YouTube, ShortMedia)
 

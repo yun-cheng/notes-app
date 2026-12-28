@@ -1277,6 +1277,12 @@ class AppModel(internal val context: Context, val site: String) {
     /** Comment summaries made while the app is open, dropped as their space locks. */
     val commentSummaries = FeedCommentSummaries()
 
+    /** PTT comments fetched while the app is open, dropped with them. */
+    val pttComments = FeedPttComments()
+
+    /** Each feed's filters and sort, forgotten when any private space locks. */
+    val feedFilters = KeptFeedFilters()
+
     /** The post being opened at its comments, until its page has gone to them. */
     var feedPostAtComments: String? = null
 
@@ -1788,6 +1794,8 @@ class AppModel(internal val context: Context, val site: String) {
         FeedRemoteImages.clearCache()
         FeedAutoSummarizeCache.clear()
         commentSummaries.clear()
+        pttComments.clear()
+        feedFilters.clear()
         FeedInteractionsStore.clear()
         PhotoPeopleStore.detach()
         liveFeedCommentCounts = emptyMap()
@@ -2217,6 +2225,7 @@ class AppModel(internal val context: Context, val site: String) {
         today = DateKey.today()
         val prevVaults = vaults
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
+        pttComments.keepVaults { id -> vault(id)?.let { !it.isEncrypted && !it.isWithheld } == true }
         val closedCloudAiVaults = HashSet<String>()
         val prevOpen = prevVaults.filter(::mayUseFeedAi).mapTo(HashSet()) { it.id }
         val prevKnown = prevVaults.mapTo(HashSet()) { it.id }
@@ -2444,6 +2453,8 @@ class AppModel(internal val context: Context, val site: String) {
         FeedRemoteImages.clearCache()
         FeedAutoSummarizeCache.evictVaults(accountId, lockedIds)
         commentSummaries.dropVaults(lockedIds)
+        pttComments.dropVaults(lockedIds)
+        feedFilters.clear()
         FeedInteractionsStore.evictVaults(accountId, lockedIds) { cid ->
             index.byId[cid]?.vaultId ?: index.lockedCards[cid]
         }

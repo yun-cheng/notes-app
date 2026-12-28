@@ -229,7 +229,8 @@ class FeedWaveATest {
 
         // Unique author key: OP & @persona only; school/anon return null
         assertEquals("op", DcardParser.uniqueCommentAuthorKey("國立臺灣大學", isHost = true, authorKey = null))
-        assertEquals("persona:alice_tw", DcardParser.uniqueCommentAuthorKey("Alice @Alice_TW", isHost = false, authorKey = null))
+        assertEquals("persona:alice_tw", DcardParser.uniqueCommentAuthorKey("@Alice_TW", isHost = false, authorKey = null))
+        assertNull(DcardParser.uniqueCommentAuthorKey("Alice @Alice_TW", isHost = false, authorKey = null))
         assertNull(DcardParser.uniqueCommentAuthorKey("國立臺灣大學 資訊工程學系", isHost = false, authorKey = null))
 
         // Ordering: Pinned -> Popular -> All B1..BN strictly deduped

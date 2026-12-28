@@ -315,7 +315,7 @@ public enum FeedRanking {
 
     // MARK: - A post's score
 
-    static func authorKey(_ raw: String?) -> String {
+    public static func authorKey(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty, !FeedDisplay.isGenericAnonymousAuthor(raw) else { return "" }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacing(#/^@+/#, with: "").replacing(#/\s+/#, with: " ").utf16Prefix(80).lowercased()
@@ -428,6 +428,15 @@ public enum FeedRanking {
         return RankedFeedItem(card: card, ai: ai, score: round(score), reasons: Array(reasons.prefix(4)), vote: vote)
     }
 
+    /// Whether the Visual Wall shows a post: it has a photo or video, or the AI calls it visual.
+    public static func isVisual(_ card: Card, ai: FeedCardAi?) -> Bool {
+        guard let feed = card.feed, isRankable(card) else { return false }
+        return feed.images.contains { PttFeeds.safeHttpURL($0) != nil && !ShortMediaLink.isHostedURL($0) }
+            || !Doc.photoIds(card.content).isEmpty
+            || !ShortMediaLink.extractFromCard(card, limit: 1).isEmpty
+            || ai?.kind == "visual"
+    }
+
     // MARK: - Stories
 
     public struct Options: Sendable {
@@ -437,10 +446,16 @@ public enum FeedRanking {
         public var highSignalOnly = false
         /// Explore: posts outside what was boosted come first.
         public var explore = false
+        /// For You's few picks from outside the reader's taste. One topic's posts have none.
+        public var picksFromOutside = true
         public var vectors: [String: [Int8]] = [:]
 
-        public init(label: String? = nil, highSignalOnly: Bool = false, explore: Bool = false, vectors: [String: [Int8]] = [:]) {
+        public init(
+            label: String? = nil, highSignalOnly: Bool = false, explore: Bool = false, picksFromOutside: Bool = true,
+            vectors: [String: [Int8]] = [:]
+        ) {
             self.label = label
+            self.picksFromOutside = picksFromOutside
             self.highSignalOnly = highSignalOnly
             self.explore = explore
             self.vectors = vectors
@@ -496,7 +511,7 @@ public enum FeedRanking {
                 return story
             }
         }
-        return label.isEmpty ? withPicksFromOutside(stories, profile: profile) : stories
+        return label.isEmpty && options.picksFromOutside ? withPicksFromOutside(stories, profile: profile) : stories
     }
 
     private static func isLeftOutOfExplore(_ card: Card, ai: FeedCardAi?, vote: Int, profile: FeedTasteProfile, terms: Terms) -> Bool {

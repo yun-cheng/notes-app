@@ -706,9 +706,9 @@ struct FeedDomainTests {
             checkinDismissedAt: 0,
             updatedAt: 1
         )
-        let sBase = FeedDigest.scoreForYouCard(card: topicsCard, ai: nil, profile: nil, vote: 0, nowMs: 1_760_000_000_000)
-        let sBoosted = FeedDigest.scoreForYouCard(card: topicsCard, ai: nil, profile: boostedProfile, vote: 1, nowMs: 1_760_000_000_000)
-        let sDemoted = FeedDigest.scoreForYouCard(card: topicsCard, ai: nil, profile: boostedProfile, vote: -1, nowMs: 1_760_000_000_000)
+        let sBase = FeedRanking.score(topicsCard, ai: nil, profile: FeedTasteProfile(), vote: 0, nowMs: 1_760_000_000_000).score
+        let sBoosted = FeedRanking.score(topicsCard, ai: nil, profile: boostedProfile, vote: 1, nowMs: 1_760_000_000_000).score
+        let sDemoted = FeedRanking.score(topicsCard, ai: nil, profile: boostedProfile, vote: -1, nowMs: 1_760_000_000_000).score
         #expect(sBoosted > sBase)
         #expect(sBase > sDemoted)
     }

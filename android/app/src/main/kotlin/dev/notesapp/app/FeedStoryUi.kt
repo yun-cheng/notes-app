@@ -1,0 +1,373 @@
+package dev.notesapp.app
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.notesapp.core.Card
+import dev.notesapp.core.Doc
+import dev.notesapp.core.FeedDigest
+import dev.notesapp.core.FeedDisplay
+import dev.notesapp.core.FeedNewsroomMode
+import dev.notesapp.core.FeedStories
+import dev.notesapp.core.FeedStory
+import dev.notesapp.core.FeedTasteProfile
+import dev.notesapp.core.FeedTasteProfilePatch
+import dev.notesapp.core.PttFeeds
+import dev.notesapp.core.RankedFeedItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+/** On its own, at the head of a story, among the story's other posts, or on the Visual Wall. */
+enum class FeedCardPlace { ALONE, STORY, RELATED, WALL }
+
+/**
+ * The order each feed was first shown in, so opening a post, liking one or a sync never moves the others. Only in
+ * memory, and forgotten as any private space locks.
+ */
+object FeedOrders {
+    private val kept = HashMap<String, Pair<String, List<String>>>()
+
+    /** Changes with each [forgetAll], for the list to rank again. */
+    var generation by mutableIntStateOf(0)
+        private set
+
+    /** [stories] in the order [feed]'s [view] was first shown in, which is this one if it's [ready] and has none yet. */
+    fun keep(feed: String, view: String, stories: List<FeedStory>, ready: Boolean): List<FeedStory> = synchronized(kept) {
+        val known = kept[feed]?.takeIf { it.first == view }?.second
+        if (known != null) return FeedStories.keepingOrder(stories, known)
+        if (ready && stories.isNotEmpty()) kept[feed] = view to stories.map { it.primary.card.id }
+        stories
+    }
+
+    fun forgetAll() {
+        synchronized(kept) { kept.clear() }
+        generation++
+    }
+}
+
+/** The chip with the feed's six views. */
+@Composable
+fun FeedViewChip(mode: FeedNewsroomMode, canOpenBriefing: Boolean, onPick: (FeedNewsroomMode) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .semantics { contentDescription = "Feed view: ${mode.label}" }
+                .clip(RoundedCornerShape(999.dp))
+                .background(Theme.accentSoft)
+                .border(1.dp, Theme.accent, RoundedCornerShape(999.dp))
+                .clickable { open = true }
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(mode.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1)
+            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(13.dp), tint = Theme.accent)
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Theme.raised) {
+            for (view in FeedNewsroomMode.entries) {
+                if (view == FeedNewsroomMode.BRIEFING && !canOpenBriefing) continue
+                val on = view == mode
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            view.label,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (on) Theme.accent else Theme.text,
+                        )
+                    },
+                    trailingIcon = when {
+                        on -> ({ Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = Theme.accent) })
+                        view == FeedNewsroomMode.BRIEFING -> ({ Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = Theme.muted) })
+                        else -> null
+                    },
+                    onClick = { open = false; onPick(view) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Several posts on one story in one card, the best first, with a button for the rest; or a pick from outside the
+ * reader's taste, marked so.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FeedStoryCard(story: FeedStory, open: Boolean, onToggle: () -> Unit, post: @Composable (RankedFeedItem, FeedCardPlace) -> Unit) {
+    val mark = Theme.accent.copy(alpha = 0.45f)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Theme.surface)
+            .drawWithContent {
+                drawContent()
+                if (story.exploratory) drawRect(mark, size = Size(3.dp.toPx(), size.height))
+            }
+            .border(1.dp, Theme.line, RoundedCornerShape(14.dp)),
+    ) {
+        FlowRow(
+            Modifier.fillMaxWidth().background(Theme.sunken.copy(alpha = 0.65f)).padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            story.ribbon?.let { Text(it, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Theme.accent) }
+            if (story.exploratory) {
+                Text("Explore · serendipity pick", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Theme.muted)
+            }
+        }
+        HorizontalDivider(color = Theme.line)
+        post(story.primary, FeedCardPlace.STORY)
+        if (story.related.isNotEmpty()) {
+            // Under the words of the post above, past its avatar.
+            Column(Modifier.fillMaxWidth().padding(start = 56.dp, end = 12.dp, bottom = 6.dp)) {
+                Text(
+                    story.toggleLabel(open),
+                    Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 8.dp),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Theme.muted,
+                )
+                if (open) for (item in story.related) {
+                    HorizontalDivider(color = Theme.line)
+                    post(item, FeedCardPlace.RELATED)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FeedExploreBanner() {
+    val line = Theme.accent.copy(alpha = 0.35f)
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("Explore mode:") }
+            append(" surfacing fresh, high-signal perspectives outside your usual boosted topics (muted topics stay hidden).")
+        },
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Theme.sunken)
+            .drawWithContent {
+                drawContent()
+                val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                drawRoundRect(line, cornerRadius = CornerRadius(12.dp.toPx()), style = Stroke(2.dp.toPx(), pathEffect = dash))
+            }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        color = Theme.text,
+    )
+}
+
+/** How many tiles fit side by side in the list, each at least 260 dp wide. */
+@Composable
+fun wallColumns(): Int {
+    val screen = LocalConfiguration.current.screenWidthDp
+    // From 840 dp the sidebar takes part of it.
+    val list = minOf(if (screen >= 840) screen - 320 else screen, 720) - 32
+    return ((list + 12) / 272).coerceAtLeast(1)
+}
+
+@Composable
+fun FeedWallRow(items: List<dev.notesapp.core.StreamItem>, columns: Int, tile: @Composable (Card) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        for (item in items) Box(Modifier.weight(1f)) { tile(item.card) }
+        repeat(columns - items.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+/** The first picture of a Visual Wall tile, whole, with how many more there are. */
+@Composable
+fun FeedWallMedia(card: Card, images: List<String>, allowProxy: Boolean, onOpen: () -> Unit) {
+    val photos = remember(card.id, card.updatedAt) { Doc.photoIds(card.content) }
+    val total = if (images.isNotEmpty()) images.size else photos.size
+    if (total == 0) return
+    Box(Modifier.fillMaxWidth().background(Theme.sunken), contentAlignment = Alignment.Center) {
+        val shape = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 280.dp)
+        val first = images.firstOrNull()
+        if (first != null) {
+            FeedRemoteImage(
+                url = first,
+                contentDescription = "Post image",
+                modifier = shape,
+                contentScale = ContentScale.Fit,
+                allowProxy = allowProxy,
+                maxDim = 960,
+                showBrokenLink = false,
+                isSticker = FeedDisplay.isDcardStickerUrl(first),
+                onClick = onOpen,
+            )
+        } else {
+            val model = LocalModel.current
+            val picture by produceState<Bitmap?>(null, photos[0]) { value = Attachments.bitmap(photos[0], model, 1200) }
+            picture?.let { Image(it.asImageBitmap(), "Post image", shape, contentScale = ContentScale.Fit) } ?: Spacer(shape)
+        }
+        if (total > 1) {
+            Text(
+                "+${total - 1}",
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
+        }
+    }
+}
+
+/** Why a post ranks where it does, with Boost and Less for its topic and author. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FeedWhyRanked(ranked: RankedFeedItem) {
+    val model = LocalModel.current
+    val revision = FeedInteractionsStore.version
+    val profile = remember(revision, model.accountId) { FeedInteractionsStore.serverProfileOf(model.accountId) }
+    val canChange = profile != null &&
+        FeedInteractionsStore.canInteractWithFeedCard(ranked.card, model.vault(ranked.card.vaultId), model.viewOnly)
+    val topic = ranked.ai?.labels?.firstOrNull { FeedDigest.feedLabelKey(it).isNotEmpty() }
+    val author = ranked.card.feed?.author?.takeIf {
+        FeedDigest.feedAuthorKey(it).isNotEmpty() && !FeedDisplay.isGenericAnonymousAuthor(it)
+    }
+    var saving by remember { mutableStateOf(false) }
+
+    fun save(patch: (FeedTasteProfile) -> FeedTasteProfilePatch, toast: String) {
+        val account = model.accountId
+        val current = FeedInteractionsStore.serverProfileOf(account) ?: return
+        val lockedBefore = model.lockedVaults
+        saving = true
+        model.scope.launch {
+            try {
+                val saved = model.api.saveFeedTasteProfile(patch(current)).profile
+                if (model.accountId != account) return@launch
+                FeedAutoSummarizeCache.updatePrefs(account, saved)
+                FeedInteractionsStore.updateProfile(account, saved)
+                // It names a topic or author, which may be of a space locked meanwhile.
+                if (lockedBefore.containsAll(model.lockedVaults)) model.say(toast)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (model.accountId == account) model.say(PttFeeds.friendlyError(e, "Could not update your feed algorithm."))
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Theme.sunken)
+            .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Why ranked #${ranked.score}:", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+        if (ranked.reasons.isEmpty()) {
+            Text("Baseline chronological & quality score", fontSize = 11.5.sp, color = Theme.muted)
+        } else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (reason in ranked.reasons) {
+                    val up = reason.delta >= 0
+                    Text(
+                        "${reason.text} (${if (up) "+" else ""}${reason.delta})",
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (up) Theme.accentSoft else Theme.alert.copy(alpha = 0.12f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        fontSize = 11.sp,
+                        color = if (up) Theme.accent else Theme.alert,
+                    )
+                }
+            }
+        }
+        if (canChange && (topic != null || author != null)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                fun weigh(label: String, weight: Double): (FeedTasteProfile) -> FeedTasteProfilePatch =
+                    { FeedTasteProfilePatch(labelWeights = it.labelWeights + (FeedDigest.feedLabelKey(label) to weight)) }
+                if (topic != null) {
+                    WeightButton("Boost #$topic", !saving) { save(weigh(topic, 2.0), "Boosted #$topic") }
+                    WeightButton("Less #$topic", !saving) { save(weigh(topic, -2.0), "Dialed down #$topic") }
+                }
+                if (author != null) {
+                    WeightButton("Boost $author", !saving) {
+                        save({ FeedTasteProfilePatch(authorWeights = it.authorWeights + (FeedDigest.feedAuthorKey(author) to 2.0)) }, "Boosted $author")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeightButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Theme.surface)
+            .border(1.dp, Theme.line, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        color = if (enabled) Theme.text else Theme.muted,
+    )
+}

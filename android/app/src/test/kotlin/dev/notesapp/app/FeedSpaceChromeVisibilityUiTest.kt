@@ -173,6 +173,7 @@ class FeedSpaceChromeVisibilityUiTest {
         composeRule.onNodeWithContentDescription("Close").performClick()
 
         // Switching to Latest shows chronological DayBadge (`Today`).
+        composeRule.onNodeWithContentDescription("Feed view: For You").performClick()
         composeRule.onNodeWithText("Latest").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Today").fetchSemanticsNodes().isNotEmpty()
@@ -402,7 +403,7 @@ class FeedSpaceChromeVisibilityUiTest {
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Rust 分散式快取實測").fetchSemanticsNodes().isNotEmpty()
         }
-        // Tapping the ★ score pill expands "Why ranked (score ...):".
+        // Tapping the ★ score pill expands "Why ranked #...:".
         val scoreNodes = composeRule.onAllNodes(
             androidx.compose.ui.test.hasContentDescription("Rank score ", substring = true),
             useUnmergedTree = true,
@@ -410,7 +411,7 @@ class FeedSpaceChromeVisibilityUiTest {
         assertTrue("Expected ★ rank score pill in For You mode", scoreNodes.fetchSemanticsNodes().isNotEmpty())
         scoreNodes[0].performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("Why ranked (score ", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Why ranked #", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         // Open post -> marks it read -> Back must NOT yank it away mid-session.
         composeRule.onNodeWithText("Rust 分散式快取實測").performClick()
@@ -467,6 +468,7 @@ class FeedSpaceChromeVisibilityUiTest {
         )
 
         // Switching to Latest under bare StreamFilter(vaultId) must stay in Latest (showing Today DayBadge) without resetting JournalView.
+        composeRule.onNodeWithContentDescription("Feed view: For You").performClick()
         composeRule.onNodeWithText("Latest").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Today").fetchSemanticsNodes().isNotEmpty()

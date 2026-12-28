@@ -449,7 +449,7 @@ async function captureFeedScreens(page, vp, variantDir) {
             if (r.deleted || r.vault_id !== feedVault.id || typeof r.payload !== 'string' || r.payload.startsWith('e1:')) continue;
             try {
               const p = JSON.parse(r.payload);
-              if (p.feed?.platform === 'ptt' && !pttCardId) pttCardId = r.id;
+              if (p.feed?.platform === 'ptt' && !pttCardId && !p.title?.startsWith('Re:')) pttCardId = r.id;
               if (p.feed?.platform === 'dcard' && p.feed?.dcardForum === 'tech_job' && !dcardCardId) dcardCardId = r.id;
             } catch {
               // Ignore malformed payloads.

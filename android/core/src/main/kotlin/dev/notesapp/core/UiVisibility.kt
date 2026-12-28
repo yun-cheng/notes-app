@@ -18,14 +18,23 @@ enum class FeedDefaultMode(val wire: String) {
     }
 }
 
-enum class FeedNewsroomMode(val wire: String) {
-    FOR_YOU("for-you"),
-    BRIEFING("briefing"),
-    HIGH_SIGNAL("high-signal"),
-    VISUAL("visual"),
-    EXPLORE("explore"),
-    STREAM("stream"),
+enum class FeedNewsroomMode(val wire: String, val label: String) {
+    FOR_YOU("for-you", "For You"),
+    STREAM("stream", "Latest"),
+    BRIEFING("briefing", "Briefing & Trends"),
+    HIGH_SIGNAL("high-signal", "High Signal"),
+    VISUAL("visual", "Visual Wall"),
+    EXPLORE("explore", "Explore"),
     ;
+
+    /** What it says when there are posts but none it shows. */
+    val nothingFound: String?
+        get() = when (this) {
+            HIGH_SIGNAL -> "No high-signal (4–5/5) posts yet. Enable Auto-digest in Space Settings to score incoming posts, or switch to For You."
+            EXPLORE -> "No fresh exploratory stories match right now. Digest more posts or switch back to For You."
+            VISUAL -> "No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here."
+            else -> null
+        }
 
     companion object {
         fun fromWire(raw: String?): FeedNewsroomMode? = when (raw) {

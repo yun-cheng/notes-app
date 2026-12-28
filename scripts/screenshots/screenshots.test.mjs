@@ -531,7 +531,7 @@ describe('build-gallery.mjs', () => {
 describe('seed-screenshot-extras.mjs', () => {
   it('builds canonical Taiwan Feeds PTT + Dcard + sensitive payload and taste profile', () => {
     const { items, pttComments, taste } = buildDemoFeedPayload(1_766_000_000_000);
-    assert.equal(items.length, 3);
+    assert.equal(items.length, 4);
     assert.equal(items[0].platform, 'ptt');
     assert.equal(items[0].pttBoard, 'Soft_Job');
     assert.ok(items[0].text.includes('\u001b['));
@@ -542,6 +542,7 @@ describe('seed-screenshot-extras.mjs', () => {
     assert.equal(items[1].dcardAuthorGender, 'M');
     assert.ok(Array.isArray(items[1].dcardTopics) && items[1].dcardTopics.length >= 2);
     assert.equal(items[2].dcardForum, 'relationship');
+    assert.equal(items[3].title, `Re: ${items[0].title}`);
     assert.equal(taste.autoDigest, true);
     assert.equal(taste.autoSummarizePosts, true);
   });

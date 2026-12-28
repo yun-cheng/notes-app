@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Idempotently seeds cross-platform screenshot-only demo fixtures via the local Wrangler HTTP API:
- *   1. `Taiwan Feeds` Feed Space (PTT ANSI + lurl.cc + comments, Dcard topics/gender/comments, sensitive board,
+ *   1. `Taiwan Feeds` Feed Space (PTT ANSI + lurl.cc + comments + a reply on the same story, Dcard topics/gender/comments, sensitive board,
  *      active Like & Save feedback, and Feed algorithm taste profile)
  *   2. One upcoming Entry Reminder + one future Scheduled Message (so the Reminders screen is populated)
  *   3. One Disguised PIN-locked Space (PIN `1234`, disguised as `Reading list`)
@@ -105,6 +105,20 @@ export function buildDemoFeedPayload(now = Date.now()) {
       dcardLikeCount: 92,
       dcardCommentCount: 18,
     },
+    // A reply to the first post, so the two show as one story in For You.
+    {
+      externalId: `ptt:Soft_Job:M.${Math.floor(now / 1000)}.A.D02`,
+      platform: 'ptt',
+      pttBoard: 'Soft_Job',
+      author: 'clouddev',
+      title: 'Re: [心得] 2026 分散式系統與 AI 推論架構筆記',
+      text: '補充我們團隊的做法：把模型權重放在共享快取，冷啟動從 9 秒降到 2 秒左右。',
+      url: 'https://www.ptt.cc/bbs/Soft_Job/M.1766009002.A.D02.html',
+      publishedAt: now - 10 * 60_000,
+      pttPushLabel: '12',
+      pttPushScore: 12,
+      pttCommentCount: 19,
+    },
   ];
 
   const taste = {
@@ -174,7 +188,7 @@ async function scanDemoCards(apiBase, { feedVaultId, quickVaultId, personalVault
         continue;
       }
       if (feedVaultId && r.vault_id === feedVaultId) {
-        if (parsed.feed?.platform === 'ptt' && !pttCardId) pttCardId = r.id;
+        if (parsed.feed?.platform === 'ptt' && !pttCardId && !parsed.title?.startsWith('Re:')) pttCardId = r.id;
         if (parsed.feed?.platform === 'dcard' && parsed.feed?.dcardForum === 'tech_job' && !dcardCardId) dcardCardId = r.id;
       }
       const isPlainNoteOrTodo =

@@ -269,4 +269,54 @@ class FeedListSpecUiTest {
         composeRule.onNodeWithText("Manage feed sources").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) { model.page == Page.SpaceSettings("v-list", SpaceSettingsSection.Feeds) }
     }
+
+    private fun ptt(title: String, minutesAgo: Int, images: List<String> = emptyList()) = jobj(
+        "type" to j("note"), "title" to j(title), "createdAt" to j(System.currentTimeMillis() - minutesAgo * 60_000L),
+        "tags" to jarr(emptyList()), "content" to Doc.fromText("Body of $title"),
+        "feed" to CardFeedSource(
+            platform = "ptt", pttBoard = "Stock", author = "writer$minutesAgo", images = images,
+            url = "https://www.ptt.cc/bbs/Stock/M.${title.hashCode().toUInt()}.html",
+        ).json,
+    ).toString()
+
+    private fun pickView(from: String, to: String) {
+        composeRule.onNodeWithContentDescription("Feed view: $from").performClick()
+        waitFor(to)
+        composeRule.onNodeWithText(to).performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun postsOnOneStoryShareACardThatOpensAndCloses() {
+        open(mapOf("a" to ptt("[新聞] 台積電法說會", 30), "b" to ptt("Re: [新聞] 台積電法說會", 5)), SpaceFeedSettings(enabled = true))
+        waitFor("Story cluster · 2 posts (PTT)")
+        val more = { composeRule.onAllNodesWithText("Show 1 more take", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(more())
+        composeRule.onNodeWithText("Show 1 more take", substring = true).performClick()
+        waitFor("Hide 1 related post")
+        assertEquals(2, composeRule.onAllNodesWithContentDescription("Post actions").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Hide 1 related post").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { more() }
+        // Latest has each post on its own.
+        pickView("For You", "Latest")
+        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithContentDescription("Post actions").fetchSemanticsNodes().size == 2 }
+        assertFalse(shown("Story cluster · 2 posts (PTT)"))
+    }
+
+    @Test
+    fun eachViewShowsItsPostsOrSaysWhyThereAreNone() {
+        open(
+            mapOf("a" to ptt("Plain words", 30), "b" to ptt("With a picture", 5, listOf("https://i.imgur.com/abcdefg.jpg"))),
+            SpaceFeedSettings(enabled = true),
+        )
+        waitFor("Plain words")
+        pickView("For You", "High Signal")
+        waitFor(dev.notesapp.core.FeedNewsroomMode.HIGH_SIGNAL.nothingFound!!)
+        pickView("High Signal", "Visual Wall")
+        waitFor("With a picture")
+        assertFalse(shown("Plain words"))
+        pickView("Visual Wall", "Explore")
+        waitFor("Plain words")
+        assertTrue(composeRule.onAllNodesWithText("Explore mode:", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
 }

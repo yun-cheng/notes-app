@@ -813,7 +813,8 @@ final class FeedDigestCacheStore {
                     usage: res.usage,
                     aiAvailable: res.aiAvailable,
                     configuredSources: res.configuredSources,
-                    latestMorningBriefing: res.latestMorningBriefing
+                    latestMorningBriefing: res.latestMorningBriefing,
+                    embeddings: res.embeddings
                 )
                 let resolvedLang = FeedDigest.resolveFeedSpaceDefaultLang(
                     spaceSummaryLang: spaceSummaryLang,
@@ -914,7 +915,8 @@ final class FeedDigestCacheStore {
                     usage: res.usage,
                     aiAvailable: res.aiAvailable,
                     configuredSources: res.configuredSources,
-                    latestMorningBriefing: res.latestMorningBriefing
+                    latestMorningBriefing: res.latestMorningBriefing,
+                    embeddings: res.embeddings
                 )
                 let resolvedLang = res.profile.lang.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? lang
                 var platformsByVault: [String: Set<String>] = [:]
@@ -1086,6 +1088,7 @@ final class FeedDigestCacheStore {
 
     func clearMemoryOnLock(accountId: String, lockedVaultIds: Set<String>) {
         guard !lockedVaultIds.isEmpty else { return }
+        FeedOrders.forgetAll()
         warmupTask?.cancel()
         warmupTask = nil
         for entry in inflight.values { entry.task.cancel() }
@@ -1104,6 +1107,7 @@ final class FeedDigestCacheStore {
 
     /// Drops only in-memory scopes & tasks (keeping persisted per-account disk caches intact across cold starts).
     func clearMemory() {
+        FeedOrders.forgetAll()
         warmupTask?.cancel()
         warmupTask = nil
         for entry in inflight.values { entry.task.cancel() }
@@ -1115,6 +1119,7 @@ final class FeedDigestCacheStore {
     }
 
     func clear(accountId: String? = nil) {
+        FeedOrders.forgetAll()
         warmupTask?.cancel()
         warmupTask = nil
         if let accountId {
@@ -2453,7 +2458,9 @@ struct FeedStreamCardView: View {
     var muteReason: String? = nil
     var isSensitive: Bool = false
     var ai: FeedCardAi? = nil
-    var rankScore: Int? = nil
+    /// Its score and why, in the views that rank.
+    var ranked: RankedFeedItem? = nil
+    var place: Place = .alone
     /// For You says nothing when a like is taken back.
     var inForYou: Bool = false
     var isAiExpanded: Bool = false
@@ -2466,7 +2473,11 @@ struct FeedStreamCardView: View {
     var onFilterLabel: ((String) -> Void)? = nil
     var onOpenDetail: ((_ scrollToComments: Bool) -> Void)? = nil
 
+    /// On its own, at the head of a story, among the story's other posts, or on the Visual Wall.
+    enum Place { case alone, story, related, wall }
+
     @State private var peeking = false
+    @State private var whyOpen = false
     @State private var lightbox: FeedLightboxItem?
 
     private var feed: CardFeedSource {
@@ -2531,114 +2542,40 @@ struct FeedStreamCardView: View {
     }
 
     private func cardBody(header: FeedHeaderInfo, displayTitle: String) -> some View {
-        let excerpt = FeedDisplay.feedPreviewExcerpt(content: card.content, feedImages: feed.images, maxChars: 360, platform: feed.platform)
-        let previewImages = Array(feed.images.compactMap { FeedDisplay.resolveInlineImageUrl($0, feedImageSet: Set(feed.images)) }.prefix(4))
-        let commentCount = FeedDisplay.effectiveCommentCount(feed)
-        let impressions = DcardFeeds.formatImpressionsDisplay(count: feed.dcardImpressions, rawLabel: feed.dcardImpressionLabel)
+        Group {
+            if place == .wall {
+                wallBody(header: header, displayTitle: displayTitle)
+            } else {
+                postBody(header: header, displayTitle: displayTitle)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { openCard(scrollToComments: false) }
+        .contextMenu { feedMenuItems }
+    }
+
+    private func postBody(header: FeedHeaderInfo, displayTitle: String) -> some View {
+        let related = place == .related
+        let excerpt = FeedDisplay.feedPreviewExcerpt(content: card.content, feedImages: feed.images, maxChars: related ? 180 : 360, platform: feed.platform)
+        let summary = allowProxy ? ai?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
+        let previewImages = related ? [] : previewImages(limit: 4)
 
         return HStack(alignment: .top, spacing: 12) {
-            FeedAvatarView(
-                name: header.primary,
-                seed: header.primaryTitle ?? header.primary,
-                gender: feed.dcardAuthorGender,
-                avatarUrl: feed.dcardAuthorAvatar,
-                size: 36,
-                allowProxy: allowProxy
-            )
+            if !related {
+                FeedAvatarView(
+                    name: header.primary,
+                    seed: header.primaryTitle ?? header.primary,
+                    gender: feed.dcardAuthorGender,
+                    avatarUrl: feed.dcardAuthorAvatar,
+                    size: 36,
+                    allowProxy: allowProxy
+                )
+            }
 
             VStack(alignment: .leading, spacing: 6) {
-                // Header row: who › Board › Category · timestamp · ✓ · pin · ⋯
-                HStack(spacing: 5) {
-                    Text(header.primary)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isRead ? Theme.muted : Theme.text)
-                        .lineLimit(1)
-                    if let dest = header.destination {
-                        Text("›").font(.caption).foregroundStyle(Theme.muted)
-                        Button {
-                            onFilterSource?(header.sourceLabel)
-                        } label: {
-                            Text(dest)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Theme.muted)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if let cat = header.category {
-                        Text("›").font(.caption).foregroundStyle(Theme.muted)
-                        Button {
-                            onFilterCategory?(cat)
-                        } label: {
-                            Text(cat)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Theme.accent)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Text("·").font(.caption).foregroundStyle(Theme.muted)
-                    Text(FeedDisplay.formatRelativeTime(ms: card.createdAt))
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                    if isRead {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.muted)
-                            .help("Read")
-                    }
-                    if card.pinnedAt != nil {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    if isSensitive {
-                        Text("Sensitive")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.alert)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Theme.alert.opacity(0.14), in: Capsule())
-                    }
-                    if allowProxy, let ai, let kindLabel = FeedDigest.kindLabel(ai.kind) {
-                        Text(kindLabel)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.muted)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Theme.sunken, in: Capsule())
-                    }
-                    Spacer(minLength: 4)
-                    if let rankScore {
-                        Text("★ \(rankScore)")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Theme.accentSoft, in: Capsule())
-                            .help("For You ranking score")
-                    }
-                    if muteReason != nil && peeking {
-                        Button("Hide") { peeking = false }
-                            .font(.caption)
-                            .buttonStyle(.borderless)
-                    }
-                    feedOverflowMenu
-                }
+                headerRow(header)
+                if let ai, !summary.isEmpty { expandableAiSummaryBox(ai) }
 
-                // Expandable 2-tier AI summary (1-line TL;DR -> inline multi-point detailSummary)
-                if allowProxy,
-                   let ai,
-                   !ai.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    expandableAiSummaryBox(ai)
-                }
-
-                // Title
                 if !displayTitle.isEmpty {
                     Text(displayTitle)
                         .font(.system(size: 15.5, weight: isRead ? .medium : .semibold))
@@ -2646,16 +2583,14 @@ struct FeedStreamCardView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                // Preview excerpt
-                if !excerpt.isEmpty {
+                if !excerpt.isEmpty, excerpt.lowercased() != summary.lowercased() {
                     Text(excerpt)
                         .font(.system(size: 14))
                         .foregroundStyle(isRead ? Theme.muted.opacity(0.85) : Theme.text.opacity(0.88))
-                        .lineLimit(5)
+                        .lineLimit(related ? 3 : 5)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                // Media strip
                 if !previewImages.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -2673,142 +2608,304 @@ struct FeedStreamCardView: View {
                     }
                 }
 
-                // Clickable #topic and AI label chips (up to 3 each, deduplicated)
-                let topicChips = Array(feed.dcardTopics.prefix(3))
-                let topicKeySet = Set(topicChips.map { FeedDigest.feedLabelKey($0) })
-                let aiLabelChips: [String] = {
-                    guard allowProxy, let ai else { return [] }
-                    var seen = topicKeySet
-                    var out: [String] = []
-                    for raw in ai.labels {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let key = FeedDigest.feedLabelKey(trimmed)
-                        guard !trimmed.isEmpty, !key.isEmpty, seen.insert(key).inserted else { continue }
-                        out.append(trimmed)
-                        if out.count >= 3 { break }
-                    }
-                    return out
-                }()
-                if !topicChips.isEmpty || !aiLabelChips.isEmpty {
-                    FlowLayout(spacing: 5, fits: true) {
-                        ForEach(topicChips, id: \.self) { topic in
-                            Button {
-                                onFilterTopic?(topic)
-                            } label: {
-                                Text("#\(topic)")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(Theme.accent)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Theme.accentSoft, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        ForEach(aiLabelChips, id: \.self) { label in
-                            Button {
-                                if let onFilterLabel {
-                                    onFilterLabel(label)
-                                } else {
-                                    onFilterTopic?(label)
-                                }
-                            } label: {
-                                Text("#\(label)")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(Theme.muted)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Theme.sunken, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                // Footer stats & Like/Save actions row
-                let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
-                let isLiked = vote > 0
-                let isSaved = FeedInteractionsStore.shared.isSaved(accountId: model.accountId, cardId: card.id)
-                HStack(spacing: 14) {
-                    if feed.platform.lowercased() == "ptt" {
-                        PttPushBadgeView(label: feed.pttPushLabel, score: feed.pttPushScore)
-                    }
-                    if canInteract {
-                        Button {
-                            pickVote(1)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: isLiked ? "heart.fill" : "heart")
-                                if let likes = feed.dcardLikeCount, likes > 0 {
-                                    Text(DcardFeeds.formatCountLabel(likes))
-                                }
-                            }
-                            .font(.caption.weight(isLiked ? .semibold : .regular))
-                            .foregroundStyle(isLiked ? Theme.alert : Theme.muted)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(isLiked ? "Unlike post" : "Like post")
-                    } else if let likes = feed.dcardLikeCount, likes > 0 {
-                        Label(DcardFeeds.formatCountLabel(likes), systemImage: "heart")
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    if commentCount > 0 || feed.isPttArticle || feed.isDcardPost {
-                        Button {
-                            openCard(scrollToComments: true)
-                        } label: {
-                            Label(commentCount > 0 ? DcardFeeds.formatCountLabel(commentCount) : "Comments", systemImage: "bubble.right")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if canInteract {
-                        Button {
-                            let appModel = model
-                            let accId = appModel.accountId
-                            if !isSaved { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
-                            FeedInteractionsStore.shared.setSaved(
-                                accountId: accId,
-                                cardId: card.id,
-                                vaultId: card.vaultId,
-                                nextSaved: !isSaved,
-                                api: appModel.api,
-                                isCurrentAccount: { appModel.accountId == accId },
-                                onToast: { appModel.say($0) }
-                            )
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
-                                if let savedCount = feed.dcardCollectionCount, savedCount > 0 {
-                                    Text(DcardFeeds.formatCountLabel(savedCount))
-                                }
-                            }
-                            .font(.caption.weight(isSaved ? .semibold : .regular))
-                            .foregroundStyle(isSaved ? Theme.accent : Theme.muted)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(isSaved ? "Remove from saved" : "Save post")
-                    } else if let saved = feed.dcardCollectionCount, saved > 0 {
-                        Label(DcardFeeds.formatCountLabel(saved), systemImage: "bookmark")
-                            .font(.caption)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    if let imp = impressions {
-                        Label(imp.compact, systemImage: "eye")
-                            .font(.caption.weight(imp.isViral ? .semibold : .regular))
-                            .foregroundStyle(imp.isViral ? PttAnsiPalette.viralPurple : Theme.muted)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 2)
+                topicRow
+                if whyOpen, let ranked, !related { FeedWhyRankedView(ranked: ranked) }
+                actionRow
             }
         }
-        .padding(12)
-        .background(isRead ? Theme.sunken.opacity(0.7) : Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
-        .contentShape(Rectangle())
-        .onTapGesture { openCard(scrollToComments: false) }
-        .contextMenu { feedMenuItems }
+        .padding(related ? EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0) : EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+        .background(isRead ? Theme.sunken.opacity(0.7) : Theme.surface, in: RoundedRectangle(cornerRadius: place == .alone ? 12 : 0, style: .continuous))
+        .overlay {
+            if place == .alone { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1) }
+        }
+    }
+
+    /// A tile of the Visual Wall: its picture first, then who, a caption and what can be done with it.
+    private func wallBody(header: FeedHeaderInfo, displayTitle: String) -> some View {
+        let summary = allowProxy ? ai?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
+        let caption = [
+            summary, displayTitle, FeedDisplay.feedPreviewExcerpt(content: card.content, feedImages: feed.images, maxChars: 140, platform: feed.platform),
+        ].first { !$0.isEmpty } ?? ""
+        let images = previewImages(limit: 4)
+        let photos = Doc.photoIds(card.content)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let first = images.first {
+                FeedRemoteImageView(
+                    urlString: first, allowProxy: allowProxy, maxHeight: 280, stickerMaxEdge: 160, onTapImage: { lightbox = $0 }
+                )
+                .frame(maxWidth: .infinity)
+                .background(Theme.sunken)
+                .overlay(alignment: .bottomTrailing) { moreCount(images.count - 1) }
+            } else if let photo = photos.first {
+                PhotoThumb(media: .photo(photo), vaultId: card.vaultId, size: 260)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.sunken)
+                    .overlay(alignment: .bottomTrailing) { moreCount(photos.count - 1) }
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                headerRow(header)
+                if !caption.isEmpty {
+                    Text(caption)
+                        .font(.system(size: 13, weight: isRead ? .regular : .medium))
+                        .foregroundStyle(isRead ? Theme.muted : Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                topicRow
+                actionRow
+            }
+            .padding(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
+        }
+        .background(isRead ? Theme.sunken.opacity(0.7) : Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func moreCount(_ n: Int) -> some View {
+        if n > 0 {
+            Text("+\(n)")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.6), in: Capsule())
+                .padding(8)
+                .accessibilityLabel("\(n) more \(n == 1 ? "photo" : "photos")")
+        }
+    }
+
+    private func previewImages(limit: Int) -> [String] {
+        let all = Set(feed.images)
+        return Array(feed.images.compactMap { FeedDisplay.resolveInlineImageUrl($0, feedImageSet: all) }.prefix(limit))
+    }
+
+    /// Who › board › category, its age and marks; at the right its score and ⋯.
+    private func headerRow(_ header: FeedHeaderInfo) -> some View {
+        HStack(spacing: 5) {
+            Text(header.primary)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isRead ? Theme.muted : Theme.text)
+                .lineLimit(1)
+            if let dest = header.destination {
+                Text("›").font(.caption).foregroundStyle(Theme.muted)
+                Button {
+                    onFilterSource?(header.sourceLabel)
+                } label: {
+                    Text(dest)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+            }
+            if let cat = header.category {
+                Text("›").font(.caption).foregroundStyle(Theme.muted)
+                Button {
+                    onFilterCategory?(cat)
+                } label: {
+                    Text(cat)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+            }
+            Text("·").font(.caption).foregroundStyle(Theme.muted)
+            Text(FeedDisplay.formatRelativeTime(ms: card.createdAt))
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+            if isRead {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                    .help("Read")
+            }
+            if card.pinnedAt != nil {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.accent)
+            }
+            if isSensitive {
+                Text("Sensitive")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.alert)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Theme.alert.opacity(0.14), in: Capsule())
+            }
+            if allowProxy, let ai, let kindLabel = FeedDigest.kindLabel(ai.kind) {
+                Text(kindLabel)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Theme.sunken, in: Capsule())
+            }
+            Spacer(minLength: 4)
+            if let ranked, place != .related, place != .wall {
+                Button { whyOpen.toggle() } label: {
+                    Text("★ \(ranked.score)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Theme.accentSoft, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Why this post is ranked here")
+                .accessibilityLabel("Score \(ranked.score). Why this post is ranked here")
+            }
+            if muteReason != nil && peeking {
+                Button("Hide") { peeking = false }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+            }
+            feedOverflowMenu
+        }
+    }
+
+    /// Up to 3 of Dcard's own tags, then up to 3 AI topics.
+    @ViewBuilder
+    private var topicRow: some View {
+        let topicChips = Array(feed.dcardTopics.prefix(3))
+        let topicKeySet = Set(topicChips.map { FeedDigest.feedLabelKey($0) })
+        let aiLabelChips: [String] = {
+            guard allowProxy, let ai else { return [] }
+            var seen = topicKeySet
+            var out: [String] = []
+            for raw in ai.labels {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = FeedDigest.feedLabelKey(trimmed)
+                guard !trimmed.isEmpty, !key.isEmpty, seen.insert(key).inserted else { continue }
+                out.append(trimmed)
+                if out.count >= 3 { break }
+            }
+            return out
+        }()
+        if !topicChips.isEmpty || !aiLabelChips.isEmpty {
+            FlowLayout(spacing: 5, fits: true) {
+                ForEach(topicChips, id: \.self) { topic in
+                    Button {
+                        onFilterTopic?(topic)
+                    } label: {
+                        Text("#\(topic)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Theme.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(aiLabelChips, id: \.self) { label in
+                    Button {
+                        if let onFilterLabel {
+                            onFilterLabel(label)
+                        } else {
+                            onFilterTopic?(label)
+                        }
+                    } label: {
+                        Text("#\(label)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Theme.sunken, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        let commentCount = FeedDisplay.effectiveCommentCount(feed)
+        let impressions = DcardFeeds.formatImpressionsDisplay(count: feed.dcardImpressions, rawLabel: feed.dcardImpressionLabel)
+        let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
+        let isLiked = vote > 0
+        let isSaved = FeedInteractionsStore.shared.isSaved(accountId: model.accountId, cardId: card.id)
+        HStack(spacing: 14) {
+            if feed.platform.lowercased() == "ptt" {
+                PttPushBadgeView(label: feed.pttPushLabel, score: feed.pttPushScore)
+            }
+            if canInteract {
+                Button {
+                    pickVote(1)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: isLiked ? "heart.fill" : "heart")
+                        if let likes = feed.dcardLikeCount, likes > 0 {
+                            Text(DcardFeeds.formatCountLabel(likes))
+                        }
+                    }
+                    .font(.caption.weight(isLiked ? .semibold : .regular))
+                    .foregroundStyle(isLiked ? Theme.alert : Theme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isLiked ? "Unlike post" : "Like post")
+            } else if let likes = feed.dcardLikeCount, likes > 0 {
+                Label(DcardFeeds.formatCountLabel(likes), systemImage: "heart")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            if commentCount > 0 || feed.isPttArticle || feed.isDcardPost {
+                Button {
+                    openCard(scrollToComments: true)
+                } label: {
+                    Label(commentCount > 0 ? DcardFeeds.formatCountLabel(commentCount) : "Comments", systemImage: "bubble.right")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.plain)
+            }
+            if canInteract {
+                Button {
+                    let appModel = model
+                    let accId = appModel.accountId
+                    if !isSaved { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
+                    FeedInteractionsStore.shared.setSaved(
+                        accountId: accId,
+                        cardId: card.id,
+                        vaultId: card.vaultId,
+                        nextSaved: !isSaved,
+                        api: appModel.api,
+                        isCurrentAccount: { appModel.accountId == accId },
+                        onToast: { appModel.say($0) }
+                    )
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
+                        if let savedCount = feed.dcardCollectionCount, savedCount > 0 {
+                            Text(DcardFeeds.formatCountLabel(savedCount))
+                        }
+                    }
+                    .font(.caption.weight(isSaved ? .semibold : .regular))
+                    .foregroundStyle(isSaved ? Theme.accent : Theme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isSaved ? "Remove from saved" : "Save post")
+            } else if let saved = feed.dcardCollectionCount, saved > 0 {
+                Label(DcardFeeds.formatCountLabel(saved), systemImage: "bookmark")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            if let imp = impressions {
+                Label(imp.compact, systemImage: "eye")
+                    .font(.caption.weight(imp.isViral ? .semibold : .regular))
+                    .foregroundStyle(imp.isViral ? PttAnsiPalette.viralPurple : Theme.muted)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 2)
     }
 
     /// Like or More like this (1), Less like this (-1); picking the one that's on takes it back.

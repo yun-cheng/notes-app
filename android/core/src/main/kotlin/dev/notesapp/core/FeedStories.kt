@@ -58,11 +58,13 @@ object FeedStories {
      * @param label only posts with this topic
      * @param highSignalOnly High Signal: only posts of quality 4 or 5
      * @param explore Explore: posts outside what was boosted come first
+     * @param picksFromOutside For You's few picks from outside the reader's taste. One topic's posts have none
      */
     data class Options(
         val label: String? = null,
         val highSignalOnly: Boolean = false,
         val explore: Boolean = false,
+        val picksFromOutside: Boolean = true,
         val vectors: Map<String, ByteArray> = emptyMap(),
     )
 
@@ -113,7 +115,17 @@ object FeedStories {
                 (profile.authorWeights[authorKey(story.primary.card)] ?: 0.0) <= 0
             if (fresh) story.copy(exploratory = true) else story
         }
-        return if (label.isEmpty()) withPicksFromOutside(stories, profile) else stories
+        return if (label.isEmpty() && options.picksFromOutside) withPicksFromOutside(stories, profile) else stories
+    }
+
+    /** Whether the Visual Wall shows a post: it has a photo or video, or the AI calls it visual. */
+    fun isVisual(card: Card, ai: FeedCardAi?): Boolean {
+        val feed = card.feed ?: return false
+        if (card.deleted || card.archived || card.template) return false
+        return feed.images.any { PttFeeds.safeHttpUrl(it) != null && !ShortMediaLink.isHostedUrl(it) } ||
+            Doc.photoIds(card.content).isNotEmpty() ||
+            ShortMediaLink.extractFromDocs(listOf(card.content), maxLinks = 1).isNotEmpty() ||
+            ai?.kind == "visual"
     }
 
     private fun author(card: Card): String? =

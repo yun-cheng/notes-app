@@ -59,8 +59,9 @@ struct JournalView: View {
     @State private var feedRefreshes = 0
 
     private struct FeedBriefingTarget: Identifiable {
-        let vaultId: String
-        var id: String { vaultId }
+        /// Nil for all feeds.
+        let vaultId: String?
+        var id: String { vaultId ?? "all" }
     }
 
     private enum FeedViewMode: String, CaseIterable {
@@ -820,15 +821,11 @@ struct JournalView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(feedShowSensitive ? .isSelected : [])
         }
-        if let vault = openReadableVault,
-           !model.viewOnly,
-           !model.repo.keyring.isEncrypted(vault.id),
-           model.repo.keyring.key(vault.id) == nil,
-           FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults) {
+        if canOpenBriefing {
             Button {
-                feedBriefingTarget = FeedBriefingTarget(vaultId: vault.id)
+                feedBriefingTarget = FeedBriefingTarget(vaultId: openReadableVault?.id)
             } label: {
-                Label("Briefing & Ask", systemImage: "sparkles")
+                Label("Briefing & Trends", systemImage: "sparkles")
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -1452,6 +1449,15 @@ struct JournalView: View {
     }
 
     /// Any unlocked, non-withheld vault currently open in the live journal stream (not Archive or Templates).
+    /// This feed has a briefing and Ask, or over all feeds, any does that isn't locked.
+    private var canOpenBriefing: Bool {
+        guard !model.viewOnly, openReadableVault != nil || filter.feeds else { return false }
+        return (openReadableVault.map { [$0] } ?? model.vaults.filter(\.isFeedSpace)).contains {
+            FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults)
+                && !model.repo.keyring.isEncrypted($0.id) && model.repo.keyring.key($0.id) == nil
+        }
+    }
+
     private var openReadableVault: Vault? {
         guard !filter.archived, !filter.template,
               let vaultId = filter.vaultId, !model.lockedVaults.contains(vaultId),

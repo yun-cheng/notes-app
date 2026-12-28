@@ -265,7 +265,7 @@ fun FeedNewsroomSheet(
                     ) {
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp), tint = Theme.accent)
                         Column(Modifier.weight(1f)) {
-                            Text("Briefing & Ask", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                            Text("Briefing & Trends", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
                             vault?.name?.takeIf { it.isNotBlank() }?.let {
                                 Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

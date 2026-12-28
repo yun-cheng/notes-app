@@ -1037,7 +1037,7 @@ fun FeedSpaceFilterBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(13.dp), tint = Theme.accent)
-                Text("Briefing & Ask", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                Text("Briefing & Trends", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
             }
         }
 

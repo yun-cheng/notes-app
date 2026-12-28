@@ -216,7 +216,7 @@ enum FeedBriefingWindowOption: String, CaseIterable, Identifiable {
         switch self {
         case .hours24: "Last 24h"
         case .days7: "Last 7 days"
-        case .days30: "Last 30 days"
+        case .days30: "Overall (30d)"
         }
     }
 }

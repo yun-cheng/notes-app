@@ -117,6 +117,7 @@ import dev.notesapp.core.FeedLinks
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.PttCommentsSummaryResponse
 import dev.notesapp.core.PttFeeds
+import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.PttReflow
 import dev.notesapp.core.PttStyle
 import dev.notesapp.core.PttStyleAttrs
@@ -629,17 +630,30 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                                     )
                                 }
                             }
-                            Text(
-                                text = buildString {
-                                    if (!header.primaryTitle.isNullOrBlank()) append("${header.primaryTitle} · ")
-                                    append(relTime.full)
-                                    if (syncedAt.isNotEmpty()) append(" · Synced $syncedAt")
-                                },
-                                fontSize = 12.sp,
-                                color = Theme.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (SpaceFeedSettings.isFeedCardSensitive(feed, vault?.chat?.feed)) {
+                                    Text(
+                                        "Sensitive",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Theme.alert,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Theme.alert.copy(alpha = 0.12f))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                                Text(
+                                    text = buildString {
+                                        append(relTime.label)
+                                        if (syncedAt.isNotEmpty()) append(" · Synced $syncedAt")
+                                    },
+                                    fontSize = 12.sp,
+                                    color = Theme.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -1291,17 +1305,18 @@ fun FeedReaderBody(
 
 /** Privacy-enhanced YouTube card showing `hqdefault.jpg` facade + play badge + start timestamp. */
 @Composable
-fun FeedYouTubeCard(info: YouTubeEmbedInfo) {
+fun FeedYouTubeCard(info: YouTubeEmbedInfo, compact: Boolean = false) {
     val uriHandler = LocalUriHandler.current
     Column(
         modifier = Modifier
+            .then(if (compact) Modifier.widthIn(max = 260.dp) else Modifier)
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(Theme.surface)
             .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
             .clickable { runCatching { uriHandler.openUri(info.watchUrl) } },
     ) {
-        Box(Modifier.fillMaxWidth().height(190.dp).background(Color.Black)) {
+        Box(Modifier.fillMaxWidth().height(if (compact) 146.dp else 190.dp).background(Color.Black)) {
             FeedRemoteImage(
                 url = info.thumbnailUrl,
                 contentDescription = "YouTube video thumbnail",
@@ -1334,7 +1349,7 @@ fun FeedYouTubeCard(info: YouTubeEmbedInfo) {
                 )
             }
         }
-        Row(
+        if (!compact) Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1434,6 +1449,7 @@ fun ShortMediaLinkCard(
 ) {
     val model = LocalModel.current
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val group = LocalShortMediaGroup.current
 
@@ -1647,19 +1663,44 @@ fun ShortMediaLinkCard(
                     fontSize = 12.5.sp,
                     color = Theme.muted,
                 )
+                if (res.reason == "video") {
+                    val password = ShortMediaLink.likelyPassword(res.unlockedWith, passwordInput, res.uploadDate, postCreatedAt)
+                    Text(
+                        if (password != null) "Open & unlock ($password) ↗" else "Open on ${match.host} ↗",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Theme.accent,
+                        modifier = Modifier.clickable {
+                            if (password != null) {
+                                copyToClipboard(context, password)
+                                model.say("Copied date password $password — paste on ${match.host}")
+                            }
+                            runCatching { uriHandler.openUri(match.canonicalUrl) }
+                        },
+                    )
+                }
             }
             state?.status == "ok" -> {
                 val res = state!!
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    val meta = listOfNotNull(res.uploadDate, res.fileSize, res.expiresText).joinToString(" · ")
+                    val meta = listOfNotNull(
+                        res.uploadDate,
+                        res.fileSize,
+                        res.images.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "photo" else "photos"}" },
+                        res.videos.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "video" else "videos"}" },
+                        res.expiresText?.let { "Expires $it" },
+                    ).joinToString(" · ")
                     if (meta.isNotBlank()) Text(meta, fontSize = 11.5.sp, color = Theme.muted) else Spacer(Modifier.width(1.dp))
                     Text(
-                        if (mediaHidden) "Show media" else "Hide",
+                        if (!mediaHidden) "Hide" else if (res.images.isEmpty()) "Show video" else "Show media",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = Theme.accent,
                         modifier = Modifier.clickable { mediaHidden = !mediaHidden },
                     )
+                }
+                res.description?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, fontSize = 12.5.sp, color = Theme.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 if (!mediaHidden) {
                     for (vid in res.videos) {
@@ -1774,19 +1815,7 @@ internal fun CommentBodyWithMedia(
                     onClick = { onOpenImage(img) },
                 )
             }
-            for (yt in media.videos) {
-                Text(
-                    text = "▶ YouTube",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Theme.alert,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Theme.alert.copy(alpha = 0.14f))
-                        .clickable { runCatching { uriHandler.openUri(yt.watchUrl) } }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-            }
+            for (yt in media.videos) FeedYouTubeCard(yt, compact = true)
         }
     }
     for (sm in media.links) {

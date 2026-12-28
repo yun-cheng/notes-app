@@ -66,27 +66,6 @@ struct JournalView: View {
         var id: String { vaultId ?? "all" }
     }
 
-    private enum FeedStreamSortMode: String, CaseIterable {
-        case newest = "Newest"
-        case hot = "Hot"
-        case oldest = "Oldest"
-    }
-
-    private enum FeedGenderFilter: String, CaseIterable {
-        case all = ""
-        case male = "M"
-        case female = "F"
-        case other = "other"
-
-        var menuLabel: String {
-            switch self {
-            case .all: "All genders"
-            case .male: "Male (藍頭)"
-            case .female: "Female (粉頭)"
-            case .other: "Other / Unspecified"
-            }
-        }
-    }
     @FocusState private var streamFocused: Bool
     /// Where each entry is, for picking with a box and for the keys' "the entry in the middle" (`BoxPick`).
     @State private var places = StreamPlaces()
@@ -2260,7 +2239,14 @@ struct JournalView: View {
             try? await Task.sleep(for: Self.holdUntilCancelled)
         }
         .task(id: readStateTaskID(all: all)) { updateReadState(all: all) }
-        .onAppear { if feedReadBefore == nil { leaveOutReadPosts() } }
+        .onAppear {
+            guard feedReadBefore == nil else { return }
+            leaveOutReadPosts()
+            bringBackFeedFilters()
+        }
+        .onChange(of: feedFilters) { _, filters in
+            if let key = feedFiltersKey { KeptFeedFilters.shared.keep(key, filters) }
+        }
         .onChange(of: model.remoteFeedReads) { _, change in takeRemoteReads(change) }
         .onChange(of: model.accountId) { _, _ in
             resetFeedTransientState()
@@ -2269,10 +2255,12 @@ struct JournalView: View {
         .onChange(of: filter.vaultId) { _, _ in
             resetFeedTransientState()
             syncFeedSpaceModeIfNeeded(force: true)
+            bringBackFeedFilters()
         }
         .onChange(of: filter.feeds) { _, _ in
             resetFeedTransientState()
             syncFeedSpaceModeIfNeeded(force: true)
+            bringBackFeedFilters()
         }
         .onChange(of: openReadableVault?.chat?.feed?.defaultMode) { _, _ in
             syncFeedSpaceModeIfNeeded(force: true)
@@ -2292,6 +2280,41 @@ struct JournalView: View {
                 resetFeedTransientState()
             }
         }
+    }
+
+    /// Which feed's filters are kept, nil where there are none to keep.
+    private var feedFiltersKey: String? {
+        guard lockedVault == nil else { return nil }
+        if filter.feeds { return "\(model.accountId):all" }
+        return openReadableVault.flatMap { $0.isFeedSpace ? "\(model.accountId):\($0.id)" : nil }
+    }
+
+    private var feedFilters: FeedFilters {
+        let usual: FeedNewsroomMode = openReadableVault?.chat?.feed?.defaultMode == "latest" ? .stream : .forYou
+        return FeedFilters(
+            mode: effectiveFeedViewMode == usual ? nil : effectiveFeedViewMode,
+            read: feedReadFilter == chromeVisibility.defaultFeedReadFilter ? nil : feedReadFilter,
+            source: feedSourceFilter, category: feedCategoryFilter, time: feedTimeRange, gender: feedGenderFilter,
+            pinnedOnly: feedPinnedOnly, savedOnly: feedSavedOnly, readSort: feedReadSort, latestSort: feedSortMode
+        )
+    }
+
+    private func bringBackFeedFilters() {
+        guard let key = feedFiltersKey else { return }
+        let kept = KeptFeedFilters.shared.of(key)
+        if let mode = kept.mode {
+            feedModeVaultId = openReadableVault?.id
+            feedViewMode = mode
+        }
+        feedReadFilter = kept.read ?? chromeVisibility.defaultFeedReadFilter
+        feedSourceFilter = kept.source
+        feedCategoryFilter = kept.category
+        feedTimeRange = kept.time
+        feedGenderFilter = kept.gender
+        feedPinnedOnly = kept.pinnedOnly
+        feedSavedOnly = kept.savedOnly
+        feedReadSort = kept.readSort
+        feedSortMode = kept.latestSort
     }
 
     private func resetFeedTransientState() {

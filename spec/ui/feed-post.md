@@ -130,3 +130,6 @@ the top are icons only.
 
 - Refetching a Dcard post needs the Chrome extension, so the native apps don't offer it.
 - Mac, iPhone and Android open photos in their own viewer, with the same photos in the same order.
+- iPhone: the post is a sheet over the list, which pulling down closes too.
+- Mac, iPhone and Android: selected text has the system's own menu, with its search and translation, and no New note from
+  selection.

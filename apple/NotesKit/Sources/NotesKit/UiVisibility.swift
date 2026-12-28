@@ -47,7 +47,7 @@ public enum FeedReadFilter: String, Codable, Sendable, Hashable, CaseIterable {
         switch self {
         case .unread: "Unread"
         case .read: "Read"
-        case .all: "All"
+        case .all: "All posts"
         }
     }
 }

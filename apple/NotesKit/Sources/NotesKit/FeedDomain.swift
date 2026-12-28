@@ -595,6 +595,15 @@ public enum DcardCommentFilterMode: String, CaseIterable, Sendable {
         case .host: "OP only"
         }
     }
+
+    /// What its menu says; `label` is for the button, once it's picked.
+    public var menuLabel: String {
+        switch self {
+        case .all: "All comments"
+        case .popular: "Popular"
+        case .host: "Author (OP)"
+        }
+    }
 }
 
 public enum DcardCommentSectionKind: String, Sendable, Equatable {
@@ -936,15 +945,7 @@ public enum DcardFeeds {
         sort: DcardCommentSortMode = .dcard,
         filter: DcardCommentFilterMode = .all
     ) -> [OrderedDcardCommentSection] {
-        let filtered: [DcardComment]
-        switch filter {
-        case .all:
-            filtered = comments
-        case .popular:
-            filtered = comments.filter { $0.isPopular == true || ($0.likeCount ?? 0) >= 5 }
-        case .host:
-            filtered = comments.filter { $0.isHost == true || $0.subComments.contains(where: { $0.isHost == true }) }
-        }
+        let filtered = comments.filter { FeedComments.passes($0, filter) }
         guard !filtered.isEmpty else { return [] }
 
         switch sort {
@@ -1373,6 +1374,22 @@ public enum ShortMediaLink {
         add(nowMs)
         add(nowMs - 86_400_000)
         return Array(out.prefix(4))
+    }
+
+    /// The password to take along when a link has to be opened outside: what opened it, what was typed, then its dates.
+    public static func likelyPassword(
+        unlockedWith: String?, typed: String, uploadDate: String?, postCreatedAt: Int64?,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> String? {
+        for said in [unlockedWith ?? "", typed] {
+            let clean = said.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { return clean }
+        }
+        if let m = uploadDate?.firstMatch(of: #/(?:20\d{2}[\/-])?(\d{1,2})[\/-](\d{1,2})/#),
+           let month = Int(m.1), let day = Int(m.2), (1 ... 12).contains(month), (1 ... 31).contains(day) {
+            return String(format: "%02d%02d", month, day)
+        }
+        return buildDatePasswordCandidates(postCreatedAt: postCreatedAt, nowMs: nowMs).first
     }
 
     public static func formatTaipeiMmdd(ms: Int64) -> String {

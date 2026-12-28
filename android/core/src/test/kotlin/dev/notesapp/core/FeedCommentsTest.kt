@@ -81,4 +81,16 @@ class FeedCommentsTest {
         assertEquals(6, FeedComments.pttTotal(res))
         assertEquals(1, FeedComments.pttTotal(res.copy(pushCount = 0, booCount = 0, arrowCount = 0)))
     }
+
+    @Test
+    fun theLikelyPasswordForALinkOpenedOutside() {
+        val posted = 1_797_847_800_000L // 2026-12-21 in Taipei
+        fun likely(unlocked: String? = null, typed: String = "", uploaded: String? = null) =
+            ShortMediaLink.likelyPassword(unlocked, typed, uploaded, posted, posted + 86_400_000L)
+        assertEquals("77", likely("77", typed = "88"))
+        assertEquals("88", likely(typed = " 88 ", uploaded = "2026/1/4"))
+        assertEquals("0104", likely(uploaded = "2026/1/4"))
+        assertEquals("1221", likely(uploaded = "2026/13/40"))
+        assertEquals("1221", likely())
+    }
 }

@@ -557,6 +557,12 @@ public struct Card: Identifiable, Sendable, Hashable {
     public var feed: CardFeedSource? { CardFeedSource(payload["feed"]) }
     /// `feed?.importedAt`, without reading the rest of the post's source.
     public var feedImportedAt: Int64? { payload["feed"]?.objectValue?["importedAt"]?.intValue.flatMap { $0 > 0 ? $0 : nil } }
+    /// When the post was last brought in or refreshed from its source, else when the entry last changed.
+    public var feedSyncedAt: Int64 {
+        let feed = payload["feed"]?.objectValue
+        let at = max(feed?["dcardDetailSyncedAt"]?.intValue ?? 0, feed?["syncedAt"]?.intValue ?? 0)
+        return at > 0 ? at : updatedAt
+    }
 
     /// Structured call-log record for live WebRTC calls and imported/linked Telegram calls.
     public var call: CallInfo? {

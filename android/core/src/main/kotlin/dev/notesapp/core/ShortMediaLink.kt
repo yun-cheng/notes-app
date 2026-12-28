@@ -411,4 +411,21 @@ object ShortMediaLink {
         out.add(formatTaipeiMmdd(nowMs - DAY_MS))
         return out.take(4)
     }
+
+    /** The password to take along when a link has to be opened outside: what opened it, what was typed, then its dates. */
+    fun likelyPassword(
+        unlockedWith: String?,
+        typed: String,
+        uploadDate: String?,
+        postCreatedAt: Long?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String? {
+        sequenceOf(unlockedWith, typed).firstOrNull { !it.isNullOrBlank() }?.let { return it.trim() }
+        val uploaded = uploadDate?.let { UPLOAD_DATE_RE.find(it) }?.let { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+            ?.takeIf { (month, day) -> month in 1..12 && day in 1..31 }
+        if (uploaded != null) return "%02d%02d".format(java.util.Locale.US, uploaded.first, uploaded.second)
+        return buildDatePasswordCandidates(postCreatedAt, nowMs).firstOrNull()
+    }
+
+    private val UPLOAD_DATE_RE = Regex("(?:20\\d{2}[/-])?(\\d{1,2})[/-](\\d{1,2})")
 }

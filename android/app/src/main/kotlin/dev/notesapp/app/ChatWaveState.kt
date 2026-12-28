@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -69,6 +70,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,6 +79,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +91,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -97,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.viewinterop.AndroidView
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardLocation
 import dev.notesapp.core.ChatFolder
@@ -1061,6 +1067,27 @@ fun GifPickerPane(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var directUrl by remember { mutableStateOf("") }
+    // Where the next page starts, for the words it was given for.
+    var next by remember(query) { mutableStateOf<String?>(null) }
+    var loadingMore by remember(query) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun loadMore() {
+        val pos = next ?: return
+        if (loadingMore) return
+        val asked = query
+        loadingMore = true
+        scope.launch {
+            // What's already here stays when the next page can't be had.
+            val res = runCatching { asked.trim().let { if (it.isEmpty()) model.api.trendingGifs(pos, 24) else model.api.searchGifs(it, pos, 24) } }.getOrNull()
+            if (query != asked) return@launch
+            if (res != null) {
+                items = (items + res.items).distinctBy { it.id }
+                next = res.next
+            }
+            loadingMore = false
+        }
+    }
 
     LaunchedEffect(query) {
         val q = query.trim()
@@ -1071,10 +1098,13 @@ fun GifPickerPane(
             val res = if (q.isEmpty()) model.api.trendingGifs(limit = 24) else model.api.searchGifs(q, limit = 24)
             configured = res.configured
             provider = res.provider
-            items = res.items
+            items = res.items.distinctBy { it.id }
+            next = res.next
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Not the GIFs of the words before.
+            items = emptyList()
             error = e.message ?: "Could not load GIFs."
         } finally {
             loading = false
@@ -1168,6 +1198,9 @@ fun GifPickerPane(
                     items(items, key = { it.id }) { gif ->
                         GifGridTile(gif = gif, onClick = { onPickGif(gif) })
                     }
+                    if (next != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                        TextButton(onClick = ::loadMore, enabled = !loadingMore) { Text(if (loadingMore) "Loading…" else "Load more") }
+                    }
                 }
                 provider?.let { p ->
                     Text(
@@ -1184,8 +1217,17 @@ fun GifPickerPane(
 
 @Composable
 private fun GifGridTile(gif: GifItem, onClick: () -> Unit) {
-    val bmp by produceState<ImageBitmap?>(null, gif.previewUrl) {
-        value = WebImages.load(gif.previewUrl)
+    val picture by produceState<android.graphics.drawable.Drawable?>(null, gif.previewUrl) {
+        value = WebImages.drawable(gif.previewUrl)
+    }
+    val context = LocalContext.current
+    val still = remember(context) {
+        runCatching { android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
+    }
+    val active = rememberAppAnimationsActive() && !still
+    (picture as? android.graphics.drawable.AnimatedImageDrawable)?.let { moving ->
+        LaunchedEffect(moving, active) { if (active) moving.start() else moving.stop() }
+        DisposableEffect(moving) { onDispose { moving.stop() } }
     }
     val ratio = (gif.width.toFloat() / maxOf(1, gif.height).toFloat()).coerceIn(0.75f, 2.0f)
     Box(
@@ -1194,12 +1236,17 @@ private fun GifGridTile(gif: GifItem, onClick: () -> Unit) {
             .aspectRatio(ratio)
             .clip(RoundedCornerShape(10.dp))
             .background(Theme.sunken)
-            .clickable(onClick = onClick),
+            .clickable(onClickLabel = "Send GIF", onClick = onClick)
+            .semantics { contentDescription = gif.title },
         contentAlignment = Alignment.Center,
     ) {
-        val img = bmp
-        if (img != null) {
-            Image(img, gif.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        val shown = picture
+        if (shown != null) {
+            AndroidView(
+                factory = { android.widget.ImageView(it).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP } },
+                modifier = Modifier.fillMaxSize(),
+                update = { if (it.drawable !== shown) it.setImageDrawable(shown) },
+            )
         } else {
             Text("GIF", fontSize = 11.sp, color = Theme.muted)
         }

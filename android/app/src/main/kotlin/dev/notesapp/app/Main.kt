@@ -1248,6 +1248,7 @@ object WebImages {
 
     fun clear() {
         cache.evictAll()
+        moving.evictAll()
         synchronized(lock) { failed.clear() }
     }
 
@@ -1289,41 +1290,7 @@ object WebImages {
         if (!isLoader) return deferred.await()
         var image: ImageBitmap? = null
         try {
-            image = withContext(Dispatchers.IO) {
-                var current = url
-                var decoded: ImageBitmap? = null
-                for (hop in 0..MAX_REDIRECTS) {
-                    if (!isAllowedUrl(current)) break
-                    var conn: java.net.HttpURLConnection? = null
-                    try {
-                        val currentUri = URI(current)
-                        val c = currentUri.toURL().openConnection() as? java.net.HttpURLConnection ?: break
-                        conn = c
-                        c.connectTimeout = 10_000
-                        c.readTimeout = 15_000
-                        c.instanceFollowRedirects = false
-                        val code = c.responseCode
-                        if (code in 300..399) {
-                            val loc = c.getHeaderField("Location")?.trim() ?: break
-                            if (hop == MAX_REDIRECTS) break
-                            current = runCatching { currentUri.resolve(loc).toString() }.getOrNull() ?: break
-                            continue
-                        }
-                        if (code !in 200..299) break
-                        if (c.contentLengthLong > MAX_BYTES) break
-                        val bytes = c.inputStream.use { it.readBounded(MAX_BYTES) } ?: break
-                        decoded = Attachments.decodeScaled(bytes, EDGE)?.asImageBitmap()
-                        break
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        break
-                    } finally {
-                        conn?.disconnect()
-                    }
-                }
-                decoded
-            }
+            image = withContext(Dispatchers.IO) { runCatching { fetch(url)?.let { Attachments.decodeScaled(it, EDGE)?.asImageBitmap() } }.getOrNull() }
             if (image != null) {
                 cache.put(url, image)
             } else {
@@ -1337,6 +1304,46 @@ object WebImages {
             synchronized(lock) { loading.remove(url) }
             deferred.complete(image)
         }
+    }
+
+    /** Previews that may move, as they came: a decoded one can't be shared by two places showing it. */
+    private val moving = object : android.util.LruCache<String, ByteArray>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray) = value.size
+    }
+
+    /** A picture as something that can play, when it moves: an `AnimatedImageDrawable`, not started. */
+    suspend fun drawable(url: String): android.graphics.drawable.Drawable? = withContext(Dispatchers.IO) {
+        val bytes = moving.get(url) ?: fetch(url)?.also { moving.put(url, it) } ?: return@withContext null
+        runCatching { android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) }.getOrNull()
+    }
+
+    /** The bytes at an address, following its redirects while each is one we allow. Null when they can't be had. */
+    private fun fetch(url: String): ByteArray? {
+        var current = url
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!isAllowedUrl(current)) return null
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val uri = URI(current)
+                val c = uri.toURL().openConnection() as? java.net.HttpURLConnection ?: return null
+                conn = c
+                c.connectTimeout = 10_000
+                c.readTimeout = 15_000
+                c.instanceFollowRedirects = false
+                val code = c.responseCode
+                if (code in 300..399) {
+                    current = uri.resolve(c.getHeaderField("Location")?.trim() ?: return null).toString()
+                    continue
+                }
+                if (code !in 200..299 || c.contentLengthLong > MAX_BYTES) return null
+                return c.inputStream.use { it.readBounded(MAX_BYTES) }
+            } catch (_: Exception) {
+                return null
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return null
     }
 }
 

@@ -1,5 +1,6 @@
 import AVKit
 import Foundation
+import ImageIO
 import NotesKit
 import Observation
 import SwiftUI
@@ -794,8 +795,11 @@ struct GifPickerView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var directUrl = ""
+    /// Where the next page starts, for the words in `query`.
+    @State private var next: String?
+    @State private var loadingMore = false
 
-    private let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+    private let columns = [GridItem(.flexible(), spacing: 6, alignment: .top), GridItem(.flexible(), spacing: 6, alignment: .top)]
 
     var body: some View {
         VStack(spacing: 6) {
@@ -832,6 +836,8 @@ struct GifPickerView: View {
             }
             let api = model.api
             loading = true
+            loadingMore = false
+            next = nil
             error = nil
             do {
                 let res = trimmed.isEmpty
@@ -840,13 +846,32 @@ struct GifPickerView: View {
                 configured = res.configured
                 provider = res.provider
                 items = res.items
-            } catch is CancellationError {
-                return
+                next = res.next
             } catch {
+                guard !Task.isCancelled else { return }
+                // Not the GIFs of the words before.
+                items = []
                 self.error = error.localizedDescription
             }
             loading = false
         }
+    }
+
+    private func loadMore() async {
+        guard let pos = next, !loadingMore, model.account != nil else { return }
+        let asked = query, words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        loadingMore = true
+        let res = words.isEmpty
+            ? try? await model.api.trendingGifs(pos: pos, limit: 24)
+            : try? await model.api.searchGifs(query: words, pos: pos, limit: 24)
+        guard query == asked, next == pos else { return }
+        // What's already here stays when the next page can't be had.
+        if let res {
+            let seen = Set(items.map(\.id))
+            items += res.items.filter { !seen.contains($0.id) }
+            next = res.next
+        }
+        loadingMore = false
     }
 
     @ViewBuilder
@@ -888,6 +913,12 @@ struct GifPickerView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 6)
+                if next != nil {
+                    Button(loadingMore ? "Loading…" : "Load more") { Task { await loadMore() } }
+                        .buttonStyle(.borderless)
+                        .disabled(loadingMore)
+                        .padding(.bottom, 6)
+                }
                 if let provider {
                     Text("Powered by \(provider.capitalized)")
                         .font(.caption2)
@@ -909,17 +940,15 @@ private struct GifGridCell: View {
         let ratio = min(2.0, max(0.75, CGFloat(gif.width) / CGFloat(max(1, gif.height))))
         Button(action: onTap) {
             ZStack(alignment: .bottomLeading) {
-                AsyncImage(url: URL(string: gif.previewUrl)) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Theme.sunken.overlay { Text("GIF").font(.caption2).foregroundStyle(Theme.muted) }
+                // The tile takes its size from the shape alone: a picture sizing it would spill over its neighbours.
+                Theme.sunken
+                    .aspectRatio(ratio, contentMode: .fit)
+                    .overlay {
+                        MovingWebImage(url: URL(string: gif.previewUrl)) {
+                            Text("GIF").font(.caption2).foregroundStyle(Theme.muted)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity)
-                .aspectRatio(ratio, contentMode: .fill)
-                .clipped()
+                    .clipped()
 
                 Text("GIF")
                     .font(.system(size: 9, weight: .bold))
@@ -930,8 +959,49 @@ private struct GifGridCell: View {
                     .padding(4)
             }
             .clipShape(RoundedRectangle(cornerRadius: 9))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Send GIF: \(gif.title)")
+    }
+}
+
+/// A picture from the web that plays when it moves, while it's on screen and motion isn't turned down.
+private struct MovingWebImage<Placeholder: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let url: URL?
+    @ViewBuilder let placeholder: Placeholder
+    @State private var frame: CGImage?
+    @State private var playing: Playing?
+
+    @MainActor
+    private final class Playing {
+        var stopped = false
+    }
+
+    var body: some View {
+        Group {
+            if let frame {
+                Image(decorative: frame, scale: 1).resizable().scaledToFill()
+            } else {
+                placeholder
+            }
+        }
+        .task(id: "\(url?.absoluteString ?? "")|\(reduceMotion)") {
+            playing?.stopped = true
+            guard let url, url.scheme == "https", let data = try? await URLSession.shared.data(from: url).0, !Task.isCancelled else { return }
+            if let source = CGImageSourceCreateWithData(data as CFData, nil) { frame = CGImageSourceCreateImageAtIndex(source, 0, nil) }
+            guard !reduceMotion else { return }
+            let now = Playing()
+            playing = now
+            CGAnimateImageDataWithBlock(data as CFData, nil) { _, image, stop in
+                stop.pointee = MainActor.assumeIsolated {
+                    if !now.stopped { frame = image }
+                    return now.stopped
+                }
+            }
+        }
+        .onDisappear { playing?.stopped = true }
     }
 }
 

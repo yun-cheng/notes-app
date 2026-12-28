@@ -1966,6 +1966,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                             Text(
                                                 when {
                                                     searching -> "Try other words."
+                                                    readFilter == FeedReadFilter.READ -> "No read posts yet."
                                                     hasFeedFilters -> "No feed posts match the current filters."
                                                     isAllFeedsView -> "No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds."
                                                     else -> "No feed posts yet. Add or sync a feed source in this space’s settings to start reading."
@@ -1974,6 +1975,13 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                 fontSize = 14.sp,
                                                 textAlign = TextAlign.Center,
                                             )
+                                            if (!hasFeedFilters && !searching && !model.viewOnly && openReadableVault?.isAdmin == true) {
+                                                androidx.compose.material3.Button(onClick = {
+                                                    model.page = Page.SpaceSettings(openReadableVault.id, SpaceSettingsSection.Feeds)
+                                                }) {
+                                                    Text("Manage feed sources")
+                                                }
+                                            }
                                             if (hasFeedFilters && !searching) {
                                                 androidx.compose.material3.OutlinedButton(onClick = {
                                                     selectedSourceKey = null

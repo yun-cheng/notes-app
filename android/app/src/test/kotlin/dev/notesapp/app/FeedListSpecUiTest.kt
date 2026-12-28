@@ -254,4 +254,19 @@ class FeedListSpecUiTest {
         assertFalse(shown("Summarize comments"))
         assertFalse(shown("Open post to load comments"))
     }
+
+    @Test
+    fun anEmptyFeedSaysWhatToDoAndNoReadPostsSaysSo() {
+        open(emptyMap())
+        waitFor("No feed posts yet. Add or sync a feed source in this space’s settings to start reading.")
+        composeRule.onNodeWithContentDescription("Filter by read status: Unread").performClick()
+        waitFor("Read")
+        composeRule.onNodeWithText("Read").performClick()
+        waitFor("No read posts yet.")
+        assertFalse(shown("Manage feed sources"))
+        composeRule.onNodeWithText("Clear all").performClick()
+        waitFor("Manage feed sources")
+        composeRule.onNodeWithText("Manage feed sources").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.page == Page.SpaceSettings("v-list", SpaceSettingsSection.Feeds) }
+    }
 }

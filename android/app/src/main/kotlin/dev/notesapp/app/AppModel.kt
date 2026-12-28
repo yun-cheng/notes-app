@@ -3472,6 +3472,9 @@ class AppModel(internal val context: Context, val site: String) {
     private val pendingPlacesSer = kotlinx.serialization.builtins.ListSerializer(PendingPhotoPlace.serializer())
     private val photoPlacesLock = kotlinx.coroutines.sync.Mutex()
     private var photoPlacesGen = 0
+    /** Counts places put and removed here, as each starts and once it's sent, so that an older copy never undoes one. */
+    private var photoPlaceEdits = 0
+    private var photoPlacesSending = 0
     private var photoPlacesJob: Job? = null
     private var feedWarmupJob: Job? = null
     private var lastPrunedFeedDiskScopes: Pair<String, Set<String>>? = null
@@ -3523,6 +3526,7 @@ class AppModel(internal val context: Context, val site: String) {
 
     internal suspend fun decodePhotoPlacesAsync() {
         val gen = ++photoPlacesGen
+        val edits = photoPlaceEdits
         val repoRef = repo
         val rows = rawPhotoPlaces
         val locked = lockedVaults
@@ -3563,6 +3567,7 @@ class AppModel(internal val context: Context, val site: String) {
             Triple(decodedOut, decodedPatches, decodedRecords)
         }
         if (gen != photoPlacesGen || repo !== repoRef) return
+        if (edits != photoPlaceEdits) return decodePhotoPlacesAsync()
         placePatches = patches
         placeRecords = records
         if (out != photoPlaces) photoPlaces = out
@@ -3595,11 +3600,13 @@ class AppModel(internal val context: Context, val site: String) {
             next
         }
         val known = runCatching { repoRef.metaString("photoPlacesVersion") }.getOrNull()
+        val edits = photoPlaceEdits
         val got = runCatching { apiClient.listPhotoPlaces(known) }.getOrNull()
         val remote = got?.places
         if (remote != null && repo === repoRef) {
             photoPlacesLock.withLock {
-                if (repo !== repoRef) return@withLock
+                // An answer that may be from before an edit made here is left for the next sync, which asks again.
+                if (repo !== repoRef || edits != photoPlaceEdits || photoPlacesSending > 0) return@withLock
                 val latestPendingRaw = runCatching { repoRef.metaString("photoPlacesPending") }.getOrNull()
                 val latestPending = latestPendingRaw?.let { withContext(Dispatchers.Default) { runCatching { json.decodeFromString(pendingPlacesSer, it) }.getOrNull() } } ?: remaining
                 val merged = remote.associateBy { it.photo_id }.toMutableMap()
@@ -3636,7 +3643,7 @@ class AppModel(internal val context: Context, val site: String) {
         placePatches = placePatches + nonEmptyPatches
         val repoRef = repo
         val apiClient = api
-        scope.launch {
+        sendPhotoPlace {
             val encoded = withContext(Dispatchers.Default) {
                 if (key != null) dev.notesapp.core.VaultCrypto.encryptPayload(key, record.jsonString, photoId, vaultId)
                 else record.jsonString
@@ -3652,7 +3659,7 @@ class AppModel(internal val context: Context, val site: String) {
                 runCatching { repoRef.setMetaString("photoPlaces", serialized) }
                 shouldUpload = true
             }
-            if (!shouldUpload || repo !== repoRef || photoPlaceOpGen[photoId] != opGen) return@launch
+            if (!shouldUpload || repo !== repoRef || photoPlaceOpGen[photoId] != opGen) return@sendPhotoPlace
             val ok = runCatching { apiClient.putPhotoPlace(photoId, vaultId, encoded) }.isSuccess
             if (!ok) {
                 photoPlacesLock.withLock {
@@ -3663,6 +3670,19 @@ class AppModel(internal val context: Context, val site: String) {
                     val encodedNext = withContext(Dispatchers.Default) { json.encodeToString(pendingPlacesSer, next) }
                     runCatching { repoRef.setMetaString("photoPlacesPending", encodedNext) }
                 }
+            }
+        }
+    }
+
+    private fun sendPhotoPlace(send: suspend () -> Unit) {
+        photoPlaceEdits++
+        photoPlacesSending++
+        scope.launch {
+            try {
+                send()
+            } finally {
+                photoPlacesSending--
+                photoPlaceEdits++
             }
         }
     }
@@ -3692,7 +3712,7 @@ class AppModel(internal val context: Context, val site: String) {
         val repoRef = repo
         val apiClient = api
         val vaultId = existing?.vaultId ?: ""
-        scope.launch {
+        sendPhotoPlace {
             var shouldUpload = false
             photoPlacesLock.withLock {
                 if (repo !== repoRef || photoPlaceOpGen[photoId] != opGen) return@withLock
@@ -3702,7 +3722,7 @@ class AppModel(internal val context: Context, val site: String) {
                 runCatching { repoRef.setMetaString("photoPlaces", serialized) }
                 shouldUpload = true
             }
-            if (!shouldUpload || repo !== repoRef || photoPlaceOpGen[photoId] != opGen) return@launch
+            if (!shouldUpload || repo !== repoRef || photoPlaceOpGen[photoId] != opGen) return@sendPhotoPlace
             val ok = runCatching { apiClient.removePhotoPlace(photoId) }.isSuccess
             if (!ok) {
                 photoPlacesLock.withLock {

@@ -74,10 +74,10 @@ data class SpaceFeedSettings(
         val au = mutedAuthors?.let { normalizeMuteList(it, stripLeadingAt = true) }?.takeIf { it.isNotEmpty() }
         val calm = calmMode?.takeIf { it }
         val sensitive = normalizeSensitiveSources(sensitiveSources)
-        val boards = dcardBoards?.mapNotNull { it.trim().take(64).takeIf(String::isNotEmpty) }?.distinct()?.take(8)?.takeIf { it.isNotEmpty() }
+        val boards = dcardBoards?.mapNotNull(DcardParser::normalizeDcardForumAlias)?.distinct()?.take(DcardParser.MAX_BOARDS)?.takeIf { it.isNotEmpty() }
         val perBoard = dcardPostsPerBoard?.takeIf { it in 5..40 && it != 20 }
         val autoSync = dcardAutoSyncMinutes?.takeIf { it == 30 || it == 60 || it == 180 }
-        val hotPrefetch = dcardHotPrefetchLimit?.takeIf { it == 0 || it == 30 }
+        val hotPrefetch = dcardHotPrefetchLimit?.takeIf { it == 10 || it == 30 }
         val keptExtra = extra.filterKeys { it !in KNOWN_KEYS }
         return if (
             en == null && mode == null && sLang == null && ret == null && kw == null && au == null &&

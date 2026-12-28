@@ -680,6 +680,18 @@ object FeedDisplay {
     }
 
     /** Parses PTT board filter params encoded in a `SpaceFeedItem.url` fragment (`#minPush=30&skipAnn=0&tags=...&q=...&authors=...`). */
+    /** When a source was last checked, as its row says it. */
+    fun syncedAgo(at: Long?, nowMs: Long = System.currentTimeMillis()): String {
+        if (at == null || at <= 0L) return "Not synced yet"
+        val minutes = (nowMs - at).coerceAtLeast(0L) / 60_000L
+        return when {
+            minutes < 1 -> "Just now"
+            minutes < 60 -> "${minutes}m ago"
+            minutes < 24 * 60 -> "${minutes / 60}h ago"
+            else -> "${minutes / (24 * 60)}d ago"
+        }
+    }
+
     fun parsePttBoardUrlFilters(url: String?): PttBoardUrlFilters {
         if (url.isNullOrBlank()) return PttBoardUrlFilters(board = null)
         val base = url.substringBefore('#')

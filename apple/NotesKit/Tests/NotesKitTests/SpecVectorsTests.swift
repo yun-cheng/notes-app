@@ -700,6 +700,36 @@ import Testing
         }
     }
 
+    private struct FeedSourceSettingsFile: Decodable {
+        struct Synced: Decodable { let name: String; let at: Int64?; let now: Int64; let expected: String }
+        struct Boards: Decodable { let name: String; let picked: [String]; let typed: String; let boards: [String]; let invalid: String? }
+        struct Settings: Decodable { let name: String; let feed: Vault.FeedSettings; let expected: JSONValue }
+        struct Name: Decodable { let alias: String; let expected: String }
+        let synced: [Synced]
+        let dcardBoards: [Boards]
+        let dcardSettings: [Settings]
+        let dcardNames: [Name]
+    }
+
+    @Test func matchesFeedSourceSettingsVectors() throws {
+        let v = try Self.loadVector("feed-source-settings.json", as: FeedSourceSettingsFile.self)
+        #expect(!v.synced.isEmpty && !v.dcardBoards.isEmpty && !v.dcardSettings.isEmpty && !v.dcardNames.isEmpty)
+        for c in v.synced {
+            #expect(FeedDisplay.syncedAgo(c.at, nowMs: c.now) == c.expected, "\(c.name)")
+        }
+        for c in v.dcardBoards {
+            let choice = DcardFeeds.boardChoice(picked: c.picked, typed: c.typed)
+            #expect(choice.boards == c.boards && choice.invalid == c.invalid, "\(c.name)")
+        }
+        for c in v.dcardSettings {
+            let kept = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(c.feed))
+            #expect(kept == c.expected, "\(c.name)")
+        }
+        for c in v.dcardNames {
+            #expect(DcardFeeds.forumDisplayName(alias: c.alias) == c.expected, "\(c.alias)")
+        }
+    }
+
     @Test func matchesTodosAndRepeatVectors() throws {
         let v = try Self.loadVector("todos-and-repeat.json", as: TodosAndRepeatFile.self)
         #expect(!v.isOverdue.isEmpty)

@@ -3,8 +3,10 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
+import { parseVaultChatSettings, type SpaceFeedSettings } from './chatSettings';
 import { plainText } from './content';
 import { addDays, addMonths, daysBetween, isDateKey, monthGrid, parseTime } from './dates';
+import { dcardForumDisplayName } from './dcardParser';
 import { parseDue, parseEntry } from './entry';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplay, type LockedDisplayStyle } from './lockedDisplay';
 import { toMarkdown, toPlainText } from './markdown';
@@ -13,6 +15,7 @@ import { computeAdaptiveReadingPace, learnedSourceScores, type FeedReadingBudget
 import { allSourcesOn, noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
 import { collectFeedEntryPhotoUrls } from './feedDisplay';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
+import { dcardBoardChoice, formatSyncedAgo } from './feedSourcesCatalog';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
@@ -552,6 +555,28 @@ describe('spec/vectors/feed-algorithm-page.json', () => {
   });
   it.each(requireNonEmpty(allOn, 'allOn'))('all on: $name', (c) => {
     expect(allSourcesOn(c.enabled, c.sources, c.keys)).toBe(c.expected);
+  });
+});
+
+describe('spec/vectors/feed-source-settings.json', () => {
+  const { synced, dcardBoards, dcardSettings, dcardNames } = loadJson<{
+    synced: { name: string; at: number | null; now: number; expected: string }[];
+    dcardBoards: { name: string; picked: string[]; typed: string; boards: string[]; invalid: string | null }[];
+    dcardSettings: { name: string; feed: SpaceFeedSettings; expected: SpaceFeedSettings }[];
+    dcardNames: { alias: string; expected: string }[];
+  }>('feed-source-settings.json');
+
+  it.each(requireNonEmpty(synced, 'synced'))('synced: $name', (c) => {
+    expect(formatSyncedAgo(c.at, c.now)).toBe(c.expected);
+  });
+  it.each(requireNonEmpty(dcardBoards, 'dcardBoards'))('Dcard boards: $name', (c) => {
+    expect(dcardBoardChoice(c.picked, c.typed)).toEqual({ boards: c.boards, invalid: c.invalid });
+  });
+  it.each(requireNonEmpty(dcardSettings, 'dcardSettings'))('Dcard settings: $name', (c) => {
+    expect(parseVaultChatSettings({ feed: c.feed })?.feed).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(dcardNames, 'dcardNames'))('Dcard name: $alias', (c) => {
+    expect(dcardForumDisplayName(c.alias)).toBe(c.expected);
   });
 });
 

@@ -232,6 +232,22 @@ export function resolveDcardForumSelection(forums: readonly string[] = [], extra
   return out;
 }
 
+/** The boards picked and typed, and the first typed one that isn't a board. */
+export function dcardBoardChoice(picked: readonly string[], typed: string): { boards: string[]; invalid: string | null } {
+  const invalid = typed.split(/[,，\s]+/).find((part) => part && !normalizeDcardForumAlias(part)) ?? null;
+  return { boards: resolveDcardForumSelection(picked, typed), invalid };
+}
+
+/** When a source was last checked, as its row says it. */
+export function formatSyncedAgo(at: number | null, now: number): string {
+  if (!at) return 'Not synced yet';
+  const minutes = Math.floor(Math.max(0, now - at) / 60_000);
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
+}
+
 /** Deduplicates and normalizes one or more PTT board names/URLs entered in the wizard. */
 export function resolvePttBoardSelection(boards: readonly string[] = [], extraRaw = '', maxItems = MAX_MULTI_PTT_BOARDS): string[] {
   const seen = new Set<string>();

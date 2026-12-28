@@ -35,7 +35,7 @@ import {
 import { isGenericAnonymousAuthor } from '../domain/feedDisplay';
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
 import { vaultAllowsFeedAi } from '../domain/privacyTiers';
-import { resolveDcardForumSelection } from '../domain/feedSourcesCatalog';
+import { dcardBoardChoice, formatSyncedAgo } from '../domain/feedSourcesCatalog';
 import { buildOpml, parseOpml, type OpmlFeedEntry } from '../domain/opml';
 import {
   formatPttFilterSummary,
@@ -91,17 +91,6 @@ const INTERVAL_OPTIONS = [
   { minutes: 60, label: 'Every hour' },
   { minutes: 360, label: 'Every 6 hours' },
 ] as const;
-
-function formatRelativePoll(at: number | null, now: number): string {
-  if (!at) return 'Not synced yet';
-  const diff = Math.max(0, now - at);
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return 'Just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
 
 function formatFetchLogTime(at: number): string {
   if (!at || !Number.isFinite(at)) return '';
@@ -715,16 +704,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         return;
       }
     } else if (mode === 'dcard') {
-      const rawExtra = dcardForum.trim();
-      if (rawExtra) {
-        const tokens = rawExtra.split(/[,，\s]+/).filter(Boolean);
-        const invalid = tokens.find((t) => !normalizeDcardForumAlias(t));
-        if (invalid) {
-          setError(`“${invalid}” isn't a valid Dcard forum alias or URL (e.g. tech_job, stock, 科技業).`);
-          return;
-        }
+      const chosen = dcardBoardChoice(dcardForums, dcardForum);
+      if (chosen.invalid) {
+        setError(`“${chosen.invalid}” isn't a valid Dcard forum alias or URL (e.g. tech_job, stock, 科技業).`);
+        return;
       }
-      resolvedDcardForums = resolveDcardForumSelection(dcardForums, rawExtra);
+      resolvedDcardForums = chosen.boards;
       if (cleanUrl) {
         if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
         try {
@@ -1363,16 +1348,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     e.preventDefault();
     if (dcardSaving) return;
     setDcardSettingsError(null);
-    const rawExtra = dcardManagedExtra.trim();
-    if (rawExtra) {
-      const tokens = rawExtra.split(/[,，\s]+/).filter(Boolean);
-      const invalid = tokens.find((t) => !normalizeDcardForumAlias(t));
-      if (invalid) {
-        setDcardSettingsError(`“${invalid}” isn't a valid Dcard forum alias or URL (e.g. tech_job, stock, 科技業).`);
-        return;
-      }
+    const { boards: resolved, invalid } = dcardBoardChoice(dcardManagedBoards, dcardManagedExtra);
+    if (invalid) {
+      setDcardSettingsError(`“${invalid}” isn't a valid Dcard forum alias or URL (e.g. tech_job, stock, 科技業).`);
+      return;
     }
-    const resolved = resolveDcardForumSelection(dcardManagedBoards, rawExtra);
     if (!resolved.length) {
       setDcardSettingsError('Pick at least one Dcard board to sync.');
       return;
@@ -2170,7 +2150,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                     <div className="feed-cfg__item-meta">
                       <span>{feed.kind === 'push' ? 'Push bridge' : `Every ${feed.intervalMinutes}m`}</span>
                       <span>·</span>
-                      <span>{formatRelativePoll(feed.lastPolledAt, nowTick)}</span>
+                      <span>{formatSyncedAgo(feed.lastPolledAt, nowTick)}</span>
                       <span>·</span>
                       <span>{feed.lastItemCount} imported</span>
                     </div>

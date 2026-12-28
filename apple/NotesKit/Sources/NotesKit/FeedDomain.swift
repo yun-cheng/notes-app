@@ -648,7 +648,7 @@ public enum DcardFeeds {
     private static let forumNameByAlias: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.alias, $0.name) })
     private static let forumAliasByName: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.name.lowercased(), $0.alias) })
     private static let dcardHosts: Set<String> = ["dcard.tw", "www.dcard.tw", "m.dcard.tw"]
-    private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,47}$")
+    private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9_]{1,40}$")
     private static let personaHandleRe = try! NSRegularExpression(pattern: "^@[a-z0-9_.-]{1,50}$", options: [.caseInsensitive])
     private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
     private static let impressionsSuffixRe = try! NSRegularExpression(pattern: "(?:次(?:曝光|瀏覽|觀看|閱讀)|\\s*(?:views?|impressions?))\\s*$", options: [.caseInsensitive])
@@ -766,6 +766,14 @@ public enum DcardFeeds {
             if out.count >= maxBoards { break }
         }
         return out
+    }
+
+    /// The boards picked and typed, and the first typed one that isn't a board.
+    public static func boardChoice(picked: [String], typed: String) -> (boards: [String], invalid: String?) {
+        let parts = typed.split { $0 == "," || $0 == "，" || $0.isWhitespace }.map(String.init)
+        var seen = Set<String>()
+        let boards = (picked + parts).compactMap(normalizeForumAlias).filter { seen.insert($0).inserted }
+        return (Array(boards.prefix(12)), parts.first { normalizeForumAlias($0) == nil })
     }
 
     public static func isDirectDcardHost(_ raw: String) -> Bool {
@@ -1723,6 +1731,15 @@ public enum FeedDisplay {
             return max(0, feed.dcardCommentCount ?? 0, feed.dcardComments.count)
         }
         return 0
+    }
+
+    /// When a source was last checked, as its row says it.
+    public static func syncedAgo(_ at: Int64?, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String {
+        guard let at, at > 0 else { return "Not synced yet" }
+        let minutes = max(0, nowMs - at) / 60_000
+        if minutes < 1 { return "Just now" }
+        if minutes < 60 { return "\(minutes)m ago" }
+        return minutes < 24 * 60 ? "\(minutes / 60)h ago" : "\(minutes / (24 * 60))d ago"
     }
 
     public static func formatRelativeTime(ms: Int64, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String {

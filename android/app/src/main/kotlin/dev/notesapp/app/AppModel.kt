@@ -681,7 +681,7 @@ class AppModel(internal val context: Context, val site: String) {
         val nowZdt = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
         val todayDate = nowZdt.toLocalDate()
         val yesterdayDate = todayDate.minusDays(1)
-        val timeFmt = java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.getDefault())
+        val timeFmt = dev.notesapp.core.ClockTime.formatter()
         val dayFmt = java.time.format.DateTimeFormatter.ofPattern("EEE", java.util.Locale.getDefault())
         val dateFmt = java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.getDefault())
 

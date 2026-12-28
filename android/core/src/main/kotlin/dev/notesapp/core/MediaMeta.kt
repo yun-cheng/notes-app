@@ -239,7 +239,7 @@ object PhotoInfo {
             )
         }.getOrNull() ?: return null
         val day = wall.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", locale))
-        val time = wall.format(DateTimeFormatter.ofPattern("h:mm a", locale))
+        val time = wall.format(ClockTime.formatter(locale))
         val rawZ = m.groupValues[7]
         val zone = when {
             rawZ.isEmpty() -> null

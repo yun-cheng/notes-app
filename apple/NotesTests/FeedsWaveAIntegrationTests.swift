@@ -154,7 +154,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         XCTAssertFalse(summary.summary.isEmpty)
 
         // 3. Feed algorithm digest fetch & taste profile save.
-        let digest = try await model.api.fetchFeedDigest(limit: 1)
+        let digest = try await model.api.fetchFeedDigest(limit: 1, privateSpaces: [])
         XCTAssertTrue(digest.aiAvailable)
         let savedProfile = try await model.api.saveFeedTasteProfile(
             FeedTasteProfilePatch(
@@ -265,7 +265,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         }
 
         // Verify GET /api/feeds/digest returns configuredSources + saved + votes.
-        let digest = try await api.fetchFeedDigest(vaultId: "v-ptt", limit: 20)
+        let digest = try await api.fetchFeedDigest(vaultId: "v-ptt", limit: 20, privateSpaces: [])
         XCTAssertEqual(digest.configuredSources, [
             FeedConfiguredSource(vaultId: "v-ptt", key: "ptt:stock"),
             FeedConfiguredSource(vaultId: "v-dcard", key: "dcard:tech_job"),
@@ -277,7 +277,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         defer { interactions.clear() }
 
         // 1. Hydrate from GET /api/feeds/digest.
-        await interactions.ensureHydrated(accountId: accountId, vaultId: "v-ptt", api: api, isCurrentAccount: { true })
+        await interactions.ensureHydrated(accountId: accountId, vaultId: "v-ptt", privateSpaces: [], api: api, isCurrentAccount: { true })
         XCTAssertEqual(interactions.vote(accountId: accountId, cardId: "card-1"), 1)
         XCTAssertTrue(interactions.isSaved(accountId: accountId, cardId: "card-1"))
         XCTAssertFalse(interactions.isSaved(accountId: "other-account", cardId: "card-1"))
@@ -333,8 +333,10 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: openVault, viewOnly: true, lockedVaults: []))
         XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: openVault, viewOnly: false, lockedVaults: ["v-open"]))
         XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: encVault, viewOnly: false, lockedVaults: []))
-        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: pinVault, viewOnly: false, lockedVaults: []))
-        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: hiddenVault, viewOnly: false, lockedVaults: []))
+        XCTAssertTrue(FeedInteractionsStore.canInteract(card: card, vault: pinVault, viewOnly: false, lockedVaults: []))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: pinVault, viewOnly: false, lockedVaults: [pinVault.id]))
+        XCTAssertTrue(FeedInteractionsStore.canInteract(card: card, vault: hiddenVault, viewOnly: false, lockedVaults: []))
+        XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: hiddenVault, viewOnly: false, lockedVaults: [hiddenVault.id]))
         XCTAssertFalse(FeedInteractionsStore.canInteract(card: card, vault: noAiVault, viewOnly: false, lockedVaults: []))
     }
 
@@ -414,6 +416,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
             lockedVaults: [],
             api: model.api,
             expectedLang: "en",
+            privateSpaces: [],
             force: false,
             isCurrentAccount: { self.model.accountId == account.id }
         )
@@ -429,6 +432,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
             lockedVaults: [],
             api: model.api,
             expectedLang: "en",
+            privateSpaces: [],
             force: false,
             isCurrentAccount: { self.model.accountId == account.id }
         )
@@ -441,6 +445,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
             lockedVaults: [],
             api: model.api,
             expectedLang: "en",
+            privateSpaces: [],
             force: true,
             isCurrentAccount: { self.model.accountId == account.id }
         )
@@ -449,6 +454,66 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         // Clearing vault wipes cached space entry
         FeedDigestCacheStore.shared.clearForVault(accountId: account.id, vaultId: feedSpace.id)
         XCTAssertNil(FeedDigestCacheStore.shared.entry(accountId: account.id, vaultId: feedSpace.id, expectedLang: "en"))
+    }
+
+    /// An unlocked PIN space's feed has AI like any other, but its summaries never reach the device, and go when it locks;
+    /// another PIN space still unlocked keeps its own.
+    func testPinFeedSummariesStayInMemoryAndGoOnLock() async throws {
+        let account = server.snapshot().account
+        func pinFeed(_ name: String) -> Vault {
+            FakeNotesHttpServer.makeVault(
+                id: "v-\(name)-\(account.id)", name: name, ownerId: account.id, lock: .pin,
+                chat: Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true, summaryLang: "en"))
+            )
+        }
+        let secret = pinFeed("secret"), other = pinFeed("other")
+        func summary(_ vault: Vault) -> FeedCardAi {
+            FeedCardAi(
+                cardId: "card-\(vault.name)", vaultId: vault.id, lang: "en", labels: ["Tech"], summary: "Summary of \(vault.name)",
+                clusterKey: "k", clusterTitle: "C", kind: "news", quality: 5, entities: [], updatedAt: 1_760_000_000_000
+            )
+        }
+        server.withState {
+            $0.vaults.append(contentsOf: [secret, other])
+            $0.feedTasteProfile.lang = "en"
+        }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(secret.id) != nil && self.model.vault(other.id) != nil }
+        XCTAssertEqual(model.unlockedPrivateFeeds, [])
+
+        let store = FeedDigestCacheStore.shared
+        func load(_ id: String) async throws {
+            let vault = try XCTUnwrap(model.vault(id))
+            server.withState { $0.feedEnrichments = [summary(id == secret.id ? secret : other)] }
+            await store.revalidateIfNeeded(
+                accountId: account.id, vault: vault, lockedVaults: model.lockedVaults, api: model.api, expectedLang: "en",
+                privateSpaces: model.unlockedPrivateFeeds, force: true, isCurrentAccount: { self.model.accountId == account.id }
+            )
+        }
+        func shown(_ vault: Vault) -> String? {
+            store.entry(accountId: account.id, vaultId: vault.id)?.enrichments["card-\(vault.name)"]?.summary
+        }
+        // Locked: not even asked for.
+        let before = server.snapshot().feedDigestCalls
+        try await load(secret.id)
+        XCTAssertEqual(server.snapshot().feedDigestCalls, before)
+        XCTAssertNil(shown(secret))
+
+        await model.open(secret.id)
+        await model.open(other.id)
+        XCTAssertEqual(Set(model.unlockedPrivateFeeds), [secret.id, other.id])
+        try await load(secret.id)
+        try await load(other.id)
+        XCTAssertEqual(shown(secret), "Summary of secret")
+        XCTAssertEqual(shown(other), "Summary of other")
+        let sent = try XCTUnwrap(server.snapshot().feedDigestPrivate.last ?? nil)
+        XCTAssertTrue(sent.contains(secret.id) && sent.contains(other.id), sent)
+        XCTAssertNil(UserDefaults.standard.data(forKey: AppBuild.kept("feedDigestCache.v1:\(account.id)")))
+
+        model.lock(secret.id)
+        XCTAssertNil(shown(secret))
+        XCTAssertEqual(shown(other), "Summary of other")
+        XCTAssertEqual(model.unlockedPrivateFeeds, [other.id])
     }
 
     func testWaveCImplicitSignalsBatchRefetchBriefingAskAndLogs() async throws {

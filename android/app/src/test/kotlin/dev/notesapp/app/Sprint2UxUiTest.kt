@@ -436,7 +436,7 @@ class Sprint2UxUiTest {
         }
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
-            composeRule.onAllNodesWithText("No sources connected").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("None connected").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Connected sources (0/25)").assertIsDisplayed()
         composeRule.onNodeWithText("Add source").assertIsDisplayed()
@@ -445,7 +445,7 @@ class Sprint2UxUiTest {
         composeRule.onNodeWithText("Add source").performClick()
         composeRule.onNodeWithText("Add & sync").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
-        composeRule.onNodeWithText("No sources connected").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("None connected").performScrollTo().assertIsDisplayed()
     }
 
     @Test

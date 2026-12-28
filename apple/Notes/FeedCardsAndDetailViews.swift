@@ -163,19 +163,12 @@ final class FeedInteractionsStore {
         buckets[accountId] === b
     }
 
-    /// Whether a feed card is eligible for server-synced Like & Save interactions (fail-closed for E2EE / PIN / hidden / withheld / view-only / Cloud-AI-off).
+    /// Whether a feed card is eligible for server-synced Like & Save interactions (not in an encrypted, withheld, locked or Cloud-AI-off space, or view-only).
     static func canInteract(card: Card?, vault: Vault?, viewOnly: Bool, lockedVaults: Set<String>) -> Bool {
         guard !viewOnly,
               let card, card.feed != nil, !card.deleted, !card.archived, !card.template, card.seq > 0,
               let vault,
-              !vault.isEncrypted,
-              vault.lock != .pin,
-              vault.pin == nil,
-              !vault.hidden,
-              vault.members_need_pin != true,
-              !vault.isWithheld,
-              !lockedVaults.contains(vault.id),
-              vault.allowsCloudTranslate else {
+              FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: lockedVaults) else {
             return false
         }
         return true
@@ -368,6 +361,7 @@ final class FeedInteractionsStore {
     func ensureHydrated(
         accountId: String,
         vaultId: String?,
+        privateSpaces: [String],
         api: ServerAPI,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool
     ) async {
@@ -387,7 +381,7 @@ final class FeedInteractionsStore {
                 }
             }
             do {
-                let res = try await api.fetchFeedDigest(vaultId: vaultId, limit: 250)
+                let res = try await api.fetchFeedDigest(vaultId: vaultId, limit: 250, privateSpaces: privateSpaces)
                 guard let self, !Task.isCancelled, isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
                 self.hydrate(
                     accountId: accountId,
@@ -415,6 +409,7 @@ final class FeedInteractionsStore {
         cardId: String,
         vaultId: String? = nil,
         nextVote: Int,
+        saysTakenBack: Bool = true,
         api: ServerAPI,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
         onToast: (@MainActor @Sendable (String) -> Void)? = nil
@@ -422,6 +417,7 @@ final class FeedInteractionsStore {
         guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty, isCurrentAccount() else { return }
         let clamped = nextVote > 0 ? 1 : (nextVote < 0 ? -1 : 0)
         let b = bucket(for: accountId)
+        let previousVote = b.votes[cardId] ?? 0
         b.nextSeq &+= 1
         let seq = b.nextSeq
         b.voteSeq[cardId] = seq
@@ -454,8 +450,7 @@ final class FeedInteractionsStore {
                     b.voteSeq.removeValue(forKey: cardId)
                     if serverVote == 0 { b.votes.removeValue(forKey: cardId) } else { b.votes[cardId] = serverVote }
                     self.bump()
-                    if clamped > 0 { onToast?("Liked · boosts similar topics & author") }
-                    else if clamped == 0 { onToast?("Removed like") }
+                    if let said = FeedVote.toast(from: previousVote, to: clamped, saysTakenBack: saysTakenBack) { onToast?(said) }
                 }
             } catch {
                 guard isCurrentAccount(), self.isBucketCurrent(accountId, b) else { return }
@@ -464,7 +459,7 @@ final class FeedInteractionsStore {
                     let confirmed = b.confirmedVotes[cardId] ?? 0
                     if confirmed == 0 { b.votes.removeValue(forKey: cardId) } else { b.votes[cardId] = confirmed }
                     self.bump()
-                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update like."))
+                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not save feedback."))
                 }
             }
         }
@@ -536,7 +531,7 @@ final class FeedInteractionsStore {
                         b.saved.removeValue(forKey: cardId)
                     }
                     self.bump()
-                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update saved state."))
+                    onToast?(PttFeeds.friendlyError(error, fallback: "Could not update saved post."))
                 }
             }
         }
@@ -633,6 +628,8 @@ final class FeedDigestCacheStore {
     private(set) var revision: Int = 0
     @ObservationIgnored private var engine = FeedDigestCacheEngine()
     @ObservationIgnored private var hydratedAccounts = Set<String>()
+    /// Each account's spaces whose summaries may be written to the device. Until they're known, nothing is.
+    @ObservationIgnored private var openVaultIds: [String: Set<String>] = [:]
     @ObservationIgnored private var warmedAccounts = Set<String>()
     @ObservationIgnored private var inflight: [String: (token: UInt64, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var nextInflightToken: UInt64 = 0
@@ -659,9 +656,9 @@ final class FeedDigestCacheStore {
     }
 
     private func persist(accountId: String) {
-        guard !accountId.isEmpty, accountId != "local" else { return }
+        guard !accountId.isEmpty, accountId != "local", let open = openVaultIds[accountId] else { return }
         let key = Self.storageKey(for: accountId)
-        if let data = engine.encodePersisted(accountId: accountId, nowMs: Repository.milliseconds()) {
+        if let data = engine.encodePersisted(accountId: accountId, openVaultIds: open, nowMs: Repository.milliseconds()) {
             UserDefaults.standard.set(data, forKey: key)
         } else {
             UserDefaults.standard.removeObject(forKey: key)
@@ -722,6 +719,7 @@ final class FeedDigestCacheStore {
         api: ServerAPI,
         expectedLang: String? = nil,
         platforms: [String] = [],
+        privateSpaces: [String],
         force: Bool = false,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool,
         isStillEligible: (@MainActor @Sendable () -> Bool)? = nil
@@ -792,7 +790,7 @@ final class FeedDigestCacheStore {
                 }
             }
             do {
-                let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang)
+                let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang, privateSpaces: privateSpaces)
                 guard let self, !Task.isCancelled, isCurrentAccount(), isStillEligible?() ?? true else { return }
                 self.ensureDiskHydrated(accountId: accountId)
                 let prior = self.engine.entry(accountId: accountId, vaultId: vault.id, expectedLang: nil)
@@ -889,7 +887,7 @@ final class FeedDigestCacheStore {
             let lang = FeedAutoSummarizeStore.shared.prefs(for: accId)?.resolvedLang ?? TranslationCore.deviceLanguage()
             let startedToken = FeedInteractionsStore.shared.captureHydrationToken(accountId: accId)
             do {
-                let res = try await api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang)
+                let res = try await api.fetchFeedDigest(vaultId: nil, limit: 300, lang: lang, privateSpaces: model.unlockedPrivateFeeds)
                 guard !Task.isCancelled, model.accountId == accId, !model.viewOnly else { return }
                 let stillEligible = Set(
                     model.vaults
@@ -1067,7 +1065,9 @@ final class FeedDigestCacheStore {
         }
     }
 
-    func pruneIneligible(accountId: String, eligibleVaultIds: Set<String>) {
+    /// Drops what's kept of spaces that are locked or no longer allow feed AI, and from the device what isn't in `openVaultIds`:
+    /// a space given a PIN keeps its summaries in memory while it's unlocked, but not on disk.
+    func pruneIneligible(accountId: String, eligibleVaultIds: Set<String>, openVaultIds open: Set<String>) {
         guard !accountId.isEmpty, accountId != "local" else { return }
         ensureDiskHydrated(accountId: accountId)
         let prefix = "\(accountId):"
@@ -1078,10 +1078,10 @@ final class FeedDigestCacheStore {
                 inflight.removeValue(forKey: key)?.task.cancel()
             }
         }
-        if engine.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleVaultIds) {
-            persist(accountId: accountId)
-            bump()
-        }
+        let openChanged = openVaultIds.updateValue(open, forKey: accountId) != open
+        let pruned = engine.pruneIneligible(accountId: accountId, eligibleVaultIds: eligibleVaultIds)
+        if openChanged || pruned { persist(accountId: accountId) }
+        if pruned { bump() }
     }
 
     func clearMemoryOnLock(accountId: String, lockedVaultIds: Set<String>) {
@@ -1098,7 +1098,6 @@ final class FeedDigestCacheStore {
             persist(accountId: accountId)
         }
         engine.clearMemoryOnLock(lockedVaultIds: lockedVaultIds)
-        hydratedAccounts.removeAll()
         warmedAccounts.removeAll()
         bump()
     }
@@ -1123,6 +1122,7 @@ final class FeedDigestCacheStore {
                 inflight.removeValue(forKey: key)?.task.cancel()
             }
             engine.clear(accountId: accountId)
+            openVaultIds.removeValue(forKey: accountId)
             hydratedAccounts.remove(accountId)
             warmedAccounts.remove(accountId)
             UserDefaults.standard.removeObject(forKey: Self.storageKey(for: accountId))
@@ -1134,6 +1134,7 @@ final class FeedDigestCacheStore {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             engine.clear()
+            openVaultIds.removeAll()
             hydratedAccounts.removeAll()
             warmedAccounts.removeAll()
         }
@@ -1239,7 +1240,7 @@ final class FeedAutoSummarizeStore {
                 }
             }
             do {
-                let res = try await api.fetchFeedDigest(limit: 1)
+                let res = try await api.fetchFeedDigest(limit: 1, privateSpaces: [])
                 guard let self, !Task.isCancelled else { return nil }
                 if self.mutationVersion != startVersion {
                     return self.prefsByAccount[accountId]?.prefs
@@ -2453,6 +2454,8 @@ struct FeedStreamCardView: View {
     var isSensitive: Bool = false
     var ai: FeedCardAi? = nil
     var rankScore: Int? = nil
+    /// For You says nothing when a like is taken back.
+    var inForYou: Bool = false
     var isAiExpanded: Bool = false
     var generatingFullerSummary: Bool = false
     var onToggleAiExpanded: (() -> Void)? = nil
@@ -2473,12 +2476,19 @@ struct FeedStreamCardView: View {
     private var vault: Vault? { model.vault(card.vaultId) }
     private var allowProxy: Bool {
         guard !model.viewOnly, let v = vault else { return false }
-        return !v.isEncrypted && v.lock != .pin && v.pin == nil && !v.hidden && v.members_need_pin != true && !v.isWithheld && !model.lockedVaults.contains(v.id) && v.allowsCloudTranslate
+        return FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults)
     }
     private var canInteract: Bool {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
     }
     private var isRead: Bool { model.isFeedCardRead(card.id) }
+    /// Cloud AI may read this post's comments, and it has some (PTT's are only known once asked for).
+    private var canSummarizeComments: Bool {
+        guard !model.viewOnly, card.seq > 0, let vault,
+              FeedDigestCacheEngine.isVaultEligible(vault, lockedVaults: model.lockedVaults),
+              !model.repo.keyring.isEncrypted(vault.id), model.repo.keyring.key(vault.id) == nil else { return false }
+        return feed.isPttArticle || (feed.isDcardPost && FeedDisplay.effectiveCommentCount(feed) > 0)
+    }
 
     var body: some View {
         let header = FeedDisplay.formatFeedHeader(feed, currentSpaceName: currentSpaceName, title: card.title)
@@ -2586,6 +2596,8 @@ struct FeedStreamCardView: View {
                         Text("Sensitive")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.alert)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(Theme.alert.opacity(0.14), in: Capsule())
@@ -2594,6 +2606,8 @@ struct FeedStreamCardView: View {
                         Text(kindLabel)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(Theme.sunken, in: Capsule())
@@ -2614,7 +2628,7 @@ struct FeedStreamCardView: View {
                             .font(.caption)
                             .buttonStyle(.borderless)
                     }
-                    feedOverflowMenu(header: header)
+                    feedOverflowMenu
                 }
 
                 // Expandable 2-tier AI summary (1-line TL;DR -> inline multi-point detailSummary)
@@ -2720,18 +2734,7 @@ struct FeedStreamCardView: View {
                     }
                     if canInteract {
                         Button {
-                            let appModel = model
-                            let accId = appModel.accountId
-                            if !isLiked { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
-                            FeedInteractionsStore.shared.setVote(
-                                accountId: accId,
-                                cardId: card.id,
-                                vaultId: card.vaultId,
-                                nextVote: isLiked ? 0 : 1,
-                                api: appModel.api,
-                                isCurrentAccount: { appModel.accountId == accId },
-                                onToast: { appModel.say($0) }
-                            )
+                            pickVote(1)
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: isLiked ? "heart.fill" : "heart")
@@ -2805,6 +2808,25 @@ struct FeedStreamCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
         .contentShape(Rectangle())
         .onTapGesture { openCard(scrollToComments: false) }
+        .contextMenu { feedMenuItems }
+    }
+
+    /// Like or More like this (1), Less like this (-1); picking the one that's on takes it back.
+    private func pickVote(_ picked: Int) {
+        let appModel = model
+        let accId = appModel.accountId
+        let next = FeedVote.after(FeedInteractionsStore.shared.vote(accountId: accId, cardId: card.id), picking: picked)
+        if next > 0 { FeedSignalsStore.shared.recordEngaged(cardId: card.id) }
+        FeedInteractionsStore.shared.setVote(
+            accountId: accId,
+            cardId: card.id,
+            vaultId: card.vaultId,
+            nextVote: next,
+            saysTakenBack: !inForYou,
+            api: appModel.api,
+            isCurrentAccount: { appModel.accountId == accId },
+            onToast: { appModel.say($0) }
+        )
     }
 
     private func openCard(scrollToComments: Bool) {
@@ -2818,7 +2840,7 @@ struct FeedStreamCardView: View {
     }
 
     @ViewBuilder
-    private func feedOverflowMenu(header: FeedHeaderInfo) -> some View {
+    private var feedMenuItems: some View {
         let nonFeedTargets = model.shownVaults.filter { $0.id != card.vaultId && isWriteOrImportTarget($0, lockedVaults: model.lockedVaults) }
         let authorKey = feed.platform.lowercased() == "ptt" ? PttFeeds.extractAuthorId(feed.author) : (feed.author ?? "")
         let canMuteAuthor = !FeedDisplay.isGenericAnonymousAuthor(authorKey) && (vault?.isAdmin == true)
@@ -2828,54 +2850,70 @@ struct FeedStreamCardView: View {
             return (vault?.chat?.feed?.mutedAuthors ?? []).contains { $0.lowercased() == lower }
         }()
 
-        Menu {
-            Button("Open") { openCard(scrollToComments: false) }
-            if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
-                Link("Open original ↗", destination: url)
-            }
-            Button(isRead ? "Mark as unread" : "Mark as read") {
-                if isRead { model.markFeedCardUnread(card.id) } else { model.markFeedCardRead(card.id) }
-            }
-            if !nonFeedTargets.isEmpty {
-                Menu("Save to Space…") {
-                    ForEach(nonFeedTargets) { target in
-                        Button(target.name) {
-                            Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
-                        }
+        Button("Open") { openCard(scrollToComments: false) }
+        if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
+            Link("Open original ↗", destination: url)
+        }
+        Button(isRead ? "Mark as unread" : "Mark as read") {
+            if isRead { model.markFeedCardUnread(card.id) } else { model.markFeedCardRead(card.id) }
+        }
+        if !nonFeedTargets.isEmpty {
+            Menu("Save to Space…") {
+                ForEach(nonFeedTargets) { target in
+                    Button(target.name) {
+                        Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
                     }
                 }
             }
-            if model.canPin(card) {
-                Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
-                    model.pin([card], card.pinnedAt == nil)
-                }
+        }
+        if model.canPin(card) {
+            Button(card.pinnedAt == nil ? "Pin" : "Unpin") {
+                model.pin([card], card.pinnedAt == nil)
             }
-            if !model.viewOnly {
-                Button("Remind…") { window.panel = .remind(card.id) }
-            }
+        }
+        if !model.viewOnly {
+            Button("Remind…") { window.panel = .remind(card.id) }
+        }
+        if canInteract {
+            let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
             Divider()
-            Button("Copy") {
-                let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
-                FeedClipboard.copy(text)
-                model.say("Copied")
+            Button { pickVote(1) } label: {
+                Label("More like this", systemImage: vote > 0 ? "checkmark" : "hand.thumbsup")
             }
-            if let urlStr = feed.url, !urlStr.isEmpty {
-                Button("Copy original link") {
-                    FeedClipboard.copy(urlStr)
-                    model.say("Link copied")
-                }
+            .accessibilityAddTraits(vote > 0 ? .isSelected : [])
+            Button { pickVote(-1) } label: {
+                Label("Less like this", systemImage: vote < 0 ? "checkmark" : "hand.thumbsdown")
             }
-            if canMuteAuthor, let vault {
-                Button(isAuthorMuted ? "Show posts from \(authorKey)" : "Hide posts from \(authorKey)") {
-                    toggleMuteAuthor(authorKey, in: vault, currentlyMuted: isAuthorMuted)
-                }
+            .accessibilityAddTraits(vote < 0 ? .isSelected : [])
+        }
+        Divider()
+        Button("Copy") {
+            let text = [card.title, Doc.plainText(card.content)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            FeedClipboard.copy(text)
+            model.say("Copied")
+        }
+        if let urlStr = feed.url, !urlStr.isEmpty {
+            Button("Copy original link") {
+                FeedClipboard.copy(urlStr)
+                model.say("Link copied")
             }
-            if model.canManage(card) {
-                Divider()
-                Button("Move to Trash", role: .destructive) {
-                    model.trash([card.id])
-                }
+        }
+        if canMuteAuthor, let vault {
+            Button(isAuthorMuted ? "Show posts from \(authorKey)" : "Hide posts from \(authorKey)") {
+                toggleMuteAuthor(authorKey, in: vault, currentlyMuted: isAuthorMuted)
             }
+        }
+        if model.canManage(card) {
+            Divider()
+            Button("Move to Trash", role: .destructive) {
+                model.trash([card.id])
+            }
+        }
+    }
+
+    private var feedOverflowMenu: some View {
+        Menu {
+            feedMenuItems
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
@@ -2938,6 +2976,9 @@ struct FeedStreamCardView: View {
                         .controlSize(.small)
                         .disabled(generatingFullerSummary)
                     }
+                }
+                if canSummarizeComments {
+                    FeedCardCommentSummaryView(card: card) { openCard(scrollToComments: true) }
                 }
             }
         }
@@ -3008,14 +3049,7 @@ struct FeedPostDetailView: View {
     }
     private var allowAvatarProxy: Bool {
         guard !model.viewOnly, let v = vault else { return false }
-        return !v.isEncrypted
-            && v.lock != .pin
-            && v.pin == nil
-            && !v.hidden
-            && v.members_need_pin != true
-            && !v.isWithheld
-            && !model.lockedVaults.contains(v.id)
-            && v.allowsCloudTranslate
+        return FeedDigestCacheEngine.isVaultEligible(v, lockedVaults: model.lockedVaults)
     }
     private var canInteract: Bool {
         FeedInteractionsStore.canInteract(card: card, vault: vault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults)
@@ -3084,6 +3118,7 @@ struct FeedPostDetailView: View {
                 await FeedInteractionsStore.shared.ensureHydrated(
                     accountId: accId,
                     vaultId: vid,
+                    privateSpaces: appModel.unlockedPrivateFeeds,
                     api: appModel.api,
                     isCurrentAccount: { appModel.accountId == accId }
                 )
@@ -3313,6 +3348,25 @@ struct FeedPostDetailView: View {
                         }
                         if !model.viewOnly && !card.archived {
                             Button(remindLabel) { window.panel = .remind(card.id) }
+                        }
+                        if canInteract {
+                            let vote = FeedInteractionsStore.shared.vote(accountId: model.accountId, cardId: card.id)
+                            Toggle("Less like this", isOn: Binding(
+                                get: { vote < 0 },
+                                set: { _ in
+                                    let appModel = model
+                                    let accId = appModel.accountId
+                                    FeedInteractionsStore.shared.setVote(
+                                        accountId: accId,
+                                        cardId: card.id,
+                                        vaultId: card.vaultId,
+                                        nextVote: FeedVote.after(vote, picking: -1),
+                                        api: appModel.api,
+                                        isCurrentAccount: { appModel.accountId == accId },
+                                        onToast: { appModel.say($0) }
+                                    )
+                                }
+                            ))
                         }
                         Divider()
                         Button("Copy") {
@@ -3581,12 +3635,20 @@ struct FeedReaderBodyView: View {
     let shortMediaGroup: ShortMediaGroupCoordinator
     var onTapImage: ((FeedLightboxItem) -> Void)? = nil
 
+    // Drawn again when the device's setting changes; an entry's own comes first (`BubbleLinks.style`).
+    @AppStorage("linkStyle") private var deviceLinkStyle = LinkStyle.card.rawValue
+    private var linkStyle: LinkStyle {
+        _ = deviceLinkStyle
+        return BubbleLinks.style(card)
+    }
+
     private enum ReaderItem: Identifiable {
         case text(id: String, attr: AttributedString, isQuote: Bool, isCode: Bool, headingLevel: Int)
         case image(id: String, url: String)
         case youtube(id: String, info: YouTubeEmbedInfo)
         case shortMedia(id: String, link: ParsedShortMediaLink)
         case quotedPost(id: String, post: DcardQuotedPost)
+        case link(id: String, url: String)
 
         var id: String {
             switch self {
@@ -3595,6 +3657,7 @@ struct FeedReaderBodyView: View {
             case .youtube(let id, _): id
             case .shortMedia(let id, _): id
             case .quotedPost(let id, _): id
+            case .link(let id, _): id
             }
         }
     }
@@ -3641,6 +3704,8 @@ struct FeedReaderBodyView: View {
                     )
                 case .quotedPost(_, let post):
                     DcardQuotedPostCardView(quoted: post, vaultId: card.vaultId, allowProxy: allowAvatarProxy)
+                case .link(_, let url):
+                    LinkCard(url: url, compact: linkStyle == .compact, previewing: allowServerPreview, inPost: true)
                 }
             }
 
@@ -3678,6 +3743,7 @@ struct FeedReaderBodyView: View {
         var renderedQuotedIds = Set<String>()
         var renderedShortMedia = Set<String>()
         var renderedYouTube = Set<String>()
+        var links = FeedLinkPlacer(feed: feed, cardsAllowed: linkStyle != .off)
         var seq = 0
 
         func nextId(_ prefix: String) -> String {
@@ -3711,6 +3777,7 @@ struct FeedReaderBodyView: View {
                 }
             case "heading":
                 let level = obj["attrs"]?.objectValue?["level"]?.intValue.map(Int.init) ?? 2
+                links.noteLinks(in: obj["content"]?.arrayValue ?? [])
                 let attr = renderInlineText(obj["content"]?.arrayValue ?? [])
                 if !attr.characters.isEmpty {
                     items.append(.text(id: nextId("h"), attr: attr, isQuote: inQuote, isCode: false, headingLevel: level))
@@ -3731,7 +3798,8 @@ struct FeedReaderBodyView: View {
                     pendingLines.removeAll()
                 }
 
-                for line in lines {
+                for (at, written) in lines.enumerated() {
+                    let (line, cards) = links.place(written, next: at + 1 < lines.count ? lines[at + 1] : nil)
                     let mediaHits = extractLineEmbeds(
                         line: line,
                         feedImageSet: feedImageSet,
@@ -3745,9 +3813,10 @@ struct FeedReaderBodyView: View {
                     if !String(textAttr.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         pendingLines.append(textAttr)
                     }
-                    if !mediaHits.embeds.isEmpty {
+                    if !mediaHits.embeds.isEmpty || !cards.isEmpty {
                         flushText()
                         items.append(contentsOf: mediaHits.embeds)
+                        items.append(contentsOf: cards.map { .link(id: nextId("link"), url: $0) })
                     }
                 }
                 flushText()
@@ -4476,8 +4545,20 @@ struct DcardCommentsSection: View {
         }
     }
 
+    /// As the feed keeps it, for one made there to show here.
+    private var summaryLangKey: String {
+        FeedCommentSummaries.langKey(space: vault?.chat?.feed?.summaryLang, account: FeedAutoSummarizeStore.shared.prefs(for: model.accountId)?.lang)
+    }
+
+    /// Shows the summary made of these comments before, here or in the feed.
+    private func takeKeptSummary() {
+        guard summary == nil, !summarizing, cloudAiAllowed else { return }
+        summary = FeedCommentSummaries.shared.summary(account: model.accountId, cardId: card.id, langKey: summaryLangKey)
+    }
+
     @MainActor
     private func maybeAutoSummarizeComments() {
+        takeKeptSummary()
         guard cloudAiAllowed,
               !summarizing,
               summary == nil,
@@ -4509,6 +4590,7 @@ struct DcardCommentsSection: View {
             url: card.feed?.url,
             fallback: "zh-Hant"
         )
+        let langKey = summaryLangKey
         summarySeq += 1
         let seq = summarySeq
         autoSummarizedForCardId = targetCardId
@@ -4523,6 +4605,7 @@ struct DcardCommentsSection: View {
             let res = try await model.api.summarizeDcardComments(cardId: targetCardId, lang: lang, force: force)
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summary = res
+            FeedCommentSummaries.shared.put(account: targetAccountId, cardId: targetCardId, langKey: langKey, summary: res)
         } catch {
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summaryError = PttFeeds.friendlyError(error, fallback: "Could not summarize comments.")

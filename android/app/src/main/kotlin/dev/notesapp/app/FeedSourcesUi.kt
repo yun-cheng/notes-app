@@ -163,7 +163,7 @@ fun FeedSourcesSection(vault: Vault) {
         return
     }
 
-    val cloudAiEnabled = !model.viewOnly && vault.allowsOpenCloudAi
+    val cloudAiEnabled = !model.viewOnly && model.mayUseFeedAi(vault.id)
     var aiProfile by remember(vault.id, model.accountId) { mutableStateOf<FeedTasteProfile?>(null) }
     var confirmedAiProfile by remember(vault.id, model.accountId) { mutableStateOf<FeedTasteProfile?>(null) }
     var configuredSources by remember(vault.id, model.accountId) { mutableStateOf<List<ConfiguredFeedSource>>(emptyList()) }
@@ -255,7 +255,7 @@ fun FeedSourcesSection(vault: Vault) {
         val targetVaultId = vault.id
         val targetAccountId = model.accountId
         try {
-            val res = model.api.fetchFeedDigestState(limit = 1, lang = FeedAutoSummarizeCache.canonicalDeviceLang())
+            val res = model.api.fetchFeedDigestState(limit = 1, lang = FeedAutoSummarizeCache.canonicalDeviceLang(), privateSpaces = emptyList())
             if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@LaunchedEffect
             aiAvailable = res.aiAvailable
             aiProfile = res.profile
@@ -324,7 +324,7 @@ fun FeedSourcesSection(vault: Vault) {
                     if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
                     val base = confirmedAiProfile ?: aiProfile ?: FeedTasteProfile()
                     val freshVault = model.vault(targetVaultId) ?: vault
-                    if (!freshVault.allowsOpenCloudAi) return@withLock
+                    if (!model.mayUseFeedAi(freshVault.id)) return@withLock
                     val knownKeys = collectEligibleBoardSourceKeys(
                         model = model,
                         currentVault = freshVault,
@@ -333,7 +333,7 @@ fun FeedSourcesSection(vault: Vault) {
                         configuredSources = configuredSources,
                         scopeToCurrentVaultOnly = false,
                         requireOpenCloudAi = true,
-                    )
+                    ).forAiKind(target)
                     val (patch, optimistic, kindLabel) = when (target) {
                         "digest" -> {
                             val (nextEnabled, nextSources) = FeedDigest.togglePerBoardAutoSummarize(
@@ -379,6 +379,10 @@ fun FeedSourcesSection(vault: Vault) {
                         }
                     }
 
+                    if (nextOn && noRoomForBoards(target, base, optimistic)) {
+                        model.say(FeedDigest.NO_MORE_SOURCES)
+                        return@withLock
+                    }
                     aiProfile = optimistic
                     try {
                         val res = model.api.saveFeedTasteProfile(patch)
@@ -696,12 +700,12 @@ fun FeedSourcesSection(vault: Vault) {
         val keepPinned = keepPinnedOnClear
         scope.launch {
             var totalCleared = 0
-            var keptPinned = 0
+            var kept = 0
             try {
                 for (i in 0 until 20) {
                     val res = model.api.clearSpaceFeeds(targetVaultId, keepPinned = keepPinned)
                     totalCleared += res.cleared
-                    keptPinned = maxOf(keptPinned, res.keptPinned)
+                    kept = maxOf(kept, res.keptPinned + res.keptSaved)
                     if (!res.hasMore || res.cleared == 0) break
                 }
                 if (targetVaultId != currentVaultId) return@launch
@@ -709,8 +713,12 @@ fun FeedSourcesSection(vault: Vault) {
                 model.sync?.sync()
                 loadFeeds(targetVaultId)
                 model.say(
-                    if (keptPinned > 0) "Cleared $totalCleared posts (kept $keptPinned pinned)"
-                    else "Cleared $totalCleared posts",
+                    when {
+                        totalCleared == 0 && kept > 0 -> "No feed posts cleared ($kept pinned or saved kept)"
+                        totalCleared == 0 -> "No feed posts to clear"
+                        else -> "Cleared $totalCleared feed ${if (totalCleared == 1) "post" else "posts"}" +
+                            if (kept > 0) " ($kept pinned or saved kept)" else ""
+                    },
                 )
                 if (refetchAfter) refetchAllActive(targetVaultId)
             } catch (e: CancellationException) {
@@ -867,7 +875,7 @@ fun FeedSourcesSection(vault: Vault) {
                 scope.launch { loadFeeds(targetVaultId) }
             }
         } else if (feeds.isEmpty() && !adding) {
-            FormRow("No sources connected", "Add RSS, PTT, push bridges, or import OPML.") {
+            FormRow("None connected", "Follow RSS feeds, blogs, or boards in this space.") {
                 TextButton(onClick = { adding = true; formError = null }) { Text("Add source") }
             }
         } else {
@@ -1400,13 +1408,7 @@ fun FeedSourcesSection(vault: Vault) {
         }
         if (!cloudAiEnabled) {
             FormDivider()
-            FormText(
-                if (vault.isPrivate || vault.pin != null || vault.hidden || vault.needsMemberPins) {
-                    "Per-board AI summaries aren’t available in PIN-locked or hidden spaces."
-                } else {
-                    "Enable Cloud AI in Privacy & AI to turn on per-board auto-summaries when opening posts."
-                },
-            )
+            FormText("Enable Cloud AI in Privacy & AI to turn on per-board auto-summaries when opening posts.")
         }
     }
 
@@ -1540,7 +1542,7 @@ fun FeedSourcesSection(vault: Vault) {
             }
         } else {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Clear imported feed posts from ${vault.name}?", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                Text("Clear imported feed posts in this space?", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
                 Text("Resets source sync cursors so a refetch can pull fresh posts.", fontSize = 12.5.sp, color = Theme.muted)
                 Row(
                     Modifier
@@ -1549,7 +1551,7 @@ fun FeedSourcesSection(vault: Vault) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Checkbox(checked = keepPinnedOnClear, onCheckedChange = null)
-                    Text("Keep pinned posts", fontSize = 14.sp, color = Theme.text)
+                    Text("Keep pinned and saved posts", fontSize = 14.sp, color = Theme.text)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { runClearPosts(refetchAfter = false) }, enabled = !clearing) {
@@ -1563,6 +1565,17 @@ fun FeedSourcesSection(vault: Vault) {
             }
         }
     }
+}
+
+/** The boards a kind of AI summary can be on for: only PTT's and Dcard's have comments. */
+private fun List<String>.forAiKind(kind: String): List<String> =
+    if (kind == "digest" || kind == "post") this else filter(FeedDigest::sourceKeySupportsComments)
+
+/** Whether turning boards on changed nothing as 40 are chosen already ([FeedDigest.NO_MORE_SOURCES]). */
+private fun noRoomForBoards(kind: String, before: FeedTasteProfile, after: FeedTasteProfile): Boolean = when (kind) {
+    "digest" -> FeedDigest.noRoomForSources(before.autoDigest, before.autoDigestSources, after.autoDigest to after.autoDigestSources)
+    "post" -> FeedDigest.noRoomForSources(before.autoSummarizePosts, before.autoSummarizePostSources, after.autoSummarizePosts to after.autoSummarizePostSources)
+    else -> FeedDigest.noRoomForSources(before.autoSummarizeComments, before.autoSummarizeSources, after.autoSummarizeComments to after.autoSummarizeSources)
 }
 
 /** Reader preferences sub-page (`Default view`, `Auto-prune`, `Calm mode`, `Soft-mute keywords`, `Soft-mute authors`). */
@@ -1624,7 +1637,7 @@ fun FeedReaderPrefsSection(
         SwitchRow("Calm mode", feedCfg.calmMode == true) { on ->
             saveFeed(feedCfg.copy(calmMode = if (on) true else null), if (on) "Calm mode on" else "Calm mode off")
         }
-        FormText("Hides unread counts and badges for this feed space so you can read on your own schedule.")
+        FormText("Hide unread counts and unread dividers on this space")
     }
 
     FormSection("Soft-mute keywords", "Posts containing these keywords collapse to a quiet 1-line bar you can still peek open.") {
@@ -1998,9 +2011,14 @@ fun FeedAlgorithmSection(
         loading = true
         loadError = null
         try {
-            val res = model.api.fetchFeedDigestState(vaultId = targetVaultId, limit = 200, lang = FeedAutoSummarizeCache.canonicalDeviceLang())
+            val res = model.api.fetchFeedDigestState(
+                vaultId = targetVaultId,
+                limit = 200,
+                lang = FeedAutoSummarizeCache.canonicalDeviceLang(),
+                privateSpaces = model.unlockedPrivateFeeds,
+            )
             if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return
-            val openEnrichments = res.enrichments.filter { it.vaultId.isBlank() || model.vault(it.vaultId)?.allowsOpenCloudAi == true }
+            val openEnrichments = res.enrichments.filter { it.vaultId.isBlank() || model.mayUseFeedAi(it.vaultId) }
             profile = res.profile
             confirmedProfile = res.profile
             configuredSources = res.configuredSources
@@ -2075,7 +2093,7 @@ fun FeedAlgorithmSection(
             requireOpenCloudAi = true,
         )
     }
-    val showAutomation = aiAvailable && vault.allowsOpenCloudAi
+    val showAutomation = aiAvailable && model.mayUseFeedAi(vault.id)
     val batchBusy = "batch:digest" in aiSavingKeys || "batch:post" in aiSavingKeys || "batch:comments" in aiSavingKeys
     val anyAiToggleBusy = aiSavingKeys.isNotEmpty()
 
@@ -2090,7 +2108,7 @@ fun FeedAlgorithmSection(
                 weightMutex.withLock {
                     if (targetVaultId != currentVaultId || targetAccountId != currentAccountId || model.viewOnly) return@withLock
                     val freshVault = model.vault(targetVaultId) ?: vault
-                    if (!freshVault.allowsOpenCloudAi) return@withLock
+                    if (!model.mayUseFeedAi(freshVault.id)) return@withLock
                     val base = confirmedProfile ?: profile ?: FeedTasteProfile()
                     val freshKnown = collectEligibleBoardSourceKeys(
                         model = model,
@@ -2101,7 +2119,7 @@ fun FeedAlgorithmSection(
                         scopeToCurrentVaultOnly = false,
                         requireOpenCloudAi = true,
                     )
-                    val knownKeys = (freshKnown + targetKeys).distinct()
+                    val knownKeys = (freshKnown + targetKeys).distinct().forAiKind(target)
                     val (patch, optimistic) = when (target) {
                         "digest" -> {
                             val (en, srcs) = if (targetKeys.size == 1) {
@@ -2130,6 +2148,10 @@ fun FeedAlgorithmSection(
                             FeedTasteProfilePatch(autoSummarizeComments = en, autoSummarizeSources = srcs) to
                                 base.copy(autoSummarizeComments = en, autoSummarizeSources = srcs)
                         }
+                    }
+                    if (nextOn && noRoomForBoards(target, base, optimistic)) {
+                        model.say(FeedDigest.NO_MORE_SOURCES)
+                        return@withLock
                     }
                     profile = optimistic
                     try {
@@ -2322,7 +2344,7 @@ fun FeedAlgorithmSection(
     }
 
     val activeProfile = profile ?: return
-    val spaceCloudAiAllowed = vault.allowsOpenCloudAi
+    val spaceCloudAiAllowed = model.mayUseFeedAi(vault.id)
     val currentSpaceSummaryLang = SpaceFeedSettings.canonicalFeedLang(vault.chat?.feed?.summaryLang)
     var savingSpaceLang by remember(vault.id) { mutableStateOf(false) }
     val spacePlatforms = remember(vault.id, model.shown.live) {
@@ -2363,9 +2385,10 @@ fun FeedAlgorithmSection(
     }
 
     FormSection("Personalization") {
+        FormText("What do you want to read? (plain-English interest prompt)")
         FormField(
             value = interestPrompt,
-            set = { interestPrompt = it.take(500) },
+            set = { interestPrompt = it.take(800) },
             placeholder = "Describe topics or styles you want prioritized (e.g. More engineering; less gossip)…",
         )
         if (aiAvailable && spaceCloudAiAllowed) {
@@ -2563,7 +2586,7 @@ fun FeedAlgorithmSection(
                 }
             }
         }
-        FormSection("Scheduled Morning Briefing") {
+        FormSection("Scheduled Morning Briefing (local time)") {
             ChoiceRow("Morning Briefing time", formatBriefingHour(morningHour)) { close ->
                 MenuCheck("Off", morningHour == null) { morningHour = null; close() }
                 for (h in 0..23) {
@@ -2575,9 +2598,9 @@ fun FeedAlgorithmSection(
                 SwitchRow("Send push notification when ready", morningPush) { morningPush = it }
             }
         }
-    } else if (vault.isEncrypted || vault.isPrivate || vault.pin != null || vault.hidden || vault.needsMemberPins) {
+    } else if (vault.isEncrypted) {
         FormSection("Per-board AI summaries") {
-            FormText("AI summaries aren’t available in encrypted, PIN-locked, or hidden spaces.")
+            FormText("AI summaries aren’t available in encrypted spaces.")
         }
     } else if (!vault.allowsCloudTranslate) {
         FormSection("Per-board AI summaries") {
@@ -2678,7 +2701,8 @@ fun FeedAlgorithmSection(
  * Collects canonical board/source keys across privacy- and Cloud-AI-eligible spaces, matching Web's
  * Wave B (`#128`) board-scope logic:
  * - Excludes encrypted, withheld, and Cloud-AI-disabled spaces
- * - Excludes hidden/PIN-private spaces other than [currentVault]
+ * - Includes PIN and hidden ones, locked too: turning a board off from "all" has to keep theirs on. Only
+ *   [scopeToCurrentVaultOnly] lists are ever shown
  * - Uses server `configuredSources` (`GET /api/feeds/digest`) so empty boards in sibling Spaces are preserved
  *   when expanding `"All boards"` (`[]`) on toggle OFF, without leaking them into THIS Space's display list
  * - Skips the generic Dcard push-bridge placeholder (`kind == "push" && platform == "dcard"`) so
@@ -2699,10 +2723,10 @@ private fun collectEligibleBoardSourceKeys(
     val relevantVaults = if (scopeToCurrentVaultOnly) listOf(currentVault) else model.vaults
     for (v in relevantVaults) {
         if (requireOpenCloudAi) {
-            if (!v.allowsOpenCloudAi) continue
+            if (!v.allowsFeedAi) continue
         } else {
             if (v.isEncrypted || v.isWithheld) continue
-            if (v.id != currentVault.id && !v.allowsOpenCloudAi) continue
+            if (v.id != currentVault.id && !v.allowsFeedAi) continue
         }
         allowedVaultIds.add(v.id)
         for (alias in v.chat?.feed?.dcardBoards.orEmpty()) {

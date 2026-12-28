@@ -89,7 +89,11 @@ class StacksBacklinksAndDraftsUiTest {
         NotesUiTestEnv.awaitMainIdle {
             model.save(listOf(Entry(Entry.Kind.note, title = "Hub note", content = hubDoc, tags = emptyList())), SaveOptions(vaultId = "vault-u-demo"))
             stack(model, listOf(first, second))
-            model.refresh()
+        }
+        // Stacking goes on in the background, and makes the stack empty before it fills it.
+        NotesUiTestEnv.waitUntil {
+            NotesUiTestEnv.awaitMainIdle { model.refresh() }
+            model.cards.any { it.stack?.size == 2 }
         }
 
         val createdStack = model.cards.first { it.isStack }
@@ -97,7 +101,10 @@ class StacksBacklinksAndDraftsUiTest {
 
         NotesUiTestEnv.awaitMainIdle {
             model.reorderStack(createdStack, second.id, 0)
-            model.refresh()
+        }
+        NotesUiTestEnv.waitUntil {
+            NotesUiTestEnv.awaitMainIdle { model.refresh() }
+            model.card(createdStack.id)?.stack?.first() == second.id
         }
         val reorderedStack = model.card(createdStack.id)!!
         assertEquals(listOf(second.id, first.id), reorderedStack.stack)

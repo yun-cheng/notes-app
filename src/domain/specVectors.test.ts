@@ -9,9 +9,12 @@ import { parseDue, parseEntry } from './entry';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplay, type LockedDisplayStyle } from './lockedDisplay';
 import { toMarkdown, toPlainText } from './markdown';
 import { effectiveNotify, isMutedNow, isQuietNow, shouldNotifyVault, type NotifyMode, type QuietSchedule, type VaultNotify } from './notifications';
+import { noRoomForSources, toggleBatchAutoSummarize } from './feedDigest';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
+import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
 import type { Card, JSONNode, Repeat, TodoCard, Vault } from './types';
+import { unlockedPrivateFeedSpaces } from '../ui/feedDigestCache';
 import { mergeRemoteSeen, unreadBySpace, type SeenEntry } from '../ui/vaultSeen';
 
 const VECTORS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../spec/vectors');
@@ -488,5 +491,45 @@ describe('shared spec vectors (Web)', () => {
         `${c.name}: shouldNotify`,
       ).toBe(c.expectedNotify);
     }
+  });
+});
+
+describe('spec/vectors/feed-privacy.json', () => {
+  interface SpaceCase {
+    name: string;
+    vault: Partial<Vault>;
+    locked: boolean;
+    expectedAi: boolean;
+    expectedOpen: boolean;
+    expectedPrivate: boolean;
+  }
+  const { spaces } = loadJson<{ spaces: SpaceCase[] }>('feed-privacy.json');
+
+  it.each(requireNonEmpty(spaces, 'spaces'))('$name', (c) => {
+    const vault: Vault = { id: 'v1', name: 'Feed', owner_id: 'u1', lock: 'none', pin: null, hidden: false, ai_access: 'off', created_at: 1, ...c.vault };
+    expect(vaultAllowsFeedAi(vault)).toBe(c.expectedAi);
+    expect(vaultIsOpenToFeedAi(vault)).toBe(c.expectedOpen);
+    expect(unlockedPrivateFeedSpaces([vault], new Set(c.locked ? ['v1'] : []))).toEqual(c.expectedPrivate ? ['v1'] : []);
+  });
+});
+
+describe('spec/vectors/feed-board-ai.json', () => {
+  interface ToggleCase {
+    name: string;
+    enabled: boolean;
+    sources: string[];
+    known: string[];
+    targets: string[];
+    on: boolean;
+    expectedEnabled: boolean;
+    expectedSources: string[];
+    expectedNoRoom: boolean;
+  }
+  const { toggles } = loadJson<{ toggles: ToggleCase[] }>('feed-board-ai.json');
+
+  it.each(requireNonEmpty(toggles, 'toggles'))('$name', (c) => {
+    const after = toggleBatchAutoSummarize(c.enabled, c.sources, c.known, c.targets, c.on);
+    expect(after).toEqual({ enabled: c.expectedEnabled, sources: c.expectedSources });
+    expect(c.on && noRoomForSources({ enabled: c.enabled, sources: c.sources }, after)).toBe(c.expectedNoRoom);
   });
 });

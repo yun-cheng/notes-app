@@ -354,6 +354,7 @@ data class UpdateSpaceFeedResponse(
 data class ClearSpaceFeedsResponse(
     val cleared: Int = 0,
     val keptPinned: Int = 0,
+    val keptSaved: Int = 0,
     val hasMore: Boolean = false,
 )
 

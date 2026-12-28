@@ -18,6 +18,10 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
     enum class State { idle, syncing, offline, signedOut, error }
 
     data class Status(val state: State = State.idle, val pending: Int = 0, val lastSyncedAt: Long? = null, val problem: String? = null) {
+        /** The last sync didn't get what's new. One where the server only refused a change of ours still did. */
+        val couldNotSync: Boolean
+            get() = state == State.offline || state == State.signedOut || (state == State.error && problem != null)
+
         val summary: String
             get() {
                 val waiting = if (pending == 0) "" else "$pending ${if (pending == 1) "change" else "changes"} waiting"

@@ -186,6 +186,8 @@ data class FeedBriefing(
 data class FeedBriefingResponse(
     val briefing: FeedBriefing = FeedBriefing(),
     val usage: FeedAiUsage = FeedAiUsage(),
+    /** Made with posts of PIN or hidden spaces that were unlocked: never kept as the morning one. */
+    val includesPrivate: Boolean = false,
 )
 
 @Serializable
@@ -377,8 +379,14 @@ object FeedDigest {
         return clean
     }
 
+    /** How many boards can be chosen by name. The server keeps no more. */
+    const val MAX_CHOSEN_SOURCES = 40
+
+    /** What to say when boards were turned on and nothing came of it, as no more can be chosen by name. */
+    const val NO_MORE_SOURCES = "Only $MAX_CHOSEN_SOURCES boards can be chosen. Turn some off first."
+
     /** Sanitizes and deduplicates a list of normalized feed source/board keys. */
-    fun sanitizeSourceKeyList(raw: List<String>?, max: Int = 40): List<String> {
+    fun sanitizeSourceKeyList(raw: List<String>?, max: Int = MAX_CHOSEN_SOURCES): List<String> {
         if (raw.isNullOrEmpty()) return emptyList()
         val out = ArrayList<String>(minOf(raw.size, max))
         val seen = HashSet<String>()
@@ -560,9 +568,10 @@ object FeedDigest {
         if (!enabled) return false to emptyList()
         val sep = boardKey.indexOf(':')
         val barePlatform = if (sep > 0) boardKey.substring(0, sep) else ""
-        val known = sanitizeSourceKeyList(allKnownKeys)
+        // More than can be chosen, so that leaving `boardKey` out makes room for one past them.
+        val known = sanitizeSourceKeyList(allKnownKeys, 200)
         if (currentSources.isEmpty()) {
-            val remaining = known.filter { it != boardKey && (barePlatform.isEmpty() || it != barePlatform) }
+            val remaining = sanitizeSourceKeyList(known.filter { it != boardKey && (barePlatform.isEmpty() || it != barePlatform) })
             return if (remaining.isEmpty()) false to emptyList() else true to remaining
         }
         val expanded = ArrayList<String>(currentSources.size + 4)
@@ -592,13 +601,28 @@ object FeedDigest {
         rawTargetKeys: List<String>,
         nextOn: Boolean,
     ): Pair<Boolean, List<String>> {
-        val targets = sanitizeSourceKeyList(rawTargetKeys)
+        if (rawTargetKeys.isEmpty()) return enabled to sanitizeSourceKeyList(selectedSources)
+        val targets = sanitizeSourceKeyList(rawTargetKeys, rawTargetKeys.size)
+        if (nextOn) {
+            // Too many to choose by name, but it's every board there is, which is kept as "all boards".
+            val chosen = (if (enabled) sanitizeSourceKeyList(selectedSources) else emptyList()) + targets
+            if (chosen.toSet().size > MAX_CHOSEN_SOURCES && allKnownKeys.all { isSourceAutoSummarizeEnabled(true, chosen, it) }) {
+                return true to emptyList()
+            }
+        }
+        // Only so many are kept, so those turned off are left out before that: they'd take the places of boards elsewhere.
+        val off = targets.toSet()
+        val known = if (nextOn) allKnownKeys else allKnownKeys.filter { normalizeSourceKey(it) !in off }
         var state = enabled to sanitizeSourceKeyList(selectedSources)
         for (key in targets) {
-            state = togglePerBoardAutoSummarize(state.first, state.second, allKnownKeys, key, nextOn)
+            state = togglePerBoardAutoSummarize(state.first, state.second, known, key, nextOn)
         }
         return state
     }
+
+    /** Whether turning boards on, from [enabled] and [sources] to [after], did nothing for want of room. */
+    fun noRoomForSources(enabled: Boolean, sources: List<String>?, after: Pair<Boolean, List<String>>): Boolean =
+        enabled && after.second.size >= MAX_CHOSEN_SOURCES && after.second == sources.orEmpty()
 
     // ── Zero-AI Engagement, Velocity, Signals & Ranking (Wave B #127) ───────
 

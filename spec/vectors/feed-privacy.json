@@ -1,0 +1,15 @@
+{
+  "spaces": [
+    {"name": "an ordinary feed", "vault": {"chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": true, "expectedOpen": true, "expectedPrivate": false},
+    {"name": "a PIN keeps it off the screen, not from the server", "vault": {"lock": "pin", "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": true, "expectedOpen": false, "expectedPrivate": true},
+    {"name": "a locked one isn't told to the server", "vault": {"lock": "pin", "chat": {"feed": {"enabled": true}}}, "locked": true, "expectedAi": true, "expectedOpen": false, "expectedPrivate": false},
+    {"name": "hidden, with no PIN", "vault": {"hidden": true, "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": true, "expectedOpen": false, "expectedPrivate": true},
+    {"name": "a PIN of one's own on a shared one", "vault": {"pin": {"hash": "h"}, "role": "editor", "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": true, "expectedOpen": false, "expectedPrivate": true},
+    {"name": "members need a PIN, and this one has set it", "vault": {"members_need_pin": true, "role": "editor", "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": true, "expectedOpen": false, "expectedPrivate": true},
+    {"name": "a PIN this member hasn't set yet", "vault": {"members_need_pin": true, "withheld": true, "role": "editor", "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": false, "expectedOpen": false, "expectedPrivate": false},
+    {"name": "someone else's, whose owner may have a PIN on it", "vault": {"role": "editor", "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": true, "expectedOpen": true, "expectedPrivate": true},
+    {"name": "encrypted: no AI, but what was learned there may be named", "vault": {"lock": "pin", "encryption": {"v": 1}, "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": false, "expectedOpen": false, "expectedPrivate": true},
+    {"name": "cloud translation off", "vault": {"cloud_translate": false, "chat": {"feed": {"enabled": true}}}, "locked": false, "expectedAi": false, "expectedOpen": false, "expectedPrivate": true},
+    {"name": "not a feed", "vault": {"lock": "pin"}, "locked": false, "expectedAi": true, "expectedOpen": false, "expectedPrivate": false}
+  ]
+}

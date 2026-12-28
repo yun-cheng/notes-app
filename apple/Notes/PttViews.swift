@@ -680,6 +680,7 @@ struct PttCommentsView: View {
             summarizing = false
             summary = nil
             summaryError = nil
+            FeedCommentSummaries.shared.drop(cardId: targetCardId)
         } else {
             loading = true
             refreshing = false
@@ -724,8 +725,20 @@ struct PttCommentsView: View {
         }
     }
 
+    /// As the feed keeps it, for one made there to show here.
+    private var summaryLangKey: String {
+        FeedCommentSummaries.langKey(space: vault?.chat?.feed?.summaryLang, account: FeedAutoSummarizeStore.shared.prefs(for: model.accountId)?.lang)
+    }
+
+    /// Shows the summary made of these comments before, here or in the feed.
+    private func takeKeptSummary() {
+        guard summary == nil, !summarizing, cloudAiAllowed else { return }
+        summary = FeedCommentSummaries.shared.summary(account: model.accountId, cardId: card.id, langKey: summaryLangKey)
+    }
+
     @MainActor
     private func maybeAutoSummarizeComments() {
+        takeKeptSummary()
         guard !compact,
               cloudAiAllowed,
               canSummarize,
@@ -759,6 +772,7 @@ struct PttCommentsView: View {
             url: card.feed?.url,
             fallback: "zh-Hant"
         )
+        let langKey = summaryLangKey
         summarySeq += 1
         let seq = summarySeq
         autoSummarizedForCardId = targetCardId
@@ -773,6 +787,7 @@ struct PttCommentsView: View {
             let res = try await model.api.summarizePttComments(cardId: targetCardId, lang: lang, force: force)
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summary = res
+            FeedCommentSummaries.shared.put(account: targetAccountId, cardId: targetCardId, langKey: langKey, summary: res)
         } catch {
             guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summaryError = PttFeeds.friendlyError(error, fallback: "Could not summarize comments.")

@@ -1000,6 +1000,7 @@ public struct SyncSpaceFeedResponse: Codable, Sendable, Equatable {
 public struct ClearSpaceFeedResponse: Codable, Sendable, Equatable {
     public let cleared: Int
     public let keptPinned: Int
+    public var keptSaved: Int?
     public let hasMore: Bool?
 }
 
@@ -1560,10 +1561,13 @@ public struct FeedBriefing: Codable, Sendable, Equatable {
 public struct FeedBriefingResponse: Codable, Sendable, Equatable {
     public let briefing: FeedBriefing
     public let usage: FeedAiUsage
+    /// Made with posts of PIN or hidden spaces that were unlocked: never kept as the morning one.
+    public let includesPrivate: Bool?
 
-    public init(briefing: FeedBriefing, usage: FeedAiUsage) {
+    public init(briefing: FeedBriefing, usage: FeedAiUsage, includesPrivate: Bool? = nil) {
         self.briefing = briefing
         self.usage = usage
+        self.includesPrivate = includesPrivate
     }
 }
 
@@ -1759,6 +1763,7 @@ public extension ServerAPI {
         struct Body: Encodable, Sendable { let keepPinned: Bool }
         var totalCleared = 0
         var totalKeptPinned = 0
+        var totalKeptSaved = 0
         var lastHasMore = false
         for _ in 0..<25 {
             let res = try await feedJson(
@@ -1769,10 +1774,11 @@ public extension ServerAPI {
             )
             totalCleared += res.cleared
             totalKeptPinned = max(totalKeptPinned, res.keptPinned)
+            totalKeptSaved = max(totalKeptSaved, res.keptSaved ?? 0)
             lastHasMore = res.hasMore == true
             if !lastHasMore || res.cleared == 0 { break }
         }
-        return ClearSpaceFeedResponse(cleared: totalCleared, keptPinned: totalKeptPinned, hasMore: lastHasMore)
+        return ClearSpaceFeedResponse(cleared: totalCleared, keptPinned: totalKeptPinned, keptSaved: totalKeptSaved, hasMore: lastHasMore)
     }
 
     func deleteSpaceFeed(vaultId: String, feedId: String) async throws {
@@ -1855,11 +1861,14 @@ public extension ServerAPI {
         )
     }
 
-    func fetchFeedDigest(vaultId: String? = nil, limit: Int? = nil, lang: String? = nil) async throws -> FeedDigestStateResponse {
+    /// `privateSpaces` are the unlocked ones of `Vault.unlockedPrivateFeeds`: sending it, even empty, says this app shows
+    /// nothing of a space while it's locked.
+    func fetchFeedDigest(vaultId: String? = nil, limit: Int? = nil, lang: String? = nil, privateSpaces: [String]) async throws -> FeedDigestStateResponse {
         var params: [String] = []
         if let vaultId, !vaultId.isEmpty { params.append("vaultId=\(Self.feedQueryPart(vaultId))") }
         if let limit { params.append("limit=\(max(1, min(400, limit)))") }
         if let lang, !lang.isEmpty { params.append("lang=\(Self.feedQueryPart(lang))") }
+        params.append("private=\(Self.feedQueryPart(privateSpaces.prefix(50).joined(separator: ",")))")
         let q = params.isEmpty ? "" : "?\(params.joined(separator: "&"))"
         return try await feedJson(FeedDigestStateResponse.self, "/feeds/digest\(q)")
     }
@@ -1943,6 +1952,7 @@ public extension ServerAPI {
         windowKey: String = "30d",
         label: String? = nil,
         vaultId: String? = nil,
+        privateSpaces: [String] = [],
         lang: String? = nil
     ) async throws -> FeedAskResponse {
         struct Body: Encodable, Sendable {
@@ -1950,6 +1960,7 @@ public extension ServerAPI {
             let windowKey: String
             let label: String?
             let vaultId: String?
+            let privateSpaces: [String]
             let lang: String?
         }
         return try await feedJson(
@@ -1961,6 +1972,7 @@ public extension ServerAPI {
                 windowKey: windowKey,
                 label: label?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                 vaultId: vaultId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                privateSpaces: Array(privateSpaces.prefix(50)),
                 lang: lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             )
         )
@@ -1970,6 +1982,7 @@ public extension ServerAPI {
         windowKey: String = "7d",
         label: String? = nil,
         vaultId: String? = nil,
+        privateSpaces: [String] = [],
         lang: String? = nil,
         force: Bool = false
     ) async throws -> FeedBriefingResponse {
@@ -1977,6 +1990,7 @@ public extension ServerAPI {
             let windowKey: String
             let label: String?
             let vaultId: String?
+            let privateSpaces: [String]
             let lang: String?
             let force: Bool?
         }
@@ -1988,6 +2002,7 @@ public extension ServerAPI {
                 windowKey: windowKey,
                 label: label?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                 vaultId: vaultId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                privateSpaces: Array(privateSpaces.prefix(50)),
                 lang: lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                 force: force ? true : nil
             )

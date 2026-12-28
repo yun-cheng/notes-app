@@ -72,6 +72,7 @@ import kotlinx.coroutines.launch
  *   clickable source post citations, and `latestMorningBriefing` cache reuse.
  * - Ask My Feed (`POST /api/feeds/ask`) with monotonic stale-response protection, clickable
  *   citations (marking cards engaged before opening), and strict E2EE / locked / Cloud-AI fail-closed guards.
+ * - With no [vault], over all feeds: it may be about the PIN and hidden ones unlocked now, so it goes as one is locked.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -93,7 +94,10 @@ fun FeedNewsroomSheet(
     val cardAiById = remember(accountId, interactRev) { FeedInteractionsStore.cardAiSnapshot(accountId) }
     val morningBriefing = remember(accountId, interactRev) { FeedInteractionsStore.latestMorningBriefingOf(accountId) }
 
-    val cloudAiAllowed = vault != null && vault.allowsOpenCloudAi && !model.viewOnly
+    val aiFeeds = model.vaults.filter { it.isFeedSpace && model.mayUseFeedAi(it.id) }
+    val cloudAiAllowed = !model.viewOnly && if (vault != null) model.mayUseFeedAi(vault.id) else aiFeeds.isNotEmpty()
+    /** What a briefing over all feeds may be about: it's asked for again as this changes. */
+    val feedScope = if (vault != null) emptyList() else aiFeeds.map { it.id to it.isOpenToFeedAi }
     val cardById = remember(cards) { cards.associateBy { it.id } }
     val platforms = remember(cards) {
         cards.mapNotNull { it.feed?.platform?.trim()?.lowercase()?.takeIf(String::isNotEmpty) }.distinct()
@@ -125,12 +129,10 @@ fun FeedNewsroomSheet(
     }
 
     fun loadBriefing(force: Boolean) {
-        val activeVault = vault ?: return
         if (!cloudAiAllowed || cards.isEmpty()) return
-        // Only reuse cached morning briefing when its scopeKey explicitly matches this vault (never cross-space/global).
-        val expectedScope = "vault:${activeVault.id}"
-        if (!force && windowKey == "24h" && selectedLabel == null && morningBriefing != null &&
-            morningBriefing.scopeKey == expectedScope &&
+        // The morning briefing is over all feeds but the PIN and hidden ones, so it's only used there while none is unlocked.
+        val morningFits = vault == null && aiFeeds.all { it.isOpenToFeedAi }
+        if (!force && windowKey == "24h" && selectedLabel == null && morningBriefing != null && morningFits &&
             (morningBriefing.lang.isBlank() || TranslationCore.sameLanguageCode(morningBriefing.lang, effectiveLang))
         ) {
             briefingReqSeq++
@@ -141,7 +143,7 @@ fun FeedNewsroomSheet(
         }
         val seq = ++briefingReqSeq
         val targetAcc = accountId
-        val targetVaultId = activeVault.id
+        val targetVaultId = vault?.id
         val targetWin = windowKey
         val targetLabel = selectedLabel
         val targetLang = effectiveLang
@@ -155,6 +157,7 @@ fun FeedNewsroomSheet(
                     vaultId = targetVaultId,
                     lang = targetLang,
                     force = force,
+                    privateSpaces = if (targetVaultId == null) model.unlockedPrivateFeeds else emptyList(),
                 )
                 if (seq == briefingReqSeq && model.accountId == targetAcc) {
                     briefing = res.briefing
@@ -172,12 +175,11 @@ fun FeedNewsroomSheet(
     }
 
     fun submitAsk() {
-        val activeVault = vault ?: return
         val q = question.trim()
         if (!cloudAiAllowed || askLoading || q.length < 2) return
         val seq = ++askReqSeq
         val targetAcc = accountId
-        val targetVaultId = activeVault.id
+        val targetVaultId = vault?.id
         val targetWin = windowKey
         val targetLabel = selectedLabel
         val targetLang = effectiveLang
@@ -191,6 +193,7 @@ fun FeedNewsroomSheet(
                     label = targetLabel,
                     vaultId = targetVaultId,
                     lang = targetLang,
+                    privateSpaces = if (targetVaultId == null) model.unlockedPrivateFeeds else emptyList(),
                 )
                 if (seq == askReqSeq && model.accountId == targetAcc) {
                     askResult = res
@@ -207,8 +210,16 @@ fun FeedNewsroomSheet(
         }
     }
 
-    // Clear stale Ask & Briefing state and auto-load briefing whenever vault, window, language, or topic label changes.
-    LaunchedEffect(vault?.id, windowKey, selectedLabel, cloudAiAllowed, effectiveLang, cards.isNotEmpty()) {
+    // The topic picked may be from a feed that has just been locked.
+    var feedsBefore by remember(vault?.id) { mutableStateOf(feedScope) }
+    LaunchedEffect(feedScope) {
+        if (!feedScope.map { it.first }.containsAll(feedsBefore.map { it.first })) selectedLabel = null
+        feedsBefore = feedScope
+    }
+
+    // Clear stale Ask & Briefing state and auto-load briefing whenever vault, window, language, topic label or, over all
+    // feeds, which of them may be used changes.
+    LaunchedEffect(vault?.id, windowKey, selectedLabel, cloudAiAllowed, effectiveLang, cards.isNotEmpty(), feedScope) {
         askReqSeq++
         askResult = null
         askError = null
@@ -254,7 +265,7 @@ fun FeedNewsroomSheet(
                     ) {
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp), tint = Theme.accent)
                         Column(Modifier.weight(1f)) {
-                            Text("Briefing & Ask", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                            Text("Briefing & Trends", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
                             vault?.name?.takeIf { it.isNotBlank() }?.let {
                                 Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

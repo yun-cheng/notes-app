@@ -137,17 +137,10 @@ public struct FeedDigestCacheEngine: Sendable {
         return vaultId
     }
 
-    /// Strict privacy eligibility gate: encrypted, PIN-locked, hidden, withheld, locked, or Cloud-AI-off spaces
-    /// must NEVER be persisted to disk or merged into the global `"__all__"` cache scope.
+    /// Whether a space's summaries may be made, shown and kept in memory: a PIN or hidden one's too, while it's unlocked.
+    /// Only an open one's are written to the device (`encodePersisted`).
     public static func isVaultEligible(_ vault: Vault, lockedVaults: Set<String>) -> Bool {
-        !vault.isEncrypted
-            && vault.lock != .pin
-            && vault.pin == nil
-            && !vault.hidden
-            && vault.members_need_pin != true
-            && !vault.isWithheld
-            && !lockedVaults.contains(vault.id)
-            && vault.allowsCloudTranslate
+        vault.allowsFeedAi && !lockedVaults.contains(vault.id)
     }
 
     public static func isFresh(_ entry: FeedDigestCacheEntry?, nowMs: Int64) -> Bool {
@@ -218,9 +211,20 @@ public struct FeedDigestCacheEngine: Sendable {
         accounts[accountId] = state
     }
 
-    public func encodePersisted(accountId: String, nowMs: Int64) -> Data? {
+    /// What's written to the device, where it stays while spaces are locked: so only what's from `openVaultIds`, the spaces
+    /// with no PIN that aren't hidden (`Vault.isOpenToFeedAi`).
+    public func encodePersisted(accountId: String, openVaultIds: Set<String>, nowMs: Int64) -> Data? {
         guard Self.isValidAccount(accountId), let state = accounts[accountId] else { return nil }
-        let candidates = state.scopes.values.filter { $0.persistable }
+        let candidates: [FeedDigestCacheEntry] = state.scopes.values.compactMap { entry in
+            guard entry.persistable else { return nil }
+            guard entry.scopeKey == Self.allScopeKey else { return openVaultIds.contains(entry.scopeKey) ? entry : nil }
+            var all = entry
+            all.enrichments = entry.enrichments.filter { openVaultIds.contains($0.value.vaultId) }
+            guard !all.enrichments.isEmpty else { return nil }
+            all.votes = entry.votes.filter { all.enrichments[$0.key] != nil }
+            all.saved = entry.saved.filter { all.enrichments[$0.key] != nil }
+            return all
+        }
         guard !candidates.isEmpty else { return nil }
         // Never let empty background-warmed spaces evict active spaces that hold summaries.
         let ordered = candidates.sorted { a, b in
@@ -625,7 +629,7 @@ public struct FeedDigestCacheEngine: Sendable {
         accounts[accountId] = state
     }
 
-    /// Strips any scopes or enrichments belonging to vaults that are no longer privacy-eligible.
+    /// Strips any scopes or enrichments of vaults that are locked, or no longer allow feed AI.
     @discardableResult
     public mutating func pruneIneligible(accountId: String, eligibleVaultIds: Set<String>) -> Bool {
         guard Self.isValidAccount(accountId), var state = accounts[accountId] else { return false }
@@ -658,10 +662,12 @@ public struct FeedDigestCacheEngine: Sendable {
         return changed
     }
 
+    /// Forgets the locked spaces', in every account. The rest stay: another PIN space still unlocked has no copy on the
+    /// device to come back from.
     public mutating func clearMemoryOnLock(lockedVaultIds: Set<String>) {
-        // Drop all in-memory scopes on lock so no cached summaries linger in RAM.
-        accounts.removeAll()
-        _ = lockedVaultIds
+        for accountId in Array(accounts.keys) {
+            for vaultId in lockedVaultIds { clearForVault(accountId: accountId, vaultId: vaultId) }
+        }
     }
 
     public mutating func clear(accountId: String? = nil) {

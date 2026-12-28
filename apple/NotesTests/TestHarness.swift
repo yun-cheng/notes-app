@@ -45,6 +45,8 @@ final class FakeNotesHttpServer: Sendable {
         var shortMediaCalls: [(url: String, password: String?, candidates: [String]?)] = []
         var fetchImageCalls: [String] = []
         var feedDigestCalls = 0
+        /// The `private` each asked with: nil when it wasn't sent.
+        var feedDigestPrivate: [String?] = []
         var feedEnrichments: [FeedCardAi] = []
         var feedEnrichCalls: [(cardIds: [String], lang: String?, force: Bool)] = []
         var feedVotes: [String: Int] = [:]
@@ -771,6 +773,7 @@ final class FakeNotesHttpServer: Sendable {
             }
             if path == "/api/feeds/digest" && method == "GET" {
                 s.feedDigestCalls += 1
+                s.feedDigestPrivate.append(queryParam("private", in: query))
                 return encodeJSON(FeedDigestStateResponse(
                     enrichments: s.feedEnrichments,
                     profile: s.feedTasteProfile,

@@ -792,13 +792,17 @@ public enum DcardFeeds {
             return nil
         }
         let comps = url.path().split(separator: "/").map(String.init)
-        if comps.count >= 4, comps[0].lowercased() == "f", comps[2].lowercased() == "p",
-           isDcardPostId(comps[3]) {
-            let forum = comps[1].lowercased()
-            return (forum, comps[3], "https://www.dcard.tw/f/\(forum)/p/\(comps[3])")
+        // The title may follow the number: `/p/250000999-some-title`.
+        func postId(_ part: String) -> String? {
+            let id = String(part.prefix { $0 != "-" })
+            return isDcardPostId(id) ? id : nil
         }
-        if comps.count >= 2, comps[0].lowercased() == "p", isDcardPostId(comps[1]) {
-            return (nil, comps[1], "https://www.dcard.tw/p/\(comps[1])")
+        if comps.count >= 4, comps[0].lowercased() == "f", comps[2].lowercased() == "p", let id = postId(comps[3]) {
+            let forum = comps[1].lowercased()
+            return (forum, id, "https://www.dcard.tw/f/\(forum)/p/\(id)")
+        }
+        if comps.count >= 2, comps[0].lowercased() == "p", let id = postId(comps[1]) {
+            return (nil, id, "https://www.dcard.tw/p/\(id)")
         }
         return nil
     }
@@ -2411,8 +2415,11 @@ public enum FeedDigest {
         return String(collapseSpaces(trimmed).prefix(64))
     }
 
+    /// How many boards can be chosen by name. The server keeps no more.
+    public static let maxChosenSources = 40
+
     /// Sanitizes and deduplicates a list of normalized feed source/board keys (e.g. `ptt:stock`, `dcard:tech_job`).
-    public static func sanitizeSourceKeyList(_ raw: [String]?, max maxItems: Int = 40) -> [String] {
+    public static func sanitizeSourceKeyList(_ raw: [String]?, max maxItems: Int = maxChosenSources) -> [String] {
         guard let raw, !raw.isEmpty, maxItems > 0 else { return [] }
         var seen = Set<String>()
         var out: [String] = []
@@ -2645,9 +2652,10 @@ public enum FeedDigest {
             }
             return ""
         }()
-        let known = sanitizeSourceKeyList(allKnownKeys)
+        // More than can be chosen, so that leaving `boardKey` out makes room for one past them.
+        let known = sanitizeSourceKeyList(allKnownKeys, max: 200)
         if currentSources.isEmpty {
-            let remaining = known.filter { $0 != boardKey && (barePlatform.isEmpty || $0 != barePlatform) }
+            let remaining = sanitizeSourceKeyList(known.filter { $0 != boardKey && (barePlatform.isEmpty || $0 != barePlatform) })
             if remaining.isEmpty { return (false, []) }
             return (true, remaining)
         }
@@ -2677,18 +2685,36 @@ public enum FeedDigest {
         rawTargetKeys: [String],
         nextOn: Bool
     ) -> (enabled: Bool, sources: [String]) {
-        let targets = sanitizeSourceKeyList(rawTargetKeys)
+        let targets = sanitizeSourceKeyList(rawTargetKeys, max: rawTargetKeys.count)
+        if nextOn {
+            // Too many to choose by name, but it's every board there is, which is kept as "all boards".
+            let chosen = (enabled == true ? sanitizeSourceKeyList(selectedSources) : []) + targets
+            if Set(chosen).count > maxChosenSources,
+               allKnownKeys.allSatisfy({ isSourceAutoSummarizeEnabled(enabled: true, selectedSources: chosen, sourceKey: $0) }) {
+                return (true, [])
+            }
+        }
+        // Only so many are kept, so those turned off are left out before that: they'd take the places of boards elsewhere.
+        let known = nextOn ? allKnownKeys : allKnownKeys.filter { !targets.contains(normalizeSourceKey($0)) }
         var state = (enabled: enabled == true, sources: sanitizeSourceKeyList(selectedSources))
         for key in targets {
             state = togglePerBoardAutoSummarize(
                 enabled: state.enabled,
                 selectedSources: state.sources,
-                allKnownKeys: allKnownKeys,
+                allKnownKeys: known,
                 rawBoardKey: key,
                 nextOn: nextOn
             )
         }
         return state
+    }
+
+    /// What to say when boards were turned on and nothing came of it, as no more can be chosen by name.
+    public static let noMoreSources = "Only \(maxChosenSources) boards can be chosen. Turn some off first."
+
+    /// Whether turning boards on, from `before` to `after`, did nothing for want of room.
+    public static func noRoomForSources(before: (enabled: Bool?, sources: [String]?), after: (enabled: Bool, sources: [String])) -> Bool {
+        before.enabled == true && after.sources.count >= maxChosenSources && after.sources == (before.sources ?? [])
     }
 
     /// Whether a canonical source/board key supports AI comment summaries (PTT & Dcard).

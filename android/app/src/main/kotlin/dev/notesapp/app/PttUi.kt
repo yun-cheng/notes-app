@@ -306,7 +306,7 @@ fun PttCommentsSection(
     val vault = model.vault(card.vaultId)
     // Fail closed: never query the server PTT comments endpoint for encrypted, withheld, or unresolved spaces.
     if (vault == null || vault.isEncrypted || vault.isWithheld) return
-    val cloudAiAllowed = !model.viewOnly && vault.allowsOpenCloudAi && !card.archived && !card.template
+    val cloudAiAllowed = !model.viewOnly && model.mayUseFeedAi(vault.id) && !card.archived && !card.template
     val canBlockAuthors = !model.viewOnly && vault.isAdmin && vault.isFeedSpace
     val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
     val spaceSummaryLang = vault.chat?.feed?.summaryLang.orEmpty()
@@ -323,7 +323,8 @@ fun PttCommentsSection(
     var peekedBlocked by remember(card.id) { mutableStateOf<Set<Int>>(emptySet()) }
     var showImages by remember(card.id) { mutableStateOf(true) }
     var showAll by remember(card.id) { mutableStateOf(false) }
-    var summary by remember(card.id) { mutableStateOf<PttCommentsSummaryResponse?>(null) }
+    val summaryLangKey = FeedCommentSummaries.langKey(spaceSummaryLang, autoSummarizePrefs?.lang)
+    val summary = model.commentSummaries.of(card.id, summaryLangKey)
     var summarizing by remember(card.id) { mutableStateOf(false) }
     var summaryError by remember(card.id) { mutableStateOf<String?>(null) }
     var reqSeq by remember(card.id) { mutableIntStateOf(0) }
@@ -366,7 +367,7 @@ fun PttCommentsSection(
             refreshing = true
             summarySeq++
             summarizing = false
-            summary = null
+            model.commentSummaries.drop(targetCardId)
             summaryError = null
         } else {
             loading = true
@@ -394,6 +395,7 @@ fun PttCommentsSection(
     fun runSummary(force: Boolean) {
         if (!cloudAiAllowed || summarizing || loading || refreshing || data?.comments.isNullOrEmpty()) return
         val seq = ++summarySeq
+        val langKey = summaryLangKey
         val targetId = card.id
         val targetAccountId = model.accountId
         autoSummarizedFor = targetId
@@ -403,7 +405,7 @@ fun PttCommentsSection(
             try {
                 // Omit `lang` so server resolves `vault.chat.feed.summaryLang` -> `profile.lang` -> `zh-Hant` (PR #136).
                 val res = model.api.summarizePttComments(targetId, lang = null, force = force)
-                if (seq == summarySeq && model.accountId == targetAccountId) summary = res
+                if (seq == summarySeq && model.accountId == targetAccountId) model.commentSummaries.put(card, langKey, res)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -427,7 +429,6 @@ fun PttCommentsSection(
     val normProfileLang = dev.notesapp.core.SpaceFeedSettings.canonicalFeedLang(autoSummarizePrefs?.lang)
     LaunchedEffect(normSpaceLang, normProfileLang) {
         summarySeq++
-        summary = null
         summarizing = false
         summaryError = null
         autoSummarizedFor = null
@@ -436,7 +437,7 @@ fun PttCommentsSection(
     LaunchedEffect(cloudAiAllowed) {
         if (!cloudAiAllowed) {
             summarySeq++
-            summary = null
+            model.commentSummaries.drop(card.id)
             summarizing = false
             summaryError = null
         }
@@ -445,7 +446,6 @@ fun PttCommentsSection(
     LaunchedEffect(card.id) {
         summarySeq++
         data = null
-        summary = null
         summarizing = false
         summaryError = null
         autoSummarizedFor = null

@@ -673,6 +673,17 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
     public var allowsCloudTranslate: Bool { !isEncrypted && cloud_translate != false }
     public var allowsPhotoOcr: Bool { !isEncrypted && photo_ocr != false }
+    /// Whether a feed's posts here may be summarized, voted on and saved. A PIN keeps a space off the screen, not from the
+    /// server; only encryption does that. What shows while it's locked is up to where it's shown.
+    public var allowsFeedAi: Bool { !isWithheld && allowsCloudTranslate }
+    /// Whether a space with feed AI also has no PIN and isn't hidden, so what's made from it may show, and be kept, at any time.
+    public var isOpenToFeedAi: Bool { allowsFeedAi && !isPrivate && pin == nil && !hidden && !needsMemberPins }
+    /// The Feed Spaces with a PIN, or hidden, that are unlocked now, and other people's, whose owner may have a PIN on it that
+    /// isn't told here. Encrypted ones too: the server uses none of their posts, but only names what was learned while no such
+    /// space is locked.
+    public static func unlockedPrivateFeeds(_ vaults: [Vault], locked: Set<String>) -> [String] {
+        vaults.filter { $0.isFeedSpace && !$0.isWithheld && !locked.contains($0.id) && (!$0.isOpenToFeedAi || !$0.isOwner) }.map(\.id)
+    }
     public var isOwner: Bool { (role ?? .owner) == .owner }
     public var isAdmin: Bool { let r = role ?? .owner; return r == .owner || r == .admin }
     public var canPost: Bool {

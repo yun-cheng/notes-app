@@ -9,6 +9,8 @@ import dev.notesapp.core.CardRecord
 import dev.notesapp.core.DetectedFace
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FaceBox
+import dev.notesapp.core.FeedReadOutbox
+import dev.notesapp.core.FeedReads
 import dev.notesapp.core.PeopleData
 import dev.notesapp.core.PersonRecord
 import dev.notesapp.core.SpaceFeedSettings
@@ -57,13 +59,20 @@ class AndroidAuditAppRegressionTest {
     @Test
     fun settingsReadFeedIdsPreserveOrderAndAccountPrefsAreIsolated() {
         Settings.init(context)
-        val ids = LinkedHashSet<String>()
-        for (i in 1..2050) ids.add("card-$i")
-        Settings.saveReadFeedIds("acc-order", ids)
-        val loaded = Settings.readFeedIds("acc-order")
+        // As an earlier version left them: in the order read, without their times.
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+            .putString("readFeedIdsOrdered:acc-order", (1..2000).joinToString("\n") { "card-$it" }).commit()
+        val earlier = Settings.feedReadTimes("acc-order")
+        assertEquals(2000, earlier.size)
+        val marked = assertNotNull(FeedReads.markRead(earlier, "card-new", 1_766_900_000_000L))
+        Settings.saveFeedReadTimes("acc-order", marked.times)
+        val loaded = Settings.feedReadTimes("acc-order")
         assertEquals(2000, loaded.size)
-        assertFalse("card-1" in loaded, "Oldest read feed IDs should be evicted first")
-        assertTrue("card-2050" in loaded, "Most recently read feed ID must be retained")
+        assertFalse("card-1" in loaded, "The post read longest ago is dropped first")
+        assertEquals(1_766_900_000_000L, loaded["card-new"])
+        Settings.saveFeedReadOutbox("acc-order", FeedReadOutbox().queue(marked.change).received(5L))
+        assertEquals(marked.change, Settings.feedReadOutbox("acc-order").pending["card-new"])
+        assertEquals(5L, Settings.feedReadOutbox("acc-order").cursor)
 
         Settings.bindAccount("acc-A")
         Settings.setPlaceChoice("v-secret", "on")
@@ -73,7 +82,8 @@ class AndroidAuditAppRegressionTest {
         assertNull(Settings.placeChoices["v-secret"], "Account A's placeChoices must not leak into Account B")
 
         Settings.clearAccount("acc-order")
-        assertTrue(Settings.readFeedIds("acc-order").isEmpty())
+        assertTrue(Settings.feedReadTimes("acc-order").isEmpty())
+        assertEquals(FeedReadOutbox(), Settings.feedReadOutbox("acc-order"))
     }
 
     @Test

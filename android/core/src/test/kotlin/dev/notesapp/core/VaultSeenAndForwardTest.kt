@@ -197,10 +197,10 @@ class VaultSeenAndForwardTest {
             StreamItem(card("c4", "v", 300L, "other"), "2026-12-12", 300L),
             StreamItem(card("c5", "v", 400L, "other"), "2026-12-12", 400L),
         )
-        val div = VaultSeen.unreadDivider(items, prevSeen = 150L, isShared = true, accountId = "me")
+        val div = VaultSeen.unreadDivider(items, prevSeen = SeenEntry(150L), isShared = true, accountId = "me")
         assertEquals(UnreadDivider("c4", 2), div)
         assertEquals("2 unread messages", div?.label)
-        assertNull(VaultSeen.unreadDivider(items, prevSeen = 0L, isShared = false, accountId = "me"))
+        assertNull(VaultSeen.unreadDivider(items, prevSeen = null, isShared = false, accountId = "me"))
     }
 
     @Test

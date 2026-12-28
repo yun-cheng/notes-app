@@ -5,10 +5,15 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.notesapp.core.FeedReadOutbox
 import dev.notesapp.core.FolderTab
+import dev.notesapp.core.j
 import dev.notesapp.core.json
+import dev.notesapp.core.long
+import dev.notesapp.core.parseJson
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonObject
 
 /** Settings kept on this device only, as the web app keeps them in the browser: how previews show and how Copy copies. */
 object Settings {
@@ -71,33 +76,40 @@ object Settings {
 
     fun lastSpaceAs(accountId: String, id: String) { if (lastSpace(accountId) != id) save("lastSpace:$accountId", id) }
 
-    /** Per-account ordered set of feed post card IDs opened/read on this device (LRU-capped at 2000). */
-    fun readFeedIds(accountId: String): Set<String> {
-        if (accountId.isBlank()) return emptySet()
-        val ordered = prefs?.getString("readFeedIdsOrdered:$accountId", null)
-        if (ordered != null) {
-            if (ordered.isEmpty()) return emptySet()
-            return ordered.split('\n').filterTo(LinkedHashSet()) { it.isNotEmpty() }
+    /** Which feed posts the account has read, and when (`FeedReads`). */
+    fun feedReadTimes(accountId: String): Map<String, Long> {
+        if (accountId.isBlank()) return emptyMap()
+        val saved = prefs?.getString("feedReadTimes:$accountId", null)
+        if (saved != null) {
+            return (parseJson(saved) as? JsonObject).orEmpty()
+                .mapNotNull { (id, at) -> at.long?.let { id to it } }.toMap()
         }
-        // Migrate legacy unordered StringSet once.
-        return prefs?.getStringSet("readFeedIds:$accountId", null)?.toCollection(LinkedHashSet()) ?: emptySet()
+        // Kept by earlier versions without their times: numbered in order, so older than any real time.
+        val ordered = prefs?.getString("readFeedIdsOrdered:$accountId", null)?.split('\n')?.filter { it.isNotEmpty() }
+            ?: prefs?.getStringSet("readFeedIds:$accountId", null)?.toList()
+            ?: return emptyMap()
+        return ordered.withIndex().associate { (i, id) -> id to i + 1L }
     }
 
-    fun saveReadFeedIds(accountId: String, ids: Set<String>) {
+    fun saveFeedReadTimes(accountId: String, times: Map<String, Long>) {
         if (accountId.isBlank()) return
-        val list = if (ids.size > 2000) ids.toList().takeLast(2000) else ids.toList()
+        val saved = JsonObject(times.mapValues { j(it.value) })
         prefs?.edit()
-            ?.putString("readFeedIdsOrdered:$accountId", list.joinToString("\n"))
-            ?.remove("readFeedIds:$accountId")
-            ?.apply()
-    }
-
-    fun clearReadFeedIds(accountId: String) {
-        if (accountId.isBlank()) return
-        prefs?.edit()
+            ?.putString("feedReadTimes:$accountId", saved.toString())
             ?.remove("readFeedIdsOrdered:$accountId")
             ?.remove("readFeedIds:$accountId")
             ?.apply()
+    }
+
+    /** What's read or marked unread here and still to be sent to the account's other devices. */
+    fun feedReadOutbox(accountId: String): FeedReadOutbox {
+        val saved = prefs?.getString("feedReadOutbox:$accountId", null) ?: return FeedReadOutbox()
+        return runCatching { json.decodeFromString(FeedReadOutbox.serializer(), saved) }.getOrDefault(FeedReadOutbox())
+    }
+
+    fun saveFeedReadOutbox(accountId: String, outbox: FeedReadOutbox) {
+        if (accountId.isBlank()) return
+        save("feedReadOutbox:$accountId", json.encodeToString(FeedReadOutbox.serializer(), outbox))
     }
 
     /** Clears all account-scoped preferences when an account is signed out and wiped. */
@@ -105,6 +117,8 @@ object Settings {
         if (accountId.isBlank()) return
         prefs?.edit()
             ?.remove("lastSpace:$accountId")
+            ?.remove("feedReadTimes:$accountId")
+            ?.remove("feedReadOutbox:$accountId")
             ?.remove("readFeedIdsOrdered:$accountId")
             ?.remove("readFeedIds:$accountId")
             ?.remove("features:$accountId")

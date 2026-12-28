@@ -245,6 +245,7 @@ final class UITestLoopbackServer: Sendable {
             if path.hasPrefix("/api/vaults/") && path.hasSuffix("/events") {
                 return (200, "application/json", Data(#"{"events":[]}"#.utf8))
             }
+            if path == "/api/feeds/reads" { return (200, "application/json", Data(#"{"reads":[],"at":1}"#.utf8)) }
             if path == "/api/drafts" {
                 return (200, "application/json", Data(#"{"drafts":[],"at":1}"#.utf8))
             }

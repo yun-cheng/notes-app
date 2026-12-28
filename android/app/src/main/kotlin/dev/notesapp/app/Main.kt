@@ -440,6 +440,7 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
             return
         }
     }
+    SpaceLayoutSeen(model, page)
     when (page) {
         // On a wide screen the bare journal opens the space last open here, or Quick notes, as no stream mixes every
         // space. (A phone shows its list of spaces instead.)
@@ -716,7 +717,7 @@ private fun Sidebar(
                         }
                     }
                 },
-                onMarkRead = { model.markVaultSeen(vault.id, System.currentTimeMillis()) },
+                onMarkRead = { model.markVaultSeen(vault.id, System.currentTimeMillis(), model.newestIn(vault.id).feedAt) },
                 onMarkUnread = if (!vault.isWithheld) {
                     { model.markVaultUnread(vault.id) }
                 } else null,
@@ -738,6 +739,7 @@ private fun Sidebar(
                     }
                 },
             ) {
+                if (selected) model.revisit(vault.id)
                 go(Page.forSpace(vault, vault.id in model.lockedVaults))
             }
         }
@@ -1719,4 +1721,28 @@ private fun pageTop(): Dp = if (LocalUnderBanner.current) 0.dp else statusBarTop
 @Composable
 fun statusBarTop(): Dp = with(androidx.compose.ui.platform.LocalDensity.current) {
     androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp()
+}
+
+/**
+ * Marks a space seen when it's opened in another layout than the journal's, which marks its own: a space that opens as
+ * Photos, Files or a map would otherwise keep its unread badge for good. Only in the layout it opens in, as looking at the
+ * photos of a chat isn't reading it. The web's `useSpaceLayoutSeen`.
+ */
+@Composable
+private fun SpaceLayoutSeen(model: AppModel, page: Page) {
+    val vault = page.scopedVaultId?.takeIf { it !in model.lockedVaults }?.let(model::vault)
+        ?.takeIf { !it.isWithheld && page !is Page.Journal && Page.forSpace(it, false)::class == page::class }
+    var opened by remember { mutableStateOf("") }
+    LaunchedEffect(vault?.id, if (vault == null) 0 else model.cardsVersion) {
+        val justOpened = opened != vault?.id.orEmpty()
+        opened = vault?.id.orEmpty()
+        if (vault == null) return@LaunchedEffect
+        val newest = model.newestIn(vault.id)
+        // Marked unread by hand while it's open, it stays so until it's opened again.
+        val manual = model.isVaultManuallyUnread(vault.id)
+        val counts = (vault.members ?: 1) > 1 || (vault.isChatSpace && !vault.isSavedMessages) || newest.feedAt > 0L
+        if (if (manual) justOpened else counts && newest.at > 0L) {
+            model.markVaultSeen(vault.id, if (newest.at > 0L) newest.at else System.currentTimeMillis(), newest.feedAt)
+        }
+    }
 }

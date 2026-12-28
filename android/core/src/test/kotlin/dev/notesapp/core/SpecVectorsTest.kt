@@ -271,9 +271,9 @@ class SpecVectorsTest {
             val name = requireStr(c, "name", "unread-counts mergeRemote")
             val localElem = c["local"]
             val local = if (localElem == null || localElem is JsonNull) null
-            else SeenEntry(at = requireLong(localElem, "at", name), unread = requireBool(localElem, "unread", name))
+            else SeenEntry(at = requireLong(localElem, "at", name), unread = requireBool(localElem, "unread", name), feedAt = optionalLong(localElem, "feedAt", name) ?: 0L)
             val remoteElem = assertNotNull(c["remote"], "Missing remote in $name")
-            val remote = SeenEntry(at = requireLong(remoteElem, "at", name), unread = requireBool(remoteElem, "unread", name))
+            val remote = SeenEntry(at = requireLong(remoteElem, "at", name), unread = requireBool(remoteElem, "unread", name), feedAt = optionalLong(remoteElem, "feedAt", name) ?: 0L)
             val merged = VaultSeen.mergeRemote(local, remote)
             assertEquals(requireBool(c, "expectedChanged", name), merged != null, "$name: changed")
             val expectedElem = c["expected"]
@@ -282,6 +282,7 @@ class SpecVectorsTest {
             } else {
                 val actual = assertNotNull(merged, name)
                 assertEquals(requireLong(expectedElem, "at", name), actual.at, "$name: at")
+                assertEquals(optionalLong(expectedElem, "feedAt", name) ?: 0L, actual.feedAt, "$name: feedAt")
                 assertEquals(requireBool(expectedElem, "unread", name), actual.unread, "$name: unread")
             }
         }
@@ -296,10 +297,11 @@ class SpecVectorsTest {
                 val tgChat = vs["telegramChat"]?.takeUnless { it is JsonNull }?.str
                 val tgSaved = optionalBool(vs, "telegramSaved", name)
                 val calm = optionalBool(vs, "calmMode", name)
-                val chat = if (tgChat != null || calm == true) {
+                val muted = vs["mutedKeywords"].arr?.map { assertNotNull(it.str, "Non-string muted keyword in $name") }
+                val chat = if (tgChat != null || calm == true || muted != null) {
                     VaultChatSettings(
                         telegram = tgChat?.let { TelegramSpaceLink(chat = it, saved = if (tgSaved == true) true else null) },
-                        feed = if (calm == true) SpaceFeedSettings(calmMode = true) else null,
+                        feed = if (calm == true || muted != null) SpaceFeedSettings(calmMode = calm, mutedKeywords = muted) else null,
                     )
                 } else null
                 Vault(
@@ -334,7 +336,9 @@ class SpecVectorsTest {
                     fields["author"] = CardAuthor(id = aid, name = aid).json
                 }
                 if (optionalBool(cs, "isFeed", name) == true) {
-                    fields["feed"] = jobj("platform" to j("rss"), "externalId" to j(cid))
+                    val feed = mutableMapOf<String, JsonElement>("platform" to j("rss"), "externalId" to j(cid))
+                    optionalLong(cs, "importedAt", name)?.let { feed["importedAt"] = j(it) }
+                    fields["feed"] = JsonObject(feed)
                 }
                 Card(
                     id = cid,
@@ -354,13 +358,52 @@ class SpecVectorsTest {
                 }
             val seen = assertNotNull(c["seen"].obj, "Missing seen in $name")
                 .mapValues { (k, el) ->
-                    SeenEntry(at = requireLong(el, "at", "$name.seen.$k"), unread = requireBool(el, "unread", "$name.seen.$k"))
+                    SeenEntry(at = requireLong(el, "at", "$name.seen.$k"), unread = requireBool(el, "unread", "$name.seen.$k"), feedAt = optionalLong(el, "feedAt", "$name.seen.$k") ?: 0L)
                 }
             val expected = assertNotNull(c["expected"].obj, "Missing expected in $name")
                 .mapValues { (k, el) -> Math.toIntExact(assertNotNull(el.long, "Non-int expected[$k] in $name")) }
             val index = CardIndex(cards, lockedSet)
-            val actual = VaultSeen.unreadBySpace(index, sharedInto, vaults, lockedSet, accountId, seen)
+            val readFeedIds = c["readFeedIds"].arr.orEmpty().map { assertNotNull(it.str, "Non-string read post in $name") }.toSet()
+            val actual = VaultSeen.unreadBySpace(index, sharedInto, vaults, lockedSet, accountId, seen, readFeedIds)
             assertEquals(expected, actual, name)
+        }
+    }
+
+    @Test
+    fun matchesFeedReadsVectors() {
+        val v = loadVector("feed-reads.json")
+        fun times(c: JsonElement, key: String, name: String) =
+            assertNotNull(c[key].obj, "Missing $key in $name").mapValues { (id, at) -> assertNotNull(at.long, "Non-int $key[$id] in $name") }
+        fun changes(c: JsonElement, key: String, name: String) = assertNotNull(c[key].arr, "Missing $key in $name")
+            .map { FeedReadChange(requireStr(it, "cardId", name), requireLong(it, "at", name), requireBool(it, "read", name)) }
+        fun ids(c: JsonElement, key: String, name: String) =
+            assertNotNull(c[key].arr, "Missing $key in $name").map { assertNotNull(it.str, "Non-string $key in $name") }.toSet()
+
+        for (c in requireArray(v, "mark")) {
+            val name = requireStr(c, "name", "feed-reads mark")
+            val times = times(c, "times", name)
+            val cardId = requireStr(c, "cardId", name)
+            val now = requireLong(c, "now", name)
+            val marked = if (requireBool(c, "read", name)) FeedReads.markRead(times, cardId, now) else FeedReads.markUnread(times, cardId, now)
+            assertEquals(times(c, "expectedTimes", name), marked?.times ?: times, "$name: times")
+            val sent = c["expectedSent"]
+            if (sent == null || sent is JsonNull) assertNull(marked, "$name: sent")
+            else assertEquals(FeedReadChange(cardId, requireLong(sent, "at", name), requireBool(sent, "read", name)), marked?.change, "$name: sent")
+        }
+        for (c in requireArray(v, "applyRemote")) {
+            val name = requireStr(c, "name", "feed-reads applyRemote")
+            val times = times(c, "times", name)
+            val remote = FeedReads.applyRemote(times, changes(c, "reads", name), ids(c, "pending", name))
+            assertEquals(times(c, "expectedTimes", name), remote?.times ?: times, "$name: times")
+            assertEquals(ids(c, "expectedRead", name), remote?.read.orEmpty(), "$name: read")
+            assertEquals(ids(c, "expectedUnread", name), remote?.unread.orEmpty(), "$name: unread")
+        }
+        for (c in requireArray(v, "firstSync")) {
+            val name = requireStr(c, "name", "feed-reads firstSync")
+            val waiting = changes(c, "pending", name).fold(FeedReadOutbox()) { box, change -> box.queue(change) }
+            val started = waiting.startIfNeeded(times(c, "times", name), requireLong(c, "now", name))
+            assertEquals(changes(c, "expected", name).associateBy { it.cardId }, started.pending, name)
+            assertEquals(waiting.received(1), waiting.received(1).startIfNeeded(times(c, "times", name), requireLong(c, "now", name)), "$name: only the first time")
         }
     }
 

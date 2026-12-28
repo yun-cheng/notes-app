@@ -174,6 +174,8 @@ class FakeNotesHttpServer : AutoCloseable {
     val configuredFeedSources = CopyOnWriteArrayList<dev.notesapp.core.ConfiguredFeedSource>()
     var shortMediaHandler: ((String, String?, List<String>) -> dev.notesapp.core.ShortMediaResolveResponse)? = null
     var features = dev.notesapp.core.FeatureFlags.defaultState()
+    /** Which feed posts are read, the latest action on each. */
+    val feedReads = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.FeedReadChange>()
     var seq = 0L
     @Volatile var forceStatusOnSync: Int? = null
     @Volatile var conflictOnNextPush = false
@@ -878,6 +880,18 @@ class FakeNotesHttpServer : AutoCloseable {
                     )
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.EnrichFeedDigestResponse.serializer(), resp))
                 }
+                purePath == "/api/feeds/reads" && method == "PUT" -> {
+                    val sent = (dev.notesapp.core.parseJson(body) as JsonObject)["reads"] as JsonArray
+                    for (el in sent) {
+                        val read = json.decodeFromJsonElement(dev.notesapp.core.FeedReadChange.serializer(), el)
+                        if (read.at > (feedReads[read.cardId]?.at ?: 0L)) feedReads[read.cardId] = read
+                    }
+                    Triple(200, "application/json", """{"ok":true}""")
+                }
+                purePath == "/api/feeds/reads" -> {
+                    val reads = JsonArray(feedReads.values.map { json.encodeToJsonElement(dev.notesapp.core.FeedReadChange.serializer(), it) })
+                    Triple(200, "application/json", jobj("reads" to reads, "at" to j(System.currentTimeMillis())).toString())
+                }
                 purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")
                 purePath == "/api/translations" && method == "GET" -> Triple(200, "application/json", """{"translations":[],"next":0,"more":false}""")
@@ -917,9 +931,12 @@ class FakeNotesHttpServer : AutoCloseable {
 object NotesUiTestEnv {
     fun createModel(context: Context, server: FakeNotesHttpServer, liveActive: Boolean = false): AppModel {
         TestKeyStoreProvider.ensureInstalled()
+        // What the last test left in memory, which starting an account would store again for this one to read.
+        Drafts.forgetAccount(server.account.id)
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("session", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("drafts", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("vault_seen_${server.account.id}", Context.MODE_PRIVATE).edit().clear().commit()
         context.deleteDatabase("notes-${server.account.id}.sqlite")
 
         Settings.init(context)

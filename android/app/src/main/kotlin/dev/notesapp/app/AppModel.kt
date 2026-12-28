@@ -23,6 +23,8 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Entry
 import dev.notesapp.core.FavoriteSticker
+import dev.notesapp.core.FeedReadOutbox
+import dev.notesapp.core.FeedReads
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.Repository
 import dev.notesapp.core.SaveContext
@@ -63,6 +65,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -393,16 +396,32 @@ class AppModel(internal val context: Context, val site: String) {
         }
     }
 
-    fun getVaultSeen(vaultId: String): Long = vaultSeen[vaultId]?.at ?: 0L
-
     fun isVaultManuallyUnread(vaultId: String): Boolean = vaultSeen[vaultId]?.unread == true
 
-    fun markVaultSeen(vaultId: String, at: Long) {
+    /** What the space that's open marks as seen. Kept here as opening a post leaves the space's page, and coming back isn't a visit. */
+    var spaceVisit = dev.notesapp.core.SpaceVisit()
+    /** Goes up each time a feed is refreshed or its sources synced. */
+    var feedRefreshes by mutableIntStateOf(0)
+
+    /** When a space already open was clicked again. */
+    private var lastRevisit = "" to 0L
+
+    /** A click on the space that's open, which is a visit too. */
+    fun revisit(vaultId: String) {
+        if (vaultId in lockedVaults) return
+        lastRevisit = vaultId to System.currentTimeMillis()
+        val newest = newestIn(vaultId)
+        markVaultSeen(vaultId, newest.at, newest.feedAt)
+    }
+
+    fun revisitedAt(vaultId: String): Long = if (lastRevisit.first == vaultId) lastRevisit.second else 0L
+
+    fun newestIn(vaultId: String): dev.notesapp.core.Newest =
+        VaultSeen.newestIn(index, sharedInto, vaultId, encrypted = vault(vaultId)?.isEncrypted == true)
+
+    fun markVaultSeen(vaultId: String, at: Long, feedAt: Long = 0L) {
         val accId = account?.id ?: return
-        val prev = vaultSeen[vaultId]
-        val nextAt = maxOf(prev?.at ?: 0L, at)
-        if (prev != null && prev.at == nextAt && !prev.unread) return
-        val entry = SeenEntry(at = nextAt, unread = false)
+        val entry = VaultSeen.markSeen(vaultSeen[vaultId], at, feedAt) ?: return
         vaultSeen = vaultSeen + (vaultId to entry)
         saveVaultSeenPref(accId, vaultId, entry)
         Drafts.set("seen", vaultId, entry.json)
@@ -410,9 +429,7 @@ class AppModel(internal val context: Context, val site: String) {
 
     fun markVaultUnread(vaultId: String) {
         val accId = account?.id ?: return
-        val prev = vaultSeen[vaultId]
-        if (prev?.unread == true) return
-        val entry = SeenEntry(at = prev?.at ?: 0L, unread = true)
+        val entry = VaultSeen.markUnread(vaultSeen[vaultId]) ?: return
         vaultSeen = vaultSeen + (vaultId to entry)
         saveVaultSeenPref(accId, vaultId, entry)
         Drafts.set("seen", vaultId, entry.json)
@@ -445,12 +462,12 @@ class AppModel(internal val context: Context, val site: String) {
 
     /**
      * How many entries other members wrote in each shared or visited Telegram chat space this device can read since
-     * it was last seen, plus any space manually marked unread (showing at least 1).
+     * it was last seen, and how many feed posts reached each feed since it was last visited, plus any space manually marked unread (showing at least 1).
      */
     fun unreadCounts(): Map<String, Int> {
         val key = sidebarKey
         unreadMemo?.let { (k, counts) -> if (key.same(k)) return counts }
-        val counts = VaultSeen.unreadBySpace(key.index, key.sharedInto, key.vaults, key.locked, accountId, key.seen)
+        val counts = VaultSeen.unreadBySpace(key.index, key.sharedInto, key.vaults, key.locked, accountId, key.seen, key.readFeedIds)
         unreadMemo = key to counts
         return counts
     }
@@ -978,6 +995,8 @@ class AppModel(internal val context: Context, val site: String) {
     val isLiveActive: Boolean get() = liveActiveState
 
     fun setLiveActive(active: Boolean) {
+        if (active && !liveActiveState) activeSince = System.currentTimeMillis()
+        if (!active && feedReadOutbox.pending.isNotEmpty()) scope.launch { syncFeedReads() }
         liveActiveState = active
         if (active) live?.start() else live?.stop()
         entryReminders.setActive(active)
@@ -1046,6 +1065,16 @@ class AppModel(internal val context: Context, val site: String) {
     /** Per-card read tracking for Feed Spaces (persisted per account in `Settings`, hydrated on account open). */
     private var readFeedIdsAccount by mutableStateOf("")
     private var readFeedIdsCache by mutableStateOf<Set<String>>(emptySet())
+    private var feedReadTimes: Map<String, Long> = emptyMap()
+    /** What's read or marked unread here and still to be sent to the account's other devices. */
+    private var feedReadOutbox = FeedReadOutbox()
+    private var feedReadSend: Job? = null
+    private var feedReadSync: kotlinx.coroutines.Deferred<Boolean>? = null
+    private var feedReadSyncAgain = false
+    /** When the app was opened or last come back to. */
+    private var activeSince = System.currentTimeMillis()
+    /** Whether the feed that's open is at its top, for what another device read to leave it as the app is come back to. */
+    var feedAtTop = true
     val readFeedIds: Set<String>
         get() = readFeedIdsCache
     /** Per-scope session read snapshots surviving FeedPost navigation so opening a post never yanks it on Back. */
@@ -1054,7 +1083,10 @@ class AppModel(internal val context: Context, val site: String) {
 
     private fun hydrateReadFeedIds(acc: String) {
         readFeedIdsAccount = acc
-        readFeedIdsCache = if (acc.isBlank()) emptySet() else Settings.readFeedIds(acc)
+        feedReadSend?.cancel()
+        feedReadTimes = Settings.feedReadTimes(acc)
+        feedReadOutbox = if (acc.isBlank()) FeedReadOutbox() else Settings.feedReadOutbox(acc)
+        readFeedIdsCache = feedReadTimes.keys
         feedSessionReadSnapshots.clear()
         feedSessionReadVersion++
     }
@@ -1063,7 +1095,7 @@ class AppModel(internal val context: Context, val site: String) {
         val acc = accountId
         if (acc.isBlank()) return emptySet()
         // Never mutate Compose mutableStateOf properties during composition when called from `remember(...)`.
-        val currentRead = if (acc == readFeedIdsAccount) readFeedIdsCache else Settings.readFeedIds(acc)
+        val currentRead = if (acc == readFeedIdsAccount) readFeedIdsCache else Settings.feedReadTimes(acc).keys
         val fullKey = "$acc:$scopeKey"
         return feedSessionReadSnapshots.getOrPut(fullKey) { currentRead.toSet() }
     }
@@ -1087,6 +1119,9 @@ class AppModel(internal val context: Context, val site: String) {
     }
 
     private fun evictFeedSessionSnapshotsOutside(next: Page) {
+        val visiting = spaceVisit.vaultId
+        // A post, or the space's settings, is still a part of the visit.
+        if (visiting.isNotEmpty() && next.scopedVaultId != visiting && next !is Page.FeedPost) spaceVisit = dev.notesapp.core.SpaceVisit()
         val acc = accountId
         if (acc.isBlank() || feedSessionReadSnapshots.isEmpty()) return
         val prefix = "$acc:"
@@ -1123,20 +1158,104 @@ class AppModel(internal val context: Context, val site: String) {
         val acc = accountId
         if (acc.isBlank() || cardId.isBlank()) return
         if (acc != readFeedIdsAccount) hydrateReadFeedIds(acc)
-        val cur = readFeedIdsCache
-        if (cardId in cur) return
-        val next = LinkedHashSet<String>(cur.size + 1).apply { addAll(cur); add(cardId) }
-        readFeedIdsCache = next
-        Settings.saveReadFeedIds(acc, next)
+        takeFeedMark(acc, FeedReads.markRead(feedReadTimes, cardId, System.currentTimeMillis()))
+    }
+
+    fun markFeedCardUnread(cardId: String) {
+        val acc = accountId
+        if (acc.isBlank()) return
+        if (acc != readFeedIdsAccount) hydrateReadFeedIds(acc)
+        takeFeedMark(acc, FeedReads.markUnread(feedReadTimes, cardId, System.currentTimeMillis()))
+    }
+
+    /** Kept until the server has it, and sent a moment after the last change. */
+    private fun takeFeedMark(acc: String, marked: FeedReads.Marked?) {
+        if (marked == null) return
+        takeFeedReadTimes(acc, marked.times)
+        feedReadOutbox = feedReadOutbox.queue(marked.change)
+        Settings.saveFeedReadOutbox(acc, feedReadOutbox)
+        feedReadSend?.cancel()
+        feedReadSend = scope.launch {
+            delay(1_000L)
+            // Its own job: the next change cancels this one, which shouldn't stop what's already being sent.
+            scope.launch { syncFeedReads() }
+        }
+    }
+
+    private fun takeFeedReadTimes(acc: String, times: Map<String, Long>) {
+        feedReadTimes = times
+        // The same posts keep the same set, so a post read again doesn't have the list and the counts worked out again.
+        if (times.keys != readFeedIdsCache) readFeedIdsCache = times.keys
+        Settings.saveFeedReadTimes(acc, times)
+    }
+
+    /** Sends what's waiting, then takes in what other devices read. Asked while it runs, it runs once more after. Says if it worked. */
+    suspend fun syncFeedReads(): Boolean = withContext(Dispatchers.Main.immediate) {
+        feedReadSync?.let {
+            feedReadSyncAgain = true
+            return@withContext it.await()
+        }
+        val running = scope.async(Dispatchers.Main, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var worked: Boolean
+            do {
+                feedReadSyncAgain = false
+                worked = syncFeedReadsOnce()
+            } while (feedReadSyncAgain)
+            feedReadSync = null
+            worked
+        }
+        feedReadSync = running
+        running.await()
+    }
+
+    private suspend fun syncFeedReadsOnce(): Boolean {
+        val acc = account?.id ?: return true
+        if (acc != readFeedIdsAccount) return true
+        val sessionApi = api
+        // The account can change while a request is on its way.
+        fun current() = account?.id == acc && readFeedIdsAccount == acc
+        return try {
+            feedReadOutbox = feedReadOutbox.startIfNeeded(feedReadTimes, System.currentTimeMillis())
+            for (batch in feedReadOutbox.waiting.chunked(FeedReadOutbox.BATCH_SIZE)) {
+                withContext(Dispatchers.IO) { sessionApi.sendFeedReads(batch, System.currentTimeMillis()) }
+                if (!current()) return false
+                feedReadOutbox = feedReadOutbox.sent(batch)
+                Settings.saveFeedReadOutbox(acc, feedReadOutbox)
+            }
+            val since = feedReadOutbox.since
+            val (reads, at) = withContext(Dispatchers.IO) { sessionApi.feedReads(since) }
+            if (!current()) return false
+            FeedReads.applyRemote(feedReadTimes, reads, feedReadOutbox.pending.keys)?.let { change ->
+                takeFeedReadTimes(acc, change.times)
+                // Read elsewhere, they leave Unread as the app is opened or come back to, while nothing is being read yet.
+                // After that they're only marked, and go at the next refresh, as those read here do.
+                if (feedAtTop && page !is Page.FeedPost && System.currentTimeMillis() - activeSince < dev.notesapp.core.SpaceVisit.SETTLES_MS) {
+                    feedSessionReadSnapshots.replaceAll { _, was -> was + change.read - change.unread }
+                    feedSessionReadVersion++
+                }
+            }
+            feedReadOutbox = feedReadOutbox.received(at)
+            Settings.saveFeedReadOutbox(acc, feedReadOutbox)
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun clearReadFeedIds() {
         val acc = accountId
         readFeedIdsAccount = acc
+        feedReadTimes = emptyMap()
+        feedReadOutbox = FeedReadOutbox()
         readFeedIdsCache = emptySet()
         feedSessionReadSnapshots.clear()
         feedSessionReadVersion++
-        if (acc.isNotBlank()) Settings.saveReadFeedIds(acc, emptySet())
+        if (acc.isNotBlank()) {
+            Settings.saveFeedReadTimes(acc, emptyMap())
+            Settings.saveFeedReadOutbox(acc, feedReadOutbox)
+        }
     }
 
     /** Live-refreshed comment counts for feed posts (populated when opening a PTT post). */
@@ -1664,7 +1783,11 @@ class AppModel(internal val context: Context, val site: String) {
         liveFeedCommentCounts = emptyMap()
         feedQuickFilter = null
         readFeedIdsAccount = ""
+        feedReadSend?.cancel()
+        feedReadTimes = emptyMap()
+        feedReadOutbox = FeedReadOutbox()
         readFeedIdsCache = emptySet()
+        spaceVisit = dev.notesapp.core.SpaceVisit()
         feedSessionReadSnapshots.clear()
         feedSessionReadVersion++
         PhotoShapes.clear()
@@ -1827,6 +1950,11 @@ class AppModel(internal val context: Context, val site: String) {
                     engine.sync()
                     engine.status.value.state == SyncEngine.State.idle
                 }
+            },
+            // Which posts are read, and how far each space was seen.
+            onReads = {
+                Drafts.sync()
+                syncFeedReads()
             },
         )
         live = liveClient
@@ -3756,6 +3884,7 @@ class AppModel(internal val context: Context, val site: String) {
             if (account != null && liveActiveState) {
                 // Not waited for: a long upload doesn't hold up syncing.
                 launch { Attachments.upload(this@AppModel) }
+                launch { syncFeedReads() }
                 Drafts.sync()
                 AttachmentKeeper.sweep(this@AppModel)
                 syncPhotoPlaces()

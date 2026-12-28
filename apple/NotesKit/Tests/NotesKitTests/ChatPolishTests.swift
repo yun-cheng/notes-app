@@ -286,17 +286,17 @@ import Testing
             StreamItem(card: makeCard(id: "c4", authorId: "sam", authorName: "Sam", createdAt: 3000), day: "2026-12-12", at: 3000),
             StreamItem(card: makeCard(id: "c5", authorId: "sam", authorName: "Sam", createdAt: 4000), day: "2026-12-12", at: 4000),
         ]
-        let divider = VaultSeen.unreadDivider(items: items, vault: shared, prevSeen: 1500, accountId: "me")
+        let divider = VaultSeen.unreadDivider(items: items, vault: shared, prevSeen: SeenEntry(at: 1500), accountId: "me")
         #expect(divider == VaultSeen.UnreadDivider(beforeId: "c4", count: 2))
         #expect(divider?.label == "2 unread messages")
 
-        let single = VaultSeen.unreadDivider(items: items, vault: shared, prevSeen: 3500, accountId: "me")
+        let single = VaultSeen.unreadDivider(items: items, vault: shared, prevSeen: SeenEntry(at: 3500), accountId: "me")
         #expect(single == VaultSeen.UnreadDivider(beforeId: "c5", count: 1))
         #expect(single?.label == "1 unread message")
 
         // Unvisited Telegram chat (members == 1, prevSeen == 0) shows no divider.
         let tg = makeVault(id: "v2", name: "TG", members: 1, chat: Vault.ChatSettings(telegram: .init(chat: "c1", personal: false)))
-        #expect(VaultSeen.unreadDivider(items: items, vault: tg, prevSeen: 0, accountId: "me") == nil)
+        #expect(VaultSeen.unreadDivider(items: items, vault: tg, prevSeen: nil, accountId: "me") == nil)
     }
 
     // MARK: - Quote Reply

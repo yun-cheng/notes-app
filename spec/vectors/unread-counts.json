@@ -76,6 +76,34 @@
       "remote": { "at": 1000, "unread": true },
       "expectedChanged": false,
       "expected": null
+    },
+    {
+      "name": "older remote with a newer feed mark advances only the feed mark",
+      "local": { "at": 2000, "feedAt": 100, "unread": false },
+      "remote": { "at": 1000, "feedAt": 500, "unread": false },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "feedAt": 500, "unread": false }
+    },
+    {
+      "name": "newer remote without a feed mark keeps the local one",
+      "local": { "at": 1000, "feedAt": 500, "unread": false },
+      "remote": { "at": 2000, "unread": false },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "feedAt": 500, "unread": false }
+    },
+    {
+      "name": "older remote with an older feed mark is a no-op",
+      "local": { "at": 2000, "feedAt": 500, "unread": false },
+      "remote": { "at": 1000, "feedAt": 400, "unread": false },
+      "expectedChanged": false,
+      "expected": null
+    },
+    {
+      "name": "older remote marked unread keeps both marks",
+      "local": { "at": 2000, "feedAt": 500, "unread": false },
+      "remote": { "at": 1000, "feedAt": 400, "unread": true },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "feedAt": 500, "unread": true }
     }
   ],
   "unreadCounts": [
@@ -285,6 +313,35 @@
         "v-fresh": 2,
         "v-manual-zero": 1
       }
+    },
+    {
+      "name": "feed posts count by when they arrived, without those read or muted",
+      "accountId": "me",
+      "locked": [],
+      "vaults": [
+        { "id": "v-feed", "members": 1, "mutedKeywords": ["spoiler"] },
+        { "id": "v-first-visit", "members": 1 },
+        { "id": "v-shared-feed", "members": 2 }
+      ],
+      "cards": [
+        { "id": "published-early-arrived-late", "vaultId": "v-feed", "createdAt": 100, "importedAt": 900, "isFeed": true },
+        { "id": "published-late-arrived-early", "vaultId": "v-feed", "createdAt": 800, "importedAt": 400, "isFeed": true },
+        { "id": "arrived-exactly-then", "vaultId": "v-feed", "createdAt": 100, "importedAt": 500, "isFeed": true },
+        { "id": "arrived-late-but-read", "vaultId": "v-feed", "createdAt": 100, "importedAt": 910, "isFeed": true },
+        { "id": "arrived-late-with-spoiler", "vaultId": "v-feed", "createdAt": 100, "importedAt": 920, "isFeed": true },
+        { "id": "no-arrival-goes-by-its-date", "vaultId": "v-feed", "createdAt": 700, "isFeed": true },
+        { "id": "no-arrival-older", "vaultId": "v-feed", "createdAt": 500, "isFeed": true },
+        { "id": "never-visited", "vaultId": "v-first-visit", "createdAt": 100, "importedAt": 900, "isFeed": true },
+        { "id": "shared-post", "vaultId": "v-shared-feed", "createdAt": 100, "importedAt": 900, "isFeed": true },
+        { "id": "shared-note", "vaultId": "v-shared-feed", "createdAt": 700, "authorId": "sam" }
+      ],
+      "sharedInto": {},
+      "seen": {
+        "v-feed": { "at": 600, "feedAt": 500, "unread": false },
+        "v-shared-feed": { "at": 600, "feedAt": 900, "unread": false }
+      },
+      "readFeedIds": ["arrived-late-but-read"],
+      "expected": { "v-feed": 2, "v-shared-feed": 1 }
     }
   ]
 }

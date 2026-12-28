@@ -920,6 +920,16 @@ class ServerApi(
 
     suspend fun sendDrafts(drafts: List<DraftChange>) { ok(send("/drafts", "PUT", jobj("drafts" to json.encodeToJsonElement(ListSerializer(DraftChange.serializer()), drafts)))) }
 
+    /** Feed posts read or marked unread on the account's devices after `since` (all of them from 0), and the time to ask from next. */
+    suspend fun feedReads(since: Long): Pair<List<FeedReadChange>, Long> {
+        val o = obj("/feeds/reads?since=$since")
+        return json.decodeFromJsonElement(ListSerializer(FeedReadChange.serializer()), o["reads"] ?: JsonArray(emptyList())) to (o["at"].long ?: since)
+    }
+
+    suspend fun sendFeedReads(reads: List<FeedReadChange>, now: Long) {
+        ok(send("/feeds/reads", "PUT", jobj("reads" to json.encodeToJsonElement(ListSerializer(FeedReadChange.serializer()), reads), "now" to j(now))))
+    }
+
     // Photos and files
 
     /** A photo's or file's bytes, as stored (sealed, in an encrypted vault). Null when the server has none. */

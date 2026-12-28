@@ -2380,44 +2380,6 @@ public enum FeedOpml {
     }
 }
 
-// MARK: - Per-Account Bounded Feed Read State (`src/ui/feedReadState.ts`)
-
-public struct FeedReadTracker: Sendable, Equatable {
-    public static let maxEntries = 2000
-    public private(set) var times: [String: Int64]
-
-    public init(times: [String: Int64] = [:]) {
-        self.times = times
-    }
-
-    public func isRead(_ cardId: String) -> Bool {
-        times[cardId] != nil
-    }
-
-    public func readAt(_ cardId: String) -> Int64? {
-        times[cardId]
-    }
-
-    @discardableResult
-    public mutating func markRead(_ cardId: String, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Int64 {
-        let maxExisting = times.values.max() ?? 0
-        let ts = max(nowMs, maxExisting + 1)
-        times[cardId] = ts
-        if times.count > Self.maxEntries {
-            let sorted = times.sorted { $0.value < $1.value }
-            let dropCount = sorted.count - Self.maxEntries
-            for i in 0..<dropCount {
-                times.removeValue(forKey: sorted[i].key)
-            }
-        }
-        return ts
-    }
-
-    public mutating func markUnread(_ cardId: String) {
-        times.removeValue(forKey: cardId)
-    }
-}
-
 // MARK: - Feed Digest Source-Key & Auto-Summarize Domain (`src/domain/feedDigest.ts`, `src/domain/feedAdaptive.ts`)
 
 public enum FeedDigest {

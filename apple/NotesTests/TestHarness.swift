@@ -27,6 +27,7 @@ final class FakeNotesHttpServer: Sendable {
         var chatFolders: [ChatFolder] = []
         var drafts: [String: ServerAPI.ServerDraft] = [:]
         var draftClock: Int64 = 10
+        var feedReads: [String: FeedReadChange] = [:]
         var privacy = ChatPrivacy(shareOnline: true, shareRead: true, avatar: nil, googlePicture: nil)
         var onlineVaultIds: [String] = []
         var presenceByVault: [String: SpacePresenceResponse] = [:]
@@ -939,6 +940,19 @@ final class FakeNotesHttpServer: Sendable {
                     if let blob = s.attachments[aid] { return (200, "application/octet-stream", blob) }
                     return (404, "application/json", Data(#"{"error":"not found"}"#.utf8))
                 }
+            }
+
+            if path == "/api/feeds/reads" {
+                if method == "PUT" {
+                    struct PutBody: Decodable { let reads: [FeedReadChange]; let now: Int64 }
+                    guard let parsed = try? JSONDecoder().decode(PutBody.self, from: body) else {
+                        return (400, "application/json", Data(#"{"error":"bad reads"}"#.utf8))
+                    }
+                    for read in parsed.reads where read.at > s.feedReads[read.cardId]?.at ?? 0 { s.feedReads[read.cardId] = read }
+                    return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                }
+                struct Resp: Encodable { let reads: [FeedReadChange]; let at: Int64 }
+                return encodeJSON(Resp(reads: Array(s.feedReads.values), at: Int64(Date().timeIntervalSince1970 * 1000)))
             }
 
             if path == "/api/drafts" {

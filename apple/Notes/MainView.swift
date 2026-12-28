@@ -458,6 +458,7 @@ struct PageView: View {
                 content
             }
         }
+        .modifier(SpaceLayoutSeen(page: page))
         .toolbar {
             // As the web's by every page's title; the journal places its own, and a phone's header does there.
             // Hide non-working status/edit chrome when the space itself is locked.
@@ -503,6 +504,38 @@ struct PageView: View {
             case .settings: SettingsPage()
             }
         }
+    }
+}
+
+/// Marks a space seen when it's opened in another layout than the journal's, which marks its own: a space that opens as
+/// Photos, Files or a map would otherwise keep its unread badge for good. Only in the layout it opens in, as looking at
+/// the photos of a chat isn't reading it. The web's `useSpaceLayoutSeen`.
+private struct SpaceLayoutSeen: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let page: Page
+    @State private var opened = ""
+
+    private var vault: Vault? {
+        guard let id = page.spaceVaultId, !model.lockedVaults.contains(id), let vault = model.vault(id),
+              !vault.isWithheld, page.isOpeningLayout(of: vault) else { return nil }
+        return vault
+    }
+
+    func body(content: Content) -> some View {
+        let open = vault
+        content.task(id: "\(open?.id ?? "")|\(open == nil ? 0 : model.cardsVersion)") { see(open) }
+    }
+
+    private func see(_ vault: Vault?) {
+        let justOpened = opened != vault?.id ?? ""
+        opened = vault?.id ?? ""
+        guard let vault else { return }
+        let newest = model.newest(in: vault.id)
+        // Marked unread by hand while it's open, it stays so until it's opened again.
+        let manual = model.isVaultManuallyUnread(vault.id)
+        let counts = (vault.members ?? 1) > 1 || (vault.isChatSpace && !vault.isSavedMessages) || newest.feedAt > 0
+        guard manual ? justOpened : counts && newest.at > 0 else { return }
+        model.markVaultSeen(vault.id, at: newest.at > 0 ? newest.at : Repository.milliseconds(), feedAt: newest.feedAt)
     }
 }
 
@@ -797,6 +830,7 @@ struct Sidebar: View {
                 let selected = window.page.place == "space:\(vault.id)"
                 // Opens the space on its default layout (or List when locked).
                 chatVaultRow(vault, preview: previews[vault.id], selected: selected) {
+                    if selected { model.revisit(vault.id) }
                     go(Page.forSpace(vault, locked: model.lockedVaults.contains(vault.id)))
                 }
             }
@@ -1159,7 +1193,7 @@ struct Sidebar: View {
             }
             if badge > 0 {
                 Button {
-                    model.markVaultSeen(vault.id, at: Repository.milliseconds())
+                    model.markAllSeen(vault.id, at: Repository.milliseconds())
                 } label: {
                     Label("Mark as read", systemImage: "checkmark.circle")
                 }

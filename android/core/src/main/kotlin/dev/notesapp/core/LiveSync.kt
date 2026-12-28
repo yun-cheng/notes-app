@@ -30,10 +30,14 @@ class LiveSync(
     private val scope: CoroutineScope,
     private val getCursor: suspend () -> Long,
     private val onSync: suspend (LiveNews) -> Boolean,
+    /** Something was read, or marked unread, on one of the account's devices, now or since last heard. Says if it was fetched. */
+    private val onReads: suspend () -> Boolean = { true },
 ) {
     private var job: Job? = null
     @Volatile private var lastComments = 0L
     @Volatile private var lastMark: Long? = null
+    /** The account's read mark (`users.read_mark`) as last heard. */
+    @Volatile private var lastReads: Long? = null
     /** The open stream, closed by `stop()`: a blocking read doesn't notice its coroutine being cancelled. */
     @Volatile private var open: HttpURLConnection? = null
 
@@ -46,6 +50,19 @@ class LiveSync(
         job?.cancel()
         job = null
         open?.disconnect()
+    }
+
+    /**
+     * Has what changed fetched, without holding up the stream. If that fails, the next stream's `hello`, seconds later,
+     * has it tried again.
+     */
+    private fun heardReads(reads: Long) {
+        if (reads == lastReads) return
+        val before = lastReads
+        lastReads = reads
+        scope.launch(Dispatchers.IO) {
+            if (!onReads() && lastReads == reads) lastReads = before
+        }
     }
 
     private suspend fun loop() {
@@ -100,6 +117,7 @@ class LiveSync(
                                     parsedComments = comments
                                     parsedMark = mark
                                     val newComment = comments != null && comments > lastComments
+                                    if (currentEvent == "hello" || currentEvent == "reads") obj["reads"].long?.let(::heardReads)
                                     news = LiveNews(obj["seq"].long ?: Long.MAX_VALUE, newComment, obj["changed"].bool == true)
                                 }
                                 when (currentEvent) {

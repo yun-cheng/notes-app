@@ -90,16 +90,35 @@ final class AppModel {
         persistVaultSeen()
     }
 
-    func vaultSeenAt(_ vaultId: String) -> Int64 { vaultSeen[vaultId]?.at ?? 0 }
-
     func isVaultManuallyUnread(_ vaultId: String) -> Bool { vaultSeen[vaultId]?.isUnread == true }
 
-    func markVaultSeen(_ vaultId: String, at: Int64) {
-        guard account != nil, let next = VaultSeen.markSeen(local: vaultSeen[vaultId], at: at) else { return }
+    func markVaultSeen(_ vaultId: String, at: Int64, feedAt: Int64 = 0) {
+        guard account != nil, let next = VaultSeen.markSeen(local: vaultSeen[vaultId], at: at, feedAt: feedAt) else { return }
         vaultSeen[vaultId] = next
         persistVaultSeen()
         Drafts.shared.set("seen", vaultId, next.json)
     }
+
+    /// Marks all a space holds as seen, by hand or by clicking it again while it's open, which is a visit too.
+    func markAllSeen(_ vaultId: String, at: Int64? = nil) {
+        let newest = newest(in: vaultId)
+        markVaultSeen(vaultId, at: at ?? newest.at, feedAt: newest.feedAt)
+    }
+
+    func newest(in vaultId: String) -> Newest {
+        VaultSeen.newest(in: vaultId, index: index, sharedInto: sharedInto, encrypted: vault(vaultId)?.isEncrypted == true)
+    }
+
+    /// When a space already open was clicked again.
+    @ObservationIgnored private var lastRevisit: (vaultId: String, at: Int64) = ("", 0)
+
+    func revisit(_ vaultId: String) {
+        guard !lockedVaults.contains(vaultId) else { return }
+        lastRevisit = (vaultId, Repository.milliseconds())
+        markAllSeen(vaultId)
+    }
+
+    func revisitedAt(_ vaultId: String) -> Int64 { lastRevisit.vaultId == vaultId ? lastRevisit.at : 0 }
 
     func markVaultUnread(_ vaultId: String) {
         guard account != nil, let next = VaultSeen.markUnread(local: vaultSeen[vaultId]) else { return }
@@ -120,10 +139,33 @@ final class AppModel {
     }
     private(set) var feedReadRevision: UInt64 = 0
 
+    /// What's read or marked unread here and still to be sent to the account's other devices.
+    @ObservationIgnored private var feedReadOutbox = FeedReadOutbox()
+    @ObservationIgnored private var feedReadSend: Task<Void, Never>?
+    @ObservationIgnored private var feedReadSync: Task<Bool, Never>?
+    @ObservationIgnored private var feedReadSyncAgain = false
+    /// Posts last read, or marked unread, on another device, for a feed that's open to let them go from Unread.
+    private(set) var remoteFeedReads = RemoteFeedReads()
+    struct RemoteFeedReads: Equatable {
+        var version = 0
+        var read: Set<String> = []
+        var unread: Set<String> = []
+    }
+    /// When the app was opened or last come back to.
+    @ObservationIgnored private(set) var activeSince = Repository.milliseconds()
+
     private static func feedReadStateKey(for accountId: String) -> String { AppBuild.kept("feedReadTimes:\(accountId)") }
+    private static func feedReadOutboxKey(for accountId: String) -> String { AppBuild.kept("feedReadOutbox:\(accountId)") }
 
     private func loadFeedReadState() {
+        feedReadSend?.cancel()
+        feedReadSend = nil
+        feedReadOutbox = FeedReadOutbox()
         guard let id = account?.id else { feedReadTracker = FeedReadTracker(); return }
+        if let data = UserDefaults.standard.data(forKey: Self.feedReadOutboxKey(for: id)),
+           let decoded = try? JSONDecoder().decode(FeedReadOutbox.self, from: data) {
+            feedReadOutbox = decoded
+        }
         let key = Self.feedReadStateKey(for: id)
         if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
@@ -140,6 +182,11 @@ final class AppModel {
         }
     }
 
+    private func persistFeedReadOutbox() {
+        guard let id = account?.id, let data = try? JSONEncoder().encode(feedReadOutbox) else { return }
+        UserDefaults.standard.set(data, forKey: Self.feedReadOutboxKey(for: id))
+    }
+
     func isFeedCardRead(_ cardId: String) -> Bool {
         feedReadTracker.isRead(cardId)
     }
@@ -149,20 +196,94 @@ final class AppModel {
     }
 
     func markFeedCardRead(_ cardId: String) {
-        guard account != nil else { return }
-        feedReadTracker.markRead(cardId, nowMs: Repository.milliseconds())
+        guard account != nil, let change = feedReadTracker.markRead(cardId, nowMs: Repository.milliseconds()) else { return }
         persistFeedReadState()
+        queueFeedRead(change)
     }
 
     func markFeedCardUnread(_ cardId: String) {
-        guard account != nil else { return }
-        feedReadTracker.markUnread(cardId)
+        guard account != nil, let change = feedReadTracker.markUnread(cardId, nowMs: Repository.milliseconds()) else { return }
         persistFeedReadState()
+        queueFeedRead(change)
+    }
+
+    /// Kept until the server has it, and sent a moment after the last change.
+    private func queueFeedRead(_ change: FeedReadChange) {
+        feedReadOutbox.queue(change)
+        persistFeedReadOutbox()
+        feedReadSend?.cancel()
+        feedReadSend = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            // Its own task: the next change cancels this one, which shouldn't stop what's already being sent.
+            Task { await self?.syncFeedReads() }
+        }
+    }
+
+    /// Sends what's waiting, then takes in what other devices read. Asked while it runs, it runs once more after. Says if
+    /// it worked.
+    @discardableResult
+    func syncFeedReads() async -> Bool {
+        if let running = feedReadSync {
+            feedReadSyncAgain = true
+            return await running.value
+        }
+        let task = Task { [weak self] in
+            var worked = false
+            repeat {
+                guard let self else { return false }
+                self.feedReadSyncAgain = false
+                worked = await self.syncFeedReadsOnce()
+            } while self?.feedReadSyncAgain == true
+            self?.feedReadSync = nil
+            return worked
+        }
+        feedReadSync = task
+        return await task.value
+    }
+
+    private func syncFeedReadsOnce() async -> Bool {
+        guard let id = account?.id else { return true }
+        let sessionApi = api
+        // The account can change while a request is on its way.
+        let generation = accountGeneration
+        func current() -> Bool { accountGeneration == generation && account?.id == id }
+        feedReadOutbox.startIfNeeded(times: feedReadTracker.times, nowMs: Repository.milliseconds())
+        let waiting = feedReadOutbox.waiting
+        do {
+            for start in stride(from: 0, to: waiting.count, by: FeedReadOutbox.batchSize) {
+                let batch = Array(waiting[start..<min(start + FeedReadOutbox.batchSize, waiting.count)])
+                try await sessionApi.sendFeedReads(batch, nowMs: Repository.milliseconds())
+                guard current() else { return false }
+                feedReadOutbox.sent(batch)
+                persistFeedReadOutbox()
+            }
+            let answer = try await sessionApi.feedReads(since: feedReadOutbox.since)
+            guard current() else { return false }
+            var tracker = feedReadTracker
+            let change = tracker.applyRemote(answer.reads, pending: feedReadOutbox.pendingIds)
+            if tracker != feedReadTracker {
+                feedReadTracker = tracker
+                persistFeedReadState()
+            }
+            if !change.read.isEmpty || !change.unread.isEmpty {
+                remoteFeedReads = RemoteFeedReads(version: remoteFeedReads.version + 1, read: change.read, unread: change.unread)
+            }
+            feedReadOutbox.received(at: answer.at)
+            persistFeedReadOutbox()
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func forgetFeedReadState(accountId: String) {
         UserDefaults.standard.removeObject(forKey: Self.feedReadStateKey(for: accountId))
-        if account?.id == accountId { feedReadTracker = FeedReadTracker() }
+        UserDefaults.standard.removeObject(forKey: Self.feedReadOutboxKey(for: accountId))
+        if account?.id == accountId {
+            feedReadTracker = FeedReadTracker()
+            feedReadOutbox = FeedReadOutbox()
+        }
     }
 
     /// Saves a copy of a feed post into another writable non-feed space.
@@ -247,7 +368,7 @@ final class AppModel {
 
     /// What the sidebar's unread counts were worked out from: they're worked out again only when it changes.
     private struct SidebarKey: Equatable {
-        let index: Int, sharedInto: SharedInto, seen: [String: SeenEntry], locked: Set<String>, vaults: [Vault]
+        let index: Int, sharedInto: SharedInto, seen: [String: SeenEntry], locked: Set<String>, vaults: [Vault], feedReadRev: UInt64
     }
     private struct PreviewsKey: Equatable {
         let index: Int, sharedInto: SharedInto, locked: Set<String>, vaults: [Vault], accountId: String, translationRev: Int, feedReadRev: UInt64, topFeedRev: UInt64
@@ -257,7 +378,7 @@ final class AppModel {
     private var sidebarKey: SidebarKey {
         // `index` is read so a view asking redraws when it changes; its version is what's compared.
         _ = index
-        return SidebarKey(index: indexVersion, sharedInto: sharedInto, seen: vaultSeen, locked: lockedVaults, vaults: vaults)
+        return SidebarKey(index: indexVersion, sharedInto: sharedInto, seen: vaultSeen, locked: lockedVaults, vaults: vaults, feedReadRev: feedReadRevision)
     }
     private var previewsKey: PreviewsKey {
         // `index` is read so a view asking redraws when it changes; its version is what's compared.
@@ -274,8 +395,8 @@ final class AppModel {
         )
     }
 
-    /// How many entries other members wrote in each shared or visited Telegram chat space since it was last seen,
-    /// plus any unlocked space manually marked as unread (showing at least 1).
+    /// How many entries other members wrote in each shared or visited Telegram chat space since it was last seen, and
+    /// how many feed posts reached each feed since it was last visited, plus any unlocked space manually marked as unread (showing at least 1).
     func unreadCounts() -> [String: Int] {
         let key = sidebarKey
         if let memo = unreadMemo, memo.key == key { return memo.counts }
@@ -285,7 +406,8 @@ final class AppModel {
             vaults: vaults,
             locked: key.locked,
             accountId: accountId,
-            seen: key.seen
+            seen: key.seen,
+            isRead: feedReadTracker.isRead
         )
         unreadMemo = (key, counts)
         return counts
@@ -887,6 +1009,8 @@ final class AppModel {
     @ObservationIgnored private var lastChatNotifiedAt: [String: Int64] = [:]
 
     func setLiveActive(_ active: Bool) {
+        if active, !liveActive { activeSince = Repository.milliseconds() }
+        if !active, !feedReadOutbox.pending.isEmpty { Task { await syncFeedReads() } }
         liveActive = active
         presence.setAppActive(active, model: self)
         calls.setAppActive(active, model: self)
@@ -1279,6 +1403,12 @@ final class AppModel {
                     }
                 }
                 return ok
+            },
+            onReads: { [weak self] in
+                guard let self, await self.accountGeneration == generation else { return false }
+                // Which posts are read, and how far each space was seen.
+                await Drafts.shared.sync()
+                return await self.syncFeedReads()
             }
         )
         live = liveClient
@@ -1329,6 +1459,7 @@ final class AppModel {
             }
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await Drafts.shared.sync()
+            await self.syncFeedReads()
             guard !Task.isCancelled, self.accountGeneration == generation else { return }
             if self.account?.id == syncAccountId {
                 self.stickers.seedEmptyDraftsIfNeeded()
@@ -3260,6 +3391,14 @@ enum Page: Codable, Hashable, Sendable {
 
     /// The page to open when picking a space: its configured `defaultLayout` when unlocked, else its List journal.
     /// Dedicated Feed Spaces default to top-to-bottom newest-first ordering.
+    /// Whether this is the layout, other than the journal's, that `vault` opens in.
+    func isOpeningLayout(of vault: Vault) -> Bool {
+        switch (self, Self.forSpace(vault, locked: false)) {
+        case (.calendar, .calendar), (.timeline, .timeline), (.map, .map), (.photos, .photos), (.links, .links), (.files, .files): spaceVaultId == vault.id
+        default: false
+        }
+    }
+
     static func forSpace(_ vault: Vault, locked: Bool) -> Page {
         if locked { return .journal(StreamFilter(vaultId: vault.id)) }
         if vault.isFeedSpace { return .journal(StreamFilter(sort: .newest, vaultId: vault.id)) }
@@ -3629,6 +3768,7 @@ extension AppModel {
                 // Not waited for: a long upload doesn't hold up syncing.
                 Task { await Attachments.shared.upload(model: self) }
                 await Drafts.shared.sync()
+                await syncFeedReads()
                 await AttachmentKeeper.shared.sweep(model: self)
                 await syncPhotoPlaces()
                 await syncPhotoVision()

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FeedReadChange } from '../sync/protocol';
 import {
@@ -305,5 +306,72 @@ describe('read posts across an account’s devices', () => {
     expect(Object.keys(pending(phone))).toEqual(['p1']);
     clearFeedReadState('me');
     expect(phone.size).toBe(0);
+  });
+});
+
+/** The same cases the Mac, iPhone and Android apps are held to. */
+describe('spec/vectors/feed-reads.json', () => {
+  type Times = Record<string, number>;
+  const vectors = JSON.parse(readFileSync(new URL('../../spec/vectors/feed-reads.json', import.meta.url), 'utf8')) as {
+    mark: { name: string; times: Times; now: number; cardId: string; read: boolean; expectedTimes: Times; expectedSent: { at: number; read: boolean } | null }[];
+    applyRemote: { name: string; times: Times; pending: string[]; reads: FeedReadChange[]; expectedTimes: Times; expectedRead: string[]; expectedUnread: string[] }[];
+    firstSync: { name: string; now: number; times: Times; pending: FeedReadChange[]; expected: FeedReadChange[] }[];
+  };
+  const PENDING = 'notes.feed.readPending.v1:me';
+  const CURSOR = 'notes.feed.readCursor.v1:me';
+  const pendingJson = (changes: FeedReadChange[]) => JSON.stringify(Object.fromEntries(changes.map(({ cardId, at, read }) => [cardId, { at, read }])));
+  let store: Map<string, string>;
+  let stop: (() => void) | undefined;
+
+  const start = (times: Times) => {
+    store = resetStorage();
+    store.set('notes.feed.readTimes.v2:me', JSON.stringify(times));
+    setFeedReadStateAccount('me');
+  };
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => {
+    stop?.();
+    stop = undefined;
+    vi.useRealTimers();
+  });
+
+  it.each(vectors.mark)('$name', (c) => {
+    vi.setSystemTime(c.now);
+    start(c.times);
+    if (c.read) markFeedCardRead(c.cardId);
+    else markFeedCardUnread(c.cardId);
+    expect(Object.fromEntries(getReadFeedTimesSnapshot())).toEqual(c.expectedTimes);
+    expect(JSON.parse(store.get(PENDING) ?? '{}')).toEqual(c.expectedSent ? { [c.cardId]: c.expectedSent } : {});
+  });
+
+  it.each(vectors.applyRemote)('$name', async (c) => {
+    start(c.times);
+    store.set(CURSOR, '1');
+    const changes: RemoteReads[] = [];
+    const unsubscribe = subscribeRemoteFeedReads((change) => changes.push(change));
+    stop = bindFeedReadSync('me', {
+      send: async () => undefined,
+      fetch: async () => {
+        // Done here while the answer was on its way.
+        store.set(PENDING, pendingJson(c.pending.map((cardId) => ({ cardId, at: 1, read: true }))));
+        return { reads: c.reads, at: 2 };
+      },
+    });
+    await syncFeedReads();
+    unsubscribe();
+    expect(Object.fromEntries(getReadFeedTimesSnapshot())).toEqual(c.expectedTimes);
+    expect(changes.flatMap((x) => x.read)).toEqual(c.expectedRead);
+    expect(changes.flatMap((x) => x.unread)).toEqual(c.expectedUnread);
+  });
+
+  it.each(vectors.firstSync)('$name', async (c) => {
+    vi.setSystemTime(c.now);
+    start(c.times);
+    store.set(PENDING, pendingJson(c.pending));
+    const sent: FeedReadChange[] = [];
+    stop = bindFeedReadSync('me', { send: async (reads) => void sent.push(...reads), fetch: async () => ({ reads: [], at: 1 }) });
+    await syncFeedReads();
+    const byId = (a: FeedReadChange, b: FeedReadChange) => a.cardId.localeCompare(b.cardId);
+    expect(sent.sort(byId)).toEqual([...c.expected].sort(byId));
   });
 });

@@ -32,6 +32,7 @@ struct JournalView: View {
     @State private var feedViewMode: FeedViewMode = .forYou
     @State private var feedReadFilter: FeedReadFilter = resolveSpaceChromeVisibility().defaultFeedReadFilter
     @State private var feedSortMode: FeedStreamSortMode = .newest
+    @State private var feedReadSort: FeedReadSort = .time
     @State private var feedTimeRange: FeedTimeRange = .all
     @State private var feedSourceFilter: String?
     @State private var feedCategoryFilter: String?
@@ -409,7 +410,9 @@ struct JournalView: View {
                 if !meta.topicOptions.isEmpty || feedLabelFilter != nil {
                     feedTopicMenu(options: meta.topicOptions)
                 }
-                if activeViewMode == .latest {
+                if feedSavedOnly || feedReadFilter == .read {
+                    feedReadSortMenu
+                } else if activeViewMode == .latest && !filter.feeds {
                     feedSortMenu
                 }
                 feedSecondaryChips(
@@ -701,6 +704,26 @@ struct JournalView: View {
         .accessibilityLabel("Topic filter: \(activeLabel ?? "All topics")")
     }
 
+    /// Posts already read, or saved, by when they were or by rank, in place of Latest's sort.
+    private var feedReadSortMenu: some View {
+        Menu {
+            Picker("Sort", selection: $feedReadSort) {
+                ForEach(FeedReadSort.allCases, id: \.self) { Text($0.label(saved: feedSavedOnly)).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Label(feedReadSort.label(saved: feedSavedOnly), systemImage: "arrow.up.arrow.down")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Theme.sunken, in: Capsule())
+                .foregroundStyle(Theme.text)
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel(feedSavedOnly ? "Sort saved posts" : "Sort read posts")
+    }
+
     private var feedSortMenu: some View {
         Menu {
             ForEach(FeedStreamSortMode.allCases, id: \.self) { mode in
@@ -827,6 +850,7 @@ struct JournalView: View {
                 feedPinnedOnly = false
                 feedSavedOnly = false
                 feedShowSensitive = false
+                feedReadSort = .time
             }
             .font(.caption)
             .buttonStyle(.borderless)
@@ -930,7 +954,10 @@ struct JournalView: View {
                     feedRefreshTask = nil
                 }
             }
-            await model.sync?.sync()
+            let engine = model.sync
+            let pullsBefore = engine?.pulls ?? 0
+            await engine?.sync()
+            let checked = (engine?.pulls ?? 0) != pullsBefore
             guard !Task.isCancelled, feedRefreshToken == token, model.accountId == expectedAccount,
                   openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
             if !model.viewOnly {
@@ -960,7 +987,11 @@ struct JournalView: View {
                   openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
             leaveOutReadPosts()
             feedRefreshes += 1
-            model.say(cleared > 0 ? "Refreshed feed · cleared \(cleared) read" : "Feed refreshed")
+            if !checked {
+                model.say("Couldn't check for new posts. Showing what's on this device.")
+            } else {
+                model.say(cleared > 0 ? "Refreshed feed · cleared \(cleared) read" : "Feed refreshed")
+            }
         }
     }
 
@@ -1244,6 +1275,9 @@ struct JournalView: View {
         let savedMap = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
         let cutoffMs: Int64? = feedTimeRange == .all ? nil : (Repository.milliseconds() - feedTimeRange.durationMs)
         var list = input.filter { matchesFeedFilters($0, savedMap: savedMap, cutoffMs: cutoffMs) }
+        let ranksRead = feedSavedOnly || feedReadFilter == .read
+        // Saved posts go by when they were saved, as those read do by when they were read.
+        let sortTimes: [String: Int64]? = !ranksRead || feedReadSort == .rank ? nil : feedSavedOnly ? savedMap : model.feedReadTracker.times
         if effectiveFeedViewMode == .forYou {
             _ = FeedAutoSummarizeStore.shared.revision
             _ = FeedDigestCacheStore.shared.revision
@@ -1282,24 +1316,26 @@ struct JournalView: View {
                     nowMs: nowMs
                 )
             }
+            if let sortTimes { return FeedOrder.byTime(list, times: sortTimes, scores: scores) }
             list.sort { a, b in
                 let sa = scores[a.card.id] ?? 0
                 let sb = scores[b.card.id] ?? 0
                 if sa != sb { return sa > sb }
                 return a.card.createdAt != b.card.createdAt ? a.card.createdAt > b.card.createdAt : a.card.id > b.card.id
             }
+        } else if let sortTimes {
+            return FeedOrder.byTime(list, times: sortTimes)
+        } else if ranksRead {
+            return FeedOrder.byHeat(list, nowMs: Repository.milliseconds())
         } else {
-            switch feedSortMode {
+            // Feeds, across spaces, is always newest first.
+            switch filter.feeds ? .newest : feedSortMode {
             case .newest:
                 list.sort { $0.card.createdAt != $1.card.createdAt ? $0.card.createdAt > $1.card.createdAt : $0.card.id > $1.card.id }
             case .oldest:
                 list.sort { $0.card.createdAt != $1.card.createdAt ? $0.card.createdAt < $1.card.createdAt : $0.card.id < $1.card.id }
             case .hot:
-                list.sort { a, b in
-                    let sa = FeedDigest.computeRawEngagement(a.card.feed) ?? 0
-                    let sb = FeedDigest.computeRawEngagement(b.card.feed) ?? 0
-                    return sa != sb ? sa > sb : a.card.createdAt > b.card.createdAt
-                }
+                return FeedOrder.byHeat(list, nowMs: Repository.milliseconds())
             }
         }
         return list
@@ -2493,6 +2529,7 @@ struct JournalView: View {
                 isSensitive: isSensitiveCard,
                 ai: cardAi,
                 rankScore: score,
+                inForYou: effectiveFeedViewMode == .forYou,
                 isAiExpanded: expandedAiCardIds.contains(card.id),
                 generatingFullerSummary: enrichingDetailCardIds.contains(card.id),
                 onToggleAiExpanded: {

@@ -10,6 +10,8 @@ public final class SyncEngine {
     public private(set) var state: State = .idle
     public private(set) var pending = 0
     public private(set) var lastSyncedAt: Date?
+    /// How many times it has read everything new from the server, so a refresh can tell whether it got through.
+    public private(set) var pulls = 0
 
     private let repo: Repository
     private let api: any SyncAPI
@@ -128,6 +130,7 @@ public final class SyncEngine {
             if stopped || Task.isCancelled { throw CancellationError() }
             // 4. Pull remote changes.
             try await pull()
+            pulls += 1
             if refused > 0 { next = .error } else { lastSyncedAt = Date() }
         } catch is CancellationError {
             state = .idle

@@ -173,7 +173,7 @@ private fun photoDays(
 }
 
 /** "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries". */
-private fun countLine(what: String, entries: Int) = "$what, in ${if (entries == 1) "1 entry" else "$entries entries"}"
+private fun countLine(what: String, entries: Int) = "$what, in ${if (entries == 1) "1 entry" else "${formatCount(entries)} entries"}"
 
 /** The library pages' filter row, delegating to `FilterRow` with its page's mode, optional lead control, and Layout menu in a space. */
 @Composable
@@ -263,7 +263,7 @@ private fun <T> HeldList(
                 list,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 72.dp),
             ) {
-                item { Text(countLine(if (all.size == 1) "1 ${noun.first}" else "${all.size} ${noun.second}", all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 8.dp), color = Theme.muted, fontSize = 14.sp) }
+                item { Text(countLine(if (all.size == 1) "1 ${noun.first}" else "${formatCount(all.size)} ${noun.second}", all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 8.dp), color = Theme.muted, fontSize = 14.sp) }
                 for (day in shown) {
                     item(key = "day:${day.day}") {
                         Text(

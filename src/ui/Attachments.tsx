@@ -60,7 +60,7 @@ export function LiveBadge() {
 export function mediaCount(items: readonly Media[]): string {
   const videos = items.filter((m) => m.video).length;
   const photos = items.length - videos;
-  const say = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);
+  const say = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n.toLocaleString()} ${one}s`);
   return photos && videos ? `${say(photos, 'photo')} and ${say(videos, 'video')}` : videos ? say(videos, 'video') : say(photos, 'photo');
 }
 

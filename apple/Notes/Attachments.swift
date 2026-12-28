@@ -902,7 +902,7 @@ struct EntryAttachments: View {
     static func mediaCount(_ items: [Doc.Media]) -> String {
         let videos = items.filter { if case .video = $0 { true } else { false } }.count
         let photos = items.count - videos
-        func say(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(one)s" }
+        func say(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n.formatted()) \(one)s" }
         if photos > 0 && videos > 0 { return "\(say(photos, "photo")) and \(say(videos, "video"))" }
         return videos > 0 ? say(videos, "video") : say(photos, "photo")
     }
@@ -1289,7 +1289,7 @@ struct MediaViewer: View {
                     MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, proxy: request.proxy, scale: $scale, liveReplayToken: liveReplayToken, livePlaying: $livePlaying)
                         .id(m.id)
                         .padding(.horizontal, narrow ? 0 : media.count > 1 ? 56 : 16)
-                        .padding(.top, 52)
+                        .padding(.top, narrow && request.entries[current] != nil ? 92 : 52)
                         .padding(.bottom, media.count > 1 ? (currentCaption.isEmpty ? 104 : 138) : (currentCaption.isEmpty ? 24 : 64))
                         // A swipe pages, as on a phone's photo viewer, while the photo isn't zoomed.
                         .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
@@ -1306,29 +1306,7 @@ struct MediaViewer: View {
                 }
                 VStack {
                     HStack(spacing: 8) {
-                        if let entry = request.entries[current], let card = model.card(entry.card) {
-                            let label: String = {
-                                if !card.displayTitle.isEmpty { return card.displayTitle }
-                                if !currentCaption.isEmpty { return currentCaption }
-                                return model.vault(card.vaultId)?.name ?? "Untitled"
-                            }()
-                            Button {
-                                close()
-                                window.openEntryAfterDismiss(card.id)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(label).fontWeight(.semibold).lineLimit(1)
-                                    Text(DateKey.relativeDay(entry.day, today: model.today)).foregroundStyle(.white.opacity(0.7))
-                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                                }
-                                .font(.system(size: 13))
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(Capsule().fill(.black.opacity(0.55)))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.white)
-                            .accessibilityLabel("Open the entry: \(label)")
-                        }
+                        if !narrow { entryButton(currentCaption) }
                         Spacer()
                         if scale > 1 {
                             Button("\(Int(scale * 100))% · Fit") { withAnimation { scale = 1 } }
@@ -1402,6 +1380,12 @@ struct MediaViewer: View {
                         viewerIcon("xmark", "Close", action: close)
                     }
                     .padding(12)
+                    // On a phone the buttons leave no room beside them, so it has a line of its own, as on the web.
+                    if narrow {
+                        entryButton(currentCaption)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                    }
                     Spacer()
                     if !currentCaption.isEmpty {
                         Text(currentCaption)
@@ -1666,6 +1650,33 @@ struct MediaViewer: View {
         #else
         false
         #endif
+    }
+
+    /// The entry the photo shown is in and its day, pressed to open it.
+    @ViewBuilder private func entryButton(_ caption: String) -> some View {
+        if let entry = request.entries[current], let card = model.card(entry.card) {
+            let label: String = {
+                if !card.displayTitle.isEmpty { return card.displayTitle }
+                if !caption.isEmpty { return caption }
+                return model.vault(card.vaultId)?.name ?? "Untitled"
+            }()
+            Button {
+                close()
+                window.openEntryAfterDismiss(card.id)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(label).fontWeight(.semibold).lineLimit(1)
+                    Text(DateKey.relativeDay(entry.day, today: model.today)).foregroundStyle(.white.opacity(0.7)).lineLimit(1).fixedSize()
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Capsule().fill(.black.opacity(0.55)))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .accessibilityLabel("Open the entry: \(label)")
+        }
     }
 
     /// The previous or next photo, round from the last to the first.

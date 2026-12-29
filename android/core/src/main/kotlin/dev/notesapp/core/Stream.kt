@@ -4,7 +4,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 /** One bubble in the journal: the day it's grouped under and where it sorts, as the web app's `stream.ts`. */
@@ -335,102 +338,87 @@ object Stream {
     }
 }
 
-/** Search across cards, as the web app's MiniSearch: titles count most, words found by their start or a small typo. */
+/**
+ * Search across cards, as the web app's MiniSearch: titles count most, words found by their start or a small typo. Each
+ * word is kept once, in `terms` (sorted), and an entry has its words as their places in it: with a set of words for each
+ * entry, an account of 8,500 entries ran a phone out of memory.
+ */
 class CardSearch private constructor(
     private val docs: List<SearchDoc>,
-    private val postings: HashMap<String, IntArray>,
-    private val uniqueTerms: Array<String>,
-    private val termsByLength: HashMap<Int, Array<String>>,
+    private val terms: Array<String>,
+    /** The entries with word `t`, in order: `postings[starts[t]]` up to `postings[starts[t + 1]]`. */
+    private val starts: IntArray,
+    private val postings: IntArray,
+    private val termsByLength: Map<Int, IntArray>,
 ) {
-    constructor(index: CardIndex) : this(buildDocs(index))
-
-    private constructor(docs: List<SearchDoc>) : this(docs, buildPostings(docs))
-    private constructor(docs: List<SearchDoc>, built: BuiltPostings) : this(docs, built.postings, built.uniqueTerms, built.termsByLength)
-
     data class Hit(val card: Card, val snippet: String, val kindMask: Int = -1)
+
+    /** An entry, its words in each field as places in `terms`. */
     private class SearchDoc(
         val card: Card,
         val text: String,
         val firstLine: String,
-        val title: Set<String>,
-        val body: Set<String>,
-        val tags: Set<String>,
+        val title: IntArray,
+        val body: IntArray,
+        val tags: IntArray,
         val kindMask: Int,
-    )
-    private class BuiltPostings(
-        val postings: HashMap<String, IntArray>,
-        val uniqueTerms: Array<String>,
-        val termsByLength: HashMap<Int, Array<String>>,
     )
 
     fun search(query: String): List<Hit> {
         val words = tokenize(query, lowercase = true)
         if (words.isEmpty() || docs.isEmpty()) return emptyList()
-        var candidates: HashSet<Int>? = null
-        val matchedPerWord = ArrayList<Map<String, Double>>(words.size)
-        for (w in words) {
+        // How many of the words each entry has, so far.
+        val has = IntArray(docs.size)
+        val matchedPerWord = words.mapIndexed { n, w ->
             val matched = matchingTerms(w)
-            if (matched.isEmpty()) return emptyList()
-            matchedPerWord.add(matched)
-            if (candidates == null) {
-                val first = HashSet<Int>()
-                for (t in matched.keys) postings[t]?.forEach { first.add(it) }
-                if (first.isEmpty()) return emptyList()
-                candidates = first
-            } else {
-                val next = HashSet<Int>()
-                for (t in matched.keys) postings[t]?.forEach { id -> if (id in candidates) next.add(id) }
-                if (next.isEmpty()) return emptyList()
-                candidates = next
+            var any = false
+            for (t in terms.indices) {
+                if (matched[t] == 0.0) continue
+                for (p in starts[t] until starts[t + 1]) if (has[postings[p]] == n) { has[postings[p]] = n + 1; any = true }
             }
+            if (!any) return emptyList()
+            matched
         }
-        val scored = ArrayList<Pair<Hit, Double>>(candidates!!.size)
-        for (docIdx in candidates) {
-            val d = docs[docIdx]
+        val scored = ArrayList<Pair<Hit, Double>>()
+        for ((docIdx, d) in docs.withIndex()) {
+            if (has[docIdx] < words.size) continue
             var score = 0.0
-            var all = true
-            for (matched in matchedPerWord) {
-                val s = scoreField(matched, d.title) * 3.0 + scoreField(matched, d.body) + scoreField(matched, d.tags) * 2.0
-                if (s == 0.0) { all = false; break }
-                score += s
-            }
-            if (all) scored.add(Hit(d.card, snippet(snippetText(d.card, d.text, words, d.firstLine), words), d.kindMask) to score)
+            for (matched in matchedPerWord) score += best(matched, d.title) * 3.0 + best(matched, d.body) + best(matched, d.tags) * 2.0
+            scored.add(Hit(d.card, snippet(snippetText(d.card, d.text, words, d.firstLine), words), d.kindMask) to score)
         }
         scored.sortByDescending { it.second }
         return scored.map { it.first }
     }
 
-    private fun matchingTerms(w: String): Map<String, Double> {
-        val scores = HashMap<String, Double>()
-        if (postings.containsKey(w)) scores[w] = 1.0
-        var idx = uniqueTerms.binarySearch(w)
-        if (idx < 0) idx = -idx - 1
-        while (idx < uniqueTerms.size && uniqueTerms[idx].startsWith(w)) {
-            val t = uniqueTerms[idx]
-            val s = if (t == w) 1.0 else 0.375 * w.length / t.length + 0.25
-            val prev = scores[t]
-            if (prev == null || s > prev) scores[t] = s
-            idx++
+    /** How well each of `terms` matches a word: 0 for not at all. */
+    private fun matchingTerms(w: String): DoubleArray {
+        val scores = DoubleArray(terms.size)
+        var at = terms.binarySearch(w)
+        if (at < 0) at = -at - 1
+        while (at < terms.size && terms[at].startsWith(w)) {
+            scores[at] = if (terms[at] == w) 1.0 else 0.375 * w.length / terms[at].length + 0.25
+            at++
         }
         val fuzz = (w.length * 0.15).roundToInt()
         if (fuzz > 0) {
-            val minLen = w.length - fuzz
-            val maxLen = w.length + fuzz
-            for (len in minLen..maxLen) {
-                val bucket = termsByLength[len] ?: continue
-                for (t in bucket) {
-                    if (t in scores) continue
-                    if (distance(w, t, fuzz) <= fuzz) scores[t] = 0.2
-                }
+            for (len in w.length - fuzz..w.length + fuzz) {
+                for (t in termsByLength[len] ?: continue) if (scores[t] == 0.0 && distance(w, terms[t], fuzz) <= fuzz) scores[t] = 0.2
             }
         }
         return scores
+    }
+
+    private fun best(matched: DoubleArray, field: IntArray): Double {
+        var best = 0.0
+        for (t in field) if (matched[t] > best) best = matched[t]
+        return best
     }
 
     companion object {
         const val KIND_PHOTO = 1
         const val KIND_LINK = 2
         const val KIND_FILE = 4
+        private val NONE = IntArray(0)
         private const val KIND_ALL = KIND_PHOTO or KIND_LINK or KIND_FILE
         private val URL_REGEX = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
         private val CORES = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
@@ -463,29 +451,32 @@ class CardSearch private constructor(
             return mask
         }
 
-        /** Builds `CardSearch` across cores when there are many cards, avoiding long stalls on large accounts. */
+        /** Builds `CardSearch` across cores when there are many cards, avoiding long stalls on large accounts. Stops soon after it's cancelled. */
         suspend fun build(index: CardIndex): CardSearch {
-            val now = System.currentTimeMillis()
-            val live = index.live.filterNot { it.viewOnce || it.isExpired(null, now) }
-            val docs = if (live.size < 500) buildDocs(index, live) else coroutineScope {
+            val live = searchable(index)
+            val found = ConcurrentHashMap<String, Int>()
+            val docs = if (live.size < 500) live.map { docOf(index, it, found) } else coroutineScope {
                 val step = (live.size + CORES - 1) / CORES
-                val parts = (0 until live.size step step).map { start ->
-                    val end = minOf(start + step, live.size)
-                    async(Dispatchers.Default) {
-                        (start until end).map { docOf(index, live[it]) }
-                    }
-                }.awaitAll()
-                parts.flatten()
+                live.chunked(step).map { part ->
+                    async(Dispatchers.Default) { part.map { ensureActive(); docOf(index, it, found) } }
+                }.awaitAll().flatten()
             }
-            return CardSearch(docs)
+            currentCoroutineContext().ensureActive()
+            return of(docs, found)
         }
 
-        private fun buildDocs(
-            index: CardIndex,
-            cards: List<Card> = index.live.filterNot { it.viewOnce || it.isExpired(null, System.currentTimeMillis()) },
-        ): List<SearchDoc> = cards.map { docOf(index, it) }
+        operator fun invoke(index: CardIndex): CardSearch {
+            val found = ConcurrentHashMap<String, Int>()
+            return of(searchable(index).map { docOf(index, it, found) }, found)
+        }
 
-        private fun docOf(index: CardIndex, card: Card): SearchDoc {
+        private fun searchable(index: CardIndex): List<Card> {
+            val now = System.currentTimeMillis()
+            return index.live.filterNot { it.viewOnce || it.isExpired(null, now) }
+        }
+
+        /** An entry's words, as the numbers `found` gave them in the order they came up; `of` changes them to places in `terms`. */
+        private fun docOf(index: CardIndex, card: Card, found: ConcurrentHashMap<String, Int>): SearchDoc {
             val body0 = index.text(card)
             val pages = if (card.turnPages.isEmpty()) "" else index.pagesText(card)
             val text = when {
@@ -493,54 +484,43 @@ class CardSearch private constructor(
                 pages.isEmpty() -> body0
                 else -> "$body0 $pages"
             }
-            val titleSet = termsOf(card.title)
-            val bodySet = termsOf(text)
-            val tagSet = if (card.tags.isEmpty()) emptySet() else {
-                val set = HashSet<String>()
-                for (tag in index.resolveTags(card.tags)) addTerms(tag.title, set)
-                set
-            }
             val firstLine = if (card.title.isBlank()) Doc.firstLineRaw(card.content, index.titleOf) else ""
-            return SearchDoc(card, text, firstLine, titleSet, bodySet, tagSet, contentKindMask(card))
+            val tags = if (card.tags.isEmpty()) emptyList() else index.resolveTags(card.tags).map { it.title }
+            return SearchDoc(card, text, firstLine, termsOf(listOf(card.title), found), termsOf(listOf(text), found), termsOf(tags, found), contentKindMask(card))
         }
 
-        private fun buildPostings(docs: List<SearchDoc>): BuiltPostings {
-            val lists = HashMap<String, IntList>(docs.size.coerceAtLeast(16))
-            fun add(term: String, docIdx: Int) {
-                val list = lists.getOrPut(term) { IntList() }
-                if (list.lastOrNeg() != docIdx) list.add(docIdx)
-            }
-            docs.forEachIndexed { idx, d ->
-                for (t in d.title) add(t, idx)
-                for (t in d.body) add(t, idx)
-                for (t in d.tags) add(t, idx)
-            }
-            val postings = HashMap<String, IntArray>(lists.size * 2)
-            val unique = arrayOfNulls<String>(lists.size)
-            val byLenLists = HashMap<Int, ArrayList<String>>()
-            var i = 0
-            for ((k, v) in lists) {
-                postings[k] = v.toArray()
-                unique[i++] = k
-                byLenLists.getOrPut(k.length) { ArrayList() }.add(k)
-            }
-            @Suppress("UNCHECKED_CAST")
-            val sorted = unique as Array<String>
-            sorted.sort()
-            val termsByLength = HashMap<Int, Array<String>>(byLenLists.size * 2)
-            for ((len, terms) in byLenLists) termsByLength[len] = terms.toTypedArray()
-            return BuiltPostings(postings, sorted, termsByLength)
+        private fun termsOf(texts: List<String>, found: ConcurrentHashMap<String, Int>): IntArray {
+            val words = HashSet<String>()
+            for (text in texts) addTokens(text, lowercase = true, words)
+            if (words.isEmpty()) return NONE
+            val out = IntArray(words.size)
+            var n = 0
+            // Locked to add a word, so no two get the same number.
+            for (word in words) out[n++] = found[word] ?: synchronized(found) { found.getOrPut(word) { found.size } }
+            return out
         }
 
-        private class IntList {
-            private var data = IntArray(4)
-            private var size = 0
-            fun lastOrNeg() = if (size == 0) -1 else data[size - 1]
-            fun add(v: Int) {
-                if (size == data.size) data = data.copyOf(data.size * 2)
-                data[size++] = v
+        private fun of(docs: List<SearchDoc>, found: Map<String, Int>): CardSearch {
+            val terms = found.keys.toTypedArray().also { it.sort() }
+            val placeOf = IntArray(terms.size)
+            for ((place, term) in terms.withIndex()) placeOf[found.getValue(term)] = place
+            for (d in docs) for (field in arrayOf(d.title, d.body, d.tags)) {
+                for (i in field.indices) field[i] = placeOf[field[i]]
             }
-            fun toArray(): IntArray = if (size == data.size) data else data.copyOf(size)
+            // Once to count each word's entries, once to fill them in; `last` keeps one in two fields from counting twice.
+            val starts = IntArray(terms.size + 1)
+            val last = IntArray(terms.size)
+            fun each(use: (term: Int, doc: Int) -> Unit) {
+                last.fill(-1)
+                for ((n, d) in docs.withIndex()) for (field in arrayOf(d.title, d.body, d.tags)) for (t in field) if (last[t] != n) { last[t] = n; use(t, n) }
+            }
+            each { t, _ -> starts[t + 1]++ }
+            for (t in terms.indices) starts[t + 1] += starts[t]
+            val postings = IntArray(starts[terms.size])
+            val next = starts.copyOf()
+            each { t, n -> postings[next[t]++] = n }
+            val byLength = terms.indices.groupBy { terms[it].length }.mapValues { it.value.toIntArray() }
+            return CardSearch(docs, terms, starts, postings, byLength)
         }
 
         private fun isCJK(cp: Int) = cp in 0x3040..0x30FF || cp in 0x3400..0x4DBF || cp in 0x4E00..0x9FFF || cp in 0xF900..0xFAFF ||
@@ -583,13 +563,6 @@ class CardSearch private constructor(
         /** Splits on punctuation without regex overhead, treating each CJK character as its own term. */
         fun tokenize(text: String, lowercase: Boolean = false): List<String> = ArrayList<String>().also { addTokens(text, lowercase = lowercase, it) }
 
-        private fun termsOf(text: String): Set<String> {
-            if (text.isEmpty()) return emptySet()
-            return HashSet<String>().also { addTokens(text, lowercase = true, it) }
-        }
-
-        private fun addTerms(text: String, out: HashSet<String>) = addTokens(text, lowercase = true, out)
-
         private fun distance(a: String, b: String, limit: Int): Int {
             if (kotlin.math.abs(a.length - b.length) > limit) return limit + 1
             var prev = IntArray(b.length + 1) { it }
@@ -606,28 +579,6 @@ class CardSearch private constructor(
                 val tmp = prev; prev = curr; curr = tmp
             }
             return prev[b.length]
-        }
-
-        private fun scoreField(matched: Map<String, Double>, terms: Set<String>): Double {
-            if (terms.isEmpty() || matched.isEmpty()) return 0.0
-            var best = 0.0
-            if (terms.size <= matched.size) {
-                for (t in terms) {
-                    val s = matched[t] ?: continue
-                    if (s > best) {
-                        best = s
-                        if (best >= 1.0) return 1.0
-                    }
-                }
-            } else {
-                for ((t, s) in matched) {
-                    if (s > best && t in terms) {
-                        best = s
-                        if (best >= 1.0) return 1.0
-                    }
-                }
-            }
-            return best
         }
 
         private val LIST_MARKER_PREFIX = Regex("""^(?:[•☐☑]\s+|\d+\.\s+)""")

@@ -5,6 +5,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 
 class CardSearchSnippetTest {
     private fun makeCard(
@@ -332,5 +335,32 @@ class CardSearchSnippetTest {
         val fileHit = byId.getValue("file-hit")
         assertEquals(CardSearch.KIND_FILE, fileHit.kindMask)
         assertEquals(CardSearch.contentKindMask(fileHit.card), fileHit.kindMask)
+    }
+
+    @Test
+    fun `finds the same words made across threads as made at once, and stops once cancelled`() {
+        val cards = (0 until 900).map { i ->
+            makeCardWithContent(
+                id = "c$i",
+                title = if (i % 3 == 0) "Trip $i" else "",
+                content = jobj("type" to j("doc"), "content" to jarr(listOf(jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("trip word$i 京都 shared${i % 7}")))))))),
+            )
+        }
+        val index = CardIndex(cards)
+        val built = runBlocking { CardSearch.build(index) }
+        val atOnce = CardSearch(index)
+        for (query in listOf("trip", "shared3", "word41", "京", "都 shared", "shered3 tri", "nowhere")) {
+            assertEquals(atOnce.search(query).map { it.card.id }, built.search(query).map { it.card.id }, query)
+        }
+        assertEquals(900, built.search("trip").size)
+        // A word in both the title and the text counts for more than one in the text alone.
+        assertTrue(built.search("trip").take(300).all { it.card.title.startsWith("Trip") })
+
+        // A sync makes a new one for each page of cards; an old one going on after it's cancelled would pile up.
+        for (some in listOf(index, CardIndex(cards.take(20)))) {
+            var made = false
+            runBlocking { launch { coroutineContext.cancel(); CardSearch.build(some); made = true }.join() }
+            assertFalse(made)
+        }
     }
 }

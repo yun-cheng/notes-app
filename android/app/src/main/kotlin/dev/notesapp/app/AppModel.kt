@@ -270,6 +270,9 @@ data class UploadState(
 /** How many of the newest entries the journal shows at launch while every card is read (`AppModel.preview`). */
 private const val PREVIEW_SIZE = 300
 
+/** How long the cards stay as they are before search is made ready for them unasked. */
+private const val SEARCH_SETTLE_MS = 1_500L
+
 /** Everything the app's screens read: the account, its vaults and cards, and sync. As the web app's `CardsContext`. */
 class AppModel(internal val context: Context, val site: String) {
     enum class Phase { loading, signedOut, signedIn }
@@ -798,12 +801,24 @@ class AppModel(internal val context: Context, val site: String) {
     private var readySearchIndex: CardIndex? = null
     private var searchedIndex: CardIndex? = null
     private var searchJob: Job? = null
+    /** Whether `searchJob` is still waiting for the cards to settle. */
+    private var searchSettling = false
 
-    fun warmSearch(forIndex: CardIndex = index) {
-        if (searchedIndex === forIndex) return
+    /**
+     * Makes search ready for `forIndex`. One is made at a time, as each holds every entry's words: while a sync brings
+     * thousands of cards, page after page, making one for each ran phones out of memory. `settle` waits for a pause in
+     * the changes; a search someone types doesn't.
+     */
+    fun warmSearch(forIndex: CardIndex = index, settle: Boolean = false) {
+        if (searchedIndex === forIndex && (settle || !searchSettling)) return
         searchedIndex = forIndex
-        searchJob?.cancel()
+        val before = searchJob
+        before?.cancel()
+        searchSettling = settle
         searchJob = scope.launch {
+            before?.join()
+            if (settle) delay(SEARCH_SETTLE_MS)
+            searchSettling = false
             val built = withContext(Dispatchers.Default) { CardSearch.build(forIndex) }
             if (index === forIndex) {
                 readySearch = built
@@ -2352,7 +2367,7 @@ class AppModel(internal val context: Context, val site: String) {
                 notifyNewMessages(arrived, vaults, next, waiting)
             }
         }
-        warmSearch(next)
+        warmSearch(next, settle = true)
         if (!sameLock || reminderScopeChanged || next.todos != prevIndex.todos) {
             Reminders.reschedule(context, next, vaults, lockedVaults)
         }

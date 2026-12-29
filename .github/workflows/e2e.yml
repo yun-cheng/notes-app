@@ -100,13 +100,14 @@ jobs:
           fi
 
   e2e:
-    name: Playwright E2E (shard ${{ matrix.shard }}/3)
+    name: Playwright E2E (shard ${{ matrix.shard }}/5)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        # Enough that none comes near the time limit: with three, the longest took 18 of its 20 minutes.
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@v6
@@ -120,7 +121,7 @@ jobs:
         run: npm run build
       - name: Apply local D1 migrations
         run: npm run db:migrate:local
-      - name: Seed demo DB and run Playwright E2E shard ${{ matrix.shard }}/3
+      - name: Seed demo DB and run Playwright E2E shard ${{ matrix.shard }}/5
         run: |
           npm run dev:api -- --local > /tmp/wrangler-e2e.log 2>&1 &
           API_PID=$!
@@ -133,7 +134,7 @@ jobs:
           done
           curl -sf http://localhost:8788/api/config >/dev/null || { cat /tmp/wrangler-e2e.log; exit 1; }
           npm run demo
-          npx playwright test --shard=${{ matrix.shard }}/3
+          npx playwright test --shard=${{ matrix.shard }}/5
       - name: Upload Playwright traces on failure
         if: failure()
         uses: actions/upload-artifact@v6

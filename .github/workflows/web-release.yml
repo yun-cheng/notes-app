@@ -84,12 +84,14 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ steps.version.outputs.name }}
         run: |
           # Unset an empty optional CLOUDFLARE_ACCOUNT_ID so Wrangler can auto-detect single-account tokens.
           if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             unset CLOUDFLARE_ACCOUNT_ID
           fi
-          npm run release
+          # Tagged, so the one to put back can be told in `wrangler versions list` (docs/recovery.md).
+          npm run release -- --tag "web-v$VERSION"
 
       - name: Tag deployed release
         env:

@@ -247,6 +247,8 @@ data class Toast(
     val settings: Boolean = false,
     /** Something else it offers: its name, and what it does. */
     val action: Pair<String, () -> Unit>? = null,
+    /** What it asks: it stays until one is picked or it's dismissed, as the web's sticky ones. */
+    val choices: List<Pair<String, () -> Unit>> = emptyList(),
     /** Optional custom handler invoked instead of plain `model.undo()` when `undo` is tapped. */
     val onUndo: (() -> Unit)? = null,
 )

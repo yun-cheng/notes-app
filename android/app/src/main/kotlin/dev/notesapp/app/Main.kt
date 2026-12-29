@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -86,6 +87,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1515,13 +1517,13 @@ fun SpaceAvatar(
 
 /** A short message at the foot of the screen, with Undo when it can be taken back, or a post-copy format switcher chip. */
 @Composable
-private fun ToastView(modifier: Modifier = Modifier) {
+internal fun ToastView(modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val toast = model.toast
     val copyOffer = model.copyOffer
     LaunchedEffect(toast?.id) {
-        if (toast == null) return@LaunchedEffect
+        if (toast == null || toast.choices.isNotEmpty()) return@LaunchedEffect
         delay(if (toast.settings || toast.action != null) 7000 else 5000)
         if (model.toast?.id == toast.id) model.toast = null
     }
@@ -1532,7 +1534,20 @@ private fun ToastView(modifier: Modifier = Modifier) {
     }
     val visible = toast != null || copyOffer != null
     AnimatedVisibility(visible, modifier.padding(bottom = 96.dp), enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-        if (toast != null) {
+        if (toast != null && toast.choices.isNotEmpty()) {
+            Surface(Modifier.padding(horizontal = 16.dp), shape = RoundedCornerShape(22.dp), color = Theme.raised, shadowElevation = 8.dp) {
+                Column(Modifier.padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 4.dp)) {
+                    Text(toast.message, Modifier.padding(end = 10.dp), color = Theme.text)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End), modifier = Modifier.align(Alignment.End)) {
+                        for ((name, run) in toast.choices + ("Dismiss" to {})) {
+                            TextButton(onClick = { model.toast = null; run() }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                                Text(name, color = if (name == "Dismiss") Theme.muted else Theme.accent, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (toast != null) {
             Surface(Modifier.padding(horizontal = 16.dp), shape = RoundedCornerShape(22.dp), color = Theme.raised, shadowElevation = 8.dp) {
                 Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(toast.message, Modifier.weight(1f, fill = false), color = Theme.text)

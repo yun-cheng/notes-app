@@ -1289,6 +1289,8 @@ final class AppModel {
         Drafts.shared.detach()
         AttachmentKeeper.shared.reset()
         entryReminders.reset()
+        // What it asks is of the account just left.
+        if toast?.choices.isEmpty == false { toast = nil }
         ViewOnceStore.shared.clear()
         VoicePlayback.shared.stop()
         LiveLocationTracker.shared.stopAll()
@@ -1724,6 +1726,8 @@ final class AppModel {
         Drafts.shared.clearMemory()
         Translations.shared.detachAccount()
         entryReminders.reset()
+        // What it asks is of the account just left.
+        if toast?.choices.isEmpty == false { toast = nil }
         AttachmentKeeper.shared.reset()
         Transcriber.shared.reset()
         Feedback.shared.reset()
@@ -3271,6 +3275,8 @@ struct Toast: Equatable, Identifiable {
     /// Offers Your data in Settings, where Google Drive is connected.
     var settings = false
     var action: Action?
+    /// What it asks: it stays until one is picked or it's dismissed, as the web's sticky ones.
+    var choices: [Action] = []
     var copyMenu: CopyMenu? = nil
     var onUndo: (@MainActor () -> Void)? = nil
     /// Replaces the default `model.undo()` when Undo requires async coordination (e.g. cancelling a scheduled card before restoring).

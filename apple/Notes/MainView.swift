@@ -1329,70 +1329,8 @@ struct ToastView: View {
 
     var body: some View {
         if let toast = model.toast {
-            HStack(spacing: 14) {
-                Text(toast.message).fixedSize(horizontal: false, vertical: true)
-                if let id = toast.open {
-                    Button("Open") {
-                        model.toast = nil
-                        window.openEntry = id
-                    }
-                    .fontWeight(.semibold)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
-                }
-                if toast.settings {
-                    Button("Settings") {
-                        model.toast = nil
-                        window.openYourData = true
-                        window.page = .settings
-                    }
-                    .fontWeight(.semibold)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
-                    .fixedSize()
-                }
-                if let action = toast.action {
-                    Button(action.name) {
-                        model.toast = nil
-                        action.run()
-                    }
-                    .fontWeight(.semibold)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
-                    .fixedSize()
-                }
-                if let copyMenu = toast.copyMenu {
-                    Menu {
-                        CopyStyleMenuItems(current: copyMenu.current, pick: copyMenu.pick)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Copy as")
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
-                                .accessibilityHidden(true)
-                        }
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Theme.accent)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .accessibilityLabel("Copy as")
-                    .fixedSize()
-                }
-                if toast.undo {
-                    Button("Undo") {
-                        model.toast = nil
-                        if let customUndo = toast.customUndo {
-                            customUndo()
-                        } else {
-                            toast.onUndo?()
-                            model.undo()
-                        }
-                    }
-                    .fontWeight(.semibold)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
-                }
+            Group {
+                if toast.choices.isEmpty { line(toast) } else { question(toast) }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -1401,9 +1339,102 @@ struct ToastView: View {
             .padding(.bottom, 90)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: toast.id) {
+                guard toast.choices.isEmpty else { return }
                 let wait = toast.duration ?? (toast.settings || toast.action != nil ? 7 : 5)
                 try? await Task.sleep(for: .seconds(wait))
                 if model.toast?.id == toast.id { model.toast = nil }
+            }
+        }
+    }
+
+    private func question(_ toast: Toast) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(toast.message).fixedSize(horizontal: false, vertical: true)
+            FlowLayout(spacing: 13, fills: true) {
+                Spacer(minLength: 0).layoutPriority(-1)
+                ForEach(Array(toast.choices.enumerated()), id: \.offset) { _, choice in
+                    Button {
+                        model.toast = nil
+                        choice.run()
+                    } label: {
+                        Text(choice.name).padding(.vertical, 8).contentShape(Rectangle())
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+                Button { model.toast = nil } label: { Text("Dismiss").padding(.vertical, 8).contentShape(Rectangle()) }
+                    .foregroundStyle(Theme.muted)
+            }
+            .fontWeight(.semibold)
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: 400)
+    }
+
+    private func line(_ toast: Toast) -> some View {
+        HStack(spacing: 14) {
+            Text(toast.message).fixedSize(horizontal: false, vertical: true)
+            if let id = toast.open {
+                Button("Open") {
+                    model.toast = nil
+                    window.openEntry = id
+                }
+                .fontWeight(.semibold)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
+            }
+            if toast.settings {
+                Button("Settings") {
+                    model.toast = nil
+                    window.openYourData = true
+                    window.page = .settings
+                }
+                .fontWeight(.semibold)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
+                .fixedSize()
+            }
+            if let action = toast.action {
+                Button(action.name) {
+                    model.toast = nil
+                    action.run()
+                }
+                .fontWeight(.semibold)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
+                .fixedSize()
+            }
+            if let copyMenu = toast.copyMenu {
+                Menu {
+                    CopyStyleMenuItems(current: copyMenu.current, pick: copyMenu.pick)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("Copy as")
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
+                            .accessibilityHidden(true)
+                    }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Theme.accent)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Copy as")
+                .fixedSize()
+            }
+            if toast.undo {
+                Button("Undo") {
+                    model.toast = nil
+                    if let customUndo = toast.customUndo {
+                        customUndo()
+                    } else {
+                        toast.onUndo?()
+                        model.undo()
+                    }
+                }
+                .fontWeight(.semibold)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
             }
         }
     }

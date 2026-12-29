@@ -54,6 +54,8 @@ class EntryRemindersState(private val model: AppModel) {
         scheduled = emptyList()
         loaded = false
         hasServerSnapshot = false
+        // What it asks is of the account just left.
+        if (model.toast?.choices?.isNotEmpty() == true) model.toast = null
     }
 
     fun setActive(isForeground: Boolean) {
@@ -268,6 +270,51 @@ class EntryRemindersState(private val model: AppModel) {
         }
     }
 
+    /** Says what's due, with the web's Open and Snooze; several at once are one message. */
+    private fun sayDue(due: List<Pair<EntryReminderItem, String>>) {
+        val (first, label) = due.firstOrNull() ?: return
+        val message = if (due.size == 1) "Reminder: $label" else "${due.size} reminders due: $label (+${due.size - 1} more)"
+        val choices = if (due.size == 1) {
+            listOf(
+                "Open" to { model.openEntry = first.cardId },
+                "Snooze 15m" to { snooze(listOf(first), 15) },
+                "Snooze 1h" to { snooze(listOf(first), 60) },
+            )
+        } else {
+            listOf("View all" to { model.page = Page.Reminders }, "Snooze all 15m" to { snooze(due.map { it.first }, 15) })
+        }
+        model.toast = Toast(message, undo = false, choices = choices)
+    }
+
+    /** Reminds this person again in a while: only them, so no one else's reminder moves and a viewer may do it too. */
+    private fun snooze(due: List<EntryReminderItem>, minutes: Int) {
+        val myGen = generation
+        val at = serverNowMs() + minutes * 60_000L
+        model.scope.launch {
+            var failed = 0
+            for (r in due) {
+                if (myGen != generation) return@launch
+                try {
+                    setReminder(r.cardId, r.vaultId, at, title = r.title)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+            if (myGen != generation) return@launch
+            val length = if (minutes >= 60) "${minutes / 60}h" else "${minutes}m"
+            model.say(
+                when {
+                    failed > 0 && due.size == 1 -> "Couldn’t snooze reminder"
+                    failed > 0 -> "Couldn’t snooze $failed of ${due.size} reminders"
+                    due.size == 1 -> "Snoozed for $length"
+                    else -> "Snoozed ${due.size} reminders for $length"
+                },
+            )
+        }
+    }
+
     private suspend fun fireDueItems(myGen: Int) {
         val now = serverNowMs()
         val dueReminders = reminders.filter { r ->
@@ -284,6 +331,7 @@ class EntryRemindersState(private val model: AppModel) {
 
             if (dueReminders.isNotEmpty()) {
                 val locked = model.lockedVaults
+                val said = ArrayList<Pair<EntryReminderItem, String>>()
                 for (r in dueReminders) {
                     firedIds.add(r.id)
                     retryAfter.remove(r.id)
@@ -303,8 +351,9 @@ class EntryRemindersState(private val model: AppModel) {
                             ?: r.title.ifBlank { null }
                             ?: "Entry reminder"
                     }
-                    model.say("Reminder: $label")
+                    said.add(r to label)
                 }
+                sayDue(said)
                 val firedSet = dueReminders.mapTo(HashSet()) { it.id }
                 reminders = reminders.filterNot { it.id in firedSet }
                 rescheduleOsAlarms()

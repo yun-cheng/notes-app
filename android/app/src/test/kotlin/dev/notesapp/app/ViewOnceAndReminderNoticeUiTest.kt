@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.Doc
+import dev.notesapp.core.EntryReminderItem
 import dev.notesapp.core.Vault
 import dev.notesapp.core.j
 import dev.notesapp.core.jarr
@@ -122,5 +123,50 @@ class ViewOnceAndReminderNoticeUiTest {
         Reminders.saySet("Reminder set · 9:00", model)
         assertEquals("Reminder set · 9:00", model.toast?.message)
         assertNull(model.toast?.action)
+    }
+
+    /** The app with a reminder due now on each of [titles], and its message on screen. */
+    private fun due(vararg titles: String) {
+        server.vaults.add(Vault(id = "v-rem", name = "Home", owner_id = "u-demo", created_at = 2_000L))
+        titles.forEachIndexed { i, title ->
+            server.putRecord("c-$i", "v-rem", jobj("type" to j("note"), "title" to j(title), "createdAt" to j(1_000L), "tags" to jarr(emptyList()), "content" to Doc.fromText("")).toString())
+            server.reminders.add(EntryReminderItem("r-$i", "c-$i", "v-rem", "u-demo", remindAt = System.currentTimeMillis() - 1_000 + i, scope = "everyone", title = title))
+        }
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.waitUntil { titles.indices.all { model.card("c-$it") != null } }
+        composeRule.setContent { NotesTheme { CompositionLocalProvider(LocalModel provides model) { ToastView() } } }
+        model.entryReminders.setActive(true)
+        model.entryReminders.refresh()
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.choices?.isNotEmpty() == true }
+    }
+
+    @Test
+    fun aDueReminderStaysUntilOpenedOrSnoozed() {
+        due("Water the plants")
+        composeRule.mainClock.advanceTimeBy(20_000)
+        assertTrue(shown("Reminder: Water the plants"))
+
+        composeRule.onNodeWithText("Snooze 1h").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message == "Snoozed for 1h" }
+        val next = server.reminders.single()
+        assertEquals("me", next.scope)
+        assertTrue(next.remindAt - System.currentTimeMillis() in 3_500_000L..3_600_000L)
+    }
+
+    @Test
+    fun openingADueReminderShowsItsEntry() {
+        due("Water the plants")
+        composeRule.onNodeWithText("Open").performClick()
+        assertEquals("c-0", model.openEntry)
+        assertNull(model.toast)
+    }
+
+    @Test
+    fun remindersDueTogetherAreOneMessage() {
+        due("Water the plants", "Call the bank")
+        assertTrue(shown("2 reminders due: Water the plants (+1 more)"))
+        composeRule.onNodeWithText("Snooze all 15m").performClick()
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message == "Snoozed 2 reminders for 15m" }
+        assertEquals(2, server.reminders.size)
     }
 }

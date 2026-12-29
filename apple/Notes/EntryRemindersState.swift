@@ -219,6 +219,49 @@ final class EntryRemindersState {
         }
     }
 
+    /// Says what's due, with the web's Open and Snooze; several at once are one message.
+    private func sayDue(_ due: [(reminder: EntryReminderItem, label: String)], model: AppModel) {
+        guard let first = due.first else { return }
+        let reminders = due.map(\.reminder)
+        func snoozing(_ name: String, _ minutes: Int64) -> Toast.Action {
+            .init(name: name) { [weak self, weak model] in
+                guard let self, let model else { return }
+                self.snooze(reminders, minutes: minutes, model: model)
+            }
+        }
+        if due.count == 1 {
+            let open = Toast.Action(name: "Open") { [weak model] in model?.activeWindow?.openEntry = first.reminder.cardId }
+            model.toast = Toast(message: "Reminder: \(first.label)", undo: false, choices: [open, snoozing("Snooze 15m", 15), snoozing("Snooze 1h", 60)])
+        } else {
+            let all = Toast.Action(name: "View all") { [weak model] in model?.activeWindow?.page = .reminders }
+            model.toast = Toast(message: "\(due.count) reminders due: \(first.label) (+\(due.count - 1) more)", undo: false, choices: [all, snoozing("Snooze all 15m", 15)])
+        }
+    }
+
+    /// Reminds this person again in a while: only them, so no one else's reminder moves and a viewer may do it too.
+    private func snooze(_ due: [EntryReminderItem], minutes: Int64, model: AppModel) {
+        let myGen = generation
+        let at = serverNowMs() + minutes * 60_000
+        Task { [weak self, weak model] in
+            var failed = 0
+            for r in due {
+                guard let self, let model, myGen == self.generation else { return }
+                do {
+                    try await self.setReminder(cardId: r.cardId, vaultId: r.vaultId, remindAt: at, title: r.title, model: model)
+                } catch {
+                    failed += 1
+                }
+            }
+            guard let self, let model, myGen == self.generation else { return }
+            let length = minutes >= 60 ? "\(minutes / 60)h" : "\(minutes)m"
+            if failed > 0 {
+                model.say(due.count == 1 ? "Couldn’t snooze reminder" : "Couldn’t snooze \(failed) of \(due.count) reminders")
+            } else {
+                model.say(due.count == 1 ? "Snoozed for \(length)" : "Snoozed \(due.count) reminders for \(length)")
+            }
+        }
+    }
+
     private func fireDueItems(myGen: Int, model: AppModel) async {
         let now = serverNowMs()
         let dueReminders = reminders.filter { r in
@@ -235,21 +278,25 @@ final class EntryRemindersState {
 
             if !dueReminders.isEmpty {
                 let locked = model.lockedVaults
+                var said: [(reminder: EntryReminderItem, label: String)] = []
                 for r in dueReminders {
                     firedIds.insert(r.id)
                     retryAfter.removeValue(forKey: r.id)
                     retryAttempt.removeValue(forKey: r.id)
                     let isLocked = locked.contains(r.vaultId)
                     if isLocked && model.vault(r.vaultId)?.hidden == true { continue }
+                    // Of a private space even while it's open: the message stays on screen, past the space locking again.
+                    let vault = model.vault(r.vaultId)
                     let label: String
-                    if isLocked {
+                    if isLocked || vault == nil || vault?.isPrivate == true || vault?.isEncrypted == true {
                         label = "Private reminder"
                     } else {
                         let cardTitle = model.card(r.cardId)?.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         label = !cardTitle.isEmpty ? cardTitle : (!r.title.isEmpty ? r.title : "Entry reminder")
                     }
-                    model.say("Reminder: \(label)")
+                    said.append((r, label))
                 }
+                sayDue(said, model: model)
                 let firedSet = Set(dueReminders.map(\.id))
                 reminders.removeAll { firedSet.contains($0.id) }
                 Reminders.cancelEntryReminders(ids: Array(firedSet))

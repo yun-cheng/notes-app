@@ -2186,6 +2186,21 @@
     return order;
   }
 
+  /**
+   * The title of the post that's open, not one in a list. Dcard's own pages title both with an <h2>, but only a list's post
+   * has its time link to the post.
+   */
+  function findOpenDcardPostHeading(doc) {
+    const h1 = doc.querySelector('[role="dialog"] article h1') || doc.querySelector('article h1');
+    if (h1) return h1;
+    for (const art of doc.querySelectorAll('[role="dialog"] article, main article, article')) {
+      const heading = art.querySelector('h2');
+      const time = art.querySelector('time');
+      if (heading && time && !time.closest('a[href*="/p/"]')) return heading;
+    }
+    return null;
+  }
+
   function findDcardArticleRoot(doc) {
     // Dcard SPA often opens an article inside a modal dialog above the forum list.
     const modalArticle = doc.querySelector('[role="dialog"] article');
@@ -2195,6 +2210,8 @@
     for (const art of doc.querySelectorAll('main article, article')) {
       if (art.querySelector('h1')) return art;
     }
+    const open = findOpenDcardPostHeading(doc)?.closest('article');
+    if (open) return open;
     return doc.querySelector('main article, article') || doc.body;
   }
 
@@ -2779,6 +2796,7 @@
     DEFAULT_PUSH_URL,
     SHORT_MEDIA_ROOT_HOSTS,
     detectPlatformFromUrl,
+    findOpenDcardPostHeading,
     hasDcardPageContent,
     isCloudflareChallengeDocument,
     extractInstagramPosts,

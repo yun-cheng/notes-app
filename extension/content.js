@@ -241,6 +241,11 @@
       : false;
   }
 
+  function openPostTitle() {
+    const heading = typeof api.findOpenDcardPostHeading === 'function' ? api.findOpenDcardPostHeading(document) : null;
+    return (heading?.textContent || '').trim();
+  }
+
   function isRateLimitedRecently() {
     const nowMs = Date.now();
     return (
@@ -894,11 +899,7 @@
 
     const clickStartedAt = Date.now();
     const prevHref = location.href;
-    const prevH1Texts = new Set(
-      Array.from(document.querySelectorAll('h1'))
-        .map((el) => (el.textContent || '').trim())
-        .filter(Boolean),
-    );
+    const prevTitle = openPostTitle();
     try {
       postLink.scrollIntoView({ block: 'center', behavior: 'auto' });
     } catch {
@@ -918,11 +919,10 @@
         typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
       // Require URL to match `postId` before accepting modal/article DOM so login/18+ age-gate dialogs are never scraped as post content.
       if (curPost?.postId === postId) {
-        const modalArticleH1 = document.querySelector('[role="dialog"] article h1');
-        if (modalArticleH1 && (modalArticleH1.textContent || '').trim()) return true;
-        const articleH1 = document.querySelector('article h1');
-        const h1Text = (articleH1?.textContent || '').trim();
-        if (h1Text && !prevH1Texts.has(h1Text)) return true;
+        const modalHeading = document.querySelector('[role="dialog"] article h1, [role="dialog"] article h2');
+        if ((modalHeading?.textContent || '').trim()) return true;
+        const title = openPostTitle();
+        if (title && title !== prevTitle) return true;
       }
       return false;
     }, includeComments ? 5500 : 4000);
@@ -1460,7 +1460,7 @@
       };
     }
 
-    const waitState = await waitForDomCondition(() => !!document.querySelector('h1'), 5000);
+    const waitState = await waitForDomCondition(() => !!openPostTitle() || !!document.querySelector('h1'), 5000);
     if (waitState === 'challenge') {
       return makePageChallengeResult();
     }

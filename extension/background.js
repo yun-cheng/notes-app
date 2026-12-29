@@ -189,17 +189,17 @@ export function chunkFeedPushItems(items, { maxItems = MAX_BATCH, maxBytes = MAX
   return batches;
 }
 
+/** How long one task waits for Cloudflare's checks in all: the app gives a post 35 seconds, so not this long for each page. */
+const DCARD_CHECK_WAIT_MS = 12_000;
+let dcardCheckWaitLeftMs = DCARD_CHECK_WAIT_MS;
+
 function enqueueDcardTask(fn) {
-  const run = dcardTaskQueue.then(
-    async () => {
-      await ensureStartupSweep();
-      return fn();
-    },
-    async () => {
-      await ensureStartupSweep();
-      return fn();
-    },
-  );
+  const start = async () => {
+    await ensureStartupSweep();
+    dcardCheckWaitLeftMs = DCARD_CHECK_WAIT_MS;
+    return fn();
+  };
+  const run = dcardTaskQueue.then(start, start);
   dcardTaskQueue = run.then(
     () => undefined,
     () => undefined,
@@ -685,12 +685,10 @@ async function tryInjectDcardContentScript(tabId) {
   }
 }
 
-const DCARD_CHECK_WAIT_MS = 12_000;
-
 /** Cloudflare's check on a page usually passes by itself in seconds, reloading the page: true once Dcard is showing. */
 async function waitForDcardCheckToPass(tabId) {
-  const deadline = Date.now() + DCARD_CHECK_WAIT_MS;
-  while (Date.now() < deadline) {
+  while (dcardCheckWaitLeftMs > 0) {
+    dcardCheckWaitLeftMs -= 1000;
     await sleep(1000);
     if (!(await verifyTabOnDcard(tabId))) return false;
     const state = await new Promise((resolve) => {
@@ -1757,7 +1755,9 @@ async function syncDcardBoardsBackground(opts = {}) {
             skipped: 0,
             ...(hitRateLimit
               ? { rateLimited: true, inCooldown: true, ...(cooldownRecordedUntil ? { rateLimitedUntil: cooldownRecordedUntil } : {}) }
-              : {}),
+              : effectiveApiBlocked
+                ? { blocked: true, error: DCARD_REFUSED_MESSAGE }
+                : {}),
           };
         }
 
@@ -1828,7 +1828,9 @@ async function syncDcardBoardsBackground(opts = {}) {
           rejected: pushRes.rejected || 0,
           ...(hitRateLimit
             ? { rateLimited: true, inCooldown: true, ...(cooldownRecordedUntil ? { rateLimitedUntil: cooldownRecordedUntil } : {}) }
-            : {}),
+            : effectiveApiBlocked
+              ? { blocked: true, error: DCARD_REFUSED_MESSAGE }
+              : {}),
         };
       } finally {
         await closeWarmDcardTab(tempTabId);
@@ -2625,7 +2627,9 @@ async function syncDcardPostsBatchBackground(opts = {}) {
         skipped: pushRes.skipped || 0,
         ...(hitRateLimit
           ? { rateLimited: true, inCooldown: true, ...(recordedUntil ? { rateLimitedUntil: recordedUntil } : {}) }
-          : {}),
+          : apiBlocked
+            ? { blocked: true, error: DCARD_REFUSED_MESSAGE }
+            : {}),
       };
     });
   })().finally(() => {

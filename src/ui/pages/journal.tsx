@@ -1349,6 +1349,7 @@ function JournalStream() {
       let dcardImported = 0;
       let dcardUpdated = 0;
       let dcardError: string | null = null;
+      let dcardRefusedNote = '';
       if (hasActiveDcardPush) {
         const ext = await pingDcardExtension();
         if (isStale()) return;
@@ -1392,6 +1393,10 @@ function JournalStream() {
             dcardBoardsCount = res.boardsSynced ?? boards.length;
             dcardImported = res.imported ?? 0;
             dcardUpdated = res.updated ?? 0;
+            if (res.blocked) {
+              if (dcardImported || dcardUpdated) dcardRefusedNote = ' · Dcard refused the rest';
+              else dcardError = res.error ?? null;
+            }
           } else {
             dcardError = res.needsVerification
               ? 'Dcard needs browser verification — open www.dcard.tw in a tab once and retry.'
@@ -1418,11 +1423,11 @@ function JournalStream() {
             toast(dcardError);
           } else if (dcardImported > 0) {
             toast(
-              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardImported} new ${dcardImported === 1 ? 'post' : 'posts'}`,
+              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardImported} new ${dcardImported === 1 ? 'post' : 'posts'}${dcardRefusedNote}`,
             );
           } else if (dcardUpdated > 0) {
             toast(
-              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardUpdated} updated`,
+              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardUpdated} updated${dcardRefusedNote}`,
             );
           } else {
             toast('Dcard boards are up to date');

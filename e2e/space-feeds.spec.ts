@@ -2222,6 +2222,23 @@ test('Browser extension reads the title, name and counts of an open Dcard post a
   expect(await read(openPost(school))).toMatchObject({ title: '不同階級的人', author: '國立臺灣大學' });
 });
 
+test("Browser extension tells an open Dcard post's title from one in a list", async ({ page }) => {
+  const title = async (html: string) => {
+    await page.setContent(html);
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/extractors.js') });
+    return page.evaluate(
+      () =>
+        (window as unknown as { NotesFeedExtractors: { findOpenDcardPostHeading: (d: Document) => Element | null } })
+          .NotesFeedExtractors.findOpenDcardPostHeading(document)?.textContent ?? null,
+    );
+  };
+  const listed = '<article><a href="/f/talk/p/262657924"><time>1h</time></a><h2>清單的文</h2></article>';
+  const opened = '<article><h2>打開的文</h2><a href="/@anberwu"><time>Today 19:10</time></a></article>';
+  expect(await title(`<main>${listed}</main>`)).toBeNull();
+  expect(await title(`<main>${listed}${opened}</main>`)).toBe('打開的文');
+  expect(await title(`<main>${listed}</main><div role="dialog">${opened}</div>`)).toBe('打開的文');
+});
+
 test("Browser extension asks for a Dcard check only when it stays on the page, and says when it has passed", async ({ page }) => {
   const check = '<title>Just a moment...</title><div id="challenge-running"></div>';
   await page.route('https://www.dcard.tw/**', (route) => route.fulfill({ contentType: 'text/html', body: check }));
@@ -2231,12 +2248,15 @@ test("Browser extension asks for a Dcard check only when it stays on the page, a
     await page.evaluate(() => {
       const sent: string[] = [];
       const event = { addListener: () => {} };
+      type Listener = (msg: { type: string }, sender: object, reply: (r: unknown) => void) => void;
+      let answer: Listener;
       Object.assign(window, {
         sent,
+        ask: (type: string) => new Promise((resolve) => answer({ type }, {}, resolve)),
         chrome: {
           runtime: {
             id: 'ext-test',
-            onMessage: event,
+            onMessage: { addListener: (fn: Listener) => void (answer = fn) },
             sendMessage: (msg: { type: string }, cb?: (r: unknown) => void) => {
               if (msg.type.startsWith('NOTES_DCARD_PAGE_')) sent.push(msg.type);
               cb?.({ ok: true });
@@ -2259,12 +2279,18 @@ test("Browser extension asks for a Dcard check only when it stays on the page, a
       document.body.innerHTML = '<article><a href="/f/talk/p/262657924">文</a></article>';
     });
 
-  // Gone in a few seconds, as most are: nobody is told.
+  const ask = (type: string) =>
+    page.evaluate((t) => (window as unknown as { ask: (type: string) => Promise<unknown> }).ask(t), type);
+
+  // Gone in a few seconds, as most are: nobody is told. What's asked of the page meanwhile says to wait for it.
   await open();
+  expect(await ask('NOTES_DCARD_FETCH_POST_COMMENTS')).toMatchObject({ needsVerification: true, pageChallenge: true });
+  expect(await ask('NOTES_DCARD_PAGE_STATE')).toEqual({ ok: true, state: 'challenge' });
   await page.clock.runFor(8_000);
   await pass();
   await page.clock.runFor(30_000);
   expect(await sent()).toEqual(['NOTES_DCARD_PAGE_READY']);
+  expect(await ask('NOTES_DCARD_PAGE_STATE')).toEqual({ ok: true, state: 'ready' });
 
   // Still there: the person is told, and the notice goes once they've passed it.
   await open();

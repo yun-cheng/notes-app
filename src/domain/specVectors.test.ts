@@ -35,7 +35,7 @@ import {
   type FeedSourceChoice,
 } from './feedFilters';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
-import { dcardBoardChoice, formatSyncedAgo } from './feedSourcesCatalog';
+import { buildFeedSpacePayload, dcardBoardChoice, type FeedSourcePresetId, formatSyncedAgo, suggestFeedSpaceName } from './feedSourcesCatalog';
 import { formatPttFilterSummary, parsePttBoardUrl } from './pttParser';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
@@ -690,6 +690,38 @@ describe('spec/vectors/feed-source-settings.json', () => {
   });
   it.each(requireNonEmpty(dcardNames, 'dcardNames'))('Dcard name: $alias', (c) => {
     expect(dcardForumDisplayName(c.alias)).toBe(c.expected);
+  });
+});
+
+describe('spec/vectors/feed-new-space.json', () => {
+  const { cases } = loadJson<{
+    cases: {
+      name: string;
+      choice: { source: FeedSourcePresetId; pttBoards?: string[]; pttTyped?: string; dcardBoards?: string[]; dcardTyped?: string; url?: string; subreddit?: string; name?: string };
+      suggested: string;
+      space?: string;
+      feeds?: { kind: string; platform: string; pttBoard?: string; url?: string; title?: string }[];
+      problem?: string;
+    }[];
+  }>('feed-new-space.json');
+
+  it.each(requireNonEmpty(cases, 'cases'))('$name', ({ choice, ...c }) => {
+    const input = {
+      presetId: choice.source,
+      pttBoards: choice.pttBoards,
+      pttBoard: choice.pttTyped,
+      dcardForums: choice.dcardBoards,
+      dcardForum: choice.dcardTyped,
+      url: choice.url,
+      subreddit: choice.subreddit,
+      spaceName: choice.name,
+    };
+    expect(suggestFeedSpaceName(choice.source, input)).toBe(c.suggested);
+    const built = buildFeedSpacePayload(input);
+    if (!built.ok) return expect(built.error).toBe(c.problem);
+    expect(c.problem).toBeUndefined();
+    expect(built.spaceName).toBe(c.space);
+    expect(built.feeds.map(({ kind, platform, pttBoard, url, title }) => ({ kind, platform, pttBoard, url, title }))).toEqual(c.feeds);
   });
 });
 

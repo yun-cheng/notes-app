@@ -147,7 +147,6 @@ class PttFeedsTest {
         assertNull(PttFeeds.normalizeFeedUrl("http://localhost/feed", "rss"))
         assertNull(PttFeeds.normalizeFeedUrl("https://example.com/@notyt", "youtube"))
 
-        assertEquals("PTT Stock", PttFeeds.suggestFeedSpaceName("ptt", pttBoard = "Stock"))
         assertEquals("r/rust", PttFeeds.suggestFeedSpaceName("reddit", subreddit = "r/rust"))
         assertEquals("YouTube @3blue1brown", PttFeeds.suggestFeedSpaceName("youtube", url = "https://www.youtube.com/@3blue1brown"))
         assertEquals("YouTube @3blue1brown", PttFeeds.suggestFeedSpaceName("youtube", url = "@3blue1brown"))

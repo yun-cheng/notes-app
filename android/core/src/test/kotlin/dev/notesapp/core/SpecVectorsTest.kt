@@ -592,6 +592,31 @@ class SpecVectorsTest {
     }
 
     @Test
+    fun matchesNewFeedSpaceVectors() {
+        fun list(o: JsonObject, key: String) = o[key]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        fun text(o: JsonObject, key: String) = o[key]?.jsonPrimitive?.content.orEmpty()
+        for (c in requireArray(loadVector("feed-new-space.json"), "cases")) {
+            val name = requireStr(c, "name", "cases")
+            val o = assertNotNull(c["choice"], name).jsonObject
+            val choice = FeedSpaceChoice(
+                requireStr(o, "source", name), list(o, "pttBoards"), text(o, "pttTyped"), list(o, "dcardBoards"), text(o, "dcardTyped"),
+                text(o, "url"), text(o, "subreddit"), text(o, "name"),
+            )
+            assertEquals(requireStr(c, "suggested", name), choice.suggestedName, name)
+            val made = runCatching { NewFeedSpace.of(choice) }
+            assertEquals(c["problem"]?.jsonPrimitive?.content, made.exceptionOrNull()?.message, name)
+            made.getOrNull()?.let { space ->
+                assertEquals(requireStr(c, "space", name), space.name, name)
+                val expected = requireArray(c, "feeds").map { f ->
+                    NewFeedSource(text(f.jsonObject, "kind"), text(f.jsonObject, "platform"), f.jsonObject["pttBoard"]?.jsonPrimitive?.content, f.jsonObject["url"]?.jsonPrimitive?.content, f.jsonObject["title"]?.jsonPrimitive?.content)
+                }
+                // A website's kind is left for the server to tell.
+                assertEquals(expected, space.sources.map { it.copy(platform = it.platform ?: "rss") }, name)
+            }
+        }
+    }
+
+    @Test
     fun matchesTodosAndRepeatVectors() {
         val v = loadVector("todos-and-repeat.json")
         for (c in requireArray(v, "isOverdue")) {

@@ -35,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -119,6 +120,53 @@ class OrganizeAndHistoryUiTest {
         }
         NotesUiTestEnv.awaitMainIdle { model.sync?.sync() }
         assertTrue(server.vaults.any { it.id == created.id && it.name == "Studio notes" })
+    }
+
+    private fun openNewFeedSpace() {
+        startModel()
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    VaultsPage(openDrawer = {})
+                }
+            }
+        }
+        composeRule.onNodeWithText("New space").performClick()
+        composeRule.onNodeWithText("From a feed source").performClick()
+    }
+
+    @Test
+    fun aFeedSpaceTakesSeveralBoardsAtOnceAndKeepsWhatCouldBeAdded() {
+        openNewFeedSpace()
+        server.refusedBoards += "NBA"
+
+        composeRule.onNodeWithText("Create space & sync").performScrollTo().performClick()
+        composeRule.onNodeWithText("Pick at least one PTT board above", substring = true).performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithText("Stock 股板").performScrollTo().performClick()
+        composeRule.onNodeWithText("Stock 股板").assertIsSelected()
+        composeRule.onNodeWithText("PTT Stock").assertExists()
+        composeRule.onNodeWithText("Other board name or URL (optional)").performScrollTo().performTextInput("NBA, Tech_Job")
+        composeRule.onNodeWithText("Create space & sync").performScrollTo().performClick()
+
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.vaults.any { it.name == "PTT" } }
+        val made = server.vaults.single { it.name == "PTT" }
+        assertEquals(listOf("PTT Stock", "PTT Tech_Job"), server.feedsByVault[made.id]?.map { it.title }?.sorted())
+        assertEquals(14, made.chat?.feed?.retentionDays)
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message.orEmpty().contains("couldn't attach NBA") }
+    }
+
+    @Test
+    fun aDcardSpaceKeepsItsBoardsAndGivesTheExtensionsToken() {
+        openNewFeedSpace()
+        composeRule.onNodeWithText("Dcard 低卡").performScrollTo().performClick()
+        composeRule.onNodeWithText("科技業").performScrollTo().performClick()
+        composeRule.onNodeWithText("股票").performScrollTo().performClick()
+        composeRule.onNodeWithText("Create space & get token").performScrollTo().performClick()
+
+        NotesUiTestEnv.waitUntilUi(composeRule) { server.vaults.any { it.name == "Dcard" } }
+        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithText("tok-initial-secret", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("tech_job", "stock"), server.vaults.single { it.name == "Dcard" }.chat?.feed?.dcardBoards)
     }
 
     @Test

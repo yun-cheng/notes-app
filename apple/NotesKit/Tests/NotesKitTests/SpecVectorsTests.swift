@@ -849,6 +849,49 @@ import Testing
         }
     }
 
+    private struct NewFeedSpaceFile: Decodable {
+        struct Case: Decodable {
+            struct Choice: Decodable {
+                let source: String
+                let pttBoards: [String]?, dcardBoards: [String]?
+                let pttTyped: String?, dcardTyped: String?, url: String?, subreddit: String?, name: String?
+            }
+            struct Feed: Decodable {
+                let kind: String, platform: String
+                let pttBoard: String?, url: String?, title: String?
+            }
+            let name: String
+            let choice: Choice
+            let suggested: String
+            let space: String?
+            let feeds: [Feed]?
+            let problem: String?
+        }
+        let cases: [Case]
+    }
+
+    @Test func matchesNewFeedSpaceVectors() throws {
+        let v = try Self.loadVector("feed-new-space.json", as: NewFeedSpaceFile.self)
+        #expect(!v.cases.isEmpty)
+        for c in v.cases {
+            let choice = FeedSpaceChoice(
+                source: c.choice.source, pttBoards: c.choice.pttBoards ?? [], pttTyped: c.choice.pttTyped ?? "",
+                dcardBoards: c.choice.dcardBoards ?? [], dcardTyped: c.choice.dcardTyped ?? "",
+                url: c.choice.url ?? "", subreddit: c.choice.subreddit ?? "", name: c.choice.name ?? ""
+            )
+            #expect(choice.suggestedName == c.suggested, "\(c.name)")
+            do throws(NewFeedSpace.Problem) {
+                let space = try NewFeedSpace(choice)
+                #expect(c.problem == nil && space.name == c.space, "\(c.name)")
+                // A website's kind is left for the server to tell.
+                let sources = space.sources.map { NewFeedSpace.Source(kind: $0.kind, platform: $0.platform ?? "rss", pttBoard: $0.pttBoard, url: $0.url, title: $0.title) }
+                #expect(sources == c.feeds?.map { NewFeedSpace.Source(kind: $0.kind, platform: $0.platform, pttBoard: $0.pttBoard, url: $0.url, title: $0.title) }, "\(c.name)")
+            } catch {
+                #expect(error.message == c.problem, "\(c.name)")
+            }
+        }
+    }
+
     @Test func matchesTodosAndRepeatVectors() throws {
         let v = try Self.loadVector("todos-and-repeat.json", as: TodosAndRepeatFile.self)
         #expect(!v.isOverdue.isEmpty)

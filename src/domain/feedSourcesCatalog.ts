@@ -1,4 +1,4 @@
-import { dcardForumDisplayName, isDirectDcardHost, normalizeDcardForumAlias } from './dcardParser';
+import { dcardForumDisplayName, isDirectDcardHost, MAX_DCARD_BOARDS, normalizeDcardForumAlias } from './dcardParser';
 import { detectFeedPlatform } from './feedParser';
 import { normalizePttBoardName, normalizePttFilterList, parsePttBoardUrl } from './pttParser';
 import type { FeedPlatform } from './types';
@@ -407,11 +407,11 @@ export function buildFeedSpacePayload(input: BuildFeedSpaceInput): BuiltFeedSpac
         };
       }
     }
-    const allForums = resolveDcardForumSelection(input.dcardForums, rawExtra, MAX_MULTI_DCARD_FORUMS + 1);
-    if (allForums.length > MAX_MULTI_DCARD_FORUMS) {
+    const allForums = resolveDcardForumSelection(input.dcardForums, rawExtra, MAX_DCARD_BOARDS + 1);
+    if (allForums.length > MAX_DCARD_BOARDS) {
       return {
         ok: false,
-        error: `Pick up to ${MAX_MULTI_DCARD_FORUMS} Dcard forums at once.`,
+        error: `Pick up to ${MAX_DCARD_BOARDS} Dcard forums for one space.`,
       };
     }
     const forums = allForums;

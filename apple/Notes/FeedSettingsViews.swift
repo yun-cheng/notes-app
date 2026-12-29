@@ -700,17 +700,9 @@ struct FeedSourcesHubView: View {
             FlowLayout(spacing: 5) {
                 ForEach(PttFeeds.commonTags, id: \.self) { tag in
                     let active = editTags.contains(tag)
-                    Button {
+                    PickableChip(label: "[\(tag)]", on: active) {
                         if active { editTags.removeAll { $0 == tag } } else if editTags.count < 8 { editTags.append(tag) }
-                    } label: {
-                        Text("[\(tag)]")
-                            .font(.caption.weight(active ? .semibold : .regular))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                            .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
                 }
             }
             TextField("Title keywords (comma-separated, max 8)", text: $editKeywords)
@@ -772,18 +764,10 @@ struct FeedSourcesHubView: View {
                 FlowLayout(spacing: 6) {
                     ForEach(PttFeeds.boardPresets) { preset in
                         let active = pttBoard.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == preset.board.lowercased()
-                        Button {
+                        PickableChip(label: preset.shown, on: active) {
                             pttBoard = preset.board
                             errorMessage = nil
-                        } label: {
-                            Text("\(preset.board) \(preset.label)")
-                                .font(.caption.weight(active ? .semibold : .regular))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                                .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 TextField("PTT board name or URL (e.g. Stock, Soft_Job)", text: $pttBoard)
@@ -801,17 +785,9 @@ struct FeedSourcesHubView: View {
                     FlowLayout(spacing: 5) {
                         ForEach(PttFeeds.commonTags, id: \.self) { tag in
                             let active = pttTags.contains(tag)
-                            Button {
+                            PickableChip(label: "[\(tag)]", on: active) {
                                 if active { pttTags.removeAll { $0 == tag } } else if pttTags.count < 8 { pttTags.append(tag) }
-                            } label: {
-                                Text("[\(tag)]")
-                                    .font(.caption.weight(active ? .semibold : .regular))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     TextField("Title keywords (comma-separated, max 8)", text: $pttKeywords)
@@ -830,17 +806,9 @@ struct FeedSourcesHubView: View {
                 FlowLayout(spacing: 6) {
                     ForEach(DcardFeeds.forumPresets) { preset in
                         let active = dcardBoards.contains(preset.alias)
-                        Button {
+                        PickableChip(label: preset.name, on: active) {
                             toggleDcardBoard(preset.alias, in: &dcardBoards)
-                        } label: {
-                            Text(preset.name)
-                                .font(.caption.weight(active ? .semibold : .regular))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                                .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 HStack {
@@ -980,17 +948,9 @@ struct FeedSourcesHubView: View {
             FlowLayout(spacing: 6) {
                 ForEach(DcardFeeds.forumPresets) { preset in
                     let active = dcardPrefBoards.contains(preset.alias)
-                    Button {
+                    PickableChip(label: preset.name, on: active) {
                         toggleDcardBoard(preset.alias, in: &dcardPrefBoards)
-                    } label: {
-                        Text(preset.name)
-                            .font(.caption.weight(active ? .semibold : .regular))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                            .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
                 }
             }
             HStack {

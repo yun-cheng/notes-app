@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -1301,7 +1302,7 @@ fun FeedSourcesSection(vault: Vault) {
                     ) {
                         for (preset in PttFeeds.BOARD_PRESETS) {
                             val active = pttBoardInput.trim().equals(preset.board, ignoreCase = true)
-                            FeedSmallChip("${preset.board} ${preset.label}", active) {
+                            FeedSmallChip(preset.shown, active) {
                                 pttBoardInput = preset.board
                                 formError = null
                             }
@@ -1582,10 +1583,27 @@ private suspend fun saveDcard(model: AppModel, vaultId: String, change: (SpaceFe
     VaultEncryption(model).save(vault, VaultChanges(chat = chat.copy(feed = feed).normalized()))
 }
 
+/** PTT's popular boards to pick any of, and a field for others. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PttBoardPicker(picked: List<String>, typed: String, onPick: (List<String>) -> Unit, onType: (String) -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (preset in PttFeeds.BOARD_PRESETS) {
+            val on = preset.board in picked
+            FeedSmallChip(preset.shown, on) { onPick(if (on) picked - preset.board else picked + preset.board) }
+        }
+    }
+    FormField(typed, { onType(it.take(120)) }, "Other board name or URL (optional)")
+}
+
 /** Dcard's boards to pick, and a field for any other. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DcardBoardPicker(picked: List<String>, typed: String, onPick: (List<String>) -> Unit, onType: (String) -> Unit) {
+internal fun DcardBoardPicker(picked: List<String>, typed: String, onPick: (List<String>) -> Unit, onType: (String) -> Unit) {
     val model = LocalModel.current
     FlowRow(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -2685,14 +2703,14 @@ private fun AlgorithmWeightSection(
 internal fun FeedSmallChip(label: String, active: Boolean, onClick: () -> Unit) {
     Text(
         text = label,
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
         color = if (active) Theme.text else Theme.muted,
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(if (active) Theme.accentSoft else Theme.sunken)
             .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .selectable(active, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
     )
 }

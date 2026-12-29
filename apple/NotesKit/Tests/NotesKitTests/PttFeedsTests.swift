@@ -151,7 +151,6 @@ struct PttFeedsTests {
         #expect(PttFeeds.normalizeFeedURL("http://localhost/feed", presetId: "rss") == nil)
         #expect(PttFeeds.normalizeFeedURL("https://example.com/@notyt", presetId: "youtube") == nil)
 
-        #expect(PttFeeds.suggestFeedSpaceName(presetId: "ptt", pttBoard: "Stock") == "PTT Stock")
         #expect(PttFeeds.suggestFeedSpaceName(presetId: "reddit", subreddit: "r/rust") == "r/rust")
         #expect(PttFeeds.suggestFeedSpaceName(presetId: "youtube", url: "https://www.youtube.com/@3blue1brown") == "YouTube @3blue1brown")
         #expect(PttFeeds.suggestFeedSpaceName(presetId: "youtube", url: "@3blue1brown") == "YouTube @3blue1brown")

@@ -550,16 +550,9 @@ struct NewSpacePage: View {
     @State private var recoveryKey: String?
     @State private var recoveryVaultId: String?
 
-    @State private var presetId = "ptt"
-    @State private var feedSpaceName = PttFeeds.suggestFeedSpaceName(presetId: "ptt")
+    @State private var choice = FeedSpaceChoice(source: "ptt")
+    @State private var feedSpaceName = FeedSpaceChoice(source: "ptt").suggestedName
     @State private var feedNameTouched = false
-    @State private var pttBoard = ""
-    @State private var pttMinPush = 0
-    @State private var pttSkipAnn = true
-    @State private var pttTags: [String] = []
-    @State private var pttKeywords = ""
-    @State private var feedUrl = ""
-    @State private var subreddit = ""
     @State private var createdBridge: CreatedFeedBridge?
     @State private var copiedField: String?
 
@@ -568,9 +561,7 @@ struct NewSpacePage: View {
 
     private var needsPin: Bool { tier != .standard }
     private var willEncrypt: Bool { tier == .encrypted }
-    private var preset: FeedSourcePreset {
-        PttFeeds.feedSourceCatalog.first(where: { $0.id == presetId }) ?? PttFeeds.feedSourceCatalog[0]
-    }
+    private var preset: FeedSourcePreset { choice.preset }
 
     var body: some View {
         Form {
@@ -645,117 +636,58 @@ struct NewSpacePage: View {
         Section("Choose source") {
             FlowLayout(spacing: 6) {
                 ForEach(PttFeeds.feedSourceCatalog) { src in
-                    let active = src.id == presetId
-                    Button {
-                        presetId = src.id
-                        message = nil
-                        updateSuggestedName(presetId: src.id)
-                    } label: {
-                        Text("\(src.name) · \(src.badge)")
-                            .scaledFont(12, weight: active ? .semibold : .regular)
-                            .foregroundStyle(active ? Theme.text : Theme.muted)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                            .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(working)
+                    PickableChip(label: src.name, on: src.id == choice.source) { choice.source = src.id }
                 }
             }
+            .disabled(working)
             .padding(.vertical, 2)
-            Text(preset.subtitle)
+            .listRowSeparator(.hidden)
+            Text("\(preset.subtitle) · \(preset.badge)")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
         }
 
         Section(preset.name) {
             if preset.mode == "ptt" {
+                Text("Pick one or more popular boards to follow\(picked(choice.pttBoards)):")
+                    .font(.callout)
+                    .foregroundStyle(Theme.muted)
+                    .listRowSeparator(.hidden)
                 FlowLayout(spacing: 6) {
                     ForEach(PttFeeds.boardPresets) { b in
-                        let active = pttBoard.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == b.board.lowercased()
-                        Button {
-                            pttBoard = b.board
-                            message = nil
-                            updateSuggestedName(presetId: "ptt", board: b.board)
-                        } label: {
-                            Text("\(b.board) \(b.label)")
-                                .scaledFont(12, weight: active ? .semibold : .regular)
-                                .foregroundStyle(active ? Theme.text : Theme.muted)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                                .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(working)
+                        PickableChip(label: b.shown, on: choice.pttBoards.contains(b.board)) { toggle(b.board, in: \.pttBoards) }
                     }
                 }
                 .padding(.vertical, 2)
-
-                TextField("PTT board name or URL (e.g. Gossiping, Stock)", text: $pttBoard)
-                    .disabled(working)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .onChange(of: pttBoard) { updateSuggestedName(presetId: "ptt", board: pttBoard) }
-
-                Picker("Minimum push count", selection: $pttMinPush) {
-                    ForEach(PttFeeds.minPushOptions, id: \.value) { opt in
-                        Text(opt.label).tag(opt.value)
-                    }
-                }
                 .disabled(working)
-
-                Toggle("Skip pinned [公告] announcements", isOn: $pttSkipAnn)
-                    .disabled(working)
-
-                FlowLayout(spacing: 5) {
-                    ForEach(PttFeeds.commonTags, id: \.self) { tag in
-                        let active = pttTags.contains { $0.lowercased() == tag.lowercased() }
-                        Button {
-                            if active {
-                                pttTags.removeAll { $0.lowercased() == tag.lowercased() }
+                addressField("Other board name or URL (optional)", text: $choice.pttTyped)
+            } else if preset.mode == "dcard" {
+                Text("Pick the Dcard forums you plan to follow\(picked(choice.dcardBoards)):")
+                    .font(.callout)
+                    .foregroundStyle(Theme.muted)
+                    .listRowSeparator(.hidden)
+                FlowLayout(spacing: 6) {
+                    ForEach(DcardFeeds.forumPresets) { f in
+                        PickableChip(label: f.name, on: choice.dcardBoards.contains(f.alias)) {
+                            if choice.dcardBoards.count >= DcardFeeds.maxBoards, !choice.dcardBoards.contains(f.alias) {
+                                model.say("Choose up to \(DcardFeeds.maxBoards) Dcard boards per space.")
                             } else {
-                                pttTags.append(tag)
+                                toggle(f.alias, in: \.dcardBoards)
                             }
-                        } label: {
-                            Text("[\(tag)]")
-                                .scaledFont(11.5, weight: active ? .semibold : .regular)
-                                .foregroundStyle(active ? Theme.text : Theme.muted)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                                .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
                         }
-                        .buttonStyle(.plain)
-                        .disabled(working)
                     }
                 }
-
-                TextField("Title keywords (optional, e.g. 台積電, 特價)", text: $pttKeywords)
-                    .disabled(working)
-                    .autocorrectionDisabled()
-            } else if preset.mode == "reddit" {
-                TextField("Subreddit (e.g. LocalLLaMA, r/programming)", text: $subreddit)
-                    .disabled(working)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .onChange(of: subreddit) { updateSuggestedName(presetId: "reddit", sub: subreddit) }
-            } else if preset.mode == "rss" {
-                TextField(
-                    preset.id == "youtube" ? "YouTube channel or feed URL" : "Website, RSS, Atom, or RSSHub URL",
-                    text: $feedUrl
-                )
+                .padding(.vertical, 2)
                 .disabled(working)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .onChange(of: feedUrl) { updateSuggestedName(presetId: preset.id, url: feedUrl) }
+                addressField("Other board name or URL (optional)", text: $choice.dcardTyped)
+                Text("Dcard blocks servers from reading it, so this makes a token for our Chrome extension on a computer, which reads Dcard in your own browser tabs.")
+                    .font(.callout)
+                    .foregroundStyle(Theme.muted)
+                addressField("Your own RSSHub’s URL (optional)", text: $choice.url)
+            } else if preset.mode == "reddit" {
+                addressField("Subreddit (e.g. LocalLLaMA, r/programming)", text: $choice.subreddit)
+            } else if preset.mode == "rss" {
+                addressField(preset.id == "youtube" ? "YouTube channel or feed URL" : "Website, RSS, Atom, or RSSHub URL", text: $choice.url)
             } else {
                 Text(
                     preset.id == "ptt-live"
@@ -766,32 +698,36 @@ struct NewSpacePage: View {
                 .foregroundStyle(Theme.muted)
             }
 
-            TextField("Space name", text: $feedSpaceName)
-                .disabled(working)
-                .onChange(of: feedSpaceName) {
-                    let trimmed = feedSpaceName.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty {
-                        feedNameTouched = false
-                    } else {
-                        let suggested = PttFeeds.suggestFeedSpaceName(presetId: presetId, pttBoard: pttBoard, url: feedUrl, subreddit: subreddit)
-                        if feedSpaceName != suggested {
-                            feedNameTouched = true
-                        }
-                    }
+            LabeledContent("Space name") {
+                TextField("Space name", text: $feedSpaceName)
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+            }
+            .disabled(working)
+            .onChange(of: feedSpaceName) {
+                if feedSpaceName.trimmingCharacters(in: .whitespaces).isEmpty {
+                    feedNameTouched = false
+                } else if feedSpaceName != choice.suggestedName {
+                    feedNameTouched = true
                 }
+            }
+        }
+        .onChange(of: choice) {
+            message = nil
+            if !feedNameTouched { feedSpaceName = choice.suggestedName }
         }
 
         Section {
             Button(
                 working
-                    ? (preset.mode == "push" ? "Creating space & token…" : "Creating & syncing…")
-                    : (preset.mode == "push" ? "Create space & get token" : "Create space & sync"),
+                    ? (choice.givesToken ? "Creating space & token…" : "Creating & syncing…")
+                    : (choice.givesToken ? "Create space & get token" : "Create space & sync"),
                 action: createFromFeed
             )
             .disabled(working)
             if let message { Text(message).foregroundStyle(Theme.alert) }
         } footer: {
-            Text("Feed-linked spaces use standard (non-encrypted) storage so the server can sync new posts.")
+            Text("Untouched posts go after \(NewFeedSpace.retentionDays) days (anything you pin, save, or edit stays). You can add or remove sources anytime in the space's settings. Feed-linked spaces use standard (non-encrypted) storage so the server can sync new posts.")
         }
     }
 
@@ -821,14 +757,23 @@ struct NewSpacePage: View {
         }
     }
 
-    private func updateSuggestedName(presetId nextPreset: String, board: String? = nil, url: String? = nil, sub: String? = nil, force: Bool = false) {
-        if feedNameTouched && !force { return }
-        feedSpaceName = PttFeeds.suggestFeedSpaceName(
-            presetId: nextPreset,
-            pttBoard: board ?? pttBoard,
-            url: url ?? feedUrl,
-            subreddit: sub ?? subreddit
-        )
+    private func picked(_ boards: [String]) -> String { boards.isEmpty ? "" : " (\(boards.count) selected)" }
+
+    private func toggle(_ board: String, in list: WritableKeyPath<FeedSpaceChoice, [String]>) {
+        if let i = choice[keyPath: list].firstIndex(of: board) {
+            choice[keyPath: list].remove(at: i)
+        } else {
+            choice[keyPath: list].append(board)
+        }
+    }
+
+    private func addressField(_ prompt: String, text: Binding<String>) -> some View {
+        TextField(prompt, text: text)
+            .disabled(working)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
     }
 
     private func copyText(_ value: String, field: String, label: String) {
@@ -887,132 +832,82 @@ struct NewSpacePage: View {
     private func createFromFeed() {
         guard !working else { return }
         message = nil
-        let chosenPreset = preset
-        var resolvedBoard: String?
-        var resolvedUrl: String?
-        var resolvedSub: String?
-        switch chosenPreset.mode {
-        case "ptt":
-            guard let b = PttFeeds.normalizeBoardName(pttBoard) else {
-                message = "Pick a PTT board above or enter a valid board name (e.g. Gossiping, Stock, Soft_Job)."
-                return
-            }
-            resolvedBoard = b
-        case "reddit":
-            guard let s = PttFeeds.normalizeRedditSubreddit(subreddit) else {
-                message = "Enter a valid subreddit name (e.g. LocalLLaMA or r/programming)."
-                return
-            }
-            resolvedSub = s
-            resolvedUrl = "https://www.reddit.com/r/\(s)/.rss"
-        case "rss":
-            let u = feedUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !u.isEmpty else {
-                message = chosenPreset.id == "youtube"
-                    ? "Paste a YouTube channel URL, @handle, or channel feed URL."
-                    : "Paste a website, RSS, Atom, JSON Feed, or RSSHub URL."
-                return
-            }
-            guard let safe = PttFeeds.normalizeFeedURL(u, presetId: chosenPreset.id) else {
-                message = chosenPreset.id == "youtube"
-                    ? "Enter a valid YouTube channel URL or @handle (e.g. @3blue1brown)."
-                    : "Enter a valid public http(s) URL."
-                return
-            }
-            resolvedUrl = safe.absoluteString
-        default:
-            break
+        var wanted = choice
+        wanted.name = feedSpaceName
+        let space: NewFeedSpace
+        do throws(NewFeedSpace.Problem) {
+            space = try NewFeedSpace(wanted)
+        } catch {
+            message = error.message
+            return
         }
-
-        let trimmedName = feedSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = trimmedName.isEmpty
-            ? PttFeeds.suggestFeedSpaceName(presetId: chosenPreset.id, pttBoard: resolvedBoard ?? "", url: resolvedUrl ?? "", subreddit: resolvedSub ?? "")
-            : String(trimmedName.prefix(80))
-        let chosenTags = pttTags
-        let chosenKeywords = Array(
-            pttKeywords
-                .components(separatedBy: CharacterSet(charactersIn: ",，\n"))
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .prefix(8)
-        )
-        let chosenMinPush = pttMinPush
-        let chosenSkipAnn = pttSkipAnn
-
         working = true
+        let source = choice.source
+        let account = model.accountId
+        let api = model.api
         Task {
             defer { working = false }
             var createdVaultId: String?
             do {
-                let created = try await model.api.createVault(
-                    VaultChanges(name: finalName, chat: .some(Vault.ChatSettings(feed: Vault.FeedSettings(enabled: true))))
+                let feed = Vault.FeedSettings(
+                    enabled: true, retentionDays: NewFeedSpace.retentionDays, dcardBoards: space.dcardBoards.isEmpty ? nil : space.dcardBoards
                 )
+                let created = try await api.createVault(VaultChanges(name: space.name, chat: .some(Vault.ChatSettings(feed: feed))))
                 createdVaultId = created.id
-                let feedRes: CreateSpaceFeedResponse
-                switch chosenPreset.mode {
-                case "ptt":
-                    feedRes = try await model.api.createPttBoardFeed(
-                        vaultId: created.id,
-                        pttBoard: resolvedBoard!,
-                        minPush: chosenMinPush,
-                        skipAnnouncements: chosenSkipAnn,
-                        titleTags: chosenTags,
-                        keywords: chosenKeywords
-                    )
-                case "reddit":
-                    feedRes = try await model.api.createRssFeed(
-                        vaultId: created.id,
-                        url: resolvedUrl!,
-                        platform: "reddit",
-                        title: "r/\(resolvedSub!)"
-                    )
-                case "rss":
-                    feedRes = try await model.api.createRssFeed(
-                        vaultId: created.id,
-                        url: resolvedUrl!,
-                        platform: chosenPreset.id == "youtube" ? "youtube" : nil
-                    )
-                default:
-                    feedRes = try await model.api.createPushBridge(
-                        vaultId: created.id,
-                        platform: chosenPreset.platform,
-                        title: chosenPreset.id == "ptt-live" ? "PyPtt Real-Time Bridge" : "\(chosenPreset.name) Push Bridge"
-                    )
+                var added: [CreateSpaceFeedResponse] = []
+                var missed: [String] = []
+                var trouble: String?
+                // One at a time, so each board has a request of its own on the server.
+                for source in space.sources {
+                    do {
+                        let res = try await api.addSource(source, to: created.id)
+                        // With one source in, the space stays, whatever goes wrong after.
+                        createdVaultId = nil
+                        added.append(res)
+                        if trouble == nil, let err = res.feed.lastError, !err.isEmpty { trouble = err }
+                    } catch {
+                        if added.isEmpty { throw error }
+                        missed.append(source.pttBoard ?? source.title ?? "a source")
+                        trouble = trouble ?? PttFeeds.friendlyError(error, fallback: "it couldn't be added")
+                    }
                 }
-                // Feed is attached — never delete the vault if local persist or sync blips transiently.
-                createdVaultId = nil
+                guard model.accountId == account else { return }
                 model.trackEvent("space_created")
                 try? await model.repo.putVaults([created])
                 await model.sync?.sync()
+                guard model.accountId == account else { return }
                 await model.refresh()
 
-                if chosenPreset.mode == "push", let tok = feedRes.token, !tok.isEmpty, let purl = feedRes.pushUrl, !purl.isEmpty {
-                    createdBridge = CreatedFeedBridge(
-                        vaultId: created.id,
-                        spaceName: created.name,
-                        presetId: chosenPreset.id,
-                        token: tok,
-                        pushUrl: purl
-                    )
-                    model.say("Created \(created.name) — copy your bridge token")
+                if let bridge = added.first, let token = bridge.token, !token.isEmpty, let pushUrl = bridge.pushUrl, !pushUrl.isEmpty {
+                    createdBridge = CreatedFeedBridge(vaultId: created.id, spaceName: created.name, presetId: source, token: token, pushUrl: pushUrl)
+                    model.say("Created “\(created.name)” — copy your bridge token")
+                    return
+                }
+                let count = added.reduce(0) { $0 + ($1.imported ?? 0) }
+                if !missed.isEmpty {
+                    model.say("Created “\(created.name)”, but couldn't attach \(missed.joined(separator: ", ")) (\(trouble ?? ""))")
+                } else if let trouble {
+                    model.say("Created “\(created.name)”, but first sync had an issue: \(trouble)")
+                } else if count > 0 {
+                    model.say("Created “\(created.name)” · imported \(count) \(count == 1 ? "post" : "posts")")
                 } else {
-                    let count = feedRes.imported ?? 0
-                    if let err = feedRes.feed.lastError, !err.isEmpty {
-                        model.say("Created \(created.name), first sync failed: \(err)")
-                    } else if count > 0 {
-                        model.say("Created \(created.name) · imported \(count) posts")
-                    } else {
-                        model.say("Created \(created.name)")
-                    }
-                    if let onCreatedVault { onCreatedVault(created.id) } else { done() }
+                    model.say("Created “\(created.name)”")
                 }
+                if let onCreatedVault { onCreatedVault(created.id) } else { done() }
             } catch {
-                if let vid = createdVaultId {
-                    _ = try? await model.api.deleteVault(vid, fromDrive: false)
-                }
+                if let createdVaultId { _ = try? await api.deleteVault(createdVaultId, fromDrive: false) }
+                guard model.accountId == account else { return }
                 message = PttFeeds.friendlyError(error, fallback: "That feed space couldn't be created.")
             }
         }
+    }
+}
+
+private extension ServerAPI {
+    func addSource(_ source: NewFeedSpace.Source, to vaultId: String) async throws -> CreateSpaceFeedResponse {
+        if let board = source.pttBoard { return try await createPttBoardFeed(vaultId: vaultId, pttBoard: board) }
+        if let url = source.url { return try await createRssFeed(vaultId: vaultId, url: url, platform: source.platform, title: source.title) }
+        return try await createPushBridge(vaultId: vaultId, platform: source.platform ?? "rss", title: source.title)
     }
 }
 

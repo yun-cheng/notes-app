@@ -672,7 +672,7 @@ export function NewSpaceWizard() {
                         onClick={() => togglePttBoard(b.board)}
                       >
                         <strong>{b.board}</strong>
-                        <span>{b.label}</span>
+                        {b.label !== b.board && <span>{b.label}</span>}
                       </button>
                     );
                   })}

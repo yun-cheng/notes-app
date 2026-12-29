@@ -5,6 +5,8 @@ public struct PttBoardPreset: Sendable, Hashable, Identifiable {
     public let label: String
     public let category: String
     public var id: String { board }
+    /// Its name and what it's about, said once where they're the same (NBA).
+    public var shown: String { label == board ? board : "\(board) \(label)" }
 
     public init(board: String, label: String, category: String) {
         self.board = board
@@ -75,14 +77,15 @@ public enum PttFeeds {
 
     public static let feedSourceCatalog: [FeedSourcePreset] = [
         FeedSourcePreset(id: "ptt", mode: "ptt", platform: "ptt", name: "PTT 批踢踢", subtitle: "Taiwan BBS boards with live 推文", badge: "Zero-login", defaultSpaceName: "PTT"),
+        FeedSourcePreset(id: "dcard", mode: "dcard", platform: "dcard", name: "Dcard 低卡", subtitle: "Taiwan Dcard forums with likes and comments", badge: "Extension / RSSHub", defaultSpaceName: "Dcard"),
         FeedSourcePreset(id: "rss", mode: "rss", platform: "rss", name: "RSS / Website", subtitle: "Blogs, Substacks, news, or RSSHub", badge: "Auto-discover", defaultSpaceName: "News"),
         FeedSourcePreset(id: "youtube", mode: "rss", platform: "youtube", name: "YouTube", subtitle: "Channel page or Atom feed", badge: "Zero-login", defaultSpaceName: "YouTube"),
         FeedSourcePreset(id: "reddit", mode: "reddit", platform: "reddit", name: "Reddit", subtitle: "Public subreddit RSS feed", badge: "Zero-login", defaultSpaceName: "Reddit"),
         FeedSourcePreset(id: "ptt-live", mode: "push", platform: "ptt", name: "PTT 即時 BBS", subtitle: "Zero-lag PyPtt bridge with your PTT account", badge: "Real-time", defaultSpaceName: "PTT Live"),
         FeedSourcePreset(id: "instagram", mode: "push", platform: "instagram", name: "Instagram", subtitle: "Browser extension or instagrapi bridge", badge: "Push bridge", defaultSpaceName: "Instagram"),
-        FeedSourcePreset(id: "threads", mode: "push", platform: "threads", name: "Threads", subtitle: "Browser extension push bridge", badge: "Push bridge", defaultSpaceName: "Threads"),
+        FeedSourcePreset(id: "threads", mode: "push", platform: "threads", name: "Threads", subtitle: "Browser extension", badge: "Push bridge", defaultSpaceName: "Threads"),
         FeedSourcePreset(id: "x", mode: "push", platform: "x", name: "X (Twitter)", subtitle: "Browser extension or twikit bridge", badge: "Push bridge", defaultSpaceName: "X"),
-        FeedSourcePreset(id: "facebook", mode: "push", platform: "facebook", name: "Facebook", subtitle: "Browser extension push bridge", badge: "Push bridge", defaultSpaceName: "Facebook"),
+        FeedSourcePreset(id: "facebook", mode: "push", platform: "facebook", name: "Facebook", subtitle: "Browser extension", badge: "Push bridge", defaultSpaceName: "Facebook"),
     ]
 
     private static let redditHosts: Set<String> = [
@@ -167,12 +170,18 @@ public enum PttFeeds {
         return safe
     }
 
-    public static func suggestFeedSpaceName(presetId: String, pttBoard: String = "", url: String = "", subreddit: String = "") -> String {
+    /// The boards picked and typed, each once, and the first typed one that isn't a board.
+    public static func boardChoice(picked: [String], typed: String) -> (boards: [String], invalid: String?) {
+        let parts = typed.split { $0 == "," || $0 == "，" || $0.isWhitespace }.map(String.init)
+        var seen = Set<String>()
+        let boards = (picked + parts).compactMap(normalizeBoardName).filter { seen.insert($0.lowercased()).inserted }
+        return (boards, parts.first { normalizeBoardName($0) == nil })
+    }
+
+    /// The name offered for a space of one website, channel or subreddit. PTT's and Dcard's go by their boards (`FeedSpaceChoice`).
+    static func suggestFeedSpaceName(presetId: String, url: String = "", subreddit: String = "") -> String {
         let preset = feedSourceCatalog.first(where: { $0.id == presetId }) ?? feedSourceCatalog[0]
         switch preset.mode {
-        case "ptt":
-            if let board = normalizeBoardName(pttBoard) { return "PTT \(board)" }
-            return preset.defaultSpaceName
         case "reddit":
             if let sub = normalizeRedditSubreddit(subreddit) { return "r/\(sub)" }
             return preset.defaultSpaceName

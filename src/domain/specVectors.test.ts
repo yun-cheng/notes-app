@@ -42,6 +42,8 @@ import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
 import type { Card, CardFeedSource, FeedPlatform, JSONNode, NoteCard, Repeat, TodoCard, Vault } from './types';
 import { unlockedPrivateFeedSpaces } from '../ui/feedDigestCache';
+import type { ChatFolder } from './chatFolders';
+import { buildSpacePickerFolders, filterSpacePickerDestinations, spaceMetaSummary } from '../ui/SpacePickerDialog';
 import { mergeRemoteSeen, unreadBySpace, type SeenEntry } from '../ui/vaultSeen';
 
 const VECTORS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../spec/vectors');
@@ -722,6 +724,28 @@ describe('spec/vectors/feed-new-space.json', () => {
     expect(c.problem).toBeUndefined();
     expect(built.spaceName).toBe(c.space);
     expect(built.feeds.map(({ kind, platform, pttBoard, url, title }) => ({ kind, platform, pttBoard, url, title }))).toEqual(c.feeds);
+  });
+});
+
+describe('spec/vectors/space-picker.json', () => {
+  const v = loadJson<{
+    spaces: { id: string; name: string; members?: number; pinned_at?: number; encrypted?: boolean }[];
+    folders: ChatFolder[];
+    tabs: { name: string; spaces: string[]; expected: [string, string, number][] }[];
+    cases: { name: string; folder: string; query: string; expected: string[] }[];
+    about: { space: string; expected: string }[];
+  }>('space-picker.json');
+  const spaces = v.spaces.map(({ encrypted, ...s }) => ({ ...s, encryption: encrypted ? {} : null }) as unknown as Vault);
+
+  it.each(requireNonEmpty(v.tabs, 'tabs'))('tabs: $name', (c) => {
+    const tabs = buildSpacePickerFolders(spaces.filter((s) => c.spaces.includes(s.id)), v.folders);
+    expect(tabs.map((t) => [t.id, t.label, t.count])).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(v.cases, 'cases'))('$name', (c) => {
+    expect(filterSpacePickerDestinations(spaces, c.folder, v.folders, c.query).map((s) => s.id)).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(v.about, 'about'))('about $space', (c) => {
+    expect(spaceMetaSummary(spaces.find((s) => s.id === c.space)!)).toBe(c.expected);
   });
 });
 

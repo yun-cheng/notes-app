@@ -3053,13 +3053,7 @@ struct FeedStreamCardView: View {
             if isRead { model.markFeedCardUnread(card.id) } else { model.markFeedCardRead(card.id) }
         }
         if !nonFeedTargets.isEmpty {
-            Menu("Save to Space…") {
-                ForEach(nonFeedTargets) { target in
-                    Button(target.name) {
-                        Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
-                    }
-                }
-            }
+            Button("Save to Space…") { window.panel = .saveToSpace(card.id) }
         }
         SaveFeedPhotosButton(card: card)
         if model.canPin(card) {
@@ -3524,11 +3518,7 @@ struct FeedPostDetailView: View {
 
                     Menu {
                         if !model.viewOnly && !card.deleted && !card.viewOnce && !nonFeedTargets.isEmpty {
-                            Menu("Save to Space…", systemImage: "folder.badge.plus") {
-                                ForEach(nonFeedTargets) { target in
-                                    Button(target.name) { Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) } }
-                                }
-                            }
+                            Button("Save to Space…", systemImage: "folder.badge.plus") { window.panel = .saveToSpace(card.id) }
                         }
                         if feed.platform.lowercased() == "ptt" {
                             Toggle("Original line breaks", systemImage: "text.alignleft", isOn: $originalLineBreaks)

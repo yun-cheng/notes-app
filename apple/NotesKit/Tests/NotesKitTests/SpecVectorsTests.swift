@@ -892,6 +892,42 @@ import Testing
         }
     }
 
+    private struct SpacePickerFile: Decodable {
+        struct Space: Decodable { let id: String; let name: String; let members: Int?; let pinned_at: Int64?; let encrypted: Bool? }
+        struct Tab: Decodable, Equatable {
+            let id: String, label: String, count: Int
+            init(from decoder: any Decoder) throws {
+                var c = try decoder.unkeyedContainer()
+                (id, label, count) = (try c.decode(String.self), try c.decode(String.self), try c.decode(Int.self))
+            }
+        }
+        struct TabsCase: Decodable { let name: String; let spaces: [String]; let expected: [Tab] }
+        struct Case: Decodable { let name: String; let folder: String; let query: String; let expected: [String] }
+        struct About: Decodable { let space: String; let expected: String }
+        let spaces: [Space], folders: [ChatFolder], tabs: [TabsCase], cases: [Case], about: [About]
+    }
+
+    @Test func matchesSpacePickerVectors() throws {
+        let v = try Self.loadVector("space-picker.json", as: SpacePickerFile.self)
+        #expect(!v.tabs.isEmpty && !v.cases.isEmpty && !v.about.isEmpty)
+        let spaces = v.spaces.map { s in
+            var space = Vault(id: s.id, name: s.name, owner_id: "u1", lock: .none, ai_access: .off, created_at: 1, pin: nil, hidden: false, encryption: s.encrypted == true ? ["v": 1] : nil)
+            space.members = s.members
+            space.pinned_at = s.pinned_at
+            return space
+        }
+        for c in v.tabs {
+            let tabs = SpacePicker.tabs(spaces.filter { c.spaces.contains($0.id) }, v.folders)
+            #expect(tabs == c.expected.map { SpacePicker.Tab(id: $0.id, label: $0.label, count: $0.count) }, "\(c.name)")
+        }
+        for c in v.cases {
+            #expect(SpacePicker.shown(spaces, in: c.folder, v.folders, query: c.query).map(\.id) == c.expected, "\(c.name)")
+        }
+        for c in v.about {
+            #expect(spaces.first { $0.id == c.space }.map(SpacePicker.about) == c.expected, "\(c.space)")
+        }
+    }
+
     @Test func matchesTodosAndRepeatVectors() throws {
         let v = try Self.loadVector("todos-and-repeat.json", as: TodosAndRepeatFile.self)
         #expect(!v.isOverdue.isEmpty)

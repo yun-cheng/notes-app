@@ -3,60 +3,90 @@ package dev.notesapp.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Forward
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -75,43 +105,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.FileCopy
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.automirrored.outlined.Label
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.UnfoldMore
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.automirrored.outlined.Redo
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -119,15 +122,16 @@ import androidx.compose.ui.window.DialogProperties
 import dev.notesapp.core.Card
 import dev.notesapp.core.CardColor
 import dev.notesapp.core.CardType
-import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
 import dev.notesapp.core.EntryReminders
 import dev.notesapp.core.FavoriteSticker
 import dev.notesapp.core.FeatureFlags
+import dev.notesapp.core.FolderTab
 import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.Markdown
 import dev.notesapp.core.ResolvedBubbleTranslation
+import dev.notesapp.core.SpacePicker
 import dev.notesapp.core.SpacePresence
 import dev.notesapp.core.Stickers
 import dev.notesapp.core.TelegramMediaOut
@@ -138,6 +142,7 @@ import dev.notesapp.core.arr
 import dev.notesapp.core.fromTemplate
 import dev.notesapp.core.get
 import dev.notesapp.core.isOverdue
+import dev.notesapp.core.isWritableTarget
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
 import dev.notesapp.core.label
@@ -1400,7 +1405,7 @@ private fun EntryMenuContent(
     }
 }
 
-/** Destination space picker dialog for "Forward to…", searchable when there are 8+ spaces. */
+/** Picks the space to forward or save to: the latest pinned first, by folder where there are any, and by name when there are 8 or more. */
 @Composable
 fun ForwardSpaceDialog(
     cards: List<Card>,
@@ -1409,9 +1414,12 @@ fun ForwardSpaceDialog(
     titleOverride: String? = null,
     onSelect: (dev.notesapp.core.Vault) -> Unit,
 ) {
+    val model = LocalModel.current
     var query by remember { mutableStateOf("") }
-    val q = query.trim().lowercase()
-    val shown = if (q.isEmpty()) destinations else destinations.filter { it.name.lowercase().contains(q) }
+    var picked by remember { mutableStateOf(FolderTab.ALL) }
+    val tabs = SpacePicker.tabs(destinations, model.chatFolders)
+    val folder = picked.takeIf { id -> tabs.any { it.id == id } } ?: FolderTab.ALL
+    val shown = SpacePicker.shown(destinations, folder, model.chatFolders, query)
     val singleVaultId = if (cards.size == 1) cards[0].vaultId else null
     val title = titleOverride ?: if (cards.size == 1) "Forward to" else "Forward ${cards.size} entries to"
     AlertDialog(
@@ -1428,31 +1436,40 @@ fun ForwardSpaceDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Column(Modifier.weight(1f, fill = false).heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    for (dest in shown) {
-                        val icon = when {
-                            dest.isPrivate -> Icons.Outlined.Lock
-                            dest.isChatSpace -> Icons.Outlined.ChatBubbleOutline
-                            else -> Icons.Outlined.Inbox
-                        }
+                if (tabs.size > 1) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (tab in tabs) FeedSmallChip("${tab.label} ${tab.count}", tab.id == folder) { picked = tab.id }
+                    }
+                }
+                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 360.dp)) {
+                    items(shown, key = { it.id }) { dest ->
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { onSelect(dest) }
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(icon, null, Modifier.size(18.dp), tint = Theme.muted)
-                            Text(dest.name, Modifier.weight(1f), color = Theme.text, maxLines = 1)
-                            if (dest.id == singleVaultId) {
-                                Text("Here", fontSize = 12.sp, color = Theme.muted)
+                            val icon = when {
+                                dest.isPrivate -> Icons.Outlined.Lock
+                                dest.isChatSpace -> Icons.Outlined.ChatBubbleOutline
+                                else -> Icons.Outlined.Inbox
                             }
+                            Box(Modifier.clearAndSetSemantics {}) { SpaceAvatar(dest, icon, 32.dp) }
+                            Column(Modifier.weight(1f)) {
+                                Text(dest.name, color = Theme.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(SpacePicker.about(dest), color = Theme.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (dest.id == singleVaultId) Text("Here", fontSize = 12.sp, color = Theme.muted)
                         }
                     }
                     if (shown.isEmpty()) {
-                        Text("No matching spaces", Modifier.padding(vertical = 8.dp), fontSize = 13.sp, color = Theme.muted)
+                        item {
+                            Text("No matching spaces", Modifier.padding(vertical = 8.dp), fontSize = 13.sp, color = Theme.muted)
+                            if (folder != FolderTab.ALL || query.isNotBlank()) TextButton(onClick = { query = ""; picked = FolderTab.ALL }) { Text("Show every space") }
+                        }
                     }
                 }
             }

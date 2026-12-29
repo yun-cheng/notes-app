@@ -1124,6 +1124,7 @@ struct EntryPanelView: View {
         case .vaults: "Spaces"
         case .share: "Share"
         case .history: "Version history"
+        case .saveToSpace: "Save to Space"
         case .forward(let ids): ids.count > 1 ? "Forward \(ids.count) entries to" : "Forward to"
         case .place, .organizeSticker, .remind, .scheduleExisting: ""
         }
@@ -1139,6 +1140,7 @@ struct EntryPanelView: View {
         case .share(let id): SharePanel(id: id)
         case .history(let id): EntryHistory(id: id)
         case .forward(let ids): ForwardPicker(ids: ids)
+        case .saveToSpace(let id): SaveToSpacePicker(id: id)
         case .place, .organizeSticker, .remind, .scheduleExisting: EmptyView()
         }
     }
@@ -1463,72 +1465,128 @@ private struct SheetLocationChip: View {
     private func show() { model.showOnMap(loc.place, cardId: card.id) }
 }
 
-/// Destination picker for forwarding one or more entries into another writable space.
+/// Picks the space to forward entries to.
 struct ForwardPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
     let ids: [String]
-    @State private var query = ""
-    @State private var forwarding = false
 
     var body: some View {
         let cards = Forwarding.forwardableCards(ids.compactMap { model.card($0) })
-        let spaces = Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults)
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shown = q.isEmpty ? spaces : spaces.filter { $0.name.localizedCaseInsensitiveContains(q) }
-        let singleVaultId = cards.count == 1 ? cards[0].vaultId : nil
+        SpaceChoices(
+            spaces: Forwarding.destinations(vaults: model.vaults, locked: model.lockedVaults),
+            hereId: cards.count == 1 ? cards[0].vaultId : nil
+        ) { dest in
+            guard !cards.isEmpty else { return }
+            await model.forwardEntries(cards, to: dest, window: window)
+            window.clearSelectionTick += 1
+            dismiss()
+        }
+        .navigationTitle(cards.count > 1 ? "Forward \(cards.count) entries to" : "Forward to")
+    }
+}
 
+/// Picks the space to keep a copy of a feed's post in.
+struct SaveToSpacePicker: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let id: String
+
+    var body: some View {
+        let card = model.card(id)
+        SpaceChoices(spaces: Forwarding.destinations(vaults: model.shownVaults, locked: model.lockedVaults).filter { $0.id != card?.vaultId }) { dest in
+            guard let card else { return }
+            await model.saveFeedCardToSpace(card, targetVaultId: dest.id)
+            dismiss()
+        }
+        .navigationTitle("Save to Space")
+    }
+}
+
+/// Spaces to pick one from: the latest pinned first, by folder where there are any, and by name when there are 8 or more.
+private struct SpaceChoices: View {
+    @Environment(AppModel.self) private var model
+    let spaces: [Vault]
+    var hereId: String?
+    let pick: (Vault) async -> Void
+    @State private var query = ""
+    @State private var picked = FolderTab.all
+    @State private var busy = false
+
+    var body: some View {
+        let tabs = SpacePicker.tabs(spaces, model.chatFolders)
+        let folder = tabs.contains { $0.id == picked } ? picked : FolderTab.all
+        let shown = SpacePicker.shown(spaces, in: folder, model.chatFolders, query: query)
         List {
             Group {
-            if spaces.count >= 8 {
-                Section {
-                    TextField("Find a space…", text: $query)
-                        #if os(macOS)
-                        .textFieldStyle(.roundedBorder)
-                        #endif
-                }
-            }
-            Section {
-                ForEach(shown) { dest in
-                    Button {
-                        guard !forwarding, !cards.isEmpty else { return }
-                        forwarding = true
-                        let capturedWindow = window
-                        let capturedCards = cards
-                        Task {
-                            await model.forwardEntries(capturedCards, to: dest, window: capturedWindow)
-                            capturedWindow.clearSelectionTick += 1
-                            dismiss()
+                if spaces.count >= 8 || tabs.count > 1 {
+                    Section {
+                        if spaces.count >= 8 {
+                            TextField("Find a space…", text: $query)
+                                #if os(macOS)
+                                .textFieldStyle(.roundedBorder)
+                                #endif
                         }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: Forwarding.spaceIcon(for: dest))
-                                .foregroundStyle(Theme.muted)
-                                .frame(width: 18)
-                            Text(dest.name)
-                                .foregroundStyle(Theme.text)
-                            Spacer()
-                            if dest.id == singleVaultId {
-                                Text("Here")
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.muted)
+                        if tabs.count > 1 {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(tabs) { tab in
+                                        PickableChip(label: "\(tab.label) \(tab.count)", on: tab.id == folder) { picked = tab.id }
+                                    }
+                                }
+                                .padding(.vertical, 1)
                             }
                         }
                     }
-                    .disabled(forwarding)
                 }
-                if shown.isEmpty {
-                    Text("No matching spaces")
-                        .foregroundStyle(Theme.muted)
+                Section {
+                    ForEach(shown) { dest in
+                        Button {
+                            guard !busy else { return }
+                            busy = true
+                            Task {
+                                await pick(dest)
+                                busy = false
+                            }
+                        } label: { row(dest) }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                    }
+                    if shown.isEmpty {
+                        Text("No matching spaces").foregroundStyle(Theme.muted)
+                        if folder != FolderTab.all || !query.isEmpty {
+                            Button("Show every space") {
+                                query = ""
+                                picked = FolderTab.all
+                            }
+                        }
+                    }
                 }
-            }
             }
             .listRowBackground(Theme.surface)
         }
         .scrollContentBackground(.hidden)
         .background(Theme.bg.ignoresSafeArea())
         .tint(Theme.accent)
-        .navigationTitle(cards.count > 1 ? "Forward \(cards.count) entries to" : "Forward to")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .listSectionSpacing(12)
+        .contentMargins(.top, 8, for: .scrollContent)
+        #endif
+    }
+
+    private func row(_ dest: Vault) -> some View {
+        HStack(spacing: 10) {
+            SpaceAvatar(vault: dest, fallbackIcon: Forwarding.spaceIcon(for: dest), size: 30).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(dest.name).foregroundStyle(Theme.text)
+                Text(SpacePicker.about(dest)).font(.caption).foregroundStyle(Theme.muted)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            if dest.id == hereId { Text("Here").font(.caption).foregroundStyle(Theme.muted) }
+        }
+        .contentShape(Rectangle())
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
+import dev.notesapp.core.ChatFolder
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.SaveOptions
@@ -120,6 +121,35 @@ class OrganizeAndHistoryUiTest {
         }
         NotesUiTestEnv.awaitMainIdle { model.sync?.sync() }
         assertTrue(server.vaults.any { it.id == created.id && it.name == "Studio notes" })
+    }
+
+    @Test
+    fun aSpaceToSaveToIsFoundByFolderAndByName() {
+        startModel()
+        composeRule.runOnIdle { model.saveChatFolders(listOf(ChatFolder("f-eng", "Engineering", listOf("s1", "s2")))) }
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.chatFolders.isNotEmpty() }
+        val spaces = (1..9).map { Vault("s$it", "Space $it", "u1", created_at = it.toLong(), members = if (it == 2) 3 else 1, pinned_at = if (it == 2) 5 else null) }
+        var saved: String? = null
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    ForwardSpaceDialog(cards = emptyList(), destinations = spaces, onDismiss = {}, titleOverride = "Save to Space") { saved = it.id }
+                }
+            }
+        }
+        composeRule.onNodeWithText("Pinned · Shared · 3 members").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Engineering 2").performScrollTo().performClick()
+        composeRule.onNodeWithText("Engineering 2").assertIsSelected()
+        composeRule.onNodeWithText("Space 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Space 3").assertDoesNotExist()
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("space 7")
+        composeRule.onNodeWithText("No matching spaces").assertIsDisplayed()
+        composeRule.onNodeWithText("Show every space").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("space 7")
+        composeRule.onNodeWithText("Space 7").performClick()
+        assertEquals("s7", saved)
     }
 
     private fun openNewFeedSpace() {

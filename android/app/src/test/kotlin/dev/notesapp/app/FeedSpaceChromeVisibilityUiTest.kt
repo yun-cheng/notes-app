@@ -3,7 +3,13 @@ package dev.notesapp.app
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -251,7 +257,9 @@ class FeedSpaceChromeVisibilityUiTest {
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Save to Space").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Personal").assertIsDisplayed()
+        composeRule.onNode(hasText("Personal") and hasClickAction() and hasAnyAncestor(isDialog())
+            and SemanticsMatcher("is named Personal") { it.config[SemanticsProperties.Text].first().text == "Personal" }).assertIsDisplayed()
+        composeRule.onNode(hasText("Team Feeds") and hasClickAction() and hasAnyAncestor(isDialog())).assertDoesNotExist()
         composeRule.onNodeWithText("Cancel").performClick()
 
         // Clicking New note while on a Feed Space jumps to a writable space rather than staying on the Feed Space.

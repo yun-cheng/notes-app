@@ -369,6 +369,7 @@ enum EntryPanel: Identifiable, Hashable {
     case history(String)
     case place(String)
     case forward([String])
+    case saveToSpace(String)
     case organizeSticker(Stickers.FavoriteSticker)
     /// `reminder` is the one to change, where an entry has two; else the person's own.
     case remind(String, reminder: String? = nil)
@@ -383,6 +384,7 @@ enum EntryPanel: Identifiable, Hashable {
         case .history(let i): "history:\(i)"
         case .place(let i): "place:\(i)"
         case .forward(let ids): "forward:\(ids.joined(separator: ","))"
+        case .saveToSpace(let i): "save:\(i)"
         case .organizeSticker(let s): "sticker:\(s.id)"
         case .remind(let i, let reminder): "remind:\(i):\(reminder ?? "")"
         case .scheduleExisting(let i): "schedule:\(i)"

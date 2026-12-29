@@ -17,6 +17,7 @@ on:
   pull_request:
     paths:
       - 'apple/**'
+      - 'public/places/cities.tsv'
       - 'spec/**'
       - '.github/workflows/apple-ci.yml'
       - '.github/workflows/mac-release.yml'
@@ -75,7 +76,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           # What the app and its release are made from. The rest that starts this workflow (spec/) is only for the tests.
-          changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- apple ':!apple/**/*.md' \
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- apple ':!apple/**/*.md' public/places/cities.tsv \
             .github/workflows/apple-ci.yml .github/workflows/mac-release.yml \
             scripts/ci/cache-dir.sh scripts/ci/install-xcodegen.sh)
           echo "${changed:-Nothing the Mac release is made from}"

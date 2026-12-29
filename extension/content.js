@@ -241,6 +241,11 @@
       : false;
   }
 
+  function openPostTitle() {
+    const heading = typeof api.findOpenDcardPostHeading === 'function' ? api.findOpenDcardPostHeading(document) : null;
+    return (heading?.textContent || '').trim();
+  }
+
   function isRateLimitedRecently() {
     const nowMs = Date.now();
     return (
@@ -281,6 +286,7 @@
     return {
       ok: false,
       needsVerification: true,
+      pageChallenge: true,
       source: 'dom',
       ...(pageChallengeSent ? { alreadyLoggedVerify: true } : {}),
       error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
@@ -767,7 +773,6 @@
       return {
         ok: false,
         blocked: true,
-        needsVerification: true,
         source: 'spa-passive',
         alreadyLoggedVerify: true,
         error: 'Dcard SPA triggered Cloudflare verification while loading board.',
@@ -894,11 +899,7 @@
 
     const clickStartedAt = Date.now();
     const prevHref = location.href;
-    const prevH1Texts = new Set(
-      Array.from(document.querySelectorAll('h1'))
-        .map((el) => (el.textContent || '').trim())
-        .filter(Boolean),
-    );
+    const prevTitle = openPostTitle();
     try {
       postLink.scrollIntoView({ block: 'center', behavior: 'auto' });
     } catch {
@@ -918,11 +919,10 @@
         typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
       // Require URL to match `postId` before accepting modal/article DOM so login/18+ age-gate dialogs are never scraped as post content.
       if (curPost?.postId === postId) {
-        const modalArticleH1 = document.querySelector('[role="dialog"] article h1');
-        if (modalArticleH1 && (modalArticleH1.textContent || '').trim()) return true;
-        const articleH1 = document.querySelector('article h1');
-        const h1Text = (articleH1?.textContent || '').trim();
-        if (h1Text && !prevH1Texts.has(h1Text)) return true;
+        const modalHeading = document.querySelector('[role="dialog"] article h1, [role="dialog"] article h2');
+        if ((modalHeading?.textContent || '').trim()) return true;
+        const title = openPostTitle();
+        if (title && title !== prevTitle) return true;
       }
       return false;
     }, includeComments ? 5500 : 4000);
@@ -1032,7 +1032,6 @@
       return {
         ok: false,
         blocked: true,
-        needsVerification: true,
         source: 'spa-passive',
         alreadyLoggedVerify: true,
         error: 'Dcard SPA triggered Cloudflare verification while opening post.',
@@ -1164,11 +1163,7 @@
     let stagnantSteps = 0;
     for (let step = 0; step < 5 && collected.size < limit; step++) {
       if (isCloudflareChallengePage(document)) {
-        return {
-          ok: false,
-          needsVerification: true,
-          error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
-        };
+        return makePageChallengeResult();
       }
       if (isRateLimitedRecently()) {
         return { ok: false, blocked: true, rateLimited: true, error: 'Dcard rate-limited requests (429) — paused for 45 minutes.' };
@@ -1465,7 +1460,7 @@
       };
     }
 
-    const waitState = await waitForDomCondition(() => !!document.querySelector('h1'), 5000);
+    const waitState = await waitForDomCondition(() => !!openPostTitle() || !!document.querySelector('h1'), 5000);
     if (waitState === 'challenge') {
       return makePageChallengeResult();
     }
@@ -1581,7 +1576,6 @@
         return {
           ok: false,
           blocked: true,
-          needsVerification: true,
           source: 'spa-passive',
           alreadyLoggedVerify: true,
           error: 'Dcard SPA triggered Cloudflare verification while loading comments.',
@@ -1655,7 +1649,6 @@
           return {
             ok: false,
             blocked: true,
-            needsVerification: true,
             source: 'spa-passive',
             alreadyLoggedVerify: true,
             error: 'Dcard SPA triggered Cloudflare verification while loading comments.',
@@ -2112,6 +2105,10 @@
       sendResponse({ platform, count: items.length });
       return false;
     }
+    if (msg?.type === 'NOTES_DCARD_PAGE_STATE') {
+      sendResponse({ ok: true, state: dcardPageState() });
+      return false;
+    }
     if (msg?.type === 'NOTES_DCARD_FETCH_BOARD') {
       void handleDcardFetchBoard(msg)
         .then(sendResponse)
@@ -2160,34 +2157,50 @@
     }
   });
 
+  /** How long Cloudflare's check may stay on a page before the person is told: most pass by themselves in seconds. */
+  const CHALLENGE_GRACE_MS = 15_000;
+  const CHALLENGE_WATCH_MS = 10 * 60_000;
+
+  function dcardPageState() {
+    if (isCloudflareChallengePage(document)) return 'challenge';
+    return typeof api.hasDcardPageContent === 'function' && api.hasDcardPageContent(document) ? 'ready' : 'pending';
+  }
+
+  /** Tells the background once Dcard is showing, which clears the notice, or that its page stays on a check. */
   function notifyDcardReadyIfVerified() {
     if (api.detectPlatformFromUrl(location.href) !== 'dcard') return;
     if (window.top !== window) return;
     if (typeof performance !== 'undefined' && performance.now() > 60_000) return;
 
+    const startedAt = Date.now();
+    let challengeSince = 0;
+    let lastChallengeAt = 0;
     const tryCheck = () => {
-      if (isCloudflareChallengePage(document)) {
-        if (!pageChallengeSent) {
+      const state = dcardPageState();
+      const nowMs = Date.now();
+      if (state === 'ready') {
+        safeSendRuntimeMessage({ type: 'NOTES_DCARD_PAGE_READY' });
+        return 'done';
+      }
+      if (state === 'challenge') {
+        challengeSince ||= nowMs;
+        lastChallengeAt = nowMs;
+        if (!pageChallengeSent && nowMs - challengeSince >= CHALLENGE_GRACE_MS) {
           pageChallengeSent = true;
           safeSendRuntimeMessage({
             type: 'NOTES_DCARD_PAGE_CHALLENGE',
             url: location.href,
           });
         }
-        return 'blocked';
+        return nowMs - challengeSince > CHALLENGE_WATCH_MS ? 'done' : 'watching';
       }
-      if (typeof api.hasDcardPageContent === 'function' && api.hasDcardPageContent(document)) {
-        safeSendRuntimeMessage({ type: 'NOTES_DCARD_PAGE_READY' });
-        return 'sent';
-      }
-      return 'pending';
+      return nowMs - (lastChallengeAt || startedAt) > 15_000 ? 'done' : 'watching';
     };
 
-    if (tryCheck() !== 'pending') return;
+    if (tryCheck() === 'done') return;
 
     let done = false;
     let pollId = null;
-    let timeoutId = null;
     let readyObserver = null;
     const cleanup = () => {
       if (done) return;
@@ -2200,21 +2213,16 @@
         clearInterval(pollId);
         pollId = null;
       }
-      if (timeoutId !== null) {
-        clearTimeout(timeoutId);
-        timeoutId = null;
-      }
     };
     const tick = () => {
       if (done) return;
-      if (tryCheck() !== 'pending') cleanup();
+      if (tryCheck() === 'done') cleanup();
     };
     if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
       readyObserver = new MutationObserver(tick);
       readyObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
     }
     pollId = setInterval(tick, 1000);
-    timeoutId = setTimeout(cleanup, 15_000);
   }
 
   refreshAutoSetting();

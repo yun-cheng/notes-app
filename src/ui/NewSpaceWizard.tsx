@@ -422,10 +422,11 @@ export function NewSpaceWizard() {
                   await engine.sync().catch(() => undefined);
                   if (!mountedRef.current) return;
                   const count = res.boardsSynced || targetBoards.length;
+                  const refusedNote = res.blocked ? ' · Dcard refused some boards' : '';
                   toast(
                     res.imported
-                      ? `Synced ${count} Dcard ${count === 1 ? 'board' : 'boards'} · ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}`
-                      : 'Dcard boards synced',
+                      ? `Synced ${count} Dcard ${count === 1 ? 'board' : 'boards'} · ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}${refusedNote}`
+                      : `Dcard boards synced${refusedNote}`,
                   );
                 } else {
                   toast(res.error || 'Could not sync Dcard boards.');

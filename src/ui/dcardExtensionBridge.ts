@@ -54,6 +54,8 @@ export interface DcardBoardSyncResult {
   rejected?: number;
   missingToken?: boolean;
   needsVerification?: boolean;
+  /** Dcard refused some or all of it: nothing the person can do but try later. */
+  blocked?: boolean;
   inCooldown?: boolean;
   rateLimited?: boolean;
   rateLimitedUntil?: number;
@@ -103,6 +105,7 @@ export interface DcardPostsBatchSyncResult {
   skipped?: number;
   missingToken?: boolean;
   needsVerification?: boolean;
+  blocked?: boolean;
   inCooldown?: boolean;
   rateLimited?: boolean;
   rateLimitedUntil?: number;

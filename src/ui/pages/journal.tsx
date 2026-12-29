@@ -1349,6 +1349,7 @@ function JournalStream() {
       let dcardImported = 0;
       let dcardUpdated = 0;
       let dcardError: string | null = null;
+      let dcardRefusedNote = '';
       if (hasActiveDcardPush) {
         const ext = await pingDcardExtension();
         if (isStale()) return;
@@ -1392,6 +1393,10 @@ function JournalStream() {
             dcardBoardsCount = res.boardsSynced ?? boards.length;
             dcardImported = res.imported ?? 0;
             dcardUpdated = res.updated ?? 0;
+            if (res.blocked) {
+              if (dcardImported || dcardUpdated || activeRss.length) dcardRefusedNote = ' · Dcard refused some boards';
+              else dcardError = res.error ?? null;
+            }
           } else {
             dcardError = res.needsVerification
               ? 'Dcard needs browser verification — open www.dcard.tw in a tab once and retry.'
@@ -1418,11 +1423,11 @@ function JournalStream() {
             toast(dcardError);
           } else if (dcardImported > 0) {
             toast(
-              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardImported} new ${dcardImported === 1 ? 'post' : 'posts'}`,
+              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardImported} new ${dcardImported === 1 ? 'post' : 'posts'}${dcardRefusedNote}`,
             );
           } else if (dcardUpdated > 0) {
             toast(
-              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardUpdated} updated`,
+              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardUpdated} updated${dcardRefusedNote}`,
             );
           } else {
             toast('Dcard boards are up to date');
@@ -1458,12 +1463,12 @@ function JournalStream() {
         toast(dcardError || `Could not sync ${failed === activeRss.length ? 'feeds' : `${failed} of ${activeRss.length} feeds`}.`);
       } else if (imported > 0) {
         const totalSources = activeRss.length + (dcardExtSynced && !dcardError ? 1 : 0);
-        const partialNote = dcardError ? ` · Dcard sync failed` : '';
+        const partialNote = dcardError ? ` · Dcard sync failed` : dcardRefusedNote;
         toast(
           `Synced ${totalSources} ${totalSources === 1 ? 'feed' : 'feeds'} · ${imported} new ${imported === 1 ? 'post' : 'posts'}${partialNote}`,
         );
       } else {
-        toast('Feeds are up to date');
+        toast(`Feeds are up to date${dcardRefusedNote}`);
       }
     } catch (err) {
       if (!isStale()) {

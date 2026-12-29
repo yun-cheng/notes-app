@@ -1827,13 +1827,21 @@
       }
     }
 
+    // An open post has its name under the title instead, in the block around its time.
+    if (!metaRoots.length && heading) {
+      const ownArticle = heading.closest('article');
+      let block = [...container.querySelectorAll('time')].find((el) => !isInsideDcardComment(el, scope) && el.closest('article') === ownArticle);
+      while (block && block.parentElement !== container && !block.parentElement.contains(heading)) block = block.parentElement;
+      if (block) metaRoots.push(block);
+    }
+
     // Custom nickname (卡稱) link scoped strictly to header / top metadata roots so body `/@mention` links never hijack author.
-    // The picture and the name both link to the person: the name is the one of words alone, whatever they are ("1111" is
-    // someone's). The picture has none, or a letter drawn for one, with the name as its label.
+    // The picture, the name and, on an open post, the time all link to the person: the name is the one of words alone,
+    // whatever they are ("1111" is someone's). The picture has none, or a letter drawn for one, with the name as its label.
     const persona = metaRoots
       .flatMap((root) => [root, ...root.querySelectorAll('a[href*="/@"]')])
       .filter((a) => a.tagName === 'A' && (a.getAttribute('href') || '').includes('/@') && !isInsideDcardComment(a, scope) && !a.closest('footer, nav'));
-    const named = persona.find((a) => !a.firstElementChild && cleanDcardIdentityPart(a.textContent || ''));
+    const named = persona.find((a) => !a.querySelector('img, picture, svg, time, [aria-label]') && cleanDcardIdentityPart(a.textContent || ''));
     const personaName = named
       ? cleanDcardIdentityPart(named.textContent || '')
       : cleanDcardIdentityPart(persona.map((a) => a.querySelector('[aria-label]')?.getAttribute('aria-label')).find(Boolean));
@@ -1973,13 +1981,18 @@
     // (收藏), then sharing, each an icon and its count, left blank at zero. So each is read by its place in that row.
     if (likeCount === undefined && commentCount === undefined && collectionCount === undefined) {
       const isCount = (el) =>
-        el.querySelector('svg') && /^(?:\d+(?:\.\d+)?[kKM萬]?)?$/.test((el.textContent || '').replace(/,/g, '').trim());
-      const buttons = [...container.querySelectorAll('button')].filter((el) => !isInsideDcardComment(el, container) && isCount(el));
+        el.querySelector('svg') && /^(?:\d+(?:\.\d+)?[kKM萬]?\+?)?$/.test((el.textContent || '').replace(/,/g, '').trim());
+      // A post quoted inside this one is an article of its own, with its own row.
+      const ownArticle = container.closest('article') || container.querySelector('article');
+      const buttons = [...container.querySelectorAll('button')].filter(
+        (el) => !isInsideDcardComment(el, container) && el.closest('article') === ownArticle && isCount(el),
+      );
+      const heading = container.querySelector('h1, h2, h3');
       // The row is the last button's, so a video's play button further up isn't taken for the likes.
       let row = buttons.at(-1)?.parentElement;
       while (row && row !== container && buttons.filter((el) => row.contains(el)).length < 3) row = row.parentElement;
-      const counts = row && row !== container ? buttons.filter((el) => row.contains(el)) : [];
-      if (counts.length >= 3) [likeCount, commentCount, collectionCount] = counts.map((el) => parseCompactCount(el.textContent || ''));
+      const counts = row && row !== container && !(heading && row.contains(heading)) ? buttons.filter((el) => row.contains(el)) : [];
+      if (counts.length >= 3) [likeCount, commentCount, collectionCount] = counts.map((el) => parseCompactCount((el.textContent || '').replace('+', '')));
     }
 
     return { likeCount, commentCount, collectionCount };
@@ -2173,6 +2186,21 @@
     return order;
   }
 
+  /**
+   * The title of the post that's open, not one in a list. Dcard's own pages title both with an <h2>, but only a list's post
+   * has its time link to the post.
+   */
+  function findOpenDcardPostHeading(doc) {
+    const h1 = doc.querySelector('[role="dialog"] article h1') || doc.querySelector('article h1');
+    if (h1) return h1;
+    for (const art of doc.querySelectorAll('[role="dialog"] article, main article, article')) {
+      const heading = art.querySelector('h2');
+      const time = art.querySelector('time');
+      if (heading && time && !time.closest('a[href*="/p/"]')) return heading;
+    }
+    return null;
+  }
+
   function findDcardArticleRoot(doc) {
     // Dcard SPA often opens an article inside a modal dialog above the forum list.
     const modalArticle = doc.querySelector('[role="dialog"] article');
@@ -2182,6 +2210,8 @@
     for (const art of doc.querySelectorAll('main article, article')) {
       if (art.querySelector('h1')) return art;
     }
+    const open = findOpenDcardPostHeading(doc)?.closest('article');
+    if (open) return open;
     return doc.querySelector('main article, article') || doc.body;
   }
 
@@ -2203,8 +2233,10 @@
       const commentScope = modalRoot && modalRoot.querySelector('h1, article') ? modalRoot : doc;
       const comments = extractDcardCommentsFromDoc(commentScope);
       const article = findDcardArticleRoot(doc);
+      // Dcard's own pages now title an open post with an <h2>.
+      const articleHeading = article.querySelector('h1') || (article.tagName === 'ARTICLE' ? article.querySelector('h2') : null);
       const title = cleanText(
-        article.querySelector('h1')?.textContent || doc.querySelector('h1')?.textContent || hydrated?.title || '',
+        articleHeading?.textContent || doc.querySelector('h1')?.textContent || hydrated?.title || '',
       ).slice(0, 240);
       const forumName = cleanText(
         article.querySelector('[data-key="post-forum"], header a[href^="/f/"], a[href^="/f/"]:not([href*="/p/"])')?.textContent ||
@@ -2216,11 +2248,10 @@
       const author = hydrated?.author && hydrated.author !== '匿名' ? hydrated.author : domAuthor;
       const explicitContent = article.querySelector('[data-key="post-content"]');
       const bodyScope = explicitContent || article;
-      const articleHeading = article.querySelector('h1');
       const isBeforeHeading = (el) => {
         if (!articleHeading || explicitContent || typeof articleHeading.compareDocumentPosition !== 'function') return false;
         try {
-          // Node.DOCUMENT_POSITION_PRECEDING === 2: `el` appears before `<h1>` in document order (header/author metadata).
+          // Node.DOCUMENT_POSITION_PRECEDING === 2: `el` appears before the title in document order (header/author metadata).
           return Boolean(articleHeading.compareDocumentPosition(el) & 2);
         } catch {
           return false;
@@ -2765,6 +2796,7 @@
     DEFAULT_PUSH_URL,
     SHORT_MEDIA_ROOT_HOSTS,
     detectPlatformFromUrl,
+    findOpenDcardPostHeading,
     hasDcardPageContent,
     isCloudflareChallengeDocument,
     extractInstagramPosts,

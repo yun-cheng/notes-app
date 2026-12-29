@@ -1121,10 +1121,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       const syncedCount = res.boardsSynced || 1;
       const boardWord = syncedCount === 1 ? 'board' : 'boards';
+      const refusedNote = res.blocked ? ' · Dcard refused some boards' : '';
       if (res.imported) {
-        toast(`Synced ${syncedCount} Dcard ${boardWord} · ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}`);
+        toast(`Synced ${syncedCount} Dcard ${boardWord} · ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}${refusedNote}`);
       } else if (res.updated) {
-        toast(`Synced ${syncedCount} Dcard ${boardWord} · ${res.updated} updated`);
+        toast(`Synced ${syncedCount} Dcard ${boardWord} · ${res.updated} updated${refusedNote}`);
+      } else if (res.error) {
+        toast(res.error);
       } else {
         toast('Dcard boards are up to date');
       }
@@ -1406,6 +1409,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     let totalImported = 0;
     let totalUpdated = 0;
     let needsVerification = false;
+    // Asking for more right after a refusal only brings another.
+    let refused = false;
     let hadError: string | null = null;
     try {
       const activeRss = feeds.filter((f) => f.kind === 'rss' && !f.paused);
@@ -1448,11 +1453,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             hadError = boardRes.error || 'Dcard rate-limited requests (429) — automatic sync paused temporarily.';
           } else if (boardRes.needsVerification) {
             needsVerification = true;
-          } else if (!boardRes.ok && boardRes.error) {
+          } else if (boardRes.error) {
             hadError = boardRes.error;
           }
+          refused = boardRes.blocked === true;
         }
-        if (!opts?.skipStaleBatch && !needsVerification && !rateLimited && staleDcardCards.length > 0) {
+        if (!opts?.skipStaleBatch && !needsVerification && !rateLimited && !refused && staleDcardCards.length > 0) {
           const batchRes = await syncDcardPostsBatchViaExtension(
             staleDcardCards.map((c) => ({
               url: c.type !== 'tag' ? c.feed?.url : undefined,
@@ -1470,9 +1476,10 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             if (!hadError) hadError = batchRes.error || 'Dcard rate-limited requests (429) — automatic sync paused temporarily.';
           } else if (batchRes.needsVerification) {
             needsVerification = true;
-          } else if (!batchRes.ok && batchRes.error && !hadError) {
+          } else if (batchRes.error && !hadError) {
             hadError = batchRes.error;
           }
+          refused = batchRes.blocked === true;
         }
       }
       await engine.sync().catch(() => undefined);
@@ -1484,7 +1491,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         const parts: string[] = [];
         if (totalImported > 0) parts.push(`${totalImported} new`);
         if (totalUpdated > 0) parts.push(`${totalUpdated} updated`);
-        toast(`Refetched · ${parts.join(', ')}`);
+        toast(`Refetched · ${parts.join(', ')}${refused ? ' · Dcard refused some requests' : ''}`);
       } else if (hadError) {
         toast(`Refetch finished with issue: ${hadError}`);
       } else {

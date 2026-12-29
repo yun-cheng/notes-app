@@ -193,6 +193,11 @@ class FakeNotesHttpServer : AutoCloseable {
     var feedCardAiByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.FeedCardAi>()
     var feedVotesByCard = java.util.concurrent.ConcurrentHashMap<String, Int>()
     var feedSavedByCard = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Posts scrolled past, as the server counted them. Null is a server that doesn't. */
+    @Volatile var feedPasses: Map<String, dev.notesapp.core.FeedPass>? = null
+    /** Hold a feed's summaries, or the answer to what was done with its posts, back until they're opened. */
+    @Volatile var digestGate: java.util.concurrent.CountDownLatch? = null
+    @Volatile var feedbackBatchGate: java.util.concurrent.CountDownLatch? = null
     val configuredFeedSources = CopyOnWriteArrayList<dev.notesapp.core.ConfiguredFeedSource>()
     var shortMediaHandler: ((String, String?, List<String>) -> dev.notesapp.core.ShortMediaResolveResponse)? = null
     var features = dev.notesapp.core.FeatureFlags.defaultState()
@@ -257,6 +262,8 @@ class FakeNotesHttpServer : AutoCloseable {
             val (status, contentType, respBody) = route(method, target, body, bearerToken)
             if ("\"vote_" in body) voteGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
             if (method != "GET" && target == "/api/feeds/taste") tasteGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            if (target.startsWith("/api/feeds/digest?")) digestGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            if (target == "/api/feeds/feedback/batch") feedbackBatchGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
             if ("/deliver-due" in target) dueGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
             val payload = attachments[target.removePrefix("/api/attachments/")]?.takeIf { status == 200 } ?: respBody.toByteArray(Charsets.UTF_8)
             val header = buildString {
@@ -747,6 +754,7 @@ class FakeNotesHttpServer : AutoCloseable {
                         aiAvailable = feedAiAvailable,
                         latestMorningBriefing = feedMorningBriefing,
                         discoveries = feedDiscoveries,
+                        passes = feedPasses,
                     )
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedDigestStateResponse.serializer(), resp))
                 }

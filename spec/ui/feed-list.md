@@ -1,5 +1,5 @@
 ---
-status: draft
+status: final
 code:
   - src/ui/FeedNewsroom.tsx
   - src/ui/pages/journal.tsx
@@ -99,7 +99,7 @@ Chips, in order. A chip shows its name until something other than its default is
   more new comments since, and half as many again as it had, take one time off. After 10 days it no longer counts. Opened, liked,
   saved and pinned posts don't go lower, and passed ones aren't among the picks from outside your taste. A story of several posts
   goes by the one shown. It follows the account to its other devices, where a feed opened before shows it from the next refresh;
-  Reset learned signals clears it. The Mac, iPhone and Android apps neither count nor show it yet.
+  Reset learned signals clears it.
 - **Scrolling, or opening a post, before a refresh is done** keeps the order on screen; the answer still on its way counts the next time.
 - **Refresh feed** syncs with our server, drops read posts, ranks again and goes to the top. It doesn't ask the sources for
   posts: Sync feeds does.

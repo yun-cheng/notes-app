@@ -14,7 +14,6 @@ final class FeedSignalsStore {
     static let flushBatchSize: Int = 8
     static let maxBatchPerRequest: Int = 20
     static let dwellThresholdSeconds: TimeInterval = 6.0
-    static let skipVisibleMinMs: Int64 = 1_500
     static let maxEngagedCards: Int = 2_000
     static let maxSentSignals: Int = 2_000
 
@@ -89,6 +88,7 @@ final class FeedSignalsStore {
 
     func recordEngaged(cardId: String) {
         guard !cardId.isEmpty else { return }
+        FeedPassStore.shared.forget(accountId: activeAccountId, cardId: cardId)
         if !engagedCards.contains(cardId) {
             engagedCards.insert(cardId)
             engagedOrder.append(cardId)
@@ -121,6 +121,8 @@ final class FeedSignalsStore {
         engagedCards.contains(cardId)
     }
 
+    /// Whether it was queued: each signal once for a post, a skip once until the feed is refreshed.
+    @discardableResult
     func queue(
         accountId: String,
         cardId: String,
@@ -128,19 +130,19 @@ final class FeedSignalsStore {
         signal: String,
         api: ServerAPI,
         isCurrentAccount: @escaping @MainActor @Sendable () -> Bool
-    ) {
-        guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty, isCurrentAccount() else { return }
+    ) -> Bool {
+        guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty, isCurrentAccount() else { return false }
         if activeAccountId != accountId {
             setAccount(accountId)
         }
         if signal != "skip" && signal != "dismiss" && signal != "vote_down" {
             recordEngaged(cardId: cardId)
         } else if signal == "skip" && engagedCards.contains(cardId) {
-            return
+            return false
         }
 
         let dedupeKey = "\(cardId):\(signal)"
-        guard !sentSignals.contains(dedupeKey) else { return }
+        guard !sentSignals.contains(dedupeKey) else { return false }
         sentSignals.insert(dedupeKey)
         sentOrder.append(dedupeKey)
         while sentOrder.count > Self.maxSentSignals {
@@ -148,7 +150,8 @@ final class FeedSignalsStore {
             sentSignals.remove(oldest)
         }
 
-        pendingQueue.append(QueuedSignal(event: FeedFeedbackEvent(cardId: cardId, signal: signal), vaultId: vaultId))
+        let event = FeedFeedbackEvent(cardId: cardId, signal: signal, passed: signal == "skip" ? true : nil)
+        pendingQueue.append(QueuedSignal(event: event, vaultId: vaultId))
         lastApi = api
         lastIsCurrentAccount = isCurrentAccount
 
@@ -164,6 +167,23 @@ final class FeedSignalsStore {
                 self.flushTimerTask = nil
                 self.flushNow()
             }
+        }
+        return true
+    }
+
+    /// These posts were ranked anew, so scrolling past one counts once more.
+    func startPassRound(_ cardIds: [String]) {
+        let skips = Set(cardIds.map { "\($0):skip" })
+        sentSignals.subtract(skips)
+        sentOrder.removeAll(where: skips.contains)
+    }
+
+    /// Sends what's waiting, for the ranking asked for next to count it. Gives up after two seconds.
+    func settle() async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while inflightFlushTask != nil || !pendingQueue.isEmpty, ContinuousClock.now < deadline, !Task.isCancelled {
+            flushNow()
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 

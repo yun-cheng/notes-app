@@ -2,11 +2,12 @@ import NotesKit
 import SwiftUI
 
 /// The order each feed was first shown in, so opening a post, liking one or a sync never moves the others. Only in
-/// memory, and forgotten as any private space locks.
+/// memory, and a private space's is forgotten as it locks.
 @MainActor
 enum FeedOrders {
     private static var kept: [String: (view: String, ids: [String])] = [:]
     private static var fallbacks: [String: FeedRankingSnapshot] = [:]
+    private static var passes: [String: (view: String, passes: [String: FeedPass])] = [:]
     /// Changes with each `forget`, for `FeedStoryList` to rank again.
     private(set) static var generation = 0
 
@@ -25,15 +26,42 @@ enum FeedOrders {
         return made
     }
 
+    /// The posts scrolled past as the feed was first ranked: one passed since moves only at the next ranking.
+    static func passes(_ feed: String, view: String, make: () -> [String: FeedPass]) -> [String: FeedPass] {
+        if let known = passes[feed], known.view == view { return known.passes }
+        let made = make()
+        passes[feed] = (view, made)
+        return made
+    }
+
     static func forget(_ feed: String) {
         kept[feed] = nil
         fallbacks[feed] = nil
+        passes[feed] = nil
+        generation += 1
+    }
+
+    /// As `spaces` lock: their feeds, and their posts in the others, whose order someone may be reading.
+    static func forget(spaces: Set<String>, spaceOf: (String) -> String?) {
+        func stays(_ id: String) -> Bool { spaceOf(id).map { !spaces.contains($0) } ?? false }
+        for feed in Set(kept.keys).union(fallbacks.keys).union(passes.keys) {
+            if spaces.contains(where: { feed.hasSuffix(":\($0)") }) {
+                forget(feed)
+                continue
+            }
+            if let order = kept[feed] { kept[feed] = (order.view, order.ids.filter(stays)) }
+            if let known = passes[feed] { passes[feed] = (known.view, known.passes.filter { stays($0.key) }) }
+            if let known = fallbacks[feed] {
+                fallbacks[feed] = FeedRankingSnapshot(profile: known.profile, votes: known.votes.filter { stays($0.key) }, nowMs: known.nowMs)
+            }
+        }
         generation += 1
     }
 
     static func forgetAll() {
         kept = [:]
         fallbacks = [:]
+        passes = [:]
         generation += 1
     }
 }
@@ -60,6 +88,8 @@ final class FeedStoryList {
     /// The Visual Wall's posts.
     private(set) var visual: [RankedFeedItem] = []
     private var storyByPrimary: [String: FeedStory] = [:]
+    /// Changes as posts come, go or move.
+    private(set) var version = 0
 
     func story(_ primaryId: String) -> FeedStory? { storyByPrimary[primaryId] }
 
@@ -69,7 +99,8 @@ final class FeedStoryList {
     var postCount: Int { stories.reduce(muted.count) { $0 + 1 + $1.related.count } }
 
     func rank(
-        _ next: Input, cards: () -> [Card], ai: (Card) -> FeedCardAi?, isMuted: (Card) -> Bool, embeddings: () -> [String: String]
+        _ next: Input, cards: () -> [Card], ai: (Card) -> FeedCardAi?, isMuted: (Card) -> Bool, embeddings: () -> [String: String],
+        passes: () -> [String: FeedPass]
     ) {
         guard next != input else { return }
         input = next
@@ -80,20 +111,22 @@ final class FeedStoryList {
                 aiById[card.id] = ai(card)
             }
         }
+        let view = "\(next.view)|\(next.ranking.nowMs)"
         var ranked = FeedRanking.stories(
             shown, ai: aiById, profile: next.ranking.profile, votes: next.ranking.votes, nowMs: next.ranking.nowMs,
             options: FeedRanking.Options(
                 highSignalOnly: next.mode == .highSignal, explore: next.mode == .explore, picksFromOutside: next.picksFromOutside,
-                vectors: embeddings().compactMapValues(PhotoVision.decodeEmbedding)
+                vectors: embeddings().compactMapValues(PhotoVision.decodeEmbedding),
+                passes: FeedOrders.passes(next.feed, view: view, make: passes)
             )
         )
-        let view = "\(next.view)|\(next.ranking.nowMs)"
         if let ids = FeedOrders.ids(next.feed, view: view) {
             ranked = FeedRanking.keepingOrder(ranked, of: ids)
         } else if next.ready, !ranked.isEmpty {
             FeedOrders.keep(next.feed, view: view, ids: ranked.map(\.primary.card.id))
         }
         hasPosts = !shown.isEmpty || !muted.isEmpty
+        if !ranked.elementsEqual(stories, by: { $0.primary.card.id == $1.primary.card.id }) { version += 1 }
         stories = ranked
         self.muted = next.mode == .forYou ? muted : []
         visual = next.mode == .visual ? ranked.flatMap { [$0.primary] + $0.related }.filter { FeedRanking.isVisual($0.card, ai: $0.ai) } : []

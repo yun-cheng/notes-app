@@ -139,6 +139,8 @@ data class FeedDigestStateResponse(
     /** What each post is about, as numbers, to rank it by what was read before. */
     val embeddings: Map<String, String> = emptyMap(),
     val discoveries: List<FeedBoardDiscovery> = emptyList(),
+    /** Posts scrolled past without being opened, the latest first. Null from a server that doesn't count them. */
+    val passes: Map<String, FeedPass>? = null,
 )
 
 @Serializable
@@ -166,6 +168,8 @@ data class FeedFeedbackResponse(
 data class FeedSignalEvent(
     val cardId: String,
     val signal: String,
+    /** Of a `skip`: the post left past the top, which For You then lowers. */
+    val passed: Boolean = false,
 )
 
 @Serializable

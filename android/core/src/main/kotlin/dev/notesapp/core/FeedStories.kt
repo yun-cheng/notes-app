@@ -59,6 +59,7 @@ object FeedStories {
      * @param highSignalOnly High Signal: only posts of quality 4 or 5
      * @param explore Explore: posts outside what was boosted come first
      * @param picksFromOutside For You's few picks from outside the reader's taste. One topic's posts have none
+     * @param passes posts scrolled past unopened, which go lower. None for the views that don't lower them
      */
     data class Options(
         val label: String? = null,
@@ -66,6 +67,7 @@ object FeedStories {
         val explore: Boolean = false,
         val picksFromOutside: Boolean = true,
         val vectors: Map<String, ByteArray> = emptyMap(),
+        val passes: Map<String, FeedPass> = emptyMap(),
     )
 
     fun of(
@@ -106,7 +108,7 @@ object FeedStories {
             scored += if (options.explore) exploring(item, profile) else item
         }
 
-        val stories = grouped(scored).sortedWith(
+        val stories = grouped(scored, options.passes).sortedWith(
             compareByDescending<FeedStory> { it.score }.thenByDescending { it.latestAt }.thenBy { it.id },
         )
         if (options.explore) return stories.map { story ->
@@ -115,7 +117,7 @@ object FeedStories {
                 (profile.authorWeights[authorKey(story.primary.card)] ?: 0.0) <= 0
             if (fresh) story.copy(exploratory = true) else story
         }
-        return if (label.isEmpty() && options.picksFromOutside) withPicksFromOutside(stories, profile) else stories
+        return if (label.isEmpty() && options.picksFromOutside) withPicksFromOutside(stories, profile, options.passes) else stories
     }
 
     /** Whether the Visual Wall shows a post: it has a photo or video, or the AI calls it visual. */
@@ -181,7 +183,10 @@ object FeedStories {
 
     private val newerFirst = compareByDescending<RankedFeedItem> { it.card.createdAt }.thenBy { it.card.id }
 
-    private fun grouped(items: List<RankedFeedItem>): List<FeedStory> {
+    private fun passPenalty(item: RankedFeedItem, passes: Map<String, FeedPass>): FeedRankReason? =
+        if (item.vote == 1 || item.card.pinnedAt != null) null else FeedPasses.penalty(passes[item.card.id], item.card.feed)
+
+    private fun grouped(items: List<RankedFeedItem>, passes: Map<String, FeedPass>): List<FeedStory> {
         val groups = ArrayList<Pair<String, MutableList<RankedFeedItem>>>()
         val byKey = HashMap<String, MutableList<MutableList<RankedFeedItem>>>()
         for (item in items.sortedWith(newerFirst)) {
@@ -195,12 +200,19 @@ object FeedStories {
             if (key.isNotEmpty()) byKey.getOrPut(key) { ArrayList() } += group
             groups += key to group
         }
-        return groups.map { (key, group) -> story(group, if (group.size > 1) key else "") }
+        return groups.map { (key, group) -> story(group, if (group.size > 1) key else "", passes) }
     }
 
-    private fun story(items: List<RankedFeedItem>, key: String): FeedStory {
+    private fun story(items: List<RankedFeedItem>, key: String, passes: Map<String, FeedPass>): FeedStory {
         val ordered = items.sortedWith(compareByDescending<RankedFeedItem> { it.score }.then(newerFirst))
-        val primary = ordered[0]
+        // The whole story goes lower, not only the post shown for it: otherwise another post of it would take its place.
+        val primary = ordered[0].let { first ->
+            val penalty = passPenalty(first, passes) ?: return@let first
+            first.copy(
+                score = first.score + penalty.delta,
+                reasons = (listOf(penalty) + first.reasons.take(3)).sortedByDescending { abs(it.delta) },
+            )
+        }
         val labels = LinkedHashMap<String, String>()
         val platforms = LinkedHashSet<String>()
         val sources = HashSet<String>()
@@ -230,13 +242,16 @@ object FeedStories {
     }
 
     /** For You's few picks from outside the reader's taste, spread among the rest. */
-    private fun withPicksFromOutside(stories: List<FeedStory>, profile: FeedTasteProfile): List<FeedStory> {
+    private fun withPicksFromOutside(stories: List<FeedStory>, profile: FeedTasteProfile, passes: Map<String, FeedPass>): List<FeedStory> {
         val paced = if (profile.serendipity == 0.15) profile.readingBudget?.let(::pacedSerendipity) else null
         val share = ((paced ?: profile.serendipity).coerceIn(0.0, 0.5) * 100).roundToInt() / 100.0
-        if (share <= 0 || stories.size < 6) return stories
-        val wanted = floor(stories.size * share).toInt().coerceIn(1, 4)
-        val main = min(stories.size, max(4, floor(stories.size * (1 - share)).toInt()))
-        val picked = stories.drop(main).filter { story ->
+        // Those passed are mostly at the end, where they'd leave nothing else to pick from, and a pick spaced out over them
+        // would end up below what's been seen.
+        val unpassed = if (passes.isEmpty()) stories else stories.filter { passPenalty(it.primary, passes) == null }
+        if (share <= 0 || unpassed.size < 6) return stories
+        val wanted = floor(unpassed.size * share).toInt().coerceIn(1, 4)
+        val main = min(unpassed.size, max(4, floor(unpassed.size * (1 - share)).toInt()))
+        val picked = unpassed.drop(main).filter { story ->
             val (card, ai) = story.primary
             val keys = story.labels.map(FeedDigest::feedLabelKey)
             story.primary.vote != -1 &&
@@ -248,14 +263,15 @@ object FeedStories {
         if (picked.isEmpty()) return stories
         val ids = picked.mapTo(HashSet()) { it.id }
         val base = stories.filter { it.id !in ids }
-        val step = min(max(2, floor(1 / max(0.1, share)).toInt()), max(2, base.size / (picked.size + 1)))
+        val step = min(max(2, floor(1 / max(0.1, share)).toInt()), max(2, (unpassed.size - picked.size) / (picked.size + 1)))
+        val lastUnpassed = unpassed.last { it.id !in ids }
         val rest = ArrayDeque(picked.map { it.copy(exploratory = true) })
         return buildList {
             base.forEachIndexed { i, story ->
                 add(story)
                 if ((i + 1) % step == 0) rest.removeFirstOrNull()?.let(::add)
+                if (story === lastUnpassed) while (rest.isNotEmpty()) add(rest.removeFirst())
             }
-            addAll(rest)
         }
     }
 

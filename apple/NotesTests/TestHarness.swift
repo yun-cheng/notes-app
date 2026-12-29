@@ -57,6 +57,7 @@ final class FakeNotesHttpServer: Sendable {
         var feedConfiguredSources: [FeedConfiguredSource] = []
         var failNextFeedFeedback = false
         var feedBatchEvents: [[FeedFeedbackEvent]] = []
+        var feedPasses: [String: FeedPass]?
         var feedRefetchCalls: [(vaultId: String, cardId: String)] = []
         var feedAskCalls: [(question: String, vaultId: String?, lang: String?)] = []
         var feedBriefingCalls: [(windowKey: String, vaultId: String?, lang: String?, force: Bool)] = []
@@ -798,7 +799,8 @@ final class FakeNotesHttpServer: Sendable {
                     unenrichedCount: 0,
                     usage: FeedAiUsage(used: 2, limit: 100, remaining: 98, resetsAt: "2026-12-22T00:00:00Z"),
                     aiAvailable: true,
-                    configuredSources: s.feedConfiguredSources.isEmpty ? nil : s.feedConfiguredSources
+                    configuredSources: s.feedConfiguredSources.isEmpty ? nil : s.feedConfiguredSources,
+                    passes: s.feedPasses
                 ))
             }
             if path == "/api/feeds/digest/enrich" && method == "POST" {

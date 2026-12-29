@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { applyFrozenFeedClusterOrder } from '../ui/feedSpaceSession';
 import { DEFAULT_FEED_TASTE_PROFILE, groupAndRankFeedCards, type FeedCardAi, type FeedStoryCluster, type FeedTasteProfile } from './feedDigest';
+import type { FeedPass } from './feedPasses';
 import { decodeEmbedding } from './photoVision';
 import type { CardFeedSource, NoteCard } from './types';
 
@@ -33,7 +34,7 @@ interface Vectors {
     vector?: string;
   })[];
   profiles: Record<string, ProfileSpec>;
-  cases: { name: string; profile: string; label?: string; highSignalOnly?: boolean; explore?: boolean; expected: Expected[] }[];
+  cases: { name: string; profile: string; label?: string; highSignalOnly?: boolean; explore?: boolean; passes?: Record<string, FeedPass>; expected: Expected[] }[];
   keepingOrder: { profile: string; shown: string[]; expected: string[] };
   byTime: { profile: string; times: Record<string, number>; expected: string[] };
 }
@@ -74,12 +75,13 @@ function profile(name: string): FeedTasteProfile {
   };
 }
 
-function rank(name: string, opts: { label?: string; highSignalOnly?: boolean; explore?: boolean } = {}) {
+function rank(name: string, opts: { label?: string; highSignalOnly?: boolean; explore?: boolean; passes?: Record<string, FeedPass> } = {}) {
   return groupAndRankFeedCards(cards, ai, profile(name), votes, now, {
     filterLabel: opts.label,
     highSignalOnly: opts.highSignalOnly,
     exploreMode: opts.explore,
     embeddingsByCard,
+    passes: new Map(Object.entries(opts.passes ?? {})),
   });
 }
 

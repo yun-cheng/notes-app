@@ -11,6 +11,20 @@ import SwiftUI
     var rows: [String: CGRect] = [:]
     /// What a drag can't start on, by entry ID and part: its bubble and what's under it.
     var solid: [String: [String: CGRect]] = [:]
+    private var notedBy: [String: ObjectIdentifier] = [:]
+
+    func note(_ id: String, part: String?, frame: CGRect, by row: AnyObject) {
+        if let part { solid[id, default: [:]][part] = frame } else { rows[id] = frame }
+        notedBy["\(id)|\(part ?? "")"] = ObjectIdentifier(row)
+    }
+
+    /// Not when the entry's row was made again meanwhile, as when the list is put in another order: that one's place holds.
+    func forget(_ id: String, part: String?, by row: AnyObject) {
+        let key = "\(id)|\(part ?? "")"
+        guard notedBy[key] == ObjectIdentifier(row) else { return }
+        notedBy[key] = nil
+        if let part { solid[id]?[part] = nil } else { rows[id] = nil }
+    }
 
     /// Whether a drag from here would start on something of one of `ids` (the entries shown) rather than empty space.
     /// Only entries shown count.
@@ -53,14 +67,18 @@ private struct StreamPlace: ViewModifier {
     let id: String
     let part: String?
 
+    /// Where this row last was: one that comes back to the same place isn't told of it again.
+    private final class Last { var frame: CGRect? }
+    @State private var last = Last()
+
     func body(content: Content) -> some View {
         if let places {
             content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StreamPlaces.space)) } action: { frame in
-                if let part { places.solid[id, default: [:]][part] = frame } else { places.rows[id] = frame }
+                last.frame = frame
+                places.note(id, part: part, frame: frame, by: last)
             }
-            .onDisappear {
-                if let part { places.solid[id]?[part] = nil } else { places.rows[id] = nil }
-            }
+            .onAppear { if let frame = last.frame { places.note(id, part: part, frame: frame, by: last) } }
+            .onDisappear { places.forget(id, part: part, by: last) }
         } else {
             content
         }

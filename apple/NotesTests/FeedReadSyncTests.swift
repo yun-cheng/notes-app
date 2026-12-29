@@ -72,19 +72,30 @@ final class FeedReadSyncTests: XCTestCase {
         model.markAllSeen(feedId)
         XCTAssertEqual(unread, 0)
         // Published long before the visit, but it reached the feed after.
+        try await arrive("post-new", from: "dcard")
+        XCTAssertEqual(unread, 1)
+        model.revisit(feedId)
+        XCTAssertEqual(unread, 0)
+    }
+
+    func testAFeedKnowsTheSitesItsPostsComeFromAsTheyArrive() async throws {
+        XCTAssertEqual(model.feedPlatforms(in: feedId), ["dcard"])
+        XCTAssertEqual(model.feedPlatforms(in: "another"), [])
+        try await arrive("post-ptt", from: "PTT")
+        XCTAssertEqual(model.feedPlatforms(in: feedId), ["dcard", "ptt"])
+    }
+
+    private func arrive(_ id: String, from platform: String) async throws {
         let now = Repository.milliseconds()
         let feedId = feedId
         server.withState { s in
             s.seq += 1
-            s.records["post-new"] = CardRecord(
-                id: "post-new", vault_id: feedId, updated_at: now, deleted: false, seq: s.seq,
-                payload: #"{"type":"note","title":"New","content":{"type":"doc","content":[]},"tags":[],"createdAt":\#(now - 9_000_000),"feed":{"platform":"dcard","author":"Someone","importedAt":\#(now + 1_000)}}"#
+            s.records[id] = CardRecord(
+                id: id, vault_id: feedId, updated_at: now, deleted: false, seq: s.seq,
+                payload: #"{"type":"note","title":"New","content":{"type":"doc","content":[]},"tags":[],"createdAt":\#(now - 9_000_000),"feed":{"platform":"\#(platform)","author":"Someone","importedAt":\#(now + 1_000)}}"#
             )
         }
         await model.sync?.sync()
-        try await NotesTestEnv.waitUntil { self.model.card("post-new") != nil }
-        XCTAssertEqual(unread, 1)
-        model.revisit(feedId)
-        XCTAssertEqual(unread, 0)
+        try await NotesTestEnv.waitUntil { self.model.card(id) != nil }
     }
 }

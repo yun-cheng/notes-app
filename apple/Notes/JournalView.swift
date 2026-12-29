@@ -211,6 +211,8 @@ struct JournalView: View {
             expectedLang: cacheExpectedLang,
             expectedSpaceSummaryLang: spaceSummaryLang
         )
+        // Before the post's own language, which takes reading all of its text.
+        if let kept = cachedScope?.enrichments[card.id] { return kept }
         let cardExpectedLang = FeedDigest.resolveFeedCardSummaryLang(
             spaceSummaryLang: cardVault.chat?.feed?.summaryLang,
             profileLang: profileLang,
@@ -220,8 +222,7 @@ struct JournalView: View {
             text: Doc.plainText(card.content),
             url: card.feed?.url
         )
-        return cachedScope?.enrichments[card.id]
-            ?? FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: card.id, expectedLang: cardExpectedLang)
+        return FeedAutoSummarizeStore.shared.cachedCardAi(accountId: accId, cardId: card.id, expectedLang: cardExpectedLang)
     }
 
     /// What the feed is ranked by, kept as it was when opened or refreshed, so it doesn't reorder while it's read. All
@@ -642,13 +643,8 @@ struct JournalView: View {
 
     private func feedSpacePlatforms(for vault: Vault?) -> [String] {
         guard let vault else { return [] }
-        var set = Set<String>()
+        var set = model.feedPlatforms(in: vault.id)
         if !(vault.chat?.feed?.dcardBoards ?? []).isEmpty { set.insert("dcard") }
-        for card in model.index.live where card.vaultId == vault.id && !card.deleted && !card.archived && !card.template {
-            if let p = card.feed?.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !p.isEmpty {
-                set.insert(p)
-            }
-        }
         return Array(set)
     }
 

@@ -5633,6 +5633,11 @@ test("A pause in Dcard syncing goes from a post once it's opened on Dcard, and d
     // Long enough for the extension's answer, which brought the bar on the other post.
     await page.waitForTimeout(1_000);
     await expect(bar).toHaveCount(0);
+
+    // Asked for again and refused, it says why.
+    await page.getByRole('button', { name: 'Refetch' }).click();
+    await expect(bar).toContainText('syncing is paused for about 4');
+    await expect(bar.getByRole('button', { name: 'Retry' })).toHaveCount(0);
     guard.assertClean();
   } finally {
     if (vaultId) await page.evaluate((vid) => fetch(`/api/vaults/${vid}`, { method: 'DELETE' }), vaultId).catch(() => undefined);

@@ -20,7 +20,7 @@ import { useCardsSelect, useServices } from '../state/CardsContext';
 import { getRequestAccount, summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
-import { fetchDcardSubcommentsViaExtension } from './dcardExtensionBridge';
+import { dcardPausedMessage, fetchDcardSubcommentsViaExtension } from './dcardExtensionBridge';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { CommentSummaryText } from './CommentSummaryText';
 import { FeedAvatar } from './FeedAvatar';
@@ -673,9 +673,11 @@ export function DcardComments({
         if (!res.ok) {
           setReplyErrorByFloor((cur) => ({
             ...cur,
-            [c.floor]: res.needsVerification
-              ? 'Dcard needs browser verification before loading replies.'
-              : res.error || 'Could not load replies from Dcard.',
+            [c.floor]: res.rateLimited
+              ? dcardPausedMessage(res.rateLimitedUntil)
+              : res.needsVerification
+                ? 'Dcard needs browser verification before loading replies.'
+                : res.error || 'Could not load replies from Dcard.',
           }));
           return;
         }

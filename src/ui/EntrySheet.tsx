@@ -1152,7 +1152,8 @@ function EntryDetail({
                 return (
                   <div className="dcard-verify-bar dcard-verify-bar--post" role="status">
                     <span>
-                      {(dcardSyncNeedsVerify && dcardSyncNotice) ||
+                      {/* The space's message counts the minutes down; the post's own was written once. */}
+                      {(!isPostRateLimit && dcardSyncNeedsVerify && dcardSyncNotice) ||
                         spaceDcardVerify?.message ||
                         'Dcard needs browser verification before syncing this post.'}
                     </span>

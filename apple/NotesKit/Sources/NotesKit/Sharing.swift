@@ -633,7 +633,7 @@ extension ServerAPI {
 
     public enum DeleteResult: Sendable { case ok, gone, inUse, needsDrive, error }
 
-    /// Deletes a photo or file in the Trash for good, from Google Drive too.
+    /// Deletes a photo or file in the Trash for good; its file goes to Google Drive's own trash.
     public func deleteAttachment(_ id: String) async throws -> DeleteResult {
         let (data, status) = try await send("/attachments/" + Self.part(id), method: "DELETE")
         if (200..<300).contains(status) { return .ok }

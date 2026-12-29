@@ -127,6 +127,23 @@ function mediaIdsIn(payload: string): string[] {
   }
 }
 
+/**
+ * The photos and files a card's write means can't be left in Drive's trash once they're deleted: those of a view-once or
+ * disappearing entry, and the readable ones of an entry now encrypted, whose sealed copies take their place.
+ */
+function mustErase(record: CardRecord, expiresAt: number | null, before: string | undefined): string[] {
+  const sealed = record.payload.startsWith('e1:');
+  const readable = sealed ? before : record.payload;
+  if (!readable || readable.startsWith('e1:') || (!sealed && expiresAt === null && !/"(viewOnce|expiresAt)"/.test(readable))) return [];
+  try {
+    const p = parsePayload(readable);
+    if (!sealed && expiresAt === null && !p.viewOnce && !p.expiresAt) return [];
+    return heldBy({ ...p, id: record.id, vaultId: record.vault_id, updatedAt: record.updated_at, deleted: record.deleted, seq: 0 } as Card).map((h) => h.id);
+  } catch {
+    return [];
+  }
+}
+
 /** Preserves existing ephemeral flags (`expiresAt` and `viewOnce: true`) in plaintext JSON so editors cannot strip or extend them. */
 function enforceMonotonicEphemeralFlags(nextPayload: string, prevPayload: string | undefined): string {
   if (!prevPayload || prevPayload.startsWith('e1:') || nextPayload.startsWith('e1:')) return nextPayload;
@@ -388,6 +405,14 @@ export async function pushRecords(
               .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt, r.id, expected, r.vault_id),
       );
     });
+    // What's to be erased from Drive when it goes, not kept in Drive's trash (`mustErase`): its entry is gone by then, so
+    // it's marked now, or as it's uploaded if that's later (`photos.ts`).
+    const erase = [...new Set(writes.flatMap(({ record, expiresAt }) => mustErase(record, expiresAt, existing.get(record.id)?.payload)))];
+    if (erase.length) {
+      statements.push(
+        db.prepare(`UPDATE attachments SET erase = 1 WHERE id IN (SELECT value FROM json_each(?)) AND erase = 0 AND vault_id IN (${EDITABLE_VAULTS})`).bind(JSON.stringify(erase), userId),
+      );
+    }
     // Scrub any pre-indexed photo_vision rows if a plaintext view-once card is pushed (defense against client upload-before-push race).
     writes.forEach(({ record: r }, i) => {
       if (r.deleted || r.payload.startsWith('e1:')) return;

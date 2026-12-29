@@ -2253,9 +2253,10 @@ private fun DeleteSpaceSection(vault: Vault, onDeleted: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (!fromDrive) {
-                    FormText("They stay in the app’s folder in your Google Drive, where you can delete them yourself.")
-                }
+                FormText(
+                    if (fromDrive) "Google Drive keeps them in its own trash for 30 days."
+                    else "They stay in the app’s folder in your Google Drive, where you can delete them yourself.",
+                )
             }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),

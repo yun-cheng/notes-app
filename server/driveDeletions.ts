@@ -6,7 +6,7 @@ import { deleteFile, DriveFailed, DriveNotConnected, type DriveConfig, type Goog
  * (`deleteVault`): queued in `drive_deletions` and worked through a batch at a time, right after the delete and on
  * the five-minute schedule, as a space can hold thousands and one request may make only so many calls. One already
  * gone from Drive is done; an owner whose Drive is no longer connected can't be asked, so theirs are let go; one that
- * keeps failing is tried again on each run, for a day.
+ * keeps failing is tried again on each run, for a day. Each goes to Drive's own trash, but for those to `erase`.
  */
 
 /** How many are deleted in one go: each is a call to Drive, and a run may make only so many. */
@@ -27,9 +27,9 @@ export async function runDriveDeletions(db: Database, config: DriveConfig | null
   const hasAny = await db.prepare(`SELECT 1 AS yes FROM drive_deletions LIMIT 1`).first<{ yes: number }>();
   if (!hasAny) return 0;
   const { results } = await db
-    .prepare(`SELECT owner_id, drive_file_id, tries FROM drive_deletions WHERE queued_at <= ? ORDER BY queued_at, tries LIMIT ?`)
+    .prepare(`SELECT owner_id, drive_file_id, tries, erase, linked FROM drive_deletions WHERE queued_at <= ? ORDER BY queued_at, tries LIMIT ?`)
     .bind(now, BATCH)
-    .all<{ owner_id: string; drive_file_id: string; tries: number }>();
+    .all<{ owner_id: string; drive_file_id: string; tries: number; erase: number; linked: number }>();
   if (!results.length) {
     // Only sweep disconnected owners when queued rows exist and none are immediately ready.
     await db
@@ -44,7 +44,7 @@ export async function runDriveDeletions(db: Database, config: DriveConfig | null
   for (const row of results) {
     if (unreachable.has(row.owner_id) || throttled.has(row.owner_id)) continue;
     try {
-      await deleteFile(db, config, row.owner_id, row.drive_file_id, now);
+      await deleteFile(db, config, row.owner_id, row.drive_file_id, now, { erase: !!row.erase, linked: !!row.linked });
       done.push(row);
     } catch (err) {
       if (err instanceof DriveNotConnected) {

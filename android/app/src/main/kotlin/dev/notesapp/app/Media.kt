@@ -1699,7 +1699,7 @@ fun AttachedThumb(node: JsonElement, vaultId: String, remove: () -> Unit) {
 
 /**
  * Photos, videos and files taken out of every entry, at the top of the Trash, as the web's: each with the entry it was
- * in and the days left before it's deleted, from Google Drive too, to put back or delete for good. A video's still goes
+ * in and the days left before it's deleted, to Google Drive's trash, to put back or delete for good. A video's still goes
  * where the video goes, so it isn't listed on its own. `vaultId` narrows it to one vault.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -1713,7 +1713,7 @@ fun TrashedAttachments(vaultId: String? = null) {
     if (shown.isEmpty()) return
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Photos and files", fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 17.sp)
-        Text("Taken out of their entries. Each is deleted for good ${StoredAttachment.TRASH_DAYS} days after, from Google Drive too.", fontSize = 13.sp, color = Theme.muted)
+        Text("Taken out of their entries. Each is deleted ${StoredAttachment.TRASH_DAYS} days after. Google Drive then keeps it in its own trash for 30 days.", fontSize = 13.sp, color = Theme.muted)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val cols = if (maxWidth < 480.dp) 2 else maxOf(2, ((maxWidth.value + 12f) / 172f).toInt())
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1770,7 +1770,7 @@ fun TrashedAttachments(vaultId: String? = null) {
         AlertDialog(
             onDismissRequest = { confirming = null },
             title = { Text("Delete it for good?") },
-            text = { Text("It's deleted from Google Drive too, and can't be undone.") },
+            text = { Text("It can't be put back here. Google Drive keeps it in its own trash for 30 days.") },
             confirmButton = { TextButton(onClick = { confirming = null; AttachmentKeeper.deleteForGood(a, model) }) { Text("Delete for good", color = Theme.alert) } },
             dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
         )

@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -140,6 +141,9 @@ class MultiAccountAndSessionUiTest {
         composeRule.setContent {
             NotesTheme { CompositionLocalProvider(LocalModel provides model) { Root() } }
         }
+        // The list and the banner each come when they're ready.
+        fun shown(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        NotesUiTestEnv.waitUntilUi(composeRule) { shown(words) && shown("Written while paused") }
         composeRule.onNodeWithText(words).assertIsDisplayed()
         composeRule.onNodeWithText("Written while paused").assertIsDisplayed()
         assertTrue(model.syncStatus.pending > 0)
@@ -147,9 +151,7 @@ class MultiAccountAndSessionUiTest {
         server.forceStatusOnSync = null
         server.paused = null
         NotesUiTestEnv.awaitMainIdle { model.sync?.sync() }
-        NotesUiTestEnv.waitUntilUi(composeRule) { model.syncStatus.pending == 0 }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText(words).assertDoesNotExist()
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.syncStatus.pending == 0 && !shown(words) && shown("Written while paused") }
         composeRule.onNodeWithText("Written while paused").assertIsDisplayed()
     }
 

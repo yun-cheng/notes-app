@@ -519,14 +519,21 @@ export async function downloadFile(db: Database, config: DriveConfig, userId: st
   });
 }
 
-/** Deletes a file from the owner's Drive for good, not to Drive's own trash. One already gone is fine. */
-export async function deleteFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number): Promise<void> {
+/**
+ * Takes a file out of the owner's Drive: to Drive's own trash, where a mistake can still be undone for 30 days, or with
+ * `erase` for good, for what was only ever to be seen once or for a while. One already gone is fine. Drive's trash still
+ * opens a file by its link, so one `linked` stops being shared first.
+ */
+export async function deleteFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number, { erase, linked }: { erase: boolean; linked: boolean }): Promise<void> {
+  if (linked && !erase) await unshareFile(db, config, userId, fileId, now);
   assertDriveFileId(fileId);
   await withDriveAuth(db, config, userId, now, async (token) => {
     const res = await driveFetch(
       config,
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
-      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${erase ? '' : '?fields=id'}`,
+      erase
+        ? { method: 'DELETE', headers: { authorization: `Bearer ${token}` } }
+        : { method: 'PATCH', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{"trashed":true}' },
       DRIVE_API_TIMEOUT_MS,
     );
     const status = res.status;

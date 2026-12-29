@@ -464,7 +464,7 @@ export const markAttachments = (
 /** How deleting one for good went: done, gone already, held by an entry again, or Drive not connected. */
 export type DeleteResult = 'ok' | 'gone' | 'in_use' | 'needs_drive' | 'error';
 
-/** Deletes a photo or file in the Trash for good, from Google Drive too. */
+/** Deletes a photo or file in the Trash for good; its file goes to Google Drive's own trash. */
 export async function deleteAttachment(id: string, accountId?: string | null): Promise<DeleteResult> {
   const res = await rawRequest(`/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }, accountId);
   if (res.ok) return 'ok';

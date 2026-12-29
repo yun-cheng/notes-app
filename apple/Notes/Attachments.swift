@@ -2779,7 +2779,7 @@ final class AttachmentKeeper {
 }
 
 /// Photos, videos and files taken out of every entry, at the top of the Trash, as the web's: each with the entry it
-/// was in and the days left before it's deleted, from Google Drive too, to put back or delete for good. A video's
+/// was in and the days left before it's deleted, to Google Drive's trash, to put back or delete for good. A video's
 /// still goes where the video goes, so it isn't listed on its own. `vaultId` narrows it to one vault.
 struct TrashedAttachments: View {
     @Environment(AppModel.self) private var model
@@ -2794,7 +2794,7 @@ struct TrashedAttachments: View {
         if !shown.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Photos and files").font(.headline)
-                Text("Taken out of their entries. Each is deleted for good \(StoredAttachment.trashDays) days after, from Google Drive too.")
+                Text("Taken out of their entries. Each is deleted \(StoredAttachment.trashDays) days after. Google Drive then keeps it in its own trash for 30 days.")
                     .font(.footnote).foregroundStyle(Theme.muted).padding(.bottom, 4)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)], alignment: .leading, spacing: 14) {
                     ForEach(shown) { a in item(a, still: all.contains { $0.id == Doc.posterId(a.id) } ? Doc.posterId(a.id) : nil) }
@@ -2804,7 +2804,7 @@ struct TrashedAttachments: View {
             .confirmationDialog("Delete it for good?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { a in
                 Button("Delete for good", role: .destructive) { AttachmentKeeper.shared.deleteForGood(a, model: model) }
             } message: { _ in
-                Text("It's deleted from Google Drive too, and can't be undone.")
+                Text("It can't be put back here. Google Drive keeps it in its own trash for 30 days.")
             }
         }
     }

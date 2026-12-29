@@ -1595,7 +1595,7 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
           {asking.files > 0 && (
             <SettingToggle
               label={`Also delete its ${plural(asking.files, 'photo or file', 'photos and files')} from your Google Drive`}
-              note={!fromDrive ? 'They stay in the app’s folder in your Google Drive, where you can delete them yourself.' : undefined}
+              note={fromDrive ? 'Google Drive keeps them in its own trash for 30 days.' : 'They stay in the app’s folder in your Google Drive, where you can delete them yourself.'}
               checked={fromDrive}
               onChange={setFromDrive}
             />

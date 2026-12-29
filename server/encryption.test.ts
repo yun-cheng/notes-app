@@ -55,6 +55,29 @@ describe('encrypted vaults', () => {
     expect(history.versions).toHaveLength(1);
     expect((await t.send(t.ben.cookie, 'POST', `/api/vaults/${vault.id}/purge-plaintext`)).status).toBe(404);
   });
+  it('has the readable photos of entries now encrypted erased from Drive, not left in its trash', async () => {
+    const t = await people();
+    const vault = await t.json<Vault>(t.send(t.ann.cookie, 'POST', '/api/vaults', { name: 'Diary', pin }));
+    const secret = await t.json<Vault>(t.send(t.ann.cookie, 'POST', '/api/vaults', { name: 'Secret', pin, encryption }));
+    const add = (id: string, vaultId: string, sealed = 0) =>
+      t.db
+        .prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at, sealed) VALUES (?, ?, ?, ?, 'image/jpeg', 1, 1, ?)`)
+        .bind(id, t.ann.user.id, vaultId, `drive-${id}`, sealed)
+        .run();
+    const erased = async () => (await t.db.prepare(`SELECT id FROM attachments WHERE erase = 1 ORDER BY id`).all<{ id: string }>()).results.map((r) => r.id);
+    const holding = (id: string) => JSON.stringify({ type: 'note', title: '', tags: [], createdAt: 1, content: { type: 'doc', content: [{ type: 'photo', attrs: { id } }] } });
+    for (const id of ['photo-in-one', 'photo-left-out', 'photo-moved']) await add(id, id === 'photo-moved' ? t.ann.vault : vault.id);
+    await add('photo-sealed', vault.id, 1);
+    await add('photo-stays', t.ann.vault);
+    const [moved] = await t.push(t.ann.cookie, [rec(t.ann.vault, 'm', { payload: holding('photo-moved') }), rec(t.ann.vault, 's', { payload: holding('photo-stays') })]);
+    expect(await erased()).toEqual([]);
+
+    // One entry moved into an encrypted space, then a whole space encrypted, with what's in its Trash.
+    await t.push(t.ann.cookie, [rec(secret.id, 'm', { seq: seqOf(moved), updated_at: 1_000_500, payload: 'e1:moved' })]);
+    expect(await erased()).toEqual(['photo-moved']);
+    await t.send(t.ann.cookie, 'PATCH', `/api/vaults/${vault.id}`, { encryption });
+    expect(await erased()).toEqual(['photo-in-one', 'photo-left-out', 'photo-moved']);
+  });
   it('ends a card\'s sharing when its vault is encrypted, or it moves into one', async () => {
     const t = await people();
     const { send, call, push, ann, ben } = t;

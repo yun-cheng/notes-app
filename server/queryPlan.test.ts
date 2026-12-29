@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { READABLE_FEED_CARDS_BY_ID } from './feedDigest';
 import { FEED_READS_SINCE, KEEP_FEED_READS, REMOVE_OLD_FEED_READS } from './feedReads';
 import { createTestDb } from './testDb';
+import { MARK_IF_EPHEMERAL } from './photos';
 
 /**
  * Large tables where an accidental full `SCAN` in a hot query causes D1 CPU/row-read blowups.
@@ -842,9 +843,15 @@ const HOT_QUERIES: readonly AuditedQuery[] = [
     expectIndex: 'idx_cards_expires_at',
   },
   {
+    source: 'server/photos.ts:MARK_IF_EPHEMERAL',
+    name: 'an upload looks only at view-once and disappearing entries, by their partial indexes',
+    sql: MARK_IF_EPHEMERAL,
+    expectIndex: 'idx_cards_vault_view_once',
+  },
+  {
     source: 'server/driveDeletions.ts:runDriveDeletions',
     name: 'runDriveDeletions ready queue via idx_drive_deletions_ready',
-    sql: `SELECT owner_id, drive_file_id, tries FROM drive_deletions WHERE queued_at <= ? ORDER BY queued_at, tries LIMIT ?`,
+    sql: `SELECT owner_id, drive_file_id, tries, erase, linked FROM drive_deletions WHERE queued_at <= ? ORDER BY queued_at, tries LIMIT ?`,
     forbidTempSort: true,
     expectIndex: 'idx_drive_deletions_ready',
   },

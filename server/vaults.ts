@@ -569,6 +569,8 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       db.prepare(`DELETE FROM reminders WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
       db.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND NOT (payload GLOB 'e1:*')`).bind(id),
       db.prepare(`UPDATE space_feeds SET paused = 1, last_error = 'Paused: space is now encrypted', updated_at = ? WHERE vault_id = ?`).bind(at, id),
+      // Its readable photos and files, once sealed copies replace them, aren't left in Drive's trash.
+      db.prepare(`UPDATE attachments SET erase = 1 WHERE vault_id = ? AND sealed = 0`).bind(id),
       db.prepare(`DELETE FROM ptt_comments_snapshots WHERE vault_id = ?`).bind(id),
       db.prepare(`DELETE FROM feed_feedback WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
     );
@@ -857,8 +859,8 @@ export async function deleteVault(
       ...(files
         ? [
             // Only the deleting owner's own Drive files; an attachment moved in from someone else's space stays in their Drive.
-            `INSERT INTO drive_deletions (owner_id, drive_file_id, queued_at)
-              SELECT owner_id, drive_file_id, ?2 FROM attachments WHERE vault_id = ?1 AND owner_id = ?3 AND drive_file_id <> '' ON CONFLICT DO NOTHING`,
+            `INSERT INTO drive_deletions (owner_id, drive_file_id, queued_at, erase, linked)
+              SELECT owner_id, drive_file_id, ?2, erase, drive_link IS NOT NULL FROM attachments WHERE vault_id = ?1 AND owner_id = ?3 AND drive_file_id <> '' ON CONFLICT DO NOTHING`,
           ]
         : []),
       `DELETE FROM reminders WHERE vault_id = ?1`,

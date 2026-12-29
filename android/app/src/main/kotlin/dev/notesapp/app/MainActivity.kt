@@ -33,6 +33,7 @@ class NotesApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        dev.notesapp.core.AppPause.app = "android ${BuildConfig.VERSION_NAME}"
         Feedback.watchForCrashes(this)
         Drafts.init(this)
         Settings.init(this)

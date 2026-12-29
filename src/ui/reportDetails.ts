@@ -1,11 +1,10 @@
+import { APP_VERSION } from '../domain/appVersion';
 import { deviceName } from '../domain/device';
 import type { ReportDetails } from '../domain/reports';
 import { trail } from '../state/trail';
 import { getDisplayPrefs } from './displayPrefs';
 
-declare const __APP_VERSION__: string | undefined;
-/** The commit this was built from, or "dev" on the dev server. */
-export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
+export { APP_VERSION };
 export const appPlatform = () => deviceName(navigator.userAgent, navigator.maxTouchPoints);
 
 type Rows = Record<string, string | number | boolean>;

@@ -201,6 +201,8 @@ Features here interact heavily. Before changing any route, sync path, or client 
   3. **An off switch that works:** a flag in `/admin` that stops it in apps already installed and open (`stillAllowed`),
      tried in a test. One that only hides a setting isn't one.
   4. **A test of a second device, a retry and a restart**, as that's where the same thing gets done twice.
+  A paused version (`server/pausedVersions.ts`) is refused with 503, never 4xx: apps keep a change the server can't take
+  now, but drop some it calls wrong.
   A change to sync, authors, dates or conflict handling is reviewed against each of these actions, as they read what it
   writes. `src/telegram/sendRule.ts` is the example to follow.
 - **External URLs, untrusted archives & D1 limits:** Server-side fetches (`unfurl`, `fetch-image`, Web Push) must

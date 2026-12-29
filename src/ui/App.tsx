@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useBubbleWordsCopy } from './bubbleWords';
 import { useNoBrowserMenu } from './browserMenu';
 import { useVisualViewport } from './useVisualViewport';
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
-import { applyAppUpdate, startAppUpdates } from './appUpdate';
+import { usePaused } from '../state/appPaused';
+import { applyAppUpdate, startAppUpdates, updateNow } from './appUpdate';
 import { AuthGate, useAccount } from '../auth/AuthContext';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { missingFromFilter } from '../domain/stream';
@@ -103,17 +104,55 @@ function Sidebar({ onCommands }: { onCommands: () => void }) {
   );
 }
 
+/** A notice over every page, which stays at the top as it scrolls. Pages start under it (`--banner`). */
+function Banner({ children }: { children: ReactNode }) {
+  const bar = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => root.style.setProperty('--banner', `${bar.current?.offsetHeight ?? 0}px`));
+    observer.observe(bar.current!);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--banner');
+    };
+  }, []);
+  return (
+    <div className="banner-bar" ref={bar}>
+      <div className="banner" role="alert">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function SessionBanner() {
   const { state } = useSyncStatus();
   const { signOut } = useAccount();
   if (state !== 'expired') return null;
   return (
-    <div className="banner" role="alert">
+    <Banner>
       <span>Your session ended. Your notes are safe here, but they won't sync until you sign in again.</span>
       <button type="button" className="btn" onClick={() => void signOut()}>
         Sign in again
       </button>
-    </div>
+    </Banner>
+  );
+}
+
+/** This version was paused by the owner, for a fault in it: nothing goes up from it until it's updated. */
+function PausedBanner() {
+  const paused = usePaused();
+  const { state } = useSyncStatus();
+  if (paused === null || state === 'expired') return null;
+  return (
+    <Banner>
+      <span>
+        This version of Notes is paused because of a problem{paused ? `: ${paused}` : '.'} What you write is safe on this device and syncs once you update.
+      </span>
+      <button type="button" className="btn" onClick={() => void updateNow()}>
+        Update
+      </button>
+    </Banner>
   );
 }
 
@@ -217,6 +256,7 @@ function Layout() {
       )}
       <main className="main">
         <SessionBanner />
+        <PausedBanner />
         <Suspense fallback={null}>
           <PageOrNotHere />
         </Suspense>

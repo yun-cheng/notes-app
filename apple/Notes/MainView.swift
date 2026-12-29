@@ -1442,7 +1442,8 @@ struct ToastView: View {
     }
 }
 
-/// Shown once the account's session has ended, as the web's `SessionBanner`.
+/// Shown once the account's session has ended, or while this version is paused (`AppPause`), as the web's
+/// `SessionBanner` and `PausedBanner`.
 struct SessionBanner: View {
     @Environment(AppModel.self) private var model
 
@@ -1454,6 +1455,22 @@ struct SessionBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Sign in again") { model.addingAccount = true }.buttonStyle(.bordered).fixedSize()
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Theme.accentSoft)
+            .background(Theme.bg)
+            .accessibilityElement(children: .contain)
+        } else if let words = AppPause.shared.words {
+            HStack(spacing: 10) {
+                Text(words)
+                    .font(.callout).foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                #if os(macOS)
+                if let updates = Updates.shared {
+                    Button("Update") { updates.check() }.buttonStyle(.bordered).fixedSize()
+                }
+                #endif
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(Theme.accentSoft)

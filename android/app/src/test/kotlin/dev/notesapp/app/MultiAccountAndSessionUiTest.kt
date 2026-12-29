@@ -129,6 +129,31 @@ class MultiAccountAndSessionUiTest {
     }
 
     @Test
+    fun aPausedVersionSaysSoAndSendsWhatWasWrittenOnceItsLetGo() {
+        val words = "This version of Notes is paused because of a problem: It sent old photos again. What you write is safe on this device and syncs once you update."
+        server.forceStatusOnSync = 503
+        server.paused = "It%20sent%20old%20photos%20again."
+        NotesUiTestEnv.awaitMainIdle {
+            model.save(listOf(Entry(Entry.Kind.note, title = "Written while paused", content = Doc.fromText("local"), tags = emptyList())), SaveOptions(vaultId = "vault-u-demo"))
+            model.sync?.sync()
+        }
+        composeRule.setContent {
+            NotesTheme { CompositionLocalProvider(LocalModel provides model) { Root() } }
+        }
+        composeRule.onNodeWithText(words).assertIsDisplayed()
+        composeRule.onNodeWithText("Written while paused").assertIsDisplayed()
+        assertTrue(model.syncStatus.pending > 0)
+
+        server.forceStatusOnSync = null
+        server.paused = null
+        NotesUiTestEnv.awaitMainIdle { model.sync?.sync() }
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.syncStatus.pending == 0 }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(words).assertDoesNotExist()
+        composeRule.onNodeWithText("Written while paused").assertIsDisplayed()
+    }
+
+    @Test
     fun endedSessionShowsSessionBannerUntilSignedInAgain() {
         NotesUiTestEnv.awaitMainIdle {
             model.save(listOf(Entry(Entry.Kind.note, title = "Safe offline note", content = Doc.fromText("local"), tags = emptyList())), SaveOptions(vaultId = "vault-u-demo"))

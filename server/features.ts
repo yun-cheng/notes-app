@@ -15,6 +15,7 @@ import {
 } from '../src/domain/features';
 import type { Account } from '../src/sync/protocol';
 import type { AppEnv, Bindings, Database } from './db';
+import { pauseFor } from './pausedVersions';
 import { isOwner } from './reports';
 
 /**
@@ -42,6 +43,8 @@ export async function loadUserFeatureState(
   db: Database,
   env: Pick<Bindings, 'OWNER_EMAILS'>,
   user: Pick<Account, 'id' | 'email'>,
+  /** A paused version may write nowhere, Telegram included, which it asks about here before it does (`stillAllowed`). */
+  paused = false,
 ): Promise<UserFeaturesState> {
   const [serverFlags, row] = await Promise.all([
     loadServerFeatureFlags(db),
@@ -65,6 +68,7 @@ export async function loadUserFeatureState(
       goals = [];
     }
   }
+  if (paused) serverFlags.telegram_sync = 'off';
   const owner = isOwner(env, user);
   return {
     resolved: resolveFeatures(serverFlags, overrides, owner),
@@ -126,7 +130,7 @@ export async function setServerFeatureFlag(db: Database, key: FeatureKey, mode: 
 /** Registers authenticated `/me/features` and owner-only `/admin/features` routes. */
 export function featureRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/me/features', async (c) => {
-    const state = await loadUserFeatureState(c.env.DB, c.env, c.get('user'));
+    const state = await loadUserFeatureState(c.env.DB, c.env, c.get('user'), !!(await pauseFor(c, now())));
     return c.json<UserFeaturesState>(state);
   });
 

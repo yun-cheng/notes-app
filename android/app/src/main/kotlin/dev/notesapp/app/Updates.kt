@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,9 @@ object Updates {
     var totalBytes by mutableLongStateOf(0L)
         private set
     var statusDetail by mutableStateOf<String?>(null)
+        private set
+    /** Whether the last look got an answer, rather than failing. */
+    var lookedWell = false
         private set
     /** What went wrong, or that there's nothing newer, for whoever asked. */
     var said by mutableStateOf<String?>(null)
@@ -145,6 +149,7 @@ object Updates {
         if (step != Step.idle || manifestUrl.isEmpty()) return
         step = Step.checking
         said = null
+        lookedWell = false
         val isLocal = manifestUrl.startsWith("http://")
         try {
             val text = withContext(Dispatchers.IO) {
@@ -167,6 +172,7 @@ object Updates {
             }
             val release = AppUpdate.parse(text, isLocal)?.resolve(supportedAbis(), isLocal) ?: throw IOException("Not a release")
             found = release.takeIf(::newer)
+            lookedWell = true
             prefs(c).edit().putLong("looked", System.currentTimeMillis()).putString("found", text).apply()
             if (asked && found == null) said = "You have the latest version."
         } catch (e: CancellationException) {
@@ -637,6 +643,37 @@ fun UpdateBanner(top: androidx.compose.ui.unit.Dp) {
             } else if (Updates.step == Updates.Step.downloading) {
                 TextButton(onClick = { Updates.cancel() }) { Text("Cancel", color = Theme.muted) }
             }
+        }
+        if (Updates.step == Updates.Step.downloading) UpdateProgress()
+    }
+}
+
+/** The owner paused this version for a fault in it (`AppPause`): nothing goes up until it's updated, so there's no Later. */
+@Composable
+fun PausedBanner(words: String, top: androidx.compose.ui.unit.Dp) {
+    val model = LocalModel.current
+    val context = LocalContext.current.applicationContext
+    val busy = Updates.step != Updates.Step.idle
+    var none by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().background(Theme.accentSoft).padding(top = top).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(words, fontSize = 14.sp, color = Theme.text)
+        if (!Updates.on) return@Column
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val said = if (none && !busy) "A fixed version isn't out yet. Try again later." else if (busy) updateWords() else Updates.said
+            Text(said.orEmpty(), Modifier.weight(1f), fontSize = 13.sp, color = Theme.muted)
+            Button(
+                onClick = {
+                    model.scope.launch {
+                        Updates.check(context)
+                        none = Updates.found == null && Updates.lookedWell
+                        if (Updates.found != null) Updates.install(context)
+                    }
+                },
+                enabled = !busy,
+            ) { Text("Update") }
         }
         if (Updates.step == Updates.Step.downloading) UpdateProgress()
     }

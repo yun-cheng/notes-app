@@ -96,7 +96,7 @@ h1, h2, p { margin: 0; }
 .page--headed { padding-top: 0; }
 /* By default the sticky header spans the page while its contents align to the 720px reading column; wide-canvas pages override this below. */
 .page__head {
-  position: sticky; top: 0; z-index: 7; display: flex; align-items: center; gap: 12px;
+  position: sticky; top: var(--banner, 0px); z-index: 7; display: flex; align-items: center; gap: 12px;
   margin: 0 -16px 14px; padding: max(14px, env(safe-area-inset-top)) max(16px, calc((100% - 720px) / 2 + 16px)) 10px;
   background: var(--bg); box-shadow: 0 1px 0 var(--line);
 }
@@ -622,6 +622,14 @@ body:has(.composer) .toast-slot { bottom: calc(var(--dock-clear) + var(--kb, 0px
   .toast-slot, body:has(.composer) .toast-slot { bottom: calc(var(--kb, 0px) + 24px); }
 }
 
+/* `--banner` is its height while it shows (`Banner`), which the page's own title bar sticks under. */
+.banner-bar { position: sticky; top: 0; z-index: 8; margin: 0 -16px; padding: max(10px, env(safe-area-inset-top)) 16px 4px; background: var(--bg); }
+.banner-bar .banner { margin-top: 0; }
+.banner-bar + .page .page__head { padding-top: 14px; }
+@media (min-width: 860px) {
+  .banner-bar { margin-top: -12px; }
+  .banner-bar + .page--headed { margin-top: 0; }
+}
 .banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; max-width: 720px; margin: 16px auto 0; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); font-size: 14px; }
 
 .signin { min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
@@ -853,7 +861,7 @@ a.change__title:hover { color: var(--accent); }
 .signin__code { font: 700 32px/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.2em; margin: 6px 0; }
 
 /* Journal stream: everything as compact bubbles, newest at the bottom, with a box to write the next one. */
-.page:has(> .stream) { display: flex; flex-direction: column; min-height: calc(100dvh - env(safe-area-inset-bottom)); }
+.page:has(> .stream) { display: flex; flex-direction: column; min-height: calc(100dvh - var(--banner, 0px) - env(safe-area-inset-bottom)); }
 .main:has(.stream) { padding-bottom: env(safe-area-inset-bottom); }
 /* 8px between entries, twice the 4px between an entry and its photos or link previews, so those read as its own. */
 .stream { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding-bottom: 6px; }
@@ -1196,7 +1204,7 @@ body:has(.journal-dock:focus-within) .journal-dock { --dock-gap: 8px; --dock-mar
 .bubble__location:hover { color: var(--accent); }
 .note-sheet__location { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
 @media (min-width: 860px) {
-  .page:has(> .stream) { min-height: calc(100dvh - 12px); }
+  .page:has(> .stream) { min-height: calc(100dvh - var(--banner, 0px) - 12px); }
   .main:has(.stream) { padding-bottom: 0; }
   .journal-dock, body:has(.journal-dock:focus-within) .journal-dock { --dock-gap: 16px; --dock-margin: 16px; }
 }
@@ -2922,7 +2930,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
    pinned beneath the header while the page scrolls naturally through Photos or Journal bubbles with the year rail. */
 .page:has(> .map-page) { max-width: none; }
 .map-page { display: flex; flex-direction: column; }
-.map-stage-wrap { position: sticky; top: var(--head-height, 112px); z-index: 5; background: var(--bg); margin: -14px 0 0; padding: 12px 0 0; --map-list: 124px; --map-half: clamp(240px, 44dvh, 430px); }
+.map-stage-wrap { position: sticky; top: calc(var(--head-height, 112px) + var(--banner, 0px)); z-index: 5; background: var(--bg); margin: -14px 0 0; padding: 12px 0 0; --map-list: 124px; --map-half: clamp(240px, 44dvh, 430px); }
 @media (max-width: 859px) {
   html.is-kb-open .map-stage-wrap,
   .page:has(.page__head.is-searching) .map-stage-wrap { --map-half: clamp(96px, 24dvh, 160px); }
@@ -5871,7 +5879,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 }
 .call-banner--room {
   background: color-mix(in srgb, #2e9e6d 12%, var(--surface));
-  border-color: color-mix(in srgb, #2e9e6d 32%, var(--border));
+  border-color: color-mix(in srgb, #2e9e6d 32%, var(--line));
 }
 .call-banner__avatars {
   display: inline-flex;
@@ -6757,6 +6765,10 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   align-items: center;
   gap: 8px;
 }
+/* Under the title: there's no room beside it, least of all on a phone, which may be all that's at hand when something breaks. */
+.page__head:has(.admin-controls) { flex-wrap: wrap; row-gap: 8px; }
+.page__head:has(.admin-controls) .page__actions { flex: 1 0 100%; }
+.admin-controls { flex-wrap: wrap; }
 .admin-window {
   display: inline-flex;
   background: var(--sunken);
@@ -6928,6 +6940,33 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   margin: 0;
   font-size: 14px;
   color: var(--accent);
+}
+.admin-pause {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+.admin-pause label {
+  display: flex;
+  flex: 1 1 150px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+}
+.admin-pause .admin-pause__why { flex: 1 1 100%; }
+.admin-pause input,
+.admin-pause select {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
 }
 .admin-kv {
   display: grid;

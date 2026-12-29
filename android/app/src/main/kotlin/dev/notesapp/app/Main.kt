@@ -88,6 +88,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,6 +121,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.notesapp.core.AppPause
 import dev.notesapp.core.Account
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.SyncEngine
@@ -166,10 +168,11 @@ fun Root() {
                 SignInView()
             } else {
                 val ended = model.syncStatus.state == SyncEngine.State.signedOut
-                val update = !ended && Updates.found != null && !Updates.put
+                val paused = AppPause.words.collectAsState().value
+                val update = !ended && paused == null && Updates.found != null && !Updates.put
                 Column {
-                    if (ended) SessionBanner() else if (update) UpdateBanner(statusBarTop())
-                    androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides (ended || update)) {
+                    if (ended) SessionBanner() else if (paused != null) PausedBanner(paused, statusBarTop()) else if (update) UpdateBanner(statusBarTop())
+                    androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides (ended || paused != null || update)) {
                         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
                             // A tablet or an unfolded phone shows the sidebar beside the page, as the web app does on a wide screen.
                             val compact = maxWidth < 840.dp

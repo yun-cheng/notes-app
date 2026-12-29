@@ -218,6 +218,12 @@ export async function checkForAppUpdates(): Promise<void> {
   );
 }
 
+/** Fetches the newest version and opens it, for someone who can't wait to be told of it. */
+export async function updateNow(): Promise<void> {
+  await checkForAppUpdates();
+  await applyAppUpdate();
+}
+
 /**
  * Registers the PWA service worker once, polls for updates every 30 minutes and on tab focus,
  * and notifies `onAvailable` when a new build is ready to activate.

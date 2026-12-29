@@ -210,7 +210,7 @@ fun PttCommentsSection(
     fun setBlocked(name: String, block: Boolean) {
         val key = FeedComments.authorMatchKey(name)
         view.forget({ FeedComments.authorMatchKey(it) == key }, merged.filter { FeedComments.authorMatchKey(it.userId) == key }.map { "${it.floor}" })
-        scope.launch { model.setFeedAuthorBlocked(vault.id, name, null, block) }
+        model.accountScope.launch { model.setFeedAuthorBlocked(vault.id, name, null, block) }
     }
 
     CommentsColumn(compact) {
@@ -288,7 +288,6 @@ fun DcardCommentsSection(card: Card, vault: Vault?, allowShortMediaPreview: Bool
     pressedPhoto?.let { FeedPhotoViewer(card, it, allowShortMediaPreview) { pressedPhoto = null } }
     val feed = card.feed ?: return
     val model = LocalModel.current
-    val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
     val comments = feed.dcardComments
     val total = maxOf(feed.dcardCommentCount ?: 0, comments.size)
@@ -330,7 +329,7 @@ fun DcardCommentsSection(card: Card, vault: Vault?, allowShortMediaPreview: Bool
                     listOfNotNull("${c.floor}".takeIf { same(c.author, c.isHost, c.authorKey) })
             }
             view.forget({ it == identity }, theirs)
-            if (vault != null) scope.launch { model.setFeedAuthorBlocked(vault.id, author, identity, block) }
+            if (vault != null) model.accountScope.launch { model.setFeedAuthorBlocked(vault.id, author, identity, block) }
         }
     }
 

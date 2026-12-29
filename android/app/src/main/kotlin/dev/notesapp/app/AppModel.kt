@@ -69,6 +69,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
@@ -274,6 +275,12 @@ class AppModel(internal val context: Context, val site: String) {
     enum class Phase { loading, signedOut, signedIn }
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * For what a person asked for on a page, a sheet or an entry: it's finished though that closes or scrolls away
+     * (`rememberCoroutineScope` would drop it), but not once the account changes.
+     */
+    val accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val tokens = Tokens(context)
 
     var phase by mutableStateOf(Phase.loading); private set
@@ -1861,6 +1868,7 @@ class AppModel(internal val context: Context, val site: String) {
         ViewOnceState.clear()
         LiveLocationManager.stopAll(this)
         entryReminders.reset()
+        accountScope.coroutineContext.cancelChildren()
         vaultSeen = emptyMap()
         favoriteStickers = emptyList()
         stickerCollections = emptyList()

@@ -146,7 +146,10 @@ final class Drafts {
         timer?.cancel()
         timer = Task {
             try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { await send() }
+            guard !Task.isCancelled else { return }
+            // Let go of first: `send` cancels the timer, which would cancel this very request.
+            timer = nil
+            await send()
         }
     }
 

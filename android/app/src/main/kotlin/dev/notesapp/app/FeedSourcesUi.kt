@@ -151,6 +151,11 @@ fun FeedSourcesSection(vault: Vault) {
     val currentVaultId by rememberUpdatedState(vault.id)
     val currentAccountId by rememberUpdatedState(model.accountId)
 
+    /** Says what names a board or a feed, unless the space was locked since: this outlives the sheet. */
+    fun sayUnlessLocked(words: String) {
+        if (vault.id !in model.lockedVaults) model.say(words)
+    }
+
     if (model.viewOnly) {
         FormSection("Sources & sync") {
             FormText("Feed sources can’t be changed while in view-only mode.")
@@ -287,7 +292,7 @@ fun FeedSourcesSection(vault: Vault) {
         val targetVaultId = vault.id
         val targetAccountId = model.accountId
         sensitiveSavingKeys = sensitiveSavingKeys + normKey
-        scope.launch {
+        model.accountScope.launch {
             try {
                 sensitiveMutex.withLock {
                     if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
@@ -300,7 +305,7 @@ fun FeedSourcesSection(vault: Vault) {
                     try {
                         VaultEncryption(model).save(fresh, VaultChanges(chat = nextChat))
                         if (targetVaultId == currentVaultId && targetAccountId == currentAccountId) {
-                            model.say(if (wasSensitive) "Unmarked $label as sensitive" else "Marked $label as sensitive")
+                            sayUnlessLocked(if (wasSensitive) "Unmarked $label as sensitive" else "Marked $label as sensitive")
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -328,7 +333,7 @@ fun FeedSourcesSection(vault: Vault) {
         val targetAccountId = model.accountId
         aiSavingKeys = aiSavingKeys + busyKey
 
-        scope.launch {
+        model.accountScope.launch {
             try {
                 aiSaveMutex.withLock {
                     if (targetVaultId != currentVaultId || targetAccountId != currentAccountId) return@withLock
@@ -393,7 +398,7 @@ fun FeedSourcesSection(vault: Vault) {
                         confirmedAiProfile = res.profile
                         FeedAutoSummarizeCache.updatePrefs(targetAccountId, res.profile)
                         FeedInteractionsStore.updateProfile(targetAccountId, res.profile)
-                        model.say(if (nextOn) "Auto $kindLabel on for $label" else "Auto $kindLabel off for $label")
+                        sayUnlessLocked(if (nextOn) "Auto $kindLabel on for $label" else "Auto $kindLabel off for $label")
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -490,7 +495,7 @@ fun FeedSourcesSection(vault: Vault) {
         val titleArg = rssTitle.trim().takeIf { it.isNotEmpty() }
         val platformArg = if (redditSub != null) "reddit" else null
         val intervalArg = rssInterval
-        scope.launch {
+        model.accountScope.launch {
             try {
                 val res = model.api.createRssFeed(
                     vaultId = targetVaultId,
@@ -506,7 +511,7 @@ fun FeedSourcesSection(vault: Vault) {
                 adding = false
                 val count = res.imported ?: 0
                 if (count > 0) model.sync?.sync()
-                model.say(
+                sayUnlessLocked(
                     res.feed.lastError?.takeIf { it.isNotBlank() }?.let { "Feed added, first sync failed: $it" }
                         ?: if (count > 0) "Added ${res.feed.title} · imported $count posts" else "Added ${res.feed.title}",
                 )
@@ -533,7 +538,7 @@ fun FeedSourcesSection(vault: Vault) {
         val targetVaultId = vault.id
         val chosenKeywords = pttKeywords.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8)
         val chosenAuthors = pttAuthors.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(12)
-        scope.launch {
+        model.accountScope.launch {
             try {
                 val res = model.api.createPttBoardFeed(
                     vaultId = targetVaultId,
@@ -554,7 +559,7 @@ fun FeedSourcesSection(vault: Vault) {
                 adding = false
                 val count = res.imported ?: 0
                 if (count > 0) model.sync?.sync()
-                model.say(if (count > 0) "Added ${res.feed.title} · imported $count posts" else "Added ${res.feed.title}")
+                sayUnlessLocked(if (count > 0) "Added ${res.feed.title} · imported $count posts" else "Added ${res.feed.title}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -667,7 +672,7 @@ fun FeedSourcesSection(vault: Vault) {
         opmlImporting = true
         formError = null
         val targetVaultId = vault.id
-        scope.launch {
+        model.accountScope.launch {
             var added = 0
             var failed = 0
             val createdItems = mutableListOf<SpaceFeedItem>()
@@ -761,7 +766,7 @@ fun FeedSourcesSection(vault: Vault) {
         clearing = true
         val targetVaultId = vault.id
         val keepPinned = keepPinnedOnClear
-        scope.launch {
+        model.accountScope.launch {
             var totalCleared = 0
             var kept = 0
             try {
@@ -807,7 +812,7 @@ fun FeedSourcesSection(vault: Vault) {
                     if (target.id in busyById) return@TextButton
                     busyById = busyById + (target.id to FeedItemBusyAction.REMOVE)
                     val targetVaultId = vault.id
-                    scope.launch {
+                    model.accountScope.launch {
                         try {
                             model.api.deleteSpaceFeed(targetVaultId, target.id)
                             if (targetVaultId != currentVaultId) return@launch
@@ -1140,7 +1145,7 @@ fun FeedSourcesSection(vault: Vault) {
                                 busyById = busyById + (feed.id to FeedItemBusyAction.PAUSE)
                                 val targetVaultId = vault.id
                                 val nextPaused = !feed.paused
-                                scope.launch {
+                                model.accountScope.launch {
                                     try {
                                         val res = model.api.updateSpaceFeed(targetVaultId, feed.id, paused = nextPaused)
                                         if (targetVaultId != currentVaultId) return@launch
@@ -1231,7 +1236,7 @@ fun FeedSourcesSection(vault: Vault) {
                                     busyById = busyById + (feed.id to FeedItemBusyAction.SAVE_FILTERS)
                                     val targetVaultId = vault.id
                                     val draftSnap = editDraft
-                                    scope.launch {
+                                    model.accountScope.launch {
                                         try {
                                             val res = model.api.updateSpaceFeed(
                                                 vaultId = targetVaultId,
@@ -1625,7 +1630,6 @@ internal fun DcardBoardPicker(picked: List<String>, typed: String, onPick: (List
 @Composable
 private fun DcardSettings(vault: Vault) {
     val model = LocalModel.current
-    val scope = rememberCoroutineScope()
     val saved = vault.chat?.feed ?: SpaceFeedSettings()
     val savedBoards = saved.dcardBoards.orEmpty()
     var picked by remember(vault.id, savedBoards) { mutableStateOf(savedBoards) }
@@ -1663,7 +1667,7 @@ private fun DcardSettings(vault: Vault) {
         }
         if (error == null) {
             saving = true
-            scope.launch {
+            model.accountScope.launch {
                 try {
                     saveDcard(model, vault.id) {
                         it.copy(dcardBoards = boards, dcardPostsPerBoard = perBoard, dcardAutoSyncMinutes = autoSync, dcardHotPrefetchLimit = ahead)
@@ -1892,7 +1896,7 @@ fun FeedFetchLogsSection(vault: Vault) {
                             val vid = vault.id
                             val aid = model.accountId
                             clearing = true
-                            scope.launch {
+                            model.accountScope.launch {
                                 try {
                                     model.api.clearFeedLogs(vid)
                                     if (vid == currentVaultId && aid == currentAccountId) {
@@ -2149,7 +2153,7 @@ fun FeedAlgorithmSection(vault: Vault? = null) {
         val targetAccountId = model.accountId
         val lockedBefore = model.lockedVaults.toSet()
         aiSavingKeys = aiSavingKeys + busyKey
-        scope.launch {
+        model.accountScope.launch {
             try {
                 saveMutex.withLock {
                     if (!stillAt(vaultId, targetAccountId) || model.viewOnly || !aiAllowed()) return@withLock
@@ -2207,7 +2211,7 @@ fun FeedAlgorithmSection(vault: Vault? = null) {
         if (busy) return
         val targetAccountId = model.accountId
         setBusy(true)
-        scope.launch {
+        model.accountScope.launch {
             try {
                 saveMutex.withLock {
                     if (!stillAt(vaultId, targetAccountId)) return@withLock
@@ -2256,7 +2260,7 @@ fun FeedAlgorithmSection(vault: Vault? = null) {
         if (busy) return
         val targetAccountId = model.accountId
         val lockedBefore = model.lockedVaults.toSet()
-        scope.launch {
+        model.accountScope.launch {
             saveMutex.withLock {
                 if (!stillAt(vaultId, targetAccountId)) return@withLock
                 val base = confirmedProfile ?: return@withLock
@@ -2467,7 +2471,6 @@ private fun briefingHourLabel(hour: Int?): String =
 @Composable
 private fun SpaceSummaryLangRow(vault: Vault, accountLang: String) {
     val model = LocalModel.current
-    val scope = rememberCoroutineScope()
     val current = SpaceFeedSettings.canonicalFeedLang(vault.chat?.feed?.summaryLang)
     var saving by remember(vault.id) { mutableStateOf(false) }
     val platforms = remember(vault.id, model.shown.live) {
@@ -2495,7 +2498,7 @@ private fun SpaceSummaryLangRow(vault: Vault, accountLang: String) {
         if (saving || next.equals(current, ignoreCase = true)) return
         val accountId = model.accountId
         saving = true
-        scope.launch {
+        model.accountScope.launch {
             try {
                 val fresh = model.vault(vault.id) ?: vault
                 val chat = fresh.chat ?: VaultChatSettings()

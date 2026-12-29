@@ -2421,7 +2421,7 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
   // In a hidden tab the app's own sync clicks the post, and goes back to the list even if the data came before the page.
   await open('https://www.dcard.tw/f/mood');
   await page.evaluate(() => {
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden' });
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
     const link = Object.assign(document.createElement('a'), { href: '/f/mood/p/262654766', textContent: '文' });
     link.onclick = (e) => {
       e.preventDefault();
@@ -2430,16 +2430,25 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
     };
     document.querySelector('main')!.append(link);
   });
-  const clicked = await ask({
+  const click = {
     type: 'NOTES_DCARD_FETCH_POST',
     postId: '262654766',
     forum: 'mood',
     allowSpaClick: true,
     includeComments: false,
-  });
-  expect(clicked).toMatchObject({ ok: true, source: 'spa-passive', commentsIncluded: true });
+    manual: true,
+  };
+  expect(await ask(click)).toMatchObject({ ok: true, source: 'spa-passive', commentsIncluded: true });
   await page.clock.runFor(1_000);
   expect(new URL(page.url()).pathname).toBe('/f/mood');
+
+  // Someone who switches to the tab meanwhile isn't sent back.
+  await page.evaluate(() =>
+    setTimeout(() => Object.defineProperty(document, 'visibilityState', { value: 'visible' }), 700),
+  );
+  expect(await ask(click)).toMatchObject({ ok: true });
+  await page.clock.runFor(1_000);
+  expect(new URL(page.url()).pathname).toBe('/f/mood/p/262654766');
 
   // Too many requests is said at once, so that syncing pauses.
   await page.evaluate(() => fetch('/f/mood/p/262650429?_rsc=abc'));

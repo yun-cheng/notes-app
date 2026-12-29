@@ -1050,12 +1050,15 @@
       pendingSpaModal = modalState;
     } else {
       // The post's data can come before Dcard opens it: closing it too soon would leave the tab on the post.
-      await waitForDomCondition(
-        () => api.parseDcardPostHref?.(location.href, location.href)?.postId === postId,
-        1500,
-        100,
-      );
-      await closeDcardSpaModal(prevHref);
+      if (!hitRateLimit && !hitVerify) {
+        await waitForDomCondition(
+          () => api.parseDcardPostHref?.(location.href, location.href)?.postId === postId,
+          1500,
+          100,
+        );
+      }
+      // Someone who has switched to this tab meanwhile stays on what they see.
+      if (document.visibilityState !== 'visible') await closeDcardSpaModal(prevHref);
     }
 
     if (hitRateLimit || lastPassiveRateLimitAt >= clickStartedAt) {

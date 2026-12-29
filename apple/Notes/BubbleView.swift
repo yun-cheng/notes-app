@@ -1065,7 +1065,7 @@ private struct CommentAndReply: View {
     var body: some View {
         if !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
             Button { window.openEntry = card.id } label: { Image(systemName: "bubble.left").scaledFont(12) }
-                .buttonStyle(.plain)
+                .smallButton(across: 4, along: 10)
                 .foregroundStyle(Theme.muted)
                 .help("Comment")
                 .accessibilityLabel("Comment")
@@ -1074,7 +1074,7 @@ private struct CommentAndReply: View {
             Button {
                 window.startReply(to: card)
             } label: { Image(systemName: "arrowshape.turn.up.left").scaledFont(11) }
-                .buttonStyle(.plain)
+                .smallButton(across: 4, along: 10)
                 .foregroundStyle(Theme.muted.opacity(0.7))
                 .help("Reply")
                 .accessibilityLabel("Reply")
@@ -1091,7 +1091,7 @@ private struct CommentCount: View {
     var body: some View {
         if let comments = model.commentCounts[card.id], comments > 0 {
             Button { window.openEntry = card.id } label: { Label("\(comments)", systemImage: "bubble.left").labelStyle(.titleAndIcon) }
-                .buttonStyle(.plain)
+                .smallButton(across: 4, along: 10)
                 .help(comments == 1 ? "1 open comment: show" : "\(comments) open comments: show")
                 .accessibilityLabel(comments == 1 ? "1 open comment" : "\(comments) open comments")
         }

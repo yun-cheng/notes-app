@@ -707,3 +707,23 @@ struct PinField: View {
             .onSubmit(onSubmit)
     }
 }
+
+/// A small button that takes a finger: it answers around its icon by `across` and `along`, and takes no more room.
+private struct SmallButtonStyle: ButtonStyle {
+    let reach: EdgeInsets
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(reach)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+extension View {
+    /// `across` is at most half the gap to the next button, so each keeps its own side of it.
+    func smallButton(across: CGFloat, along: CGFloat) -> some View {
+        buttonStyle(SmallButtonStyle(reach: EdgeInsets(top: along, leading: across, bottom: along, trailing: across)))
+            .padding(EdgeInsets(top: -along, leading: -across, bottom: -along, trailing: -across))
+    }
+}

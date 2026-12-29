@@ -1527,6 +1527,8 @@ struct SyncBadge: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Sync: \(state.label)")
+            // A tick in a symbol is spoken as selected.
+            .accessibilityRemoveTraits(.isSelected)
             .help(state.label)
             .popover(isPresented: $showPanel) {
                 VStack(alignment: .leading, spacing: 8) {

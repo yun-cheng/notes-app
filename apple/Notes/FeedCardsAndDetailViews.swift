@@ -1841,6 +1841,7 @@ struct FeedAvatarView: View {
                     Text(FeedDisplay.avatarInitial(name))
                         .font(.system(size: size * 0.44, weight: .semibold))
                         .foregroundStyle(colors.fg)
+                        .accessibilityHidden(true)
                 }
             }
             if let activeImage {
@@ -2396,7 +2397,7 @@ struct DcardQuotedPostCardView: View {
                 HStack(spacing: 4) {
                     Text(quoted.author ?? "匿名").font(.caption.weight(.semibold)).foregroundStyle(Theme.text)
                     if let forum = quoted.forumName ?? quoted.forum.map({ DcardFeeds.forumDisplayName(alias: $0) }) {
-                        Text("›").foregroundStyle(Theme.muted)
+                        Text("›").foregroundStyle(Theme.muted).accessibilityHidden(true)
                         Text(forum).foregroundStyle(Theme.muted)
                     }
                 }
@@ -2733,7 +2734,7 @@ struct FeedStreamCardView: View {
     @ViewBuilder
     private func headerPlace(_ header: FeedHeaderInfo) -> some View {
         if let dest = header.destination {
-            Text("›").font(.caption).foregroundStyle(Theme.muted)
+            Text("›").font(.caption).foregroundStyle(Theme.muted).accessibilityHidden(true)
             Button {
                 onFilterSource?()
             } label: {
@@ -2745,7 +2746,7 @@ struct FeedStreamCardView: View {
             .buttonStyle(.plain)
         }
         if let cat = header.category {
-            Text("›").font(.caption).foregroundStyle(Theme.muted)
+            Text("›").font(.caption).foregroundStyle(Theme.muted).accessibilityHidden(true)
             Button {
                 onFilterCategory?(cat)
             } label: {
@@ -2771,7 +2772,7 @@ struct FeedStreamCardView: View {
             }
             if !largeText { headerPlace(header) }
             if place != .latest {
-                Text("·").font(.caption).foregroundStyle(Theme.muted)
+                Text("·").font(.caption).foregroundStyle(Theme.muted).accessibilityHidden(true)
                 Text(FeedDisplay.formatRelativeTime(ms: card.createdAt))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
@@ -2783,11 +2784,14 @@ struct FeedStreamCardView: View {
                     .scaledFont(10, weight: .semibold)
                     .foregroundStyle(Theme.muted)
                     .help("Read")
+                    .accessibilityLabel("Read")
+                    .accessibilityRemoveTraits(.isSelected)
             }
             if card.pinnedAt != nil {
                 Image(systemName: "pin.fill")
                     .scaledFont(10)
                     .foregroundStyle(Theme.accent)
+                    .accessibilityLabel("Pinned")
             }
             if isSensitive {
                 Text("Sensitive")
@@ -2920,8 +2924,9 @@ struct FeedStreamCardView: View {
                     .font(.caption.weight(isLiked ? .semibold : .regular))
                     .foregroundStyle(isLiked ? Theme.alert : Theme.muted)
                 }
-                .buttonStyle(.plain)
+                .smallButton(across: 7, along: 12)
                 .accessibilityLabel(isLiked ? "Unlike post" : "Like post")
+                .accessibilityValue(feed.dcardLikeCount.map { $0 > 0 ? "\($0) likes" : "" } ?? "")
             } else if let likes = feed.dcardLikeCount, likes > 0 {
                 Label(DcardFeeds.formatCountLabel(likes), systemImage: "heart")
                     .font(.caption)
@@ -2938,7 +2943,8 @@ struct FeedStreamCardView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
-                .buttonStyle(.plain)
+                .smallButton(across: 7, along: 12)
+                .accessibilityLabel(commentCount > 0 ? "\(commentCount) \(commentCount == 1 ? "comment" : "comments")" : "Comments")
             }
             if canInteract {
                 Button {
@@ -2964,8 +2970,9 @@ struct FeedStreamCardView: View {
                     .font(.caption.weight(isSaved ? .semibold : .regular))
                     .foregroundStyle(isSaved ? Theme.accent : Theme.muted)
                 }
-                .buttonStyle(.plain)
+                .smallButton(across: 7, along: 12)
                 .accessibilityLabel(isSaved ? "Remove from saved" : "Save post")
+                .accessibilityValue(feed.dcardCollectionCount.map { $0 > 0 ? "\($0) saves" : "" } ?? "")
             } else if let saved = feed.dcardCollectionCount, saved > 0 {
                 Label(DcardFeeds.formatCountLabel(saved), systemImage: "bookmark")
                     .font(.caption)

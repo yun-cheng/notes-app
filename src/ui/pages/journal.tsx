@@ -1840,7 +1840,7 @@ function JournalStream() {
                   <div
                     className="dcard-space-verify-banner"
                     role="status"
-                    aria-label={isRateLimit ? 'Dcard rate limit' : 'Dcard browser verification'}
+                    aria-label={isRateLimit ? 'Dcard syncing paused' : 'Dcard browser verification'}
                   >
                     <span className="dcard-space-verify-banner__text">{dcardSpaceVerify.message}</span>
                     <div className="dcard-space-verify-banner__actions">
@@ -1850,7 +1850,7 @@ function JournalStream() {
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        {isRateLimit ? 'Open Dcard (passive capture) ↗' : 'Open Dcard to verify ↗'}
+                        {isRateLimit ? 'Open Dcard ↗' : 'Open Dcard to verify ↗'}
                       </a>
                       {!isRateLimit && (
                         <button
@@ -1865,7 +1865,7 @@ function JournalStream() {
                       <button
                         type="button"
                         className="icon-btn"
-                        aria-label={isRateLimit ? 'Dismiss rate-limit notice' : 'Dismiss verification notice'}
+                        aria-label={isRateLimit ? 'Dismiss pause notice' : 'Dismiss verification notice'}
                         title="Dismiss"
                         onClick={() => dismissDcardVerificationAlert(openReadableVaultId ?? undefined)}
                       >

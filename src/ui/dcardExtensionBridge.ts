@@ -405,12 +405,11 @@ function subscribeVerification(fn: () => void): () => void {
   return () => verificationListeners.delete(fn);
 }
 
-function formatRateLimitMessage(until?: number): string {
-  if (typeof until === 'number' && until > Date.now()) {
-    const mins = Math.max(1, Math.ceil((until - Date.now()) / 60_000));
-    return `Dcard rate-limited requests (429) — automatic sync paused for ~${mins} min. Browsing Dcard normally still passively captures posts.`;
-  }
-  return 'Dcard rate-limited requests (429) — automatic sync paused temporarily. Browsing Dcard normally still passively captures posts.';
+/** Why the extension asks Dcard for nothing for now, and what still works meanwhile. */
+export function dcardPausedMessage(until?: number | null): string {
+  const mins = typeof until === 'number' ? Math.ceil((until - Date.now()) / 60_000) : 0;
+  const howLong = mins > 0 ? `for about ${mins} min` : 'for a while';
+  return `Dcard says there were too many requests, so syncing is paused ${howLong}. Posts you open on Dcard still load here.`;
 }
 
 function isActiveRateLimit(alert: DcardVerificationAlert | undefined, now = Date.now()): boolean {
@@ -441,7 +440,7 @@ export function reportDcardVerificationNeeded(
   const nextMessage =
     opts?.message?.trim() ||
     (nextKind === 'rate_limit'
-      ? formatRateLimitMessage(nextUntil)
+      ? dcardPausedMessage(nextUntil)
       : prev?.kind === nextKind && prev?.message
         ? prev.message
         : DEFAULT_DCARD_VERIFY_MSG);
@@ -606,7 +605,7 @@ export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensi
     reportDcardVerificationNeeded(dcardVaultId ?? undefined, {
       kind: 'rate_limit',
       until: rateLimitedUntil,
-      message: formatRateLimitMessage(rateLimitedUntil),
+      message: dcardPausedMessage(rateLimitedUntil),
       keepDismissed: true,
     });
   } else if (needsVerification === true) {
@@ -739,7 +738,7 @@ export async function syncDcardBoardsViaExtension(opts?: {
     reportDcardVerificationNeeded(opts?.vaultId, {
       kind: 'rate_limit',
       until: res.rateLimitedUntil,
-      message: formatRateLimitMessage(res.rateLimitedUntil),
+      message: dcardPausedMessage(res.rateLimitedUntil),
     });
   } else if (res.needsVerification) {
     reportDcardVerificationNeeded(opts?.vaultId, {
@@ -780,7 +779,7 @@ export async function syncDcardPostViaExtension(opts: {
     reportDcardVerificationNeeded(opts.vaultId, {
       kind: 'rate_limit',
       until: res.rateLimitedUntil,
-      message: formatRateLimitMessage(res.rateLimitedUntil),
+      message: dcardPausedMessage(res.rateLimitedUntil),
       url: opts.url,
     });
   } else if (res.needsVerification) {
@@ -823,7 +822,7 @@ export async function syncDcardPostCommentsViaExtension(opts: {
     reportDcardVerificationNeeded(opts.vaultId, {
       kind: 'rate_limit',
       until: res.rateLimitedUntil,
-      message: formatRateLimitMessage(res.rateLimitedUntil),
+      message: dcardPausedMessage(res.rateLimitedUntil),
       url: opts.url,
     });
   } else if (res.needsVerification) {
@@ -862,7 +861,7 @@ export async function fetchDcardTopicViaExtension(opts: {
     reportDcardVerificationNeeded(opts.vaultId, {
       kind: 'rate_limit',
       until: res.rateLimitedUntil,
-      message: formatRateLimitMessage(res.rateLimitedUntil),
+      message: dcardPausedMessage(res.rateLimitedUntil),
       url: `https://www.dcard.tw/topics/${encodeURIComponent(cleanTopic)}`,
     });
   } else if (res.needsVerification) {
@@ -909,7 +908,7 @@ export async function fetchDcardSubcommentsViaExtension(opts: {
       reportDcardVerificationNeeded(opts.vaultId, {
         kind: 'rate_limit',
         until: res.rateLimitedUntil,
-        message: formatRateLimitMessage(res.rateLimitedUntil),
+        message: dcardPausedMessage(res.rateLimitedUntil),
         url: opts.url,
       });
     } else if (res.needsVerification) {
@@ -956,7 +955,7 @@ export async function syncDcardPostsBatchViaExtension(
     reportDcardVerificationNeeded(opts?.vaultId, {
       kind: 'rate_limit',
       until: res.rateLimitedUntil,
-      message: formatRateLimitMessage(res.rateLimitedUntil),
+      message: dcardPausedMessage(res.rateLimitedUntil),
     });
   } else if (res.needsVerification) {
     reportDcardVerificationNeeded(opts?.vaultId, {

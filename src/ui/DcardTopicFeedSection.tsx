@@ -10,6 +10,7 @@ import { formatRelativeFeedTime } from '../domain/feedDisplay';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
+  dcardPausedMessage,
   fetchDcardTopicViaExtension,
   isDcardExtensionLinkedToVault,
   pingDcardExtension,
@@ -135,14 +136,14 @@ export function DcardTopicFeedSection({
       setExtInstalled(true);
       setExtLinked(!viewOnly && !!vaultId && isDcardExtensionLinkedToVault(status, vaultId));
       if (status.rateLimitedUntil && status.rateLimitedUntil > Date.now()) {
-        setError('Dcard rate-limited requests (429) — loading more tag posts is paused temporarily.');
+        setError(dcardPausedMessage(status.rateLimitedUntil));
         return;
       }
       const res = await fetchDcardTopicViaExtension({ topic: cleanTopic, limit: 20, vaultId });
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (!res.ok) {
         if (res.rateLimited) {
-          setError(res.error || 'Dcard rate-limited requests (429) — loading more tag posts is paused temporarily.');
+          setError(dcardPausedMessage(res.rateLimitedUntil));
         } else if (res.needsVerification) {
           setNeedsVerify(true);
         } else {

@@ -1592,13 +1592,12 @@
     const parsedComments = rawCommentsList
       .map((c) => extractDcardApiComment(c, pinnedCommentId))
       .filter(Boolean);
-    // Keep OP-pinned and popular comments even when >B50, then fill remaining slots up to 50 by lowest floor.
+    // Of more than 50, keep the pinned, the popular, then the best liked, then the earliest, as the app does.
     return parsedComments
       .sort((a, b) => {
         const pA = a.isPinned ? 2 : a.isPopular ? 1 : 0;
         const pB = b.isPinned ? 2 : b.isPopular ? 1 : 0;
-        if (pA !== pB) return pB - pA;
-        return a.floor - b.floor;
+        return pB - pA || (b.likeCount || 0) - (a.likeCount || 0) || a.floor - b.floor;
       })
       .slice(0, 50)
       .sort((a, b) => a.floor - b.floor);

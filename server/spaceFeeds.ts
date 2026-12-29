@@ -6,6 +6,7 @@ import {
   dcardForumDisplayName,
   isDirectDcardHost,
   MAX_DCARD_COMMENTS,
+  compareDcardCommentWorth,
   MAX_DCARD_SUBCOMMENTS_PER_COMMENT,
   MAX_DCARD_SUBCOMMENTS_TOTAL,
   normalizeDcardForumAlias,
@@ -1113,15 +1114,9 @@ function mergeDcardCommentsByFloor(prevRaw: unknown, nextComments: readonly Dcar
       });
     }
   }
-  // Preserve OP-pinned and popular comments even beyond floor 50, filling remaining slots by lowest floor,
-  // and enforce the same total subcomment budget (`MAX_DCARD_SUBCOMMENTS_TOTAL`) as `sanitizeDcardComments`.
+  // The same comments kept, and the same total subcomment budget (`MAX_DCARD_SUBCOMMENTS_TOTAL`), as `sanitizeDcardComments`.
   const prioritized = [...byFloor.values()]
-    .sort((a, b) => {
-      const pA = a.isPinned ? 2 : a.isPopular ? 1 : 0;
-      const pB = b.isPinned ? 2 : b.isPopular ? 1 : 0;
-      if (pA !== pB) return pB - pA;
-      return a.floor - b.floor;
-    })
+    .sort(compareDcardCommentWorth)
     .slice(0, MAX_DCARD_COMMENTS)
     .sort((a, b) => a.floor - b.floor);
 

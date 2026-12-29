@@ -19,7 +19,7 @@
   const BASE_FLUSH_MS = 15000;
   const PASSIVE_FLUSH_MS = 15000;
   // A post someone is looking at is sent sooner: they may be waiting for its comments in the app. In a hidden tab the
-  // background asks for it, so sending it early as well would only save it twice.
+  // background asks for it too, so it isn't sent early as well.
   const OPEN_POST_FLUSH_MS = 1500;
   const MAX_BACKOFF_MS = 60_000;
   const API_TIMEOUT_MS = 10_000;
@@ -58,6 +58,7 @@
   // Bounded in-memory caches populated passively from Dcard's own SPA network responses (0 extra requests).
   const passiveBoards = new Map(); // forum -> { items, at }
   const passivePosts = new Map(); // postId -> { post, commentsByFloor, popularFloors, subCommentsByParent, at, commentsAt, chronologicalCommentsAt }
+  // `chronologicalCommentsAt` is when the first page of all comments came, by age or, as Dcard now sorts most posts, by likes.
   const passiveTopics = new Map(); // topicLower -> { items, at }
   const passivePushQueue = new Map(); // externalId -> item
 
@@ -417,7 +418,7 @@
     const ordered = buildOrderedDcardComments(entry.post, rawComments, entry.popularFloors);
     const item = api.extractDcardApiPost(entry.post, ordered.length ? ordered : null, fallbackForum, null);
     if (!item) return null;
-    // Only stamp `dcardDetailSyncedAt` once chronological comments (not just popular/subcomments) resolved, or the post has 0 comments.
+    // Only stamp `dcardDetailSyncedAt` once a first page of all comments (not just popular/subcomments) resolved, or the post has 0 comments.
     const hasResolvedComments = (entry.chronologicalCommentsAt || 0) > 0 || entry.post.commentCount === 0;
     return {
       ...item,
@@ -1048,6 +1049,12 @@
       };
       pendingSpaModal = modalState;
     } else {
+      // The post's data can come before Dcard opens it: closing it too soon would leave the tab on the post.
+      await waitForDomCondition(
+        () => api.parseDcardPostHref?.(location.href, location.href)?.postId === postId,
+        1500,
+        100,
+      );
       await closeDcardSpaModal(prevHref);
     }
 

@@ -2330,6 +2330,7 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
     .join('');
   await page.route('https://www.dcard.tw/**', (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/262650429')) return route.fulfill({ status: 429, body: '' });
     if (url.searchParams.has('_rsc')) {
       return route.fulfill({ contentType: 'text/x-component', body: pageData('262654766', body) });
     }
@@ -2337,37 +2338,45 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
     if (url.pathname.includes('/api/v3/')) return route.fulfill({ json: { items: [comment(1, '最舊的')] } });
     return route.fulfill({
       contentType: 'text/html; charset=utf-8',
-      body: `<title>標題 | Dcard</title><script>self.__next_f = []</script><main></main>${scripts}`,
+      body: `<title>標題 | Dcard</title><script>self.__next_f = []</script><main></main>${url.pathname.includes('/p/') ? scripts : ''}`,
     });
   });
   await page.clock.install();
   await page.addInitScript({ path: path.resolve(process.cwd(), 'extension/dcard-passive-hook.js') });
-  await page.goto('https://www.dcard.tw/f/mood/p/262655534');
-  await page.evaluate(() => {
-    const pushed: unknown[] = [];
-    type Listener = (msg: object, sender: object, reply: (r: unknown) => void) => void;
-    let answer: Listener;
-    Object.assign(window, {
-      pushed,
-      ask: (msg: object) => new Promise((resolve) => answer(msg, {}, resolve)),
-      chrome: {
-        runtime: {
-          id: 'ext-test',
-          onMessage: { addListener: (fn: Listener) => void (answer = fn) },
-          sendMessage: (msg: { type: string; items?: unknown[] }, cb?: (r: unknown) => void) => {
-            if (msg.type === 'NOTES_PUSH_ITEMS') pushed.push(...(msg.items ?? []));
-            cb?.({ ok: true });
+  const open = async (url: string) => {
+    await page.goto(url);
+    await page.evaluate(() => {
+      const pushed: unknown[] = [];
+      const sent: string[] = [];
+      type Listener = (msg: object, sender: object, reply: (r: unknown) => void) => void;
+      let answer: Listener;
+      Object.assign(window, {
+        pushed,
+        sent,
+        ask: (msg: object) => new Promise((resolve) => answer(msg, {}, resolve)),
+        chrome: {
+          runtime: {
+            id: 'ext-test',
+            onMessage: { addListener: (fn: Listener) => void (answer = fn) },
+            sendMessage: (msg: { type: string; items?: unknown[] }, cb?: (r: unknown) => void) => {
+              sent.push(msg.type);
+              if (msg.type === 'NOTES_PUSH_ITEMS') pushed.push(...(msg.items ?? []));
+              cb?.({ ok: true });
+            },
+          },
+          storage: {
+            local: { get: (_k: unknown, cb?: (d: unknown) => void) => cb?.({ tokens: { dcard: 'tok' }, autoCapture: {} }) },
+            onChanged: { addListener: () => {} },
           },
         },
-        storage: {
-          local: { get: (_k: unknown, cb?: (d: unknown) => void) => cb?.({ tokens: { dcard: 'tok' }, autoCapture: {} }) },
-          onChanged: { addListener: () => {} },
-        },
-      },
+      });
     });
-  });
-  await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/extractors.js') });
-  await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/extractors.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+  };
+  const ask = (msg: object) =>
+    page.evaluate((m) => (window as unknown as { ask: (msg: object) => Promise<unknown> }).ask(m), msg);
+  await open('https://www.dcard.tw/f/mood/p/262655534');
 
   type Pushed = { externalId: string; text: string; dcardDetailSyncedAt?: number; dcardComments?: { floor: number; content: string }[] };
   const last = async (id: string) => {
@@ -2388,13 +2397,7 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
   expect(await last('999999999')).toBeUndefined();
 
   // The app asking for them gets them from there too, without another request to Dcard.
-  const asked = await page.evaluate(() =>
-    (window as unknown as { ask: (msg: object) => Promise<unknown> }).ask({
-      type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
-      postId: '262655534',
-      forum: 'mood',
-    }),
-  );
+  const asked = await ask({ type: 'NOTES_DCARD_FETCH_POST_COMMENTS', postId: '262655534', forum: 'mood' });
   expect(asked).toMatchObject({ ok: true, source: 'passive', item: { dcardComments: [{ floor: 2 }, { floor: 7 }] } });
 
   // Scrolling for more, and sorting by the oldest.
@@ -2409,10 +2412,40 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
 
   // Clicked in a list, the page data comes by itself.
   await page.evaluate(() => fetch('/f/mood/p/262654766?_rsc=abc'));
-  await expect(async () => {
-    await page.clock.runFor(2_000);
-    expect(await floors('262654766')).toEqual([2, 7]);
-  }).toPass();
+  await expect
+    .poll(() => ask({ type: 'NOTES_DCARD_FETCH_POST_COMMENTS', postId: '262654766', forum: 'mood' }))
+    .toMatchObject({ ok: true, source: 'passive' });
+  await page.clock.runFor(2_000);
+  expect(await floors('262654766')).toEqual([2, 7]);
+
+  // In a hidden tab the app's own sync clicks the post, and goes back to the list even if the data came before the page.
+  await open('https://www.dcard.tw/f/mood');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden' });
+    const link = Object.assign(document.createElement('a'), { href: '/f/mood/p/262654766', textContent: '文' });
+    link.onclick = (e) => {
+      e.preventDefault();
+      void fetch('/f/mood/p/262654766?_rsc=abc');
+      setTimeout(() => history.pushState(null, '', '/f/mood/p/262654766'), 900);
+    };
+    document.querySelector('main')!.append(link);
+  });
+  const clicked = await ask({
+    type: 'NOTES_DCARD_FETCH_POST',
+    postId: '262654766',
+    forum: 'mood',
+    allowSpaClick: true,
+    includeComments: false,
+  });
+  expect(clicked).toMatchObject({ ok: true, source: 'spa-passive', commentsIncluded: true });
+  await page.clock.runFor(1_000);
+  expect(new URL(page.url()).pathname).toBe('/f/mood');
+
+  // Too many requests is said at once, so that syncing pauses.
+  await page.evaluate(() => fetch('/f/mood/p/262650429?_rsc=abc'));
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { sent: string[] }).sent))
+    .toContain('NOTES_DCARD_PASSIVE_RATE_LIMIT');
 });
 
 test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2 comments), New Space wizard, board chips, Reader Sheet & AI summary', async ({ page }) => {

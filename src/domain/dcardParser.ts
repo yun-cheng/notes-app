@@ -508,6 +508,12 @@ export function sanitizeDcardSubComments(
   return out;
 }
 
+/** Which of a post's comments to keep when there are too many: pinned, popular, then the best liked, then the earliest. */
+export function compareDcardCommentWorth(a: DcardComment, b: DcardComment): number {
+  const rank = (c: DcardComment) => (c.isPinned ? 2 : c.isPopular ? 1 : 0);
+  return rank(b) - rank(a) || (b.likeCount ?? 0) - (a.likeCount ?? 0) || a.floor - b.floor;
+}
+
 /** Validates and caps a Dcard `B1`/`B2` comments snapshot (max 50 comments × 420 chars, prioritizing OP-pinned & popular comments even >B50, preserved line breaks, subcomments, gender & unique authorKey). */
 export function sanitizeDcardComments(raw: unknown): DcardComment[] {
   if (!Array.isArray(raw) || raw.length === 0) return [];
@@ -573,16 +579,10 @@ export function sanitizeDcardComments(raw: unknown): DcardComment[] {
     });
   }
 
-  // Keep OP-pinned and popular comments even when >B50, filling remaining slots up to MAX_DCARD_COMMENTS by lowest floor.
   const selected =
     parsed.length > MAX_DCARD_COMMENTS
       ? [...parsed]
-          .sort((a, b) => {
-            const pA = a.comment.isPinned ? 2 : a.comment.isPopular ? 1 : 0;
-            const pB = b.comment.isPinned ? 2 : b.comment.isPopular ? 1 : 0;
-            if (pA !== pB) return pB - pA;
-            return a.comment.floor - b.comment.floor;
-          })
+          .sort((a, b) => compareDcardCommentWorth(a.comment, b.comment))
           .slice(0, MAX_DCARD_COMMENTS)
           .sort((a, b) => a.comment.floor - b.comment.floor)
       : parsed;

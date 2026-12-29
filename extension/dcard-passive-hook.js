@@ -248,7 +248,8 @@
               if (!res) return;
               const ct = (res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') || '' : '').toLowerCase();
               if (meta.kind === 'page') {
-                // Refused, it makes Dcard load the page itself, where a check shows: nothing to say here.
+                if (res.status === 429) handleStatus({ ...meta, kind: 'post' }, 429);
+                // Refused otherwise, Dcard loads the page itself, where a check shows: nothing to say here.
                 if (!res.ok || !ct.includes('text/x-component') || typeof res.clone !== 'function') return;
                 res
                   .clone()

@@ -690,7 +690,7 @@ class Repository(
             mirrorRemove(toDelete)
         }
         if (rescueTarget != null) {
-            for (card in rescued) saveCopy(card, rescueTarget, "rescued copy")
+            for (card in rescued) saveCopy(card, rescueTarget, ConflictCopy.RESCUED)
         }
         val deletedSet = toDelete.toSet()
         val staleChanges = store.listChanges().filter {
@@ -814,7 +814,8 @@ class Repository(
         val loser = decode(loserRecord)
         val winner = decode(winnerRecord)
         if (loser.sealed || loser.deleted || loser.type == CardType.tag || loser.isBlank || loser.viewOnce || loser.expiresAt != null) return false
-        if (loser.title == winner.title && loser.content == winner.content && loser.morePages == winner.morePages) return false
+        val samePages = ConflictCopy.sameJson(jarr(loser.morePages), jarr(winner.morePages))
+        if (loser.title == winner.title && ConflictCopy.sameJson(loser.content, winner.content) && samePages) return false
         val vaultList = store.listVaults()
         val vaults = vaultList.associateBy { it.id }
         val srcVault = vaults[loser.vaultId]
@@ -826,14 +827,14 @@ class Repository(
         } else {
             writableFallbackVaultId(vaultList) ?: return false
         }
-        saveCopy(loser, targetVault, "conflict copy")
+        saveCopy(loser, targetVault, ConflictCopy.CONFLICT)
         return true
     }
 
-    private suspend fun saveCopy(card: Card, targetVault: String, suffix: String) {
+    private suspend fun saveCopy(card: Card, targetVault: String, kind: String) {
         val base = LinkedHashMap<String, JsonElement>(card.payload)
         for (drop in EPHEMERAL_COPY_KEYS) base.remove(drop)
-        base["title"] = j("${card.displayTitle} ($suffix)")
+        base["title"] = j(ConflictCopy.title(card, kind))
         if (base["type"] == null) base["type"] = j(card.type.name)
         if (base["content"] == null) base["content"] = card.content
         if (base["tags"] == null) base["tags"] = jstrings(card.tags)

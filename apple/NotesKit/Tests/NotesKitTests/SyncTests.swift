@@ -140,6 +140,28 @@ actor FakeServer: SyncAPI {
         #expect(titles == ["From A (conflict copy)", "From B"])
     }
 
+    @Test func aTelegramMessageBroughtInOnTwoDevicesMakesNoCopy() async throws {
+        let repo = try await makeRepo()
+        func record(_ content: String, at: Int64, seq: Int64) -> CardRecord {
+            CardRecord(
+                id: "tg", vault_id: personal.id, updated_at: at, deleted: false, seq: seq,
+                payload: #"{"type":"note","title":"","tags":[],"createdAt":5,"telegram":{"chat":"42","id":9},"content":"# + content + "}"
+            )
+        }
+        let android = #"{"content":[{"attrs":{"height":960.0,"id":"p","width":1280.0},"type":"photo"}],"type":"doc"}"#
+        let web = #"{"type":"doc","content":[{"type":"photo","attrs":{"id":"p","width":1280,"height":960}}]}"#
+        try await repo.saveConflictCopy(loser: record(android, at: 2, seq: 0), winner: record(web, at: 3, seq: 5))
+        #expect(try await repo.allCards().isEmpty)
+        #expect(ConflictCopy.sameJson(["a": .int(960)], ["a": .double(960)]))
+        #expect(!ConflictCopy.sameJson(["a": .int(960)], ["a": .double(960.5)]))
+
+        let typed = #"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Typed here"}]}]}"#
+        try await repo.saveConflictCopy(loser: record(typed, at: 2, seq: 0), winner: record(web, at: 3, seq: 5))
+        let copy = try #require(try await repo.allCards().first)
+        #expect(ConflictCopy.isOne(copy))
+        #expect(copy.telegram == nil)
+    }
+
     @Test func countsOnlyThePullsThatGotThrough() async throws {
         let server = FakeServer()
         let sync = SyncEngine(repo: try await makeRepo(), api: server)

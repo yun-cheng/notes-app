@@ -1615,7 +1615,7 @@ fun AppModel.startFrom(template: Card) {
     perform { repo ->
         val tags = fields["tags"].arr?.mapNotNull { it.str } ?: emptyList()
         val pages = fields["pages"].arr.orEmpty()
-        var extra = jobj()
+        var extra = jobj("author" to authorFor(template.vaultId)?.json)
         fields["color"]?.let { extra = extra.with("color", it) }
         fields["preview"]?.let { extra = extra.with("preview", it) }
         val card = repo.createEntry(fields["type"].str == "todo", title = fields["title"].str ?: "", content = fields["content"] ?: Doc.empty, pages = pages, tags = tags, vaultId = template.vaultId, extra = extra)

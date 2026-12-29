@@ -211,6 +211,32 @@ describe('conflicts', () => {
     }
   });
 
+  it('makes no copy of a Telegram message two devices each brought in, when only the order of its fields differs', async () => {
+    const { phone, mac } = await twoDevices();
+    const vaultId = (await phone.repo.createNote({ title: 'elsewhere' })).vaultId;
+    const from = { id: 'telegram:user7', name: 'Kim' };
+    const message = (content: JSONNode) => ({ id: 'tg-1', vaultId, createdAt: 5, content, author: from, telegram: { chat: '42', id: 9 } });
+    await phone.repo.createNote(message({ type: 'doc', content: [{ type: 'photo', attrs: { id: 'p', width: 1280, height: 960 } }] }));
+    await mac.repo.createNote(message({ content: [{ attrs: { height: 960, id: 'p', width: 1280 }, type: 'photo' }], type: 'doc' }));
+    await phone.engine.sync();
+    await mac.engine.sync();
+    await phone.engine.sync();
+    for (const device of [phone, mac]) expect((await device.cards()).filter((c) => c.title.includes('conflict'))).toEqual([]);
+  });
+
+  it('keeps who wrote the losing side on its copy', async () => {
+    const { phone, mac } = await twoDevices();
+    const from = { id: 'telegram:user7', name: 'Kim' };
+    const card = await phone.repo.createNote({ title: 'Base', author: from });
+    await phone.engine.sync();
+    await mac.engine.sync();
+    await phone.repo.update(card.id, { content: doc('one') });
+    await mac.repo.update(card.id, { content: doc('two') });
+    await phone.engine.sync();
+    await mac.engine.sync();
+    expect((await mac.cards()).find((c) => c.title === 'Base (conflict copy)')?.author).toEqual(from);
+  });
+
   it('takes the server\'s version of a card it may no longer change, keeping what was typed as a copy of its own', async () => {
     const server = createServer();
     const ann = await server.signIn('ann');

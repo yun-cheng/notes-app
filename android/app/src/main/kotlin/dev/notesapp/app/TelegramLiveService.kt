@@ -81,6 +81,7 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.CardType
 import dev.notesapp.core.ComingChatQueue
+import dev.notesapp.core.ConflictCopy
 import dev.notesapp.core.Doc
 import dev.notesapp.core.ExternalImporters
 import dev.notesapp.core.FavoriteSticker
@@ -2351,10 +2352,10 @@ object TelegramLiveService {
             val pendingAlbumGroups = allCards.values
                 .filter { card ->
                     val link = byVault[card.vaultId]
-                    link != null && card.vaultId in writableVaultIds && !card.deleted && card.telegram == null &&
+                    link != null && card.vaultId in writableVaultIds && !card.deleted &&
                         card.isEntry && !card.isService && !card.template && !card.batch.isNullOrBlank() &&
-                        (card.author?.id == accountId || card.author == null) && card.id !in unsent &&
-                        card.createdAt >= link.since && (card.media == "photo" || card.media == "video")
+                        dev.notesapp.core.TelegramMediaOut.isNewFromMe(card, accountId, link.since) && card.id !in unsent &&
+                        (card.media == "photo" || card.media == "video")
                 }
                 .groupBy { "${it.vaultId}:${it.batch}" }
                 .filterValues { it.size > 1 }
@@ -2442,7 +2443,7 @@ object TelegramLiveService {
                 val peerId = link.chatId.toLongOrNull() ?: continue
                 val peerType = link.peerType ?: "user"
                 val accessHash = link.accessHash ?: 0L
-                val mine = card.author?.id == accountId || card.author == null
+                val mine = card.author?.id == accountId
                 val wait = retryAt[card.id]
                 if (wait != null && wait > now) {
                     soonest = minOf(soonest, wait - now)
@@ -2452,7 +2453,10 @@ object TelegramLiveService {
                 // 2. New entry written here since linking (text, media, stickers, or location)
                 val tg = card.telegram
                 if (tg == null) {
-                    if (!mine || card.id in unsent || card.createdAt < link.since) continue
+                    if (card.id in unsent) continue
+                    // Renaming a kept copy later doesn't make its words new to Telegram.
+                    if (ConflictCopy.isOne(card)) unsentUpdates[card.id] = "conflict_copy"
+                    if (!dev.notesapp.core.TelegramMediaOut.isNewFromMe(card, accountId, link.since)) continue
                     val words = TelegramToText.fromCard(card)
                     val mediaItems = dev.notesapp.core.TelegramMediaOut.extract(card)
                     val loc = card.location

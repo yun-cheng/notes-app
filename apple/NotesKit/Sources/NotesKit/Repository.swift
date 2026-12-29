@@ -889,8 +889,8 @@ public actor Repository {
 
     private func writeDecodedConflictCopy(loser: Card, winner: Card, home: Bool) throws {
         if loser.deleted || loser.type == .tag || loser.isBlank { return }
-        if loser.title == winner.title && loser.content == winner.content && loser.morePages == winner.morePages { return }
-        let title = "\(loser.displayTitle) (conflict copy)"
+        if ConflictCopy.sameWords(loser, winner) { return }
+        let title = loser.displayTitle + ConflictCopy.suffix
         // Start from loser.payload so Page 2+ (pages/back), todo schedules, location, color, stack, and unknown fields survive.
         var fields = loser.payload
         fields["type"] = .string(loser.type.rawValue)
@@ -899,6 +899,8 @@ public actor Repository {
         fields["tags"] = .array(loser.tags.map(JSONValue.string))
         fields["createdAt"] = .int(loser.createdAt)
         fields.removeValue(forKey: "pinnedAt")
+        // The message is the winner's: with its number, deleting the copy would delete the message too.
+        fields.removeValue(forKey: "telegram")
         if loser.type == .todo {
             fields["status"] = loser.payload["status"] ?? "open"
             fields["due"] = loser.payload["due"] ?? .null
@@ -925,9 +927,7 @@ public actor Repository {
         let needsConflictCopy = !decodedLocal.deleted
             && decodedLocal.type != .tag
             && !decodedLocal.isBlank
-            && (decodedLocal.title != decodedServer.title
-                || decodedLocal.content != decodedServer.content
-                || decodedLocal.morePages != decodedServer.morePages)
+            && !ConflictCopy.sameWords(decodedLocal, decodedServer)
         if needsConflictCopy {
             if let sourceVault, sourceVault.isPrivate || sourceVault.hidden || sourceVault.isEncrypted {
                 return false

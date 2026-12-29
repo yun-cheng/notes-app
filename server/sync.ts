@@ -1,6 +1,7 @@
 import { heldBy } from '../src/domain/attachments';
 import { effectiveExpiresAt, isVaultAdmin, parseVaultChatSettings, type VaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
 import { cardPages, fileAttachments, photoIds } from '../src/domain/content';
+import { isConflictCopy } from '../src/domain/conflictCopy';
 import { DAY } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
 import type { Card, CardRecord } from '../src/domain/types';
@@ -272,7 +273,7 @@ export async function pushRecords(
     if (payload.startsWith('e1:')) return true;
     try {
       const p = JSON.parse(payload) as { type?: unknown; stack?: unknown; template?: unknown; title?: unknown };
-      return (p.type === 'note' || p.type === 'todo') && !Array.isArray(p.stack) && !p.template && !(typeof p.title === 'string' && p.title.endsWith(' (conflict copy)'));
+      return (p.type === 'note' || p.type === 'todo') && !Array.isArray(p.stack) && !p.template && !isConflictCopy(p);
     } catch {
       return false;
     }

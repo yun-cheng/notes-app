@@ -189,8 +189,10 @@ export function chunkFeedPushItems(items, { maxItems = MAX_BATCH, maxBytes = MAX
   return batches;
 }
 
-/** How long one task waits for Cloudflare's checks in all: the app gives a post 35 seconds, so not this long for each page. */
+/** How long a page gets to pass Cloudflare's check. */
 const DCARD_CHECK_WAIT_MS = 12_000;
+/** How long the running task may still wait for checks in all: the app gives a post 35 seconds, but boards and batches more. */
+const DCARD_LONG_TASK_CHECK_WAIT_MS = 36_000;
 let dcardCheckWaitLeftMs = DCARD_CHECK_WAIT_MS;
 
 function enqueueDcardTask(fn) {
@@ -685,21 +687,25 @@ async function tryInjectDcardContentScript(tabId) {
   }
 }
 
-/** Cloudflare's check on a page usually passes by itself in seconds, reloading the page: true once Dcard is showing. */
-async function waitForDcardCheckToPass(tabId) {
-  while (dcardCheckWaitLeftMs > 0) {
+/**
+ * Cloudflare's check on a page usually passes by itself in seconds, reloading the page. 'passed' once Dcard is showing;
+ * 'stays' if it had its full time; 'cut' if the task ran out of time first, which says nothing about the check.
+ */
+async function waitForDcardCheck(tabId) {
+  for (let waited = 0; waited < DCARD_CHECK_WAIT_MS; waited += 1000) {
+    if (dcardCheckWaitLeftMs <= 0) return 'cut';
     dcardCheckWaitLeftMs -= 1000;
     await sleep(1000);
-    if (!(await verifyTabOnDcard(tabId))) return false;
+    if (!(await verifyTabOnDcard(tabId))) return 'cut';
     const state = await new Promise((resolve) => {
       chrome.tabs.sendMessage(tabId, { type: 'NOTES_DCARD_PAGE_STATE' }, (reply) => {
         // No one answers while the page reloads.
         resolve(chrome.runtime.lastError ? 'loading' : reply?.state);
       });
     });
-    if (state === 'ready') return true;
+    if (state === 'ready') return 'passed';
   }
-  return false;
+  return 'stays';
 }
 
 async function sendTabMessageWithRetry(tabId, message, attempts = 5) {
@@ -717,7 +723,9 @@ async function sendTabMessageWithRetry(tabId, message, attempts = 5) {
     });
     if (res?.pageChallenge && !waitedForCheck) {
       waitedForCheck = true;
-      if (!(await waitForDcardCheckToPass(tabId))) return res;
+      const check = await waitForDcardCheck(tabId);
+      if (check === 'stays') return res;
+      if (check === 'cut') return { ok: false, error: 'Dcard is still checking this browser. Try again in a moment.' };
       i--;
       continue;
     }
@@ -1075,6 +1083,8 @@ function startHotPostsPrefetchDrip(hotTargets, { vaultId = '', handedOffTabId = 
 
   const runId = ++hotPrefetchRunId;
   const runPromise = enqueueDcardTask(async () => {
+    // Nobody asked for these posts, so nobody waits for them.
+    dcardCheckWaitLeftMs = 0;
     const ownedTabId = typeof handedOffTabId === 'number' ? handedOffTabId : null;
     try {
       if (runId !== hotPrefetchRunId) return;
@@ -1117,6 +1127,8 @@ async function resumeHotPostsPrefetchFromSession() {
   }
   const runId = ++hotPrefetchRunId;
   const runPromise = enqueueDcardTask(async () => {
+    // Nobody asked for these posts, so nobody waits for them.
+    dcardCheckWaitLeftMs = 0;
     try {
       if (runId !== hotPrefetchRunId) return;
       // Never spawn a fresh cold hidden tab during alarm continuation — only continue when a live unfocused Dcard tab is open.
@@ -1465,6 +1477,7 @@ async function syncDcardBoardsBackground(opts = {}) {
     const myEpoch = ++interactiveTaskEpoch;
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
+      dcardCheckWaitLeftMs = DCARD_LONG_TASK_CHECK_WAIT_MS;
       await discardPendingPhase2TempTab();
       const { tokens, dcardConfig, stats } = await getConfig();
       if (!(tokens.dcard || '').trim()) {
@@ -2411,6 +2424,7 @@ async function syncDcardPostsBatchBackground(opts = {}) {
     interactiveTaskEpoch++;
     await cancelHotPostsPrefetch();
     return enqueueDcardTask(async () => {
+      dcardCheckWaitLeftMs = DCARD_LONG_TASK_CHECK_WAIT_MS;
       await discardPendingPhase2TempTab();
       const { tokens, dcardConfig, stats } = await getConfig();
       const startToken = (tokens.dcard || '').trim();

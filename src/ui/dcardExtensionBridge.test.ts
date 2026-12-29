@@ -580,6 +580,7 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
 
   it("waits for Dcard's own check to pass before asking the person to verify", async () => {
     vi.useFakeTimers();
+    const prevFetch = globalThis.fetch;
     const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
     const store: Record<string, unknown> = {
       pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
@@ -597,7 +598,11 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
       lastError: undefined,
     };
     const tab = { id: 77, url: 'https://www.dcard.tw/f/tech_job', status: 'complete', discarded: false, active: false };
+    type TabUpdated = (id: number, change: { status: string }, t: typeof tab) => void;
+    const onUpdated = new Set<TabUpdated>();
     let passesAfter = 0;
+    let nextPageStays = false;
+    let boardReplies: Record<string, unknown>[] = [];
     let asked = 0;
     let fetches = 0;
     (globalThis as unknown as { chrome: unknown }).chrome = {
@@ -612,9 +617,33 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
       alarms: { clear: async () => undefined, create: async () => undefined },
       tabs: {
         query: async () => [tab],
-        get: async () => tab,
+        get: async (_id: number, cb?: (t: typeof tab) => void) => {
+          cb?.(tab);
+          return tab;
+        },
+        create: async () => ({ ...tab, id: 88 }),
+        update: async (id: number) => {
+          for (const status of ['loading', 'complete']) for (const fn of [...onUpdated]) fn(id, { status }, tab);
+        },
+        onUpdated: {
+          addListener: (fn: TabUpdated) => void onUpdated.add(fn),
+          removeListener: (fn: TabUpdated) => void onUpdated.delete(fn),
+        },
+        onRemoved: { addListener: () => undefined, removeListener: () => undefined },
         remove: async () => undefined,
-        sendMessage: (_tabId: number, msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+        sendMessage: (tabId: number, msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+          if (msg.type === 'NOTES_DCARD_FETCH_BOARD') {
+            cb(boardReplies.shift());
+            return;
+          }
+          if (tabId === 88) {
+            cb(
+              msg.type === 'NOTES_DCARD_PAGE_STATE'
+                ? { ok: true, state: 'challenge' }
+                : { ok: false, needsVerification: true, pageChallenge: true, error: 'Dcard requires browser verification' },
+            );
+            return;
+          }
           if (msg.type === 'NOTES_DCARD_PAGE_STATE') {
             asked++;
             if (asked === 1) {
@@ -630,7 +659,7 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
           fetches++;
           cb(
             asked > passesAfter
-              ? { ok: false, notFound: true, error: 'Dcard post was deleted or not found.' }
+              ? { ok: false, ...(nextPageStays ? {} : { notFound: true }), error: 'Dcard post was deleted or not found.' }
               : { ok: false, needsVerification: true, pageChallenge: true, error: 'Dcard requires browser verification' },
           );
         },
@@ -646,7 +675,7 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
           { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', postId, forum: 'tech_job', manual: true } },
           sender,
         );
-        await vi.advanceTimersByTimeAsync(20_000);
+        await vi.advanceTimersByTimeAsync(30_000);
         return done;
       };
       const needsVerification = async () =>
@@ -663,7 +692,33 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
       expect((await sync('256789202')).needsVerification).toBe(true);
       expect(fetches).toBe(1);
       expect(await needsVerification()).toBe(true);
+
+      // The first page's check took most of the time, so the next page's was cut short: that says nothing about it.
+      store.stats = {};
+      passesAfter = 8;
+      nextPageStays = true;
+      const cut = await sync('256789203');
+      expect(cut.needsVerification).toBeUndefined();
+      expect(String(cut.error)).toContain('Try again in a moment');
+      expect(await needsVerification()).toBe(false);
+
+      // Dcard gives one board and refuses the next: what came is saved, and the rest isn't passed off as synced.
+      store.stats = {};
+      boardReplies = [
+        { ok: true, items: [{ externalId: 'dcard:256789204', platform: 'dcard', title: '文', url: 'https://www.dcard.tw/f/tech_job/p/256789204' }] },
+        { ok: false, blocked: true, status: 403, error: 'Dcard returned Cloudflare challenge HTML (HTTP 403)' },
+      ];
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ok: true, imported: 1 }), { headers: { 'content-type': 'application/json' } })) as typeof fetch;
+      const boards = bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_BOARDS', payload: { vaultId: 'vault-A', boards: ['tech_job', 'mood'] } },
+        sender,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await boards).toMatchObject({ ok: true, imported: 1, blocked: true, error: expect.stringContaining('refused') });
+      expect(await needsVerification()).toBe(false);
     } finally {
+      globalThis.fetch = prevFetch;
       vi.useRealTimers();
       if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;

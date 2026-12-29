@@ -1394,7 +1394,7 @@ function JournalStream() {
             dcardImported = res.imported ?? 0;
             dcardUpdated = res.updated ?? 0;
             if (res.blocked) {
-              if (dcardImported || dcardUpdated) dcardRefusedNote = ' · Dcard refused the rest';
+              if (dcardImported || dcardUpdated || activeRss.length) dcardRefusedNote = ' · Dcard refused some boards';
               else dcardError = res.error ?? null;
             }
           } else {
@@ -1463,12 +1463,12 @@ function JournalStream() {
         toast(dcardError || `Could not sync ${failed === activeRss.length ? 'feeds' : `${failed} of ${activeRss.length} feeds`}.`);
       } else if (imported > 0) {
         const totalSources = activeRss.length + (dcardExtSynced && !dcardError ? 1 : 0);
-        const partialNote = dcardError ? ` · Dcard sync failed` : '';
+        const partialNote = dcardError ? ` · Dcard sync failed` : dcardRefusedNote;
         toast(
           `Synced ${totalSources} ${totalSources === 1 ? 'feed' : 'feeds'} · ${imported} new ${imported === 1 ? 'post' : 'posts'}${partialNote}`,
         );
       } else {
-        toast('Feeds are up to date');
+        toast(`Feeds are up to date${dcardRefusedNote}`);
       }
     } catch (err) {
       if (!isStale()) {

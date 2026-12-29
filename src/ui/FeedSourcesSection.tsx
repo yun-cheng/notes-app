@@ -1121,7 +1121,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       const syncedCount = res.boardsSynced || 1;
       const boardWord = syncedCount === 1 ? 'board' : 'boards';
-      const refusedNote = res.blocked ? ' · Dcard refused the rest' : '';
+      const refusedNote = res.blocked ? ' · Dcard refused some boards' : '';
       if (res.imported) {
         toast(`Synced ${syncedCount} Dcard ${boardWord} · ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}${refusedNote}`);
       } else if (res.updated) {
@@ -1491,7 +1491,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         const parts: string[] = [];
         if (totalImported > 0) parts.push(`${totalImported} new`);
         if (totalUpdated > 0) parts.push(`${totalUpdated} updated`);
-        toast(`Refetched · ${parts.join(', ')}${refused ? ' · Dcard refused the rest' : ''}`);
+        toast(`Refetched · ${parts.join(', ')}${refused ? ' · Dcard refused some requests' : ''}`);
       } else if (hadError) {
         toast(`Refetch finished with issue: ${hadError}`);
       } else {

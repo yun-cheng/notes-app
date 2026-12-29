@@ -47,10 +47,17 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
   them, and the like): naming, states, sizes and alignment, order, what each control shows, keyboard and back, phone
   and computer. Fix what's found, and say what was found beyond what was named. Fixing flaws is part of what was asked; a
   new design or behaviour isn't, so ask first (below).
-- **Work in isolated PR branches, never push directly to `main`** (the owner's decision, 2026-12-18, superseding the
-  2026-12-11 direct-to-`main` rule). Several agents work in parallel in separate git worktrees:
-  - Always branch from latest `origin/main` (`git fetch origin`) in your own worktree/branch. Never edit sibling
-    worktrees, never run `git checkout main`, and never kill existing dev servers on ports `8788` or `5191`.
+- **Work on a branch with a pull request, never push directly to `main`** (the owner's decision, 2026-12-18), **in the
+  one project folder** (the owner's decision, 2026-12-29: one agent works at a time, so no git worktree for each):
+  - Start with `git status`. Changes you didn't make are someone's unfinished work: read the handoff note, and ask the
+    owner before you touch them. Then `git fetch origin` and branch from the latest `origin/main`.
+  - Once your pull request is merged, go back with `git switch main && git pull --ff-only`, so the folder has the latest
+    code. The dev servers on ports `8788` and `5191` run from it: leave them running.
+  - Subagents share the folder when they only read, or when each has files of its own to change. Only the main agent
+    commits and switches branches, and it neither switches nor pulls while one is still reading. Ones that must change
+    the same files get a temporary worktree each, which the main agent merges in and removes. Never run the dev servers
+    or `npm run demo` from one: the demo clears the database of the folder it's run in, but fills the one behind port
+    `8788`.
   - Resolve any merge clashes in shared files (`PARITY.md`, `README.md`, `PLAN.md`, `AGENTS.md`) by keeping both sides.
   - Once local checks and the 4-gate review pass, push your PR branch explicitly (`git push -u origin HEAD:refs/heads/<branch>`),
     open a PR against `main`, watch all CI checks until green, and merge it as below.
@@ -154,8 +161,8 @@ agreed to.
 
 ## Handing over work in progress
 
-More than one agent works here (Claude Code and Antigravity), and neither can see the other's conversation: only what's
-in files. Finished work is in the code, the commits and the docs above; what's still in progress goes in
+The owner may switch agents (Claude Code and Antigravity) or start a new session, and neither can see an earlier
+conversation: only what's in files. Finished work is in the code, the commits and the docs above; what's still in progress goes in
 `.agents/rules/handoff.md`, which git ignores and both agents load at the start (Antigravity from `.agents/rules/`,
 Claude Code through `CLAUDE.local.md`).
 

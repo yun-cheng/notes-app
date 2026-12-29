@@ -9,7 +9,7 @@ const ME = 'u-me';
 const VAULT = 'v-chat';
 const CHAT = '42';
 const PEER = 42;
-const SINCE = 1_000_000;
+const SINCE = Date.now() - 3_600_000;
 const old = Date.now() - 60_000;
 
 const note = (id: string, words: string, extra: Partial<Card> = {}): Card =>
@@ -28,7 +28,7 @@ const note = (id: string, words: string, extra: Partial<Card> = {}): Card =>
   }) as Card;
 
 /** Cards, meta, media blobs, and a Telegram that answers as Telegram does, kept in memory. */
-function setUp(cards: Card[], blobs: Record<string, Blob> = {}, extraDeps: Partial<WriteDeps> = {}) {
+function setUp(cards: Card[], blobs: Record<string, Blob> = {}, extraDeps: Partial<WriteDeps> = {}, since = SINCE) {
   const byId = new Map(cards.map((c) => [c.id, c]));
   const meta = new Map<string, unknown>();
   const mediaBlobs = new Map(Object.entries(blobs));
@@ -68,7 +68,7 @@ function setUp(cards: Card[], blobs: Record<string, Blob> = {}, extraDeps: Parti
   const w = startWriteBack(
     client as never,
     { repo, photos, accountId: ME, cards: () => byId, onCards: () => () => undefined, tell: (t) => told.push(t), ...extraDeps },
-    async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since: SINCE } }),
+    async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since } }),
     async () => undefined,
   );
   running.push(w);
@@ -114,6 +114,36 @@ describe('writing back to Telegram', () => {
     expect(client.sendMedia).not.toHaveBeenCalled();
     expect(client.sendMediaGroup).not.toHaveBeenCalled();
     expect(byId.get('copy')!.telegram).toBeUndefined();
+  });
+
+  it('keeps back entries over a day old, whatever made them look new, and says so once', async () => {
+    const old = Date.now() - 25 * 3_600_000;
+    const { client, told, pass } = setUp([note('a', 'Old', { createdAt: old }), note('b', 'Older', { createdAt: old - 1 }), note('blank', '', { createdAt: old }), note('c', 'New')], {}, {}, old - 10);
+    await pass();
+    await pass();
+    expect(client.sendText).toHaveBeenCalledTimes(1);
+    expect(client.sendText).toHaveBeenCalledWith(PEER, { text: 'New', entities: [] }, expect.anything());
+    expect(told).toEqual(['2 entries written over a day ago weren’t sent to Telegram.']);
+  });
+
+  it('holds back a flood of waiting entries, and says so once', async () => {
+    const at = Date.now() - 20 * 60_000;
+    const { client, told, pass } = setUp([...Array.from({ length: 31 }, (_, i) => note(`w${i}`, `Waiting ${i}`, { createdAt: at })), note('new', 'New', { createdAt: Date.now() - 5_000 })]);
+    await pass();
+    await pass();
+    expect(client.sendText).toHaveBeenCalledTimes(1);
+    expect(client.sendText).toHaveBeenCalledWith(PEER, { text: 'New', entities: [] }, expect.anything());
+    expect(told).toEqual(['31 entries were waiting to go to Telegram at once, so they weren’t sent.']);
+  });
+
+  it('writes nothing while the owner has it switched off, and catches up once it’s on', async () => {
+    let on = false;
+    const { client, pass } = setUp([note('a', 'Hello')], {}, { allowed: async () => on });
+    await pass();
+    expect(client.sendText).not.toHaveBeenCalled();
+    on = true;
+    await pass();
+    expect(client.sendText).toHaveBeenCalledTimes(1);
   });
 
   it('edits one’s own message once its words change, and sends a reaction, not someone else’s words', async () => {

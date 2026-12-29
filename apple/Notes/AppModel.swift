@@ -318,6 +318,7 @@ final class AppModel {
 
     private func loadFeaturesCache() {
         featuresVersion += 1
+        featuresAskedAt = nil
         guard let id = account?.id else { features = FeatureFlags.defaultState(); return }
         if let data = UserDefaults.standard.data(forKey: Self.featuresKey(for: id)),
            let decoded = try? JSONDecoder().decode(UserFeaturesState.self, from: data) {
@@ -342,6 +343,23 @@ final class AppModel {
     }
 
     func isFeatureEnabled(_ key: String) -> Bool { features.isEnabled(key) }
+
+    @ObservationIgnored private var featuresAskedAt: Date?
+
+    /// Whether a feature is on, asking the server again when its last answer is over five minutes old: for what can't be
+    /// taken back, such as writing to Telegram, so switching it off in /admin stops apps already open within minutes.
+    /// Offline, the last answer holds.
+    func stillAllowed(_ key: String) async -> Bool {
+        if let accId = account?.id, featuresAskedAt.map({ Date().timeIntervalSince($0) > 5 * 60 }) ?? true {
+            featuresAskedAt = Date()
+            let version = featuresVersion
+            if let remote = try? await api.features(), account?.id == accId, featuresVersion == version {
+                features = remote
+                saveFeaturesCache(remote, for: accId)
+            }
+        }
+        return isFeatureEnabled(key)
+    }
 
     func updateFeatures(overrides: [String: Bool]? = nil, goals: [String]? = nil) {
         guard let accId = account?.id else { return }

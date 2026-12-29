@@ -520,12 +520,14 @@ extension AppModel {
     func startFrom(_ template: Card, window: WindowState? = nil) {
         let fields = template.fromTemplate(today: today)
         let vault = template.vaultId
+        let me = author(forVault: vault)
         perform { repo in
             let tags = fields["tags"]?.arrayValue?.compactMap(\.stringValue) ?? []
             let pages = fields["pages"]?.arrayValue ?? []
             var extra: [String: JSONValue] = [:]
             if let c = fields["color"] { extra["color"] = c }
             if let p = fields["preview"] { extra["preview"] = p }
+            if let me { extra["author"] = me.json }
             let card = try await repo.createEntry(
                 todo: fields["type"] == "todo", title: fields["title"]?.stringValue ?? "", content: fields["content"] ?? Doc.empty, pages: pages, tags: tags,
                 vaultId: vault, extra: extra)

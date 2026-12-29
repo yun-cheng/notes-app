@@ -157,7 +157,7 @@ public enum FeatureFlags {
         FeatureMeta(
             key: telegramSync,
             title: "Telegram Live Sync (global)",
-            description: "Developer kill switch for Telegram live sync UI.",
+            description: "Off stops every app writing to Telegram, within minutes: new messages, edits, reactions and deletes.",
             userToggleable: false
         ),
         FeatureMeta(

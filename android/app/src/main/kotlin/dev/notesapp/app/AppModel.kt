@@ -291,6 +291,29 @@ class AppModel(internal val context: Context, val site: String) {
 
     fun isFeatureEnabled(key: String): Boolean = features.isEnabled(key)
 
+    private var featuresAskedAt = 0L
+
+    /**
+     * Whether a feature is on, asking the server again when its last answer is over five minutes old: for what can't be
+     * taken back, such as writing to Telegram, so switching it off in /admin stops apps already open within minutes.
+     * Offline, the last answer holds.
+     */
+    suspend fun stillAllowed(key: String): Boolean = withContext(Dispatchers.Main) {
+        val accId = account?.id
+        val now = System.currentTimeMillis()
+        if (accId != null && now - featuresAskedAt > 5 * 60_000L) {
+            featuresAskedAt = now
+            val version = featuresVersion
+            // Not held up by a server that doesn't answer.
+            val remote = kotlinx.coroutines.withTimeoutOrNull(5_000) { runCatching { withContext(Dispatchers.IO) { api.features() } }.getOrNull() }
+            if (remote != null && account?.id == accId && featuresVersion == version) {
+                features = remote
+                Settings.saveFeaturesCache(accId, remote)
+            }
+        }
+        isFeatureEnabled(key)
+    }
+
     fun updateFeatures(overrides: Map<String, Boolean>? = null, goals: List<String>? = null) {
         val accId = account?.id ?: return
         val prev = features
@@ -1828,6 +1851,7 @@ class AppModel(internal val context: Context, val site: String) {
         AttachmentKeeper.trash.value = emptyList()
         spaceEventsCache.clear()
         featuresVersion++
+        featuresAskedAt = 0L
         features = dev.notesapp.core.FeatureFlags.defaultState()
         loaded = false
         preview = null

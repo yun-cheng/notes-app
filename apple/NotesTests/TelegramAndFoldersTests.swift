@@ -19,6 +19,17 @@ final class TelegramAndFoldersTests: XCTestCase {
         }
     }
 
+    func testSwitchingTelegramOffReachesAnAppAlreadyOpen() async throws {
+        server.withState { $0.features.resolved[FeatureFlags.telegramSync] = false }
+        let allowed = await model.stillAllowed(FeatureFlags.telegramSync)
+        XCTAssertFalse(allowed)
+
+        // Its answer is kept for a few minutes rather than asked for before each message.
+        server.withState { $0.features.resolved[FeatureFlags.telegramSync] = true }
+        let again = await model.stillAllowed(FeatureFlags.telegramSync)
+        XCTAssertFalse(again)
+    }
+
     func testChatFoldersSaveSyncAndTelegramFolderHelper() async throws {
         let account = server.snapshot().account
         let tgVault = FakeNotesHttpServer.makeVault(

@@ -15,6 +15,7 @@ import { canBringIn, telegramCardId, telegramMessages, type TelegramChat, type T
 import type { Card, CardAuthor, JSONNode, Vault } from '../domain/types';
 import { VaultClosed, type PhotoService } from '../photos/service';
 import { isSealed, type CardRepository } from '../storage/repository';
+import { stillAllowed } from '../state/features';
 import { deleteTelegramSyncedLink, fetchTelegramSyncedLinks, upsertTelegramSyncedLink } from '../sync/http';
 import { reconcileSyncedLinks, startTelegramCoordinator } from './coordinator';
 import { DELETING_KEY, LINKED_KEY } from './deleting';
@@ -1138,6 +1139,7 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     {
       ...deps,
       canWrite: coordinator.canUploadMedia,
+      allowed: () => stillAllowed('telegram_sync'),
       isAutoDeleteVault: (vid) => !!deps.vaults().find((v) => v.id === vid)?.chat?.autoDeleteSeconds,
       onError,
     },

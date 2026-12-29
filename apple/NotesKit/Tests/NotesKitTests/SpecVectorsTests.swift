@@ -907,6 +907,46 @@ import Testing
         let spaces: [Space], folders: [ChatFolder], tabs: [TabsCase], cases: [Case], about: [About]
     }
 
+    private struct TelegramSendFile: Decodable {
+        struct Case: Decodable {
+            let name: String
+            let card: [String: JSONValue]
+            let deleted: Bool?
+            let autoDelete: Bool?
+            let expected: String?
+        }
+        struct Waiting: Decodable {
+            struct Group: Decodable { let count: Int; let createdAt: Int64; let batch: String? }
+            let name: String, groups: [Group], held: Int
+        }
+        let me: String
+        let since: Int64
+        let now: Int64
+        let cases: [Case]
+        let waiting: [Waiting]
+    }
+
+    @Test func matchesTelegramSendVectors() throws {
+        let v = try Self.loadVector("telegram-send.json", as: TelegramSendFile.self)
+        #expect(!v.cases.isEmpty)
+        for c in v.cases {
+            let card = Card(id: "c", vaultId: "v", updatedAt: v.now, deleted: c.deleted == true, seq: 1, payload: c.card)
+            let why = TelegramSendRule.whyNot(card, me: v.me, since: v.since, now: v.now, autoDelete: c.autoDelete == true)
+            #expect(why?.rawValue == c.expected, "\(c.name)")
+        }
+        #expect(!v.waiting.isEmpty)
+        for w in v.waiting {
+            let waiting = w.groups.enumerated().flatMap { i, g in
+                (0..<g.count).map { n in
+                    var payload: [String: JSONValue] = ["type": "note", "createdAt": .int(g.createdAt)]
+                    if let batch = g.batch { payload["batch"] = .string(batch) }
+                    return Card(id: "\(i)-\(n)", vaultId: "v", updatedAt: v.now, deleted: false, seq: 1, payload: payload)
+                }
+            }
+            #expect(TelegramSendRule.heldAsTooMany(waiting, now: v.now).count == w.held, "\(w.name)")
+        }
+    }
+
     @Test func matchesSpacePickerVectors() throws {
         let v = try Self.loadVector("space-picker.json", as: SpacePickerFile.self)
         #expect(!v.tabs.isEmpty && !v.cases.isEmpty && !v.about.isEmpty)

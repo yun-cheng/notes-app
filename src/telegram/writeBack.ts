@@ -1,5 +1,4 @@
 import { Long, type InputMediaLike, type Message, type TelegramClient } from '@mtcute/web';
-import { isConflictCopy } from '../domain/conflictCopy';
 import { telegramCardId } from '../domain/telegramImport';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import { isSealed, type CardRepository } from '../storage/repository';
@@ -14,6 +13,7 @@ import {
   type MediaReader,
   type OutgoingMedia,
 } from './mediaOut';
+import { heldAsTooMany, heldForAge, heldForNumber, whyNotSent } from './sendRule';
 import { myReactions, randomIdHex, telegramText, textKey, type TelegramText } from './toTelegram';
 
 /**
@@ -49,6 +49,8 @@ export interface WriteDeps {
   isVaultSealed?: (vaultId: string) => boolean;
   /** Returns true when a space has disappearing auto-delete enabled (never mirror ephemeral spaces to Telegram). */
   isAutoDeleteVault?: (vaultId: string) => boolean;
+  /** Whether the owner still lets the apps write to Telegram (the `telegram_sync` switch in /admin). */
+  allowed?: () => Promise<boolean>;
   /** Called on fatal runtime RPC errors (e.g. AUTH_KEY_UNREGISTERED / SESSION_REVOKED) so live sync can sign off cleanly. */
   onError?: (err: unknown) => void;
 }
@@ -271,6 +273,8 @@ export function startWriteBack(
     const linked = await links();
     const byVault = new Map(Object.entries(linked).map(([chatId, l]) => [l.vault, { chatId, ...l }]));
     if (!byVault.size) return;
+    // Switched off, nothing is lost: the next look, at most half a minute away, finds it all again.
+    if (deps.allowed && !(await deps.allowed())) return;
     const known = await readMeta<Known>(KNOWN_KEY);
     // Only what this pass learnt is written back, over what's kept by then (`heard` may have written meanwhile).
     const learnt: Known = {};
@@ -326,6 +330,37 @@ export function startWriteBack(
       }
       return false;
     };
+
+    // Which entries go to Telegram as new messages, decided before anything is sent.
+    const maySend = new Set<string>();
+    let heldOld = 0;
+    let heldMany = 0;
+    const waiting = new Map<string, Card[]>();
+    for (const card of cards.values()) {
+      const link = byVault.get(card.vaultId);
+      if (!link || vaultSealed(card.vaultId) || isSealed(card) || unsent[card.id]) continue;
+      const why = whyNotSent(card, { me: deps.accountId, since: link.since, now, autoDelete: !!deps.isAutoDeleteVault?.(card.vaultId) });
+      if (why && why !== 'copy' && why !== 'old') continue;
+      // A blank entry has nothing to send yet, or to say wasn't sent.
+      if (!isEntry(card) || (!telegramText(card).text && !extractOutgoingMedia(card).length && !card.location)) continue;
+      if (why) {
+        // Kept, so renaming a copy later doesn't make it new, and an old one is told of once.
+        markUnsent(card.id, why);
+        if (why === 'old') heldOld++;
+        continue;
+      }
+      maySend.add(card.id);
+      const chat = waiting.get(card.vaultId);
+      if (chat) chat.push(card);
+      else waiting.set(card.vaultId, [card]);
+    }
+    for (const chat of waiting.values()) {
+      for (const card of heldAsTooMany(chat, now)) {
+        markUnsent(card.id, 'too-many');
+        maySend.delete(card.id);
+        heldMany++;
+      }
+    }
 
     const replyIdFor = (card: Entry, chatId: string): number | undefined => {
       const target = card.replyTo ? cards.get(card.replyTo.id) : undefined;
@@ -399,10 +434,7 @@ export function startWriteBack(
     const pendingBatches = new Map<string, BatchEntry[]>();
     for (const card of cards.values()) {
       const link = byVault.get(card.vaultId);
-      if (!link || vaultSealed(card.vaultId) || isSealed(card)) continue;
-      if (card.type !== 'note' || !card.batch || card.deleted || card.service || card.template || card.telegram) continue;
-      if (isEphemeral(card) || isConflictCopy(card) || deps.isAutoDeleteVault?.(card.vaultId)) continue;
-      if (card.author?.id !== deps.accountId || card.createdAt < link.since || unsent[card.id]) continue;
+      if (!link || !maySend.has(card.id) || card.type !== 'note' || !card.batch) continue;
       const items = extractOutgoingMedia(card);
       if (items.length !== 1 || !isAlbumMedia(items[0])) continue;
       const key = `${card.vaultId}:${card.batch}`;
@@ -600,13 +632,7 @@ export function startWriteBack(
 
       // New: written here (or on another device) since the chat was linked, and not sent yet.
       if (!card.telegram) {
-        if (!mine || card.createdAt < link.since || unsent[card.id]) continue;
-        if (isEphemeral(card) || deps.isAutoDeleteVault?.(card.vaultId)) continue;
-        // Telegram has these words already, and renaming the copy later doesn't make them new.
-        if (isConflictCopy(card)) {
-          markUnsent(card.id, 'conflict_copy');
-          continue;
-        }
+        if (!maySend.has(card.id)) continue;
         const words = telegramText(card);
         const geoOnly = !words.text && !media.length && !!card.location;
         if (!words.text && !media.length && !geoOnly) continue;
@@ -804,6 +830,8 @@ export function startWriteBack(
     }
 
     await flushMeta();
+    if (heldOld) deps.tell(heldForAge(heldOld));
+    if (heldMany) deps.tell(heldForNumber(heldMany));
     if (!stopped && soonest < Infinity) schedule(soonest);
   }
 

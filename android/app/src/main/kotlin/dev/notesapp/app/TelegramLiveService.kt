@@ -81,7 +81,6 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.CardAuthor
 import dev.notesapp.core.CardType
 import dev.notesapp.core.ComingChatQueue
-import dev.notesapp.core.ConflictCopy
 import dev.notesapp.core.Doc
 import dev.notesapp.core.ExternalImporters
 import dev.notesapp.core.FavoriteSticker
@@ -99,6 +98,7 @@ import dev.notesapp.core.TelegramLiveUser
 import dev.notesapp.core.TelegramLocalLink
 import dev.notesapp.core.TelegramMtProtoClient
 import dev.notesapp.core.TelegramRpcException
+import dev.notesapp.core.TelegramSendRule
 import dev.notesapp.core.TelegramSessionState
 import dev.notesapp.core.TelegramSource
 import dev.notesapp.core.TelegramText
@@ -2166,6 +2166,8 @@ object TelegramLiveService {
         val accountId = model.accountId
         val rawLinks = TelegramLocalLinks.all(repoRef)
         if (rawLinks.isEmpty()) return TG_WRITE_IDLE_MS
+        // Switched off, nothing is lost: a later look finds it all again.
+        if (!model.stillAllowed(dev.notesapp.core.FeatureFlags.TELEGRAM_SYNC)) return TG_WRITE_IDLE_MS
         val allCards = model.index.byId
         fun stillSameSession(): Boolean = activeAccountId == accountId && model.accountId == accountId && model.repo === repoRef
         val writableVaultIds = rawLinks.values.map { it.vaultId }.filter { isWritableVault(model, model.vault(it)) }.toSet()
@@ -2193,6 +2195,35 @@ object TelegramLiveService {
             val deletingRemovals = mutableSetOf<String>()
             var soonest = TG_WRITE_IDLE_MS
             var needsRefresh = false
+
+            // Which entries go to Telegram as new messages, decided before anything is sent.
+            var heldOld = 0
+            var heldMany = 0
+            val autoDeleting = writableVaultIds.filter { (model.vault(it)?.chat?.autoDeleteSeconds ?: 0) > 0 }.toSet()
+            val waiting = mutableListOf<Card>()
+            for (card in allCards.values) {
+                val link = byVault[card.vaultId] ?: continue
+                if (card.vaultId !in writableVaultIds || card.id in unsent) continue
+                val why = TelegramSendRule.whyNot(card, accountId, link.since, now, autoDelete = card.vaultId in autoDeleting)
+                if (why != null && why != TelegramSendRule.NotSent.COPY && why != TelegramSendRule.NotSent.OLD) continue
+                // A blank entry has nothing to send yet, or to say wasn't sent.
+                if (TelegramToText.fromCard(card).text.isEmpty() && card.location == null && dev.notesapp.core.TelegramMediaOut.extract(card).isEmpty()) continue
+                if (why == null) {
+                    waiting.add(card)
+                    continue
+                }
+                // Kept, so renaming a copy later doesn't make it new, and an old one is told of once.
+                unsentUpdates[card.id] = why.key
+                if (why == TelegramSendRule.NotSent.OLD) heldOld++
+            }
+            val maySend = waiting.mapTo(mutableSetOf()) { it.id }
+            for (chat in waiting.groupBy { it.vaultId }.values) {
+                for (card in TelegramSendRule.heldAsTooMany(chat, now)) {
+                    unsentUpdates[card.id] = "too-many"
+                    maySend.remove(card.id)
+                    heldMany++
+                }
+            }
 
             suspend fun recordSent(
                 card: Card,
@@ -2351,11 +2382,7 @@ object TelegramLiveService {
             val handledBatchCards = mutableSetOf<String>()
             val pendingAlbumGroups = allCards.values
                 .filter { card ->
-                    val link = byVault[card.vaultId]
-                    link != null && card.vaultId in writableVaultIds && !card.deleted &&
-                        card.isEntry && !card.isService && !card.template && !card.batch.isNullOrBlank() &&
-                        dev.notesapp.core.TelegramMediaOut.isNewFromMe(card, accountId, link.since) && card.id !in unsent &&
-                        (card.media == "photo" || card.media == "video")
+                    card.id in maySend && !card.batch.isNullOrBlank() && (card.media == "photo" || card.media == "video")
                 }
                 .groupBy { "${it.vaultId}:${it.batch}" }
                 .filterValues { it.size > 1 }
@@ -2453,10 +2480,7 @@ object TelegramLiveService {
                 // 2. New entry written here since linking (text, media, stickers, or location)
                 val tg = card.telegram
                 if (tg == null) {
-                    if (card.id in unsent) continue
-                    // Renaming a kept copy later doesn't make its words new to Telegram.
-                    if (ConflictCopy.isOne(card)) unsentUpdates[card.id] = "conflict_copy"
-                    if (!dev.notesapp.core.TelegramMediaOut.isNewFromMe(card, accountId, link.since)) continue
+                    if (card.id !in maySend) continue
                     val words = TelegramToText.fromCard(card)
                     val mediaItems = dev.notesapp.core.TelegramMediaOut.extract(card)
                     val loc = card.location
@@ -2588,6 +2612,8 @@ object TelegramLiveService {
                     }
                 }
             }
+            if (heldOld > 0) sayOnMain(TelegramSendRule.heldForAge(heldOld))
+            if (heldMany > 0) sayOnMain(TelegramSendRule.heldForNumber(heldMany))
             if (needsRefresh && stillSameSession()) {
                 withContext(Dispatchers.Main) {
                     if (stillSameSession()) {

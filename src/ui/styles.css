@@ -336,6 +336,9 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .btn--danger-solid { background: var(--alert); border-color: var(--alert); color: var(--on-accent); }
 .btn--danger-solid:hover:not(:disabled) { filter: brightness(1.08); }
 .button-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+/* A press is the button's own, never its icon's: a browser drops the click when what was pressed is gone by the time it's
+   let go, as a photo's placeholder is once the photo comes. */
+:is(button, a) svg { pointer-events: none; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none; border-radius: 9px; color: var(--muted); }
 .icon-btn:hover { background: var(--sunken); color: var(--text); }
 .icon-btn.is-active { color: var(--accent); background: var(--accent-soft); }

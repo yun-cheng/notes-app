@@ -21,6 +21,7 @@ import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
 import { clearFeedCommentsCache } from '../ui/feedCommentsCache';
 import { clearFeedDigestCache } from '../ui/feedDigestCache';
+import { clearFeedPasses } from '../ui/feedPasses';
 import { resetFeedSpaceSession } from '../ui/feedSpaceSession';
 import { resetSpaceHistory } from '../ui/spaceHistory';
 import { forgetFolderScope, setFolderScopeAccount } from '../ui/folderScope';
@@ -202,6 +203,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearFeedAutoSummarizePrefsCache(leaving);
       clearFeedCommentsCache(leaving);
       clearFeedDigestCache(leaving);
+      clearFeedPasses(leaving);
       resetFeedSpaceSession(leaving);
       resetSpaceHistory();
       clearFeedReadState(leaving);
@@ -238,6 +240,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearFeedAutoSummarizePrefsCache(account.id);
       clearFeedCommentsCache(account.id);
       clearFeedDigestCache(account.id);
+      clearFeedPasses(account.id);
       resetFeedSpaceSession(account.id);
       resetSpaceHistory();
       clearFeedReadState(account.id);

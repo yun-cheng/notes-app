@@ -1649,7 +1649,7 @@ export const sendFeedFeedback = (cardId: string, signal: FeedFeedbackSignal, acc
   );
 
 export const sendFeedFeedbackBatch = (
-  events: { cardId: string; signal: FeedFeedbackSignal }[],
+  events: { cardId: string; signal: FeedFeedbackSignal; passed?: true }[],
   opts: { keepalive?: boolean } = {},
   accountId?: string | null,
 ) =>

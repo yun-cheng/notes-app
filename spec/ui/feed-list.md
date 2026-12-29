@@ -1,5 +1,5 @@
 ---
-status: final
+status: draft
 code:
   - src/ui/FeedNewsroom.tsx
   - src/ui/pages/journal.tsx
@@ -11,6 +11,8 @@ code:
   - src/ui/feedSpaceSession.ts
   - src/domain/feedDisplay.ts
   - src/domain/feedFilters.ts
+  - src/domain/feedPasses.ts
+  - src/ui/feedPasses.ts
 features:
   - features/feed-ai-summaries
   - features/feed-likes-and-bookmarks
@@ -90,6 +92,15 @@ Chips, in order. A chip shows its name until something other than its default is
   One read on another device goes as the app is opened, if you're at the top; after that it's only marked.
 - **Order in For You:** highest score first, with a few picks from outside your taste, then frozen: opening, liking and syncing in the background never move a
   post. New ones go to the end. Refresh, Sync feeds, a new filter, Boost or Less under ★, and the taste check-in rank again.
+- **Scrolled past, not opened:** a post that was on screen for 1.5 seconds in For You, High Signal or Explore and then left past the
+  top goes lower in For You, from the next time it's ranked: once, below unseen ones like it (−12); twice, clearly lower (−35);
+  three times or more, below nearly all that's unseen (−120), but never hidden. A post counts once between two refreshes, however
+  often it's scrolled over. ★ always says so: "Scrolled past once", "Scrolled past twice", "Scrolled past 3 times or more". 20 or
+  more new comments since, and half as many again as it had, take one time off. After 10 days it no longer counts. Opened, liked,
+  saved and pinned posts don't go lower, and passed ones aren't among the picks from outside your taste. A story of several posts
+  goes by the one shown. It follows the account to its other devices, where a feed opened before shows it from the next refresh;
+  Reset learned signals clears it. The Mac, iPhone and Android apps neither count nor show it yet.
+- **Scrolling, or opening a post, before a refresh is done** keeps the order on screen; the answer still on its way counts the next time.
 - **Refresh feed** syncs with our server, drops read posts, ranks again and goes to the top. It doesn't ask the sources for
   posts: Sync feeds does.
 - **The round buttons** show once scrolled 400px. Refresh also shows, with a dot, whenever read posts are waiting to go.
@@ -120,7 +131,10 @@ Chips, in order. A chip shows its name until something other than its default is
 ## Deliberate choices
 
 - The order never moves under the reader: opening or voting changes neither scores nor places, and a read post isn't pulled
-  away mid-scroll.
+  away mid-scroll. That goes for scrolling past too: it counts from the next refresh.
+- Posts scrolled past go lower rather than away, so that a refresh starts with what hasn't been seen (the owner's idea, 2026-12-30).
+  Only For You does this: Latest stays by date, and High Signal and Explore keep their own order for now.
+- Scrolling past one post again and again counts against that post alone. Its board, author and topic learn from the first time only.
 - Refresh and Sync are two actions.
 - Saved shows read posts too, unless Read is picked, which shows only those.
 - Titles don't change colour when pointed at, since the whole card opens.

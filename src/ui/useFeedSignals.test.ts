@@ -6,6 +6,8 @@ import {
   queueFeedSignal,
   resetFeedSignalsSession,
   setFeedSignalsAccount,
+  settleFeedSignals,
+  startFeedPassRound,
 } from './useFeedSignals';
 
 vi.mock('../sync/http', () => ({
@@ -104,5 +106,64 @@ describe('useFeedSignals expand_summary & anti-skip behavior', () => {
     }
     await vi.advanceTimersByTimeAsync(5_000);
     expect(sendFeedFeedbackBatch).not.toHaveBeenCalled();
+  });
+
+  it('counts scrolling past a post once until the feed is refreshed, and never once it was opened', async () => {
+    expect(queueFeedSignal('card-1', 'skip')).toBe(true);
+    expect(queueFeedSignal('card-1', 'skip')).toBe(false);
+    await flushFeedSignals();
+    startFeedPassRound(['card-1']);
+    expect(queueFeedSignal('card-1', 'skip')).toBe(true);
+    queueFeedSignal('card-1', 'open');
+    startFeedPassRound(['card-1']);
+    expect(queueFeedSignal('card-1', 'skip')).toBe(false);
+    // Refreshing one space leaves the others' posts counted.
+    expect(queueFeedSignal('card-2', 'skip')).toBe(true);
+    startFeedPassRound(['card-1']);
+    expect(queueFeedSignal('card-2', 'skip')).toBe(false);
+    // A refresh lets a post be passed again, not opened again.
+    expect(queueFeedSignal('card-1', 'open')).toBe(false);
+  });
+
+  it('waits before a refresh for all that is queued and on its way', async () => {
+    let answerFirst = () => {};
+    vi.mocked(sendFeedFeedbackBatch).mockImplementationOnce(
+      () => new Promise((resolve) => (answerFirst = () => resolve({ profile: null, processed: 20 } as never))),
+    );
+    for (let i = 0; i < 50; i++) queueFeedSignal(`card-${i}`, 'skip');
+    let settled = false;
+    const settling = settleFeedSignals().then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    answerFirst();
+    await settling;
+    const sent = vi.mocked(sendFeedFeedbackBatch).mock.calls.flatMap(([batch]) => batch);
+    expect(new Set(sent.map((e) => e.cardId)).size).toBe(50);
+  });
+
+  it('does not hang when signed-in state was reset while a batch was on its way', async () => {
+    vi.mocked(sendFeedFeedbackBatch).mockImplementationOnce(() => new Promise(() => {}));
+    queueFeedSignal('card-1', 'skip');
+    void flushFeedSignals();
+    resetFeedSignalsSession();
+    for (const id of ['card-2', 'card-3']) {
+      queueFeedSignal(id, 'skip');
+      void flushFeedSignals();
+    }
+    await settleFeedSignals();
+    const sent = vi.mocked(sendFeedFeedbackBatch).mock.calls.flatMap(([batch]) => batch.map((e) => e.cardId));
+    expect(sent).toEqual(['card-1', 'card-2', 'card-3']);
+  });
+
+  it('gives up waiting after two seconds, so a refresh is never stuck', async () => {
+    vi.useFakeTimers();
+    vi.mocked(sendFeedFeedbackBatch).mockImplementationOnce(() => new Promise(() => {}));
+    queueFeedSignal('card-1', 'skip');
+    let settled = false;
+    void settleFeedSignals().then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(settled).toBe(true);
   });
 });

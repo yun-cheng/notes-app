@@ -6,6 +6,7 @@ import type { SettingsChange } from '../domain/settingsChanges';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
 import type { FeedBoardDiscovery } from '../domain/feedAdaptive';
 import type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile } from '../domain/feedDigest';
+import type { FeedPass } from '../domain/feedPasses';
 import type { PttComment } from '../domain/pttParser';
 import type { ShortMediaHost } from '../domain/shortMediaLink';
 import type { AiAccess, CardRecord, FeedPlatform, Vault } from '../domain/types';
@@ -742,6 +743,8 @@ export interface FeedDigestStateResponse {
   votes: Record<string, -1 | 0 | 1>;
   /** Per-user bookmarked/saved feed posts (`cardId -> savedAt` epoch ms). */
   saved?: Record<string, number>;
+  /** Posts scrolled past without being opened, the latest first (`cardId -> how often`). */
+  passes?: Record<string, FeedPass>;
   unenrichedCount: number;
   usage: FeedAiUsage;
   aiAvailable: boolean;

@@ -3347,6 +3347,105 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(askRes.status).toBe(200);
   });
 
+  it('counts how often a post was scrolled past, once for each refresh, and forgets it once it is opened, liked or saved', async () => {
+    const start = Date.parse('2026-12-30T12:00:00Z');
+    const { signIn, call, db, advance } = setup({ startAt: start });
+    const ann = await signIn('passes');
+    const bob = await signIn('passes-other');
+    const { id: vaultId } = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Passes', chat: { feed: { enabled: true } } }) }, ann.cookie)
+    ).json()) as { id: string };
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(vaultId).run();
+    const { token } = (await (
+      await call(`/api/vaults/${vaultId}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT' }) }, ann.cookie)
+    ).json()) as { token: string };
+    const items = [1, 2, 3, 4, 5].map((n) => ({
+      externalId: `pass-${n}`,
+      platform: 'ptt',
+      pttBoard: 'Stock',
+      author: 'chipguru',
+      title: `[新聞] Post ${n}`,
+      text: `Words of post ${n}`,
+      url: `https://www.ptt.cc/bbs/Stock/M.176652000${n}.A.00${n}.html`,
+      publishedAt: start - n * 60_000,
+    }));
+    const { cardIds } = (await (
+      await call('/api/feeds/push', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ items }) })
+    ).json()) as { cardIds: string[] };
+    const [passed, opened, liked, saved, untouched] = cardIds;
+    const comments = (id: string, n: number) =>
+      db.prepare(`UPDATE cards SET payload = json_set(payload, '$.feed.pttCommentCount', ?) WHERE id = ?`).bind(n, id).run();
+    await comments(passed, 12);
+
+    const batch = async (events: { cardId: string; signal: string; passed?: boolean }[]) =>
+      (await (await call('/api/feeds/feedback/batch', { method: 'POST', body: JSON.stringify({ events }) }, ann.cookie)).json()) as {
+        processed: number;
+        profile: FeedDigestStateResponse['profile'];
+      };
+    const skip = (...ids: string[]) => batch(ids.map((cardId) => ({ cardId, signal: 'skip', passed: true })));
+    const passes = async (cookie = ann.cookie, query = `?vaultId=${vaultId}`) =>
+      ((await (await call(`/api/feeds/digest${query}`, {}, cookie)).json()) as FeedDigestStateResponse).passes;
+
+    const first = await skip(passed, opened, liked, saved);
+    expect(first.processed).toBe(4);
+    expect(await passes()).toMatchObject({ [passed]: { times: 1, comments: 12 }, [opened]: { times: 1, comments: null } });
+    expect(await passes()).not.toHaveProperty(untouched);
+    expect(await passes(ann.cookie, '')).toHaveProperty(passed);
+    expect(await passes(bob.cookie, '')).toEqual({});
+
+    // An app that doesn't say it left past the top teaches as before, but doesn't lower the post.
+    const taught = await batch([{ cardId: untouched, signal: 'skip' }]);
+    expect(taught.processed).toBe(1);
+    expect(await passes()).not.toHaveProperty(untouched);
+
+    // The same one sent twice counts once, and doesn't put off the next.
+    advance(45_000);
+    await skip(passed);
+    expect((await passes())?.[passed].times).toBe(1);
+
+    // Later it counts again, but teaches nothing more about the author or board.
+    advance(30_000);
+    await comments(passed, 15);
+    const second = await skip(passed);
+    expect(second.processed).toBe(0);
+    expect(second.profile.learnedAuthors).toEqual(taught.profile.learnedAuthors);
+    expect(second.profile.sourceStats).toEqual(taught.profile.sourceStats);
+    expect((await passes())?.[passed]).toEqual({ times: 2, comments: 15 });
+
+    // It stops at three, and is written again only when many comments came.
+    const row = () =>
+      db.prepare(`SELECT passes, passed_at, passed_comments FROM feed_feedback WHERE user_id = ? AND card_id = ?`).bind(ann.user.id, passed).first();
+    advance(10 * 60_000);
+    await skip(passed);
+    const third = await row();
+    expect(third).toMatchObject({ passes: 3 });
+    advance(10 * 60_000);
+    await skip(passed);
+    expect(await row()).toEqual(third);
+    await comments(passed, 80);
+    await skip(passed);
+    expect(await row()).toMatchObject({ passes: 3, passed_comments: 80 });
+
+    // Too long ago, it isn't lowered any more, until it's passed again.
+    advance(11 * 86_400_000);
+    expect(await passes()).not.toHaveProperty(passed);
+    await skip(passed);
+    expect((await passes())?.[passed].times).toBe(3);
+
+    // Opened, liked or saved, it's no longer one that was passed.
+    await batch([{ cardId: opened, signal: 'open' }]);
+    for (const [cardId, signal] of [[liked, 'vote_up'], [saved, 'save']]) {
+      expect((await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId, signal }) }, ann.cookie)).status).toBe(200);
+    }
+    advance(10 * 60_000);
+    await skip(opened, liked);
+    expect(Object.keys((await passes()) ?? {})).toEqual([passed]);
+
+    // Resetting what was learned forgets it too.
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ resetLearned: true }) }, ann.cookie);
+    expect(await passes()).toEqual({});
+  });
+
   it('learns from expand_summary in feedback & batch without counting as read, deduplicates repeats, and suppresses skips', async () => {
     const start = Date.parse('2026-12-24T12:00:00Z');
     const ai: AiBinding = {

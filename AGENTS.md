@@ -191,6 +191,18 @@ Features here interact heavily. Before changing any route, sync path, or client 
 - **Multi-account & `<StrictMode>` lifecycles:** Every browser async task (timers, fetches, drafts, translations,
   reports, SSE, Telegram live, IndexedDB reads) must cancel or re-check active account/mount state after every `await`
   and survive React `<StrictMode>` unmount/remount (`DexieStore.close()` reopens lazily).
+- **What can't be taken back** (the owner's rule, 2026-12-29, after 32 old entries were posted to real Telegram chats):
+  anything the app does by itself that reaches other people (a message, push or email), deletes for good, or changes
+  someone's account elsewhere has all of these before it ships, on every platform that does it:
+  1. **One rule for whether it may**, a pure function that says no when unsure (no author, no date, an unknown state),
+     with the same cases on every platform in `spec/vectors/`, the ones that must be refused too.
+  2. **A limit on harm:** nothing old is acted on as if new, a sudden flood stops itself, and the person is told what
+     was held back. Doing nothing and saying so beats doing the wrong thing.
+  3. **An off switch that works:** a flag in `/admin` that stops it in apps already installed and open (`stillAllowed`),
+     tried in a test. One that only hides a setting isn't one.
+  4. **A test of a second device, a retry and a restart**, as that's where the same thing gets done twice.
+  A change to sync, authors, dates or conflict handling is reviewed against each of these actions, as they read what it
+  writes. `src/telegram/sendRule.ts` is the example to follow.
 - **External URLs, untrusted archives & D1 limits:** Server-side fetches (`unfurl`, `fetch-image`, Web Push) must
   enforce `isPublicWebUrl`, `redirect: 'manual'`, and timeouts; service-worker notification clicks must stay
   same-origin; ZIP/backup imports must validate structure and cap count/uncompressed size before inflation; variable-size

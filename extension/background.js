@@ -4446,11 +4446,14 @@ function recordPassiveDcardAlert({ kind, target, status, message, needsVerificat
 export function handleExtensionRuntimeMessage(msg, sender, sendResponse) {
   if (!chrome?.runtime?.id || sender?.id !== chrome.runtime.id) return false;
   if (msg?.type === 'NOTES_PUSH_ITEMS' && typeof msg.platform === 'string' && Array.isArray(msg.items)) {
-    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+    // A page being left is no longer the tab's frame 0, though it was when it sent this.
+    const leaving = sender?.documentLifecycle === 'cached' || sender?.documentLifecycle === 'pending_deletion';
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0 && !leaving) {
       sendResponse({ error: 'Only top-level frames may push feed items.' });
       return false;
     }
-    const senderPlatform = detectPlatformFromTabUrl(sender?.tab?.url || sender?.url || '');
+    // The page's own address first: a tab that's leaving may already have the next one's.
+    const senderPlatform = detectPlatformFromTabUrl(sender?.url || sender?.tab?.url || '');
     if (!senderPlatform || senderPlatform !== msg.platform) {
       sendResponse({ error: 'Sender tab origin does not match push platform.' });
       return false;

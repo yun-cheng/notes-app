@@ -426,6 +426,11 @@
     };
   }
 
+  /** Chrome drops the reply, not what was sent, when the page is kept for the Back button. */
+  function isReplyDropped(errMsg) {
+    return /back\/forward cache/i.test(errMsg);
+  }
+
   function flushPassivePushQueue() {
     passiveFlushTimer = null;
     if (!dcardPassiveEnabled || autoPausedOnFatal || passivePushQueue.size === 0) return;
@@ -443,7 +448,7 @@
     safeSendRuntimeMessage({ type: 'NOTES_PUSH_ITEMS', platform: 'dcard', items: batch, source: 'passive' }, (res, errMsg) => {
       inFlight = false;
       if (errMsg) {
-        errorStreak = Math.min(errorStreak + 1, 6);
+        if (!isReplyDropped(errMsg)) errorStreak = Math.min(errorStreak + 1, 6);
         return;
       }
       if (res && !res.error) {
@@ -470,6 +475,19 @@
     if (document.visibilityState !== 'visible' || errorStreak > 0 || passiveFlushTimer === null) return;
     clearTimeout(passiveFlushTimer);
     passiveFlushTimer = setTimeout(flushPassivePushQueue, OPEN_POST_FLUSH_MS);
+  }
+
+  /** Hiding a tab also comes before closing or reloading it, when the timer would never run. */
+  function sendBeforeLeaving() {
+    if (document.visibilityState !== 'hidden' || errorStreak > 0 || passiveFlushTimer === null) return;
+    if (inFlight) {
+      // A copy, in case the tab is closing. The timer still sends these, as the server may drop one of two sends at once.
+      const batch = [...passivePushQueue.values()].filter(shouldSendItem);
+      if (batch.length) safeSendRuntimeMessage({ type: 'NOTES_PUSH_ITEMS', platform: 'dcard', items: batch, source: 'passive' });
+      return;
+    }
+    clearTimeout(passiveFlushTimer);
+    flushPassivePushQueue();
   }
 
   function schedulePassivePush(minDelayMs = 0) {
@@ -630,6 +648,7 @@
       if (!data || data.channel !== PASSIVE_CHANNEL) return;
       handlePassiveMessage(data);
     });
+    document.addEventListener('visibilitychange', sendBeforeLeaving);
     // PASSIVE_READY_CHANNEL is posted inside refreshAutoSetting() once `dcardPassiveEnabled` is read from storage
     // so startup preReadyQueue replays are never dropped while `dcardPassiveEnabled` is still false.
   }
@@ -2032,7 +2051,7 @@
       safeSendRuntimeMessage({ type: 'NOTES_PUSH_ITEMS', platform, items: batch, source: forceAll ? 'manual' : 'auto' }, (res, errMsg) => {
         inFlight = false;
         if (errMsg) {
-          errorStreak = Math.min(errorStreak + 1, 6);
+          if (!isReplyDropped(errMsg)) errorStreak = Math.min(errorStreak + 1, 6);
           resolve({ platform, found: items.length, error: errMsg });
           return;
         }

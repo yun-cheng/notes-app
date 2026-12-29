@@ -2334,6 +2334,8 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
     if (url.searchParams.has('_rsc')) {
       return route.fulfill({ contentType: 'text/x-component', body: pageData('262654766', body) });
     }
+    const floor = Number(url.searchParams.get('nextKey')?.match(/^floor-(\d+)$/)?.[1]);
+    if (floor) return route.fulfill({ json: { items: [comment(floor, '再往下的')] } });
     if (url.pathname.includes('commentRanking')) return route.fulfill({ json: { items: [comment(31, '往下捲的')], nextKey: 'k2' } });
     if (url.pathname.includes('/api/v3/')) return route.fulfill({ json: { items: [comment(1, '最舊的')] } });
     return route.fulfill({
@@ -2361,7 +2363,9 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
             sendMessage: (msg: { type: string; items?: unknown[] }, cb?: (r: unknown) => void) => {
               sent.push(msg.type);
               if (msg.type === 'NOTES_PUSH_ITEMS') pushed.push(...(msg.items ?? []));
-              cb?.({ ok: true });
+              const { held } = window as unknown as { held?: ((reply?: unknown) => void)[] };
+              if (held) held.push((reply) => cb?.(reply));
+              else cb?.({ ok: true });
             },
           },
           storage: {
@@ -2409,6 +2413,59 @@ test('Browser extension reads the comments that come inside a Dcard post, opened
     await page.clock.runFor(16_000);
     expect(await floors('262655534')).toEqual([1, 2, 7, 31]);
   }).toPass();
+
+  // Leaving right after scrolling sends what came at once: a closed tab never gets to its timer.
+  const setVisibility = (value: 'visible' | 'hidden') =>
+    page.evaluate((v) => {
+      Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, value);
+  const scrollTo = (floor: number) =>
+    page.evaluate((n) => fetch(`/service/api/v2/commentRanking/posts/262655534/comments?nextKey=floor-${n}`), floor);
+  const floorsOnceLeft = () =>
+    expect.poll(async () => {
+      await setVisibility('visible');
+      await setVisibility('hidden');
+      return floors('262655534');
+    });
+  await scrollTo(32);
+  await floorsOnceLeft().toEqual([1, 2, 7, 31, 32]);
+
+  // Even while an earlier send waits for its answer, which Chrome drops if the page is kept for the Back button.
+  await page.evaluate(() => Object.assign(window, { held: [] }));
+  await scrollTo(33);
+  await floorsOnceLeft().toEqual([1, 2, 7, 31, 32, 33]);
+  await scrollTo(34);
+  await floorsOnceLeft().toEqual([1, 2, 7, 31, 32, 33, 34]);
+  await page.evaluate(() => {
+    const w = window as unknown as { held?: (() => void)[]; chrome: { runtime: { lastError?: { message: string } } } };
+    const held = w.held ?? [];
+    delete w.held;
+    w.chrome.runtime.lastError = {
+      message: 'The page keeping the extension port is moved into back/forward cache, so the message channel is closed.',
+    };
+    held.forEach((reply) => reply());
+    delete w.chrome.runtime.lastError;
+  });
+  await scrollTo(35);
+  await floorsOnceLeft().toEqual([1, 2, 7, 31, 32, 33, 34, 35]);
+
+  // What went as a copy goes again with the next send, as the server may have dropped one of the two.
+  await page.evaluate(() => Object.assign(window, { held: [] }));
+  await scrollTo(36);
+  await floorsOnceLeft().toEqual([1, 2, 7, 31, 32, 33, 34, 35, 36]);
+  await scrollTo(37);
+  await floorsOnceLeft().toEqual([1, 2, 7, 31, 32, 33, 34, 35, 36, 37]);
+  await setVisibility('visible');
+  await page.evaluate(() => {
+    const w = window as unknown as { held?: ((reply?: unknown) => void)[]; pushed: unknown[] };
+    const held = w.held ?? [];
+    delete w.held;
+    held.forEach((reply) => reply({ ok: true }));
+    w.pushed.length = 0;
+  });
+  await page.clock.runFor(16_000);
+  expect(await floors('262655534')).toEqual([1, 2, 7, 31, 32, 33, 34, 35, 36, 37]);
 
   // Clicked in a list, the page data comes by itself.
   await page.evaluate(() => fetch('/f/mood/p/262654766?_rsc=abc'));

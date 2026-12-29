@@ -414,6 +414,43 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
     }
   });
 
+  it('takes posts from a Dcard page that is being left, but not from a frame inside a page', async () => {
+    const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const store: Record<string, unknown> = { tokens: { dcard: 'existing-token-1234567890' } };
+    vi.stubGlobal('chrome', {
+      runtime: { id },
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+      },
+    });
+    vi.stubGlobal('fetch', async () => new Response('{"updated":1}', { headers: { 'content-type': 'application/json' } }));
+    try {
+      const bg = await importBackgroundModule();
+      const push = (sender: Record<string, unknown>) =>
+        new Promise<unknown>((reply) =>
+          bg.handleExtensionRuntimeMessage(
+            { type: 'NOTES_PUSH_ITEMS', platform: 'dcard', items: [{ externalId: 'dcard:256789778', title: '標題' }] },
+            { id, ...sender },
+            reply,
+          ),
+        );
+      const url = 'https://www.dcard.tw/f/mood/p/256789778';
+      // As Chrome describes them once the tab shows the next site.
+      const left = { url, frameId: 5, tab: { url: 'https://example.com/' } };
+      expect(await push({ url, frameId: 0, documentLifecycle: 'active', tab: { url } })).toMatchObject({ updated: 1 });
+      expect(await push({ ...left, documentLifecycle: 'cached' })).toMatchObject({ updated: 1 });
+      expect(await push({ ...left, documentLifecycle: 'pending_deletion' })).toMatchObject({ updated: 1 });
+
+      expect(await push({ ...left, documentLifecycle: 'active' })).toHaveProperty('error');
+      expect(await push({ ...left, url: 'https://example.com/', documentLifecycle: 'cached' })).toHaveProperty('error');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('persists hotPrefetchLimit, enforces cooldown without cold deep-link fallback on 403, prefers unfocused SPA-click, and loads subcomments on demand', async () => {
     const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
     const store: Record<string, unknown> = {
@@ -2258,6 +2295,7 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
         document: {
           title: 'Dcard',
           visibilityState: 'visible',
+          addEventListener: () => {},
           documentElement: makeMockEl(),
           head: makeMockEl(),
           body: makeMockEl(),

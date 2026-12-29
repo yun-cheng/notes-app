@@ -472,7 +472,11 @@ object TelegramLiveService {
         "USER_DEACTIVATED_BAN",
     )
 
-    private suspend fun handleRevokedSession(model: AppModel, revokedClient: TelegramMtProtoClient?) {
+    /**
+     * Forgets a sign-in Telegram has ended. One of the jobs it stops is often the one it runs in, hence `NonCancellable`:
+     * the session would stay otherwise, and Telegram show as connecting for good.
+     */
+    internal suspend fun handleRevokedSession(model: AppModel, revokedClient: TelegramMtProtoClient?) = withContext(NonCancellable) {
         connectJob?.cancel()
         reconnectJob?.cancel()
         followJob?.cancel()

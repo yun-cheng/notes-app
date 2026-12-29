@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearDcardPostAutoSynced,
   clearDcardVerificationNeeded,
@@ -514,7 +514,7 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
 
       // 3. On 403 blocked reply for SYNC_DCARD_POST:
       //    - Uses allowSpaClick: true on unfocused tab 11
-      //    - Records 45-min cooldownUntil + needsVerification
+      //    - Records 45-min cooldownUntil, without asking for a verification the person wouldn't find on Dcard
       //    - NEVER opens a new temp tab or calls chrome.tabs.update to cold-navigate the post URL!
       sentTabMessages.length = 0;
       mockTabReply = () => ({ ok: false, blocked: true, error: 'Dcard API returned 403' });
@@ -524,7 +524,10 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
       );
       expect(blockedRes.ok).toBe(false);
       expect(blockedRes.blocked).toBe(true);
-      expect(blockedRes.needsVerification).toBe(true);
+      expect(blockedRes.needsVerification).toBeUndefined();
+      expect(String(blockedRes.error)).toContain('Dcard refused that request');
+      const pingRefused = await bg.handleWebBridgeMessage({ action: 'PING', payload: {} }, prodSender);
+      expect(pingRefused.needsVerification).toBe(false);
       expect(sentTabMessages[0]?.tabId).toBe(11);
       expect(sentTabMessages[0]?.msg.allowSpaClick).toBe(true);
       expect(createdTabs).toHaveLength(0);
@@ -570,6 +573,98 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
       expect(typeof pingRl.rateLimitedUntil).toBe('number');
       expect((pingRl.rateLimitedUntil as number) > Date.now()).toBe(true);
     } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
+
+  it("waits for Dcard's own check to pass before asking the person to verify", async () => {
+    vi.useFakeTimers();
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'existing-token-1234567890' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['tech_job'],
+      },
+      stats: {},
+    };
+    const runtime: Record<string, unknown> = {
+      id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      getManifest: () => ({ version: '0.15.5' }),
+      lastError: undefined,
+    };
+    const tab = { id: 77, url: 'https://www.dcard.tw/f/tech_job', status: 'complete', discarded: false, active: false };
+    let passesAfter = 0;
+    let asked = 0;
+    let fetches = 0;
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime,
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+        session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      },
+      alarms: { clear: async () => undefined, create: async () => undefined },
+      tabs: {
+        query: async () => [tab],
+        get: async () => tab,
+        remove: async () => undefined,
+        sendMessage: (_tabId: number, msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+          if (msg.type === 'NOTES_DCARD_PAGE_STATE') {
+            asked++;
+            if (asked === 1) {
+              // The page is reloading: no one answers.
+              runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+              cb(undefined);
+              runtime.lastError = undefined;
+              return;
+            }
+            cb({ ok: true, state: asked > passesAfter ? 'ready' : 'challenge' });
+            return;
+          }
+          fetches++;
+          cb(
+            asked > passesAfter
+              ? { ok: false, notFound: true, error: 'Dcard post was deleted or not found.' }
+              : { ok: false, needsVerification: true, pageChallenge: true, error: 'Dcard requires browser verification' },
+          );
+        },
+      },
+    };
+    try {
+      const bg = await importBackgroundModule();
+      const sender = { frameId: 0, url: 'https://notes-app.yuncheng-dev.workers.dev/journal' };
+      const sync = async (postId: string) => {
+        asked = 0;
+        fetches = 0;
+        const done = bg.handleWebBridgeMessage(
+          { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', postId, forum: 'tech_job', manual: true } },
+          sender,
+        );
+        await vi.advanceTimersByTimeAsync(20_000);
+        return done;
+      };
+      const needsVerification = async () =>
+        (await bg.handleWebBridgeMessage({ action: 'PING', payload: {} }, sender)).needsVerification;
+
+      // Passed by itself after three seconds: the post is asked for again, and nobody is told.
+      passesAfter = 3;
+      expect((await sync('256789201')).needsVerification).toBeUndefined();
+      expect(fetches).toBe(2);
+      expect(await needsVerification()).toBe(false);
+
+      // Still there after the wait: now the person is needed.
+      passesAfter = 1000;
+      expect((await sync('256789202')).needsVerification).toBe(true);
+      expect(fetches).toBe(1);
+      expect(await needsVerification()).toBe(true);
+    } finally {
+      vi.useRealTimers();
       if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
     }
@@ -1772,7 +1867,8 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
         allowDirectApi: false,
       });
 
-      // 2. Manual Refresh SYNC_DCARD_POST_COMMENTS sets allowDirectApi: true and logs Cloudflare 403 verify.
+      // 2. Manual Refresh SYNC_DCARD_POST_COMMENTS sets allowDirectApi: true and logs Cloudflare's 403 as an error: a
+      //    refused request isn't a check the person can pass.
       nextCommentReply = {
         ok: false,
         blocked: true,
@@ -1792,7 +1888,7 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
         prodSender,
       );
       expect(manualRes.ok).toBe(false);
-      expect(manualRes.needsVerification).toBe(true);
+      expect(manualRes.needsVerification).toBeUndefined();
       expect(sentMessages[1]?.msg).toMatchObject({
         type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
         allowDirectApi: true,
@@ -1823,13 +1919,15 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       );
       expect(dedupRes.needsVerification).toBe(true);
 
-      // 3. SYNC_DCARD_POST, SYNC_DCARD_POSTS_BATCH, FETCH_DCARD_SUBCOMMENTS, SYNC_DCARD_BOARDS, and FETCH_DCARD_TOPIC all log `verify`!
+      // 3. SYNC_DCARD_POST, SYNC_DCARD_POSTS_BATCH, FETCH_DCARD_SUBCOMMENTS, SYNC_DCARD_BOARDS, and FETCH_DCARD_TOPIC all log it; only a board's page
+      //    that stays on the check asks for verification.
       store.stats = { dcard: {} };
       const postRes = await bg.handleWebBridgeMessage(
         { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', url: 'https://www.dcard.tw/f/tech_job/p/256789778', manual: true } },
         prodSender,
       );
-      expect(postRes.needsVerification).toBe(true);
+      expect(postRes.needsVerification).toBeUndefined();
+      expect(postRes.ok).toBe(false);
 
       store.stats = { dcard: {} };
       const batchRes = await bg.handleWebBridgeMessage(
@@ -1839,14 +1937,16 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
         },
         prodSender,
       );
-      expect(batchRes.needsVerification).toBe(true);
+      expect(batchRes.needsVerification).toBeUndefined();
+      expect(batchRes.ok).toBe(false);
 
       store.stats = { dcard: {} };
       const subRes = await bg.handleWebBridgeMessage(
         { action: 'FETCH_DCARD_SUBCOMMENTS', payload: { vaultId: 'vault-A', postId: '256789778', floor: 3 } },
         prodSender,
       );
-      expect(subRes.needsVerification).toBe(true);
+      expect(subRes.needsVerification).toBeUndefined();
+      expect(subRes.ok).toBe(false);
 
       store.stats = { dcard: {} };
       const boardRes = await bg.handleWebBridgeMessage(
@@ -1860,10 +1960,11 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
         { action: 'FETCH_DCARD_TOPIC', payload: { vaultId: 'vault-A', topic: '面試' } },
         prodSender,
       );
-      expect(topicRes.needsVerification).toBe(true);
+      expect(topicRes.needsVerification).toBeUndefined();
+      expect(topicRes.ok).toBe(false);
 
-      // 4. Passive verify & page challenge runtime messages log `verify`, update `stats.dcard.needsVerification`,
-      //    and fail closed on sender.id mismatch, undefined runtime.id, non-Dcard URLs, or subframes.
+      // 4. A refused request on Dcard's page only pauses automatic sync; a page that stays on the check sets
+      //    `stats.dcard.needsVerification`. Both are logged, and fail closed on sender.id mismatch, undefined runtime.id, non-Dcard URLs, or subframes.
       const dispatchRuntimeMsg = (msg: Record<string, unknown>, sender: Record<string, unknown>) =>
         new Promise<unknown>((resolve) => {
           const handled = bg.handleExtensionRuntimeMessage(msg, sender, resolve);
@@ -1912,7 +2013,9 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
         { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', frameId: 0, tab: { url: 'https://www.dcard.tw/f/tech_job' } },
       );
       expect(acceptedPassive).toEqual({ ok: true });
-      expect((store.stats as { dcard: { needsVerification?: boolean } }).dcard.needsVerification).toBe(true);
+      const afterRefusal = (store.stats as { dcard: { needsVerification?: boolean; cooldownUntil?: number } }).dcard;
+      expect(afterRefusal.needsVerification).toBeFalsy();
+      expect(afterRefusal.cooldownUntil).toBeGreaterThan(Date.now());
 
       store.stats = { dcard: {} };
       const acceptedChallenge = await dispatchRuntimeMsg(
@@ -1926,11 +2029,12 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       const logs = (store.dcardFetchLog as Array<{ kind: string; status: string; source: string; message?: string }>) ?? [];
       expect(logs.filter((l) => l.kind === 'comments' && l.status === 'skipped' && l.source === 'passive-only')).toHaveLength(1);
       // Exact count = 3 (manual 403 + subcomments 503 + passive verify; `alreadyLoggedVerify: true` did NOT duplicate!).
-      expect(logs.filter((l) => l.kind === 'comments' && l.status === 'verify')).toHaveLength(3);
-      // Exact count = 3 (post 403 + batch 403 + page challenge on post URL).
-      expect(logs.filter((l) => l.kind === 'post' && l.status === 'verify')).toHaveLength(3);
+      expect(logs.filter((l) => l.kind === 'comments' && l.status === 'error')).toHaveLength(3);
+      // Post 403 + batch 403 are errors; only the page's check is a `verify`.
+      expect(logs.filter((l) => l.kind === 'post' && l.status === 'error')).toHaveLength(2);
+      expect(logs.filter((l) => l.kind === 'post' && l.status === 'verify')).toHaveLength(1);
       expect(logs.filter((l) => l.kind === 'board' && l.status === 'verify')).toHaveLength(1);
-      expect(logs.filter((l) => l.kind === 'topic' && l.status === 'verify')).toHaveLength(1);
+      expect(logs.filter((l) => l.kind === 'topic' && l.status === 'error')).toHaveLength(1);
 
       // 5. Execute the REAL `extension/dcard-passive-hook.js` to verify:
       //    - 403 HTML / 200 HTML / 503 HTML emit `kind: 'verify'` (with topic/postId)
@@ -2266,7 +2370,7 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
     const runtimeMock: Record<string, unknown> = {
       id: extId,
       getURL: (p = '') => `chrome-extension://${extId}/${String(p).replace(/^\//, '')}`,
-      getManifest: () => ({ version: '0.15.4' }),
+      getManifest: () => ({ version: '0.15.5' }),
       lastError: undefined,
     };
     (globalThis as unknown as { chrome: unknown }).chrome = {
@@ -2464,7 +2568,7 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       expect(byId.get('dcardAlertBar')?.hidden).toBe(false);
       expect(byId.get('fetchLogList')?.children).toHaveLength(2);
       expect(byId.get('clearLogsBtn')?.hidden).toBe(false);
-      expect(byId.get('versionFooter')?.textContent).toBe('v0.15.4');
+      expect(byId.get('versionFooter')?.textContent).toBe('v0.15.5');
 
       // Clicking "Settings in Notes ↗" opens the paired Dcard Space feeds URL.
       byId.get('openNotesBtn')?.dispatch('click');

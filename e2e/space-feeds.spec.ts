@@ -2175,6 +2175,106 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
   }
 });
 
+test('Browser extension reads the title, name and counts of an open Dcard post as Dcard lays it out', async ({ page }) => {
+  const openPost = (byline: string, below = '') => `
+    <main><article>
+      <div>
+        <div><h2>不同階級的人</h2></div>
+        <div><div>${byline}</div></div>
+      </div>
+      <div><span>講一個很多人不敢承認的事</span></div>
+      ${below}
+    </article></main>`;
+  const read = async (html: string) => {
+    await page.setContent(html);
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/extractors.js') });
+    return page.evaluate(() => {
+      const api = (window as unknown as {
+        NotesFeedExtractors: { extractDcardPosts: (d: Document, u: string) => Record<string, unknown>[] };
+      }).NotesFeedExtractors;
+      return api.extractDcardPosts(document, 'https://www.dcard.tw/f/talk/p/262657924')[0];
+    });
+  };
+  const persona = (name: string) => `
+    <a href="/@anberwu"><div><picture><img alt="${name}"></picture></div><div><svg></svg></div></a>
+    <div><a href="/@anberwu"><div>${name}</div></a><a href="/@anberwu"></a></div>
+    <button><div>Follow</div></button>
+    <a href="/@anberwu"><time datetime="2026-12-29T11:10:52.209Z">Today 19:10</time></a>`;
+  const row = (likes: string, comments: string, saved: string) =>
+    `<div>${[likes, comments, saved].map((n) => `<button><div><svg></svg></div><div>${n}</div></button>`).join('')}</div>`;
+
+  // The post quoted in it has a row of its own, which isn't this post's.
+  const quoted = `<div><article><div><h2>引用的文</h2></div>${row('900', '90', '9')}</article></div>`;
+  expect(await read(openPost(persona('多吉多吉在台北｜小鳥胃'), quoted + row('10K+', '', '7')))).toMatchObject({
+    title: '不同階級的人',
+    author: '多吉多吉在台北｜小鳥胃',
+    text: expect.stringContaining('講一個很多人不敢承認的事'),
+    dcardLikeCount: 10_000,
+    dcardCollectionCount: 7,
+  });
+  const onlyQuotedCounts = await read(openPost(persona('1111'), quoted));
+  expect(onlyQuotedCounts).toMatchObject({ author: '1111' });
+  expect(onlyQuotedCounts).not.toHaveProperty('dcardLikeCount');
+
+  const school = `
+    <div><svg></svg></div><a href="/school/ntu"><div>國立臺灣大學</div></a>
+    <button><div>Follow</div></button><time datetime="2026-12-29T11:10:52.209Z">Today 19:10</time>`;
+  expect(await read(openPost(school))).toMatchObject({ title: '不同階級的人', author: '國立臺灣大學' });
+});
+
+test("Browser extension asks for a Dcard check only when it stays on the page, and says when it has passed", async ({ page }) => {
+  const check = '<title>Just a moment...</title><div id="challenge-running"></div>';
+  await page.route('https://www.dcard.tw/**', (route) => route.fulfill({ contentType: 'text/html', body: check }));
+  await page.clock.install();
+  const open = async () => {
+    await page.goto('https://www.dcard.tw/f');
+    await page.evaluate(() => {
+      const sent: string[] = [];
+      const event = { addListener: () => {} };
+      Object.assign(window, {
+        sent,
+        chrome: {
+          runtime: {
+            id: 'ext-test',
+            onMessage: event,
+            sendMessage: (msg: { type: string }, cb?: (r: unknown) => void) => {
+              if (msg.type.startsWith('NOTES_DCARD_PAGE_')) sent.push(msg.type);
+              cb?.({ ok: true });
+            },
+          },
+          storage: {
+            local: { get: (_k: unknown, cb?: (d: unknown) => void) => cb?.({ tokens: {}, autoCapture: {} }) },
+            onChanged: event,
+          },
+        },
+      });
+    });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/extractors.js') });
+    await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+  };
+  const sent = () => page.evaluate(() => (window as unknown as { sent: string[] }).sent);
+  const pass = () =>
+    page.evaluate(() => {
+      document.title = '熱門 | Dcard';
+      document.body.innerHTML = '<article><a href="/f/talk/p/262657924">文</a></article>';
+    });
+
+  // Gone in a few seconds, as most are: nobody is told.
+  await open();
+  await page.clock.runFor(8_000);
+  await pass();
+  await page.clock.runFor(30_000);
+  expect(await sent()).toEqual(['NOTES_DCARD_PAGE_READY']);
+
+  // Still there: the person is told, and the notice goes once they've passed it.
+  await open();
+  await page.clock.runFor(40_000);
+  expect(await sent()).toEqual(['NOTES_DCARD_PAGE_CHALLENGE']);
+  await pass();
+  await page.clock.runFor(2_000);
+  expect(await sent()).toEqual(['NOTES_DCARD_PAGE_CHALLENGE', 'NOTES_DCARD_PAGE_READY']);
+});
+
 test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2 comments), New Space wizard, board chips, Reader Sheet & AI summary', async ({ page }) => {
   const guard = watchPageErrors(page);
   const stamp = Date.now().toString(36).slice(-5);

@@ -95,6 +95,28 @@ describe('pttStyle & PTT rich text parsing', () => {
     expect(res.doc.content?.[1]?.type).toBe('blockquote');
   });
 
+  it('puts back together an address the editor cut at the right margin, and only that', () => {
+    const start = 'https://www.espn.ph/nba/story/_/id/50879890/luka-doncic-lakers-staff-christmas-';
+    const a = (url: string) => `<a href="${url}" target="_blank" rel="nofollow">${url}</a>`;
+    const parse = (body: string) => {
+      const page = `<div id="main-content" class="bbs-screen bbs-content">${body}\n--\n<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span></div>`;
+      return parsePttArticleHtml(page, 'https://www.ptt.cc/bbs/NBA/M.1798504371.A.C76.html')!;
+    };
+    const lines = (body: string) => parse(body).markdown.split('\n').filter(Boolean);
+
+    const post = parse(`${a(start)}\ngift\n\nLuka`);
+    expect(post.markdown).toBe(`${start}gift\n\nLuka`);
+    expect(JSON.stringify(post.contentDoc)).toContain(`"href":"${start}gift"`);
+    // Cut twice.
+    const middle = 'x'.repeat(79);
+    expect(lines(`${a(start)}\n${middle}\nend.html\nnext`)).toEqual([`${start}${middle}end.html`, 'next']);
+
+    // What follows is something else, or the address wasn't cut.
+    for (const next of ['gift 給大家', '----', '好看']) expect(lines(`${a(start)}\n${next}`)).toEqual([start, next]);
+    expect(lines(`${a(start)}\n${a('https://example.com/b')}`)).toEqual([start, 'https://example.com/b']);
+    expect(lines(`${a('https://example.com/a')}\ngift`)).toEqual(['https://example.com/a', 'gift']);
+  });
+
   it('handles nested f7 color resets, pushed HTML sanitization, data-href/class immunity, and ANSI edge cases', () => {
     // Nested <span class="f7"> overrides inherited foreground color cleanly.
     const nested = parsePttBodyHtmlToDoc(

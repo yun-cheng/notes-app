@@ -7261,9 +7261,14 @@ test('For You puts posts scrolled past unopened below ones not seen yet, at the 
     expect([...lowered].sort((a, b) => a - b)).toEqual(inOrder);
 
     // The score says why.
-    const lowest = laptop.locator('.newsroom-story-list > .newsroom-card', { hasText: `Post ${passed[2]} ${marker}` });
-    await lowest.getByRole('button', { name: /★/ }).first().click();
-    await expect(lowest.getByText('Scrolled past once')).toBeVisible();
+    const explain = async (n: number) => {
+      const card = laptop.locator('.newsroom-story-list > .newsroom-card', { hasText: `Post ${n} ${marker}` });
+      // Pressed where it is: a real click scrolls there, past posts that then count as well.
+      await card.getByRole('button', { name: /★/ }).first().evaluate((el: HTMLElement) => el.click());
+      await expect(card.getByText(/^Why ranked/)).toBeVisible();
+      return card;
+    };
+    await expect((await explain(passed[2])).getByText('Scrolled past once')).toBeVisible();
     await assertLayoutInvariants(laptop, 'Scrolled past 1280px Light');
 
     // Opened again, the page still has them there, and so does another device.
@@ -7274,12 +7279,6 @@ test('For You puts posts scrolled past unopened below ones not seen yet, at the 
     await assertLayoutInvariants(phone, 'Scrolled past 390px Dark');
 
     // Another view neither lowers them nor says so.
-    const explain = async (n: number) => {
-      const card = laptop.locator('.newsroom-story-list > .newsroom-card', { hasText: `Post ${n} ${marker}` });
-      await card.getByRole('button', { name: /★/ }).first().click();
-      await expect(card.getByText(/^Why ranked/)).toBeVisible();
-      return card;
-    };
     await expect((await explain(passed[0])).getByText('Scrolled past once')).toBeVisible();
     await pickMenu(laptop.locator('main.main'), /^Feed view/, 'Explore');
     await expect.poll(() => order(laptop)).toHaveLength(count);

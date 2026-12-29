@@ -1183,6 +1183,8 @@ struct Sidebar: View {
                         }
                     }
                 }
+                // The line under each row starts at its name, whether a letter or an icon is before it.
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             }
             .contentShape(Rectangle())
         }

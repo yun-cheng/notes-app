@@ -2267,7 +2267,7 @@ private fun UnreadDividerBar(label: String) {
                 .clip(RoundedCornerShape(999.dp))
                 .background(Theme.accentSoft)
                 .padding(horizontal = 10.dp, vertical = 2.dp),
-            fontSize = 11.5.sp,
+            fontSize = 11.5.sp, lineHeight = 16.sp,
             fontWeight = FontWeight.SemiBold,
             color = Theme.accent,
         )

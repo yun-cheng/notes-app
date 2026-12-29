@@ -715,7 +715,7 @@ export function PhotoViewer({
             <Icon name="right" />
           </button>
           <span className="viewer__count">
-            {at + 1} / {ids.length}
+            {(at + 1).toLocaleString()} / {ids.length.toLocaleString()}
           </span>
           <div className="viewer__strip" role="group" aria-label="All of them">
             {ids.map((id, i) => {

@@ -574,7 +574,7 @@ private fun SpacesTabContent(query: String, onQuery: (String) -> Unit, onOpen: (
             val display = v.resolveLockedDisplay(locked)
             val rowIcon = if (locked && display.showLockIcon) Icons.Outlined.Lock else if (!locked && v.isPrivate) Icons.Outlined.Lock else Icons.Outlined.Description
             val detail = if (locked) display.preview?.takeIf { it.isNotBlank() } else vaultState(model, v, counts[v.id] ?: 0)
-            OpenRow(display.name, rowIcon, detail) { onOpen(VaultsRoute.Space(v.id)) }
+            OpenRow(display.name, rowIcon, detail, strong = true) { onOpen(VaultsRoute.Space(v.id)) }
         }
         if (words.isNotEmpty() && shown.isEmpty()) FormText("No space is called that.")
         if (words.isEmpty() && (model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES) || model.vaults.any { it.hidden })) {
@@ -617,7 +617,12 @@ private fun ListSearch(query: String, set: (String) -> Unit) {
 
 /** A row that opens a page: its icon, its name with a line under it, and the arrow on the right. */
 @Composable
-fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Boolean = false, quiet: Boolean = false, danger: Boolean = false, arrow: Boolean = true, new: Boolean = false, open: () -> Unit) {
+fun OpenRow(
+    title: String, icon: ImageVector, detail: String? = null, accent: Boolean = false, quiet: Boolean = false, danger: Boolean = false,
+    /** A name as heavy without a line under it, for a list where only some have one (a locked space says nothing more). */
+    strong: Boolean = false,
+    arrow: Boolean = true, new: Boolean = false, open: () -> Unit,
+) {
     val iconTint = when {
         danger -> Theme.alert
         accent -> Theme.accent
@@ -636,7 +641,7 @@ fun OpenRow(title: String, icon: ImageVector, detail: String? = null, accent: Bo
     ) {
         Icon(icon, null, Modifier.size(20.dp), tint = iconTint)
         Column(Modifier.weight(1f)) {
-            Text(title, color = titleColor, fontSize = 16.sp, fontWeight = if (detail != null) FontWeight.SemiBold else FontWeight.Normal)
+            Text(title, color = titleColor, fontSize = 16.sp, fontWeight = if (detail != null || strong) FontWeight.SemiBold else FontWeight.Normal)
             if (detail != null) Text(detail, color = Theme.muted, fontSize = 13.sp)
         }
         if (new) NewDot()

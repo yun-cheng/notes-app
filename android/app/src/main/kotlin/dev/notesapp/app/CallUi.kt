@@ -1361,7 +1361,7 @@ private fun CallCaptionsPanel(
                     .background(CallGreen.copy(alpha = 0.25f))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 color = CallGreen,
-                fontSize = 10.sp,
+                fontSize = 10.sp, lineHeight = 14.sp,
                 fontWeight = FontWeight.Bold,
             )
             Box {
@@ -1665,7 +1665,7 @@ private fun CallPeerTile(
                         .background(CallGreen.copy(alpha = 0.28f))
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                     color = Color(0xFFA7F3D0),
-                    fontSize = 9.5.sp,
+                    fontSize = 9.5.sp, lineHeight = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -1677,7 +1677,7 @@ private fun CallPeerTile(
                         .background(CallGreen)
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                     color = Color.White,
-                    fontSize = 10.sp,
+                    fontSize = 10.sp, lineHeight = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }

@@ -131,6 +131,9 @@ import java.net.URI
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 @Composable
 fun Root() {
@@ -657,7 +660,7 @@ private fun Sidebar(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) Theme.accent else Theme.surface)
                                 .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                .clickable { pickFolder(tab.id) }
+                                .selectable(selected = active, role = androidx.compose.ui.semantics.Role.Tab) { pickFolder(tab.id) }
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
@@ -973,7 +976,7 @@ private fun SidebarTabButton(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(Modifier.widthIn(min = 48.dp).heightIn(min = 22.dp), contentAlignment = Alignment.Center) {
-            if (avatar != null) Avatar(avatar, 20.dp) else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            if (avatar != null) Box(Modifier.besideItsName()) { Avatar(avatar, 20.dp) } else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
             if (badge == 0 && dot) {
                 Box(
                     Modifier
@@ -1001,6 +1004,7 @@ private fun SidebarTabButton(
                 Text(
                     if (badge > 99) "99+" else "$badge",
                     Modifier
+                        .semantics { contentDescription = "$badge unread" }
                         .clip(RoundedCornerShape(999.dp))
                         .background(Theme.accent)
                         .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
@@ -1067,15 +1071,17 @@ private fun ChatVaultRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            SpaceAvatar(
-                vault = vault,
-                fallbackIcon = icon,
-                size = 28.dp,
-                selected = selected,
-                online = online && !locked,
-                telegramAvatar = if (locked) null else telegramAvatar,
-                locked = locked,
-            )
+            Box(Modifier.besideItsName(online = online && !locked)) {
+                SpaceAvatar(
+                    vault = vault,
+                    fallbackIcon = icon,
+                    size = 28.dp,
+                    selected = selected,
+                    online = online && !locked,
+                    telegramAvatar = if (locked) null else telegramAvatar,
+                    locked = locked,
+                )
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1109,7 +1115,7 @@ private fun ChatVaultRow(
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("$badge", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
+                            Text("$badge", Modifier.semantics { contentDescription = "$badge unread" }, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, color = Theme.onAccent)
                         }
                     }
                 }
@@ -1175,7 +1181,7 @@ private fun SideRow(title: String, icon: ImageVector?, selected: Boolean, count:
             Text(
                 "$badge",
                 Modifier.clip(RoundedCornerShape(50)).background(Theme.accent).padding(horizontal = 7.dp, vertical = 1.dp),
-                color = Theme.onAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = Theme.onAccent, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold,
             )
         } else if (count != null && count > 0) {
             Text("$count", color = Theme.muted, fontSize = 13.sp)
@@ -1191,7 +1197,7 @@ private fun AccountBadge(onPick: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().clickable { open = true }.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Avatar(account, 32.dp)
+            Box(Modifier.besideItsName()) { Avatar(account, 32.dp) }
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Theme.text, maxLines = 1)
@@ -1200,7 +1206,7 @@ private fun AccountBadge(onPick: () -> Unit) {
                         Text(
                             "DEMO",
                             Modifier.clip(RoundedCornerShape(50)).background(Theme.alert.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp),
-                            fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Theme.alert,
+                            fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, color = Theme.alert,
                         )
                     }
                 }
@@ -1357,6 +1363,16 @@ internal fun firstGraphemeMonogram(name: String, fallback: String = "?"): String
     return trimmed.substring(0, end).uppercase(java.util.Locale.getDefault())
 }
 
+/** For an avatar beside the name it stands for: a screen reader says the name alone, not the circle's letter first. */
+internal fun Modifier.besideItsName(online: Boolean = false): Modifier = clearAndSetSemantics { if (online) contentDescription = "Online" }
+
+/** A letter or emoji in a circle of a set size, as big as the circle allows whatever text size the phone is set to. */
+@Composable
+internal fun CircleText(text: String, height: Dp, color: Color = Color.Unspecified, weight: FontWeight? = null) {
+    val size = with(androidx.compose.ui.platform.LocalDensity.current) { height.toSp() }
+    Text(text, color = color, fontWeight = weight, fontSize = size, lineHeight = size * 1.2f, maxLines = 1, softWrap = false)
+}
+
 /** An account's photo, custom emoji icon, or its first letter. */
 @Composable
 fun Avatar(account: Account, size: Dp) {
@@ -1371,8 +1387,8 @@ fun Avatar(account: Account, size: Dp) {
         val i = image
         when {
             i != null -> Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            pic != null && !isImg -> Text(pic, fontSize = (size.value * 0.58f).sp)
-            else -> Text(monogram, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.45f).sp)
+            pic != null && !isImg -> CircleText(pic, size * 0.58f)
+            else -> CircleText(monogram, size * 0.45f, color = Color.White, weight = FontWeight.SemiBold)
         }
     }
 }
@@ -1424,13 +1440,8 @@ fun PersonAvatar(id: String, name: String, picture: String? = null, size: Dp = 2
             val bmp = image
             when {
                 bmp != null -> Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                picture != null && !isImg -> Text(picture, fontSize = (size.value * 0.58f).sp)
-                else -> Text(
-                    monogram,
-                    fontSize = (size.value * 0.45f).sp,
-                    fontWeight = FontWeight.Bold,
-                    color = tint,
-                )
+                picture != null && !isImg -> CircleText(picture, size * 0.58f)
+                else -> CircleText(monogram, size * 0.45f, color = tint, weight = FontWeight.Bold)
             }
         }
         if (online) OnlineDotBadge(size, Modifier.align(Alignment.BottomEnd))
@@ -1487,7 +1498,7 @@ fun SpaceAvatar(
         SpaceAvatarKind.LockIcon -> SpaceBadgeIcon(Icons.Outlined.Lock, size, selected)
         is SpaceAvatarKind.CustomIcon -> Box(Modifier.size(size)) {
             Box(Modifier.fillMaxSize().clip(CircleShape).background(Theme.sunken), contentAlignment = Alignment.Center) {
-                Text(kind.icon, fontSize = (size.value * 0.56f).sp)
+                CircleText(kind.icon, size * 0.56f)
             }
             if (online) OnlineDotBadge(size, Modifier.align(Alignment.BottomEnd))
         }

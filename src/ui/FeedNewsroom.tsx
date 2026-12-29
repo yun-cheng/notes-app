@@ -405,6 +405,12 @@ export default function FeedNewsroom({
   const lastAccountIdRef = useRef(accountId);
   const lastRefreshSeqRef = useRef(refreshSeq);
   const [orderEpoch, setOrderEpoch] = useState(0);
+  const orderEpochRef = useRef(0);
+  /** Lets go of the order kept, for the next one drawn to be ranked anew. */
+  const dropFeedOrder = useCallback(() => {
+    clearRememberedFeedOrder(accountId, feedDigestScopeKey(vaultId));
+    setOrderEpoch(++orderEpochRef.current);
+  }, [accountId, vaultId]);
   const [forceReloading, setForceReloading] = useState(false);
 
   const [savingCheckIn, setSavingCheckIn] = useState(false);
@@ -656,13 +662,12 @@ export default function FeedNewsroom({
         rerankScopeKey: opts.rerank ? feedDigestScopeKey(vaultId) : undefined,
       });
       if (opts.rerank) {
-        clearRememberedFeedOrder(accountId, feedDigestScopeKey(vaultId));
-        setOrderEpoch((n) => n + 1);
+        dropFeedOrder();
         setRankingProfile(p);
         setRankingNow(Date.now());
       }
     },
-    [accountId, vaultId],
+    [accountId, vaultId, dropFeedOrder],
   );
 
   const loadState = useCallback(
@@ -849,15 +854,14 @@ export default function FeedNewsroom({
     }
     if (refreshSeq === lastRefreshSeqRef.current) return;
     lastRefreshSeqRef.current = refreshSeq;
-    clearRememberedFeedOrder(accountId, feedDigestScopeKey(vaultId));
-    setOrderEpoch((n) => n + 1);
+    dropFeedOrder();
     const nowMs = Date.now();
     setRankingProfile(latestLiveRef.current.profile);
     setRankingVotes(new Map(latestLiveRef.current.votes));
     setRankingNow(nowMs);
     setNowTick(nowMs);
     void loadState({ force: true });
-  }, [refreshSeq, loadState, accountId, vaultId]);
+  }, [refreshSeq, loadState, dropFeedOrder]);
 
   // A space that was locked takes its summaries off the screen. One given a PIN, encrypted or without cloud AI from now on takes
   // off a briefing that may be about it too. Loading again then also drops an answer still on its way, asked for before.
@@ -1409,6 +1413,8 @@ export default function FeedNewsroom({
   // syncing its details/AI summary, liking it, or clicking Back never reshuffles the feed list until refresh or filter change.
   useEffect(() => {
     if (!needsClusters || timeSortTimes || clusters.length === 0) return;
+    // Let go of since this was drawn, as by a refresh in the same moment: these are still in the old order.
+    if (orderEpoch !== orderEpochRef.current) return;
     if (cloudAiAllowed && (loading || forceReloading || loadedVaultKeyRef.current !== orderScopeKey)) return;
     const saved = getRememberedFeedOrder(accountId, orderScopeKey);
     if (saved && saved.viewKey === orderViewKey) return;

@@ -394,7 +394,8 @@
     if (typeof raw !== 'string') return undefined;
     // Strip Dcard floor tokens (e.g. "B1 讚 12") so floor numbers are never mistaken for like counts.
     const clean = raw.replace(/\bB\d{1,5}\b/gi, ' ').replace(/,/g, '').trim();
-    const m = clean.match(/(\d+(?:\.\d+)?)\s*([kKmM萬])?/);
+    // A small "m" is minutes: Dcard writes a fresh post's or comment's age as "42m".
+    const m = clean.match(/(\d+(?:\.\d+)?)\s*([kKM萬](?![a-z]))?/);
     if (!m) return undefined;
     const base = Number(m[1]);
     if (!Number.isFinite(base) || base < 0) return undefined;
@@ -999,6 +1000,9 @@
     /^(?:[·•・|｜/／\-–—]+|原PO|原PO置頂|置頂留言|追蹤|追蹤中|已追蹤|分享|收藏|已收藏|留言|回應|檢舉|更多|置頂|熱門|最新|官方|熱門文章|精選文章|曝光|剛剛|昨天|前天|\d+\s*(?:秒|分鐘|小時|天|週|個月|年)前|\d{1,2}月\d{1,2}日(?:\s*\d{1,2}:\d{2})?|(?:20\d{2}[/-])?\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d{1,2}:\d{2}(?:\s*[AP]M)?|B\d{1,5}(?:-\d{1,4})?|\d+(?:\.\d+)?[kKmM萬]?\+?|\d+(?:[.,]\d+)?\s*[kKmM萬億]?\+?\s*(?:次(?:曝光|瀏覽|觀看|閱讀|點擊|查看)|人(?:看過|瀏覽|觀看)|views?|impressions?))$/i;
 
   const OBJECT_TOSTRING_RE = /^\[object\s+\w+\]$/i;
+
+  /** Dcard's own badge beside the author, "成為 工程師 的第一篇內容" (their first post as an engineer): it names who they are. */
+  const DCARD_FIRST_POST_BADGE_RE = /^成為\s*(.+?)\s*的第一篇內容(?:\s*\1)?$/;
 
   function cleanDcardIdentityPart(raw) {
     if (raw === null || raw === undefined) return '';
@@ -1848,8 +1852,9 @@
         if (!raw || raw.length > 60) continue;
         // Split inline "科技業 · 國立臺灣大學 · 3小時前" strings if combined in a single leaf node.
         const tokens = raw.split(/\s*[·•・]\s*/).map((s) => s.trim()).filter(Boolean);
-        for (const tok of tokens) {
-          if (!tok || tok === forumName || tok === title) continue;
+        for (const text of tokens) {
+          if (!text || text === forumName || text === title) continue;
+          const tok = text.replace(DCARD_FIRST_POST_BADGE_RE, '$1');
           if (DCARD_META_NOISE_RE.test(tok)) continue;
           if (seenCand.has(tok)) continue;
           seenCand.add(tok);
@@ -1944,9 +1949,9 @@
         if (isInsideDcardComment(footerEl, container)) continue;
         const footerText = cleanText(footerEl.textContent || '');
         if (!footerText) continue;
-        const likeM = footerText.match(/(?:心情|❤️|♥)\s*(\d+(?:\.\d+)?[kKmM萬]?)/);
-        const commM = footerText.match(/(?:留言|💬)\s*(\d+(?:\.\d+)?[kKmM萬]?)/);
-        const collM = footerText.match(/(?:收藏|🔖)\s*(\d+(?:\.\d+)?[kKmM萬]?)/);
+        const likeM = footerText.match(/(?:心情|❤️|♥)\s*(\d+(?:\.\d+)?[kKM萬]?)/);
+        const commM = footerText.match(/(?:留言|💬)\s*(\d+(?:\.\d+)?[kKM萬]?)/);
+        const collM = footerText.match(/(?:收藏|🔖)\s*(\d+(?:\.\d+)?[kKM萬]?)/);
         if (likeCount === undefined && likeM) likeCount = parseCompactCount(likeM[1]);
         if (commentCount === undefined && commM) commentCount = parseCompactCount(commM[1]);
         if (collectionCount === undefined && collM) collectionCount = parseCompactCount(collM[1]);
@@ -1954,31 +1959,17 @@
       }
     }
 
-    // Real Dcard styled-components fallback: unwrap single-child wrappers before inspecting the bottom action bar,
-    // which renders [icon + number] triplets in order: likes (心情), comments (留言), saved (收藏).
+    // Real Dcard cards name none of their counts: the row of buttons under a post is likes (心情), comments (留言), saved
+    // (收藏), then sharing, each an icon and its count, left blank at zero. So each is read by its place in that row.
     if (likeCount === undefined && commentCount === undefined && collectionCount === undefined) {
-      let unwrapped = container;
-      for (let depth = 0; depth < 6 && unwrapped.children.length === 1 && !unwrapped.querySelector('footer'); depth++) {
-        unwrapped = unwrapped.firstElementChild;
-      }
-      const bottomBar = container.querySelector('footer') || unwrapped.lastElementChild;
-      if (bottomBar && bottomBar !== unwrapped && !isInsideDcardComment(bottomBar, container) && bottomBar.querySelector('svg')) {
-        const statNums = [];
-        for (const el of bottomBar.querySelectorAll('span, div, button')) {
-          if (el.querySelector('span, div, button')) continue;
-          const t = (el.textContent || '').trim();
-          if (/^\d+(?:\.\d+)?[kKmM萬]?$/.test(t)) {
-            const n = parseCompactCount(t);
-            if (n !== undefined) statNums.push(n);
-            if (statNums.length >= 3) break;
-          }
-        }
-        if (statNums.length >= 2) {
-          likeCount = statNums[0];
-          commentCount = statNums[1];
-          if (statNums.length >= 3) collectionCount = statNums[2];
-        }
-      }
+      const isCount = (el) =>
+        el.querySelector('svg') && /^(?:\d+(?:\.\d+)?[kKM萬]?)?$/.test((el.textContent || '').replace(/,/g, '').trim());
+      const buttons = [...container.querySelectorAll('button')].filter((el) => !isInsideDcardComment(el, container) && isCount(el));
+      // The row is the last button's, so a video's play button further up isn't taken for the likes.
+      let row = buttons.at(-1)?.parentElement;
+      while (row && row !== container && buttons.filter((el) => row.contains(el)).length < 3) row = row.parentElement;
+      const counts = row && row !== container ? buttons.filter((el) => row.contains(el)) : [];
+      if (counts.length >= 3) [likeCount, commentCount, collectionCount] = counts.map((el) => parseCompactCount(el.textContent || ''));
     }
 
     return { likeCount, commentCount, collectionCount };

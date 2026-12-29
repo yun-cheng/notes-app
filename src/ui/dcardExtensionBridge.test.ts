@@ -2266,7 +2266,7 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
     const runtimeMock: Record<string, unknown> = {
       id: extId,
       getURL: (p = '') => `chrome-extension://${extId}/${String(p).replace(/^\//, '')}`,
-      getManifest: () => ({ version: '0.15.3' }),
+      getManifest: () => ({ version: '0.15.4' }),
       lastError: undefined,
     };
     (globalThis as unknown as { chrome: unknown }).chrome = {
@@ -2464,7 +2464,7 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       expect(byId.get('dcardAlertBar')?.hidden).toBe(false);
       expect(byId.get('fetchLogList')?.children).toHaveLength(2);
       expect(byId.get('clearLogsBtn')?.hidden).toBe(false);
-      expect(byId.get('versionFooter')?.textContent).toBe('v0.15.3');
+      expect(byId.get('versionFooter')?.textContent).toBe('v0.15.4');
 
       // Clicking "Settings in Notes ↗" opens the paired Dcard Space feeds URL.
       byId.get('openNotesBtn')?.dispatch('click');

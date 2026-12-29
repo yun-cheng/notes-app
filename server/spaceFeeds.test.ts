@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type {
   CreateSpaceFeedResponse,
@@ -1482,6 +1483,98 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       ann.cookie,
     );
     expect(encClear.status).toBe(409);
+  });
+
+  it('turns away the counts of a Dcard post read as having a million likes, and repairs those stored', async () => {
+    const { call, signIn, pull, db } = setup({ startAt: Date.parse('2026-12-29T02:45:00Z') });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Dcard', chat: { feed: { enabled: true } } }) }, ann.cookie)
+    ).json()) as { id: string };
+    const bridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard' }) }, ann.cookie)
+    ).json()) as { token: string };
+    const push = (counts: Record<string, number>, id = '262655304') =>
+      call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [{ externalId: `dcard:${id}`, platform: 'dcard', title: `Post ${id}`, text: 'Words', url: `https://www.dcard.tw/f/talk/p/${id}`, ...counts }],
+        }),
+      });
+    const feeds = async () =>
+      (await pull(ann.cookie)).records
+        .filter((r) => r.vault_id === space.id)
+        .map((r) => ({ seq: r.seq, feed: (JSON.parse(r.payload!) as { feed: Record<string, unknown> }).feed }));
+
+    await push({ dcardLikeCount: 42_000_000, dcardCommentCount: 1, dcardCollectionCount: 3 });
+    expect((await feeds())[0].feed).not.toHaveProperty('dcardLikeCount');
+    expect((await feeds())[0].feed).not.toHaveProperty('dcardCommentCount');
+    expect((await feeds())[0].feed).not.toHaveProperty('dcardCollectionCount');
+
+    await push({ dcardLikeCount: 3302, dcardCommentCount: 48 }, '262640329');
+    await push({ dcardLikeCount: 5, dcardCommentCount: 1 }, '262651436');
+    // Two as they were stored before.
+    db.raw.exec(`UPDATE cards SET payload = json_set(payload, '$.feed.dcardLikeCount', 1000000, '$.feed.dcardCommentCount', 1)
+      WHERE payload LIKE '%262655304%' OR payload LIKE '%262651436%'`);
+    const before = await feeds();
+    const last = Math.max(...before.map((c) => c.seq));
+    db.raw.exec(readFileSync(new URL('../migrations/0082_dcard_misread.sql', import.meta.url), 'utf8'));
+
+    const after = await feeds();
+    const repaired = after.filter((c) => c.feed.externalId !== 'dcard:262640329');
+    expect(repaired.map((c) => c.seq).sort((a, b) => a - b)).toEqual([last + 1, last + 2]);
+    for (const c of repaired) {
+      expect(c.feed).not.toHaveProperty('dcardLikeCount');
+      expect(c.feed).not.toHaveProperty('dcardCommentCount');
+    }
+    expect(after.find((c) => c.feed.externalId === 'dcard:262640329')).toEqual(before.find((c) => c.feed.externalId === 'dcard:262640329'));
+
+    // The next true reading takes its place.
+    await push({ dcardLikeCount: 2, dcardCommentCount: 3 });
+    expect((await feeds()).find((c) => c.feed.externalId === 'dcard:262655304')?.feed).toMatchObject({ dcardLikeCount: 2, dcardCommentCount: 3 });
+  });
+
+  it('keeps a Dcard author without the badge for their first post, and repairs those stored', async () => {
+    const { call, signIn, pull, db } = setup({ startAt: Date.parse('2026-12-29T02:45:00Z') });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Dcard', chat: { feed: { enabled: true } } }) }, ann.cookie)
+    ).json()) as { id: string };
+    const bridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard' }) }, ann.cookie)
+    ).json()) as { token: string };
+    const names: Record<string, string> = {
+      '成為 工程師 的第一篇內容 工程師': '工程師',
+      '成為 AI 人工智慧工程師 的第一篇內容 AI 人工智慧工程師': 'AI 人工智慧工程師',
+      '成為 軟體工程師 的第一篇內容': '軟體工程師',
+      '國立清華大學 資訊工程研究所': '國立清華大學 資訊工程研究所',
+    };
+    const items = Object.keys(names).map((author, i) => ({
+      externalId: `dcard:26265677${i}`,
+      platform: 'dcard',
+      author,
+      title: `Post ${i}`,
+      text: 'Words',
+      url: `https://www.dcard.tw/f/tech_job/p/26265677${i}`,
+    }));
+    await call('/api/feeds/push', { method: 'POST', headers: { authorization: `Bearer ${bridge.token}` }, body: JSON.stringify({ items }) });
+    const authors = async () => {
+      const cards = (await pull(ann.cookie)).records.filter((r) => r.vault_id === space.id);
+      const feeds = cards.map((r) => ({ seq: r.seq, feed: (JSON.parse(r.payload!) as { feed: { author: string; externalId: string } }).feed }));
+      return feeds.sort((a, b) => a.feed.externalId.localeCompare(b.feed.externalId)).map((c) => ({ seq: c.seq, author: c.feed.author }));
+    };
+    expect((await authors()).map((a) => a.author)).toEqual(Object.values(names));
+
+    for (const item of items) {
+      db.raw.prepare(`UPDATE cards SET payload = json_set(payload, '$.feed.author', ?) WHERE payload LIKE ?`).run(item.author, `%${item.externalId}%`);
+    }
+    const last = Math.max(...(await authors()).map((a) => a.seq));
+    db.raw.exec(readFileSync(new URL('../migrations/0082_dcard_misread.sql', import.meta.url), 'utf8'));
+    expect((await authors()).map((a) => a.author)).toEqual(Object.values(names));
+    // Each is a change of its own, and the one that was right isn't touched.
+    expect((await authors()).slice(0, 3).map((a) => a.seq).sort((a, b) => a - b)).toEqual([last + 1, last + 2, last + 3]);
+    expect((await authors())[3].seq).toBeLessThanOrEqual(last);
   });
 
   it('upgrades Dcard cards in-place with gender, topics, quoted posts, pinned/multiline comments, subcomments, and CDN image variant dedupe', async () => {

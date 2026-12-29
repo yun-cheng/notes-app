@@ -2385,6 +2385,21 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
             <button type="button"><svg></svg>19</button>
           </div>
         </article>
+        <article class="sc-card-4"><div>
+          <div><picture></picture></div>
+          <div>
+            <div><span>成為 工程師 的第一篇內容</span><span>工程師</span><span><a href="/f/talk/p/256789007"><time datetime="2026-12-29T11:43:16.130Z">42m</time></a></span></div>
+            <div><h2><span>剛發的文，讚是零</span></h2></div>
+            <div><button type="button"><svg></svg></button></div>
+            <div><div>
+              <div><button type="button"><div><svg></svg><svg></svg></div><div></div></button></div>
+              <button type="button"><div><svg></svg></div><div>14</div></button>
+              <button type="button"><div><svg></svg></div><div></div></button>
+              <button type="button"><div><svg></svg></div><div></div></button>
+              <button type="button"><div><svg></svg></div><div>1</div></button>
+            </div></div>
+          </div>
+        </div></article>
       </div>
     `);
     await page.addScriptTag({ path: extractorPath });
@@ -2394,7 +2409,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
       }).NotesFeedExtractors;
       return api.extractDcardPosts(document, 'https://www.dcard.tw/f');
     });
-    expect(styledItems).toHaveLength(3);
+    expect(styledItems).toHaveLength(4);
     expect(styledItems[0]).toMatchObject({
       externalId: 'dcard:256789004',
       author: '國立臺灣大學 資訊工程學系',
@@ -2416,6 +2431,11 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
       dcardCommentCount: 12,
       dcardCollectionCount: 19,
     });
+    // Dcard's badge for a first post as an engineer isn't part of the name.
+    // Written "42m" ago isn't 42 million likes, and a blank count, a zero, doesn't move the next one into its place.
+    expect(styledItems[3]).toMatchObject({ externalId: 'dcard:256789007', author: '工程師', dcardCommentCount: 14 });
+    expect(styledItems[3]).not.toHaveProperty('dcardLikeCount');
+    expect(styledItems[3]).not.toHaveProperty('dcardCollectionCount');
 
     // 2. Create a Dcard Feed Space through + New space -> From a feed source -> Dcard 低卡!
     await signInDemo(page);

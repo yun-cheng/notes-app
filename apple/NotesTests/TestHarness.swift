@@ -16,6 +16,9 @@ import AppKit
 /// `AppModel`, `SyncEngine`, `ServerAPI`, `Repository` (SQLite), `Keychain`, `Attachments`, and `PhotoPeopleService`.
 final class FakeNotesHttpServer: Sendable {
     struct State: Sendable {
+        var reminders: [EntryReminderItem] = []
+        /// Holds the answer about what's due back, the server having cleared it.
+        var holdsDue = false
         var account: Account
         var samAccount: Account
         var vaults: [Vault]
@@ -265,6 +268,7 @@ final class FakeNotesHttpServer: Sendable {
         defer { Darwin.close(fd) }
         guard let req = readRequest(fd) else { return }
         let (status, contentType, body) = route(method: req.method, target: req.target, auth: req.auth, body: req.body)
+        while req.target.contains("/deliver-due"), snapshot().holdsDue { usleep(10_000) }
         let header = "HTTP/1.1 \(status) OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var response = Data(header.utf8)
         response.append(body)
@@ -347,6 +351,18 @@ final class FakeNotesHttpServer: Sendable {
             if let forced = s.forceStatusOnSync,
                path.hasPrefix("/api/sync/pull") || path.hasPrefix("/api/sync/push") || path == "/api/me" {
                 return (forced, "application/json", Data(#"{"error":"forced"}"#.utf8))
+            }
+
+            if path == "/api/entry-reminders" && method == "GET" {
+                struct Res: Encodable { let reminders: [EntryReminderItem]; let scheduled: [String]; let serverNow: Int64 }
+                return encodeJSON(Res(reminders: s.reminders, scheduled: [], serverNow: Int64(Date().timeIntervalSince1970 * 1000)))
+            }
+
+            if path == "/api/entry-reminders/deliver-due" {
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                let due = s.reminders.filter { $0.remindAt <= now }.count
+                s.reminders.removeAll { $0.remindAt <= now }
+                return (200, "application/json", Data(#"{"published":0,"reminded":\#(due)}"#.utf8))
             }
 
             if path == "/api/demo-session/app" && method == "POST" {

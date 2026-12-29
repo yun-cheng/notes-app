@@ -35,6 +35,8 @@ class EntryRemindersState(private val model: AppModel) {
     private var refreshAgain: Boolean = false
     private var refreshJob: Job? = null
     private var watcherJob: Job? = null
+    /** Saying what's due, once the server has cleared it. A refresh meanwhile starts the watcher afresh, but not this: cut short, it would never be said. */
+    private var fireJob: Job? = null
     private val firedIds = HashSet<String>()
     private val retryAfter = HashMap<String, Long>()
     private val retryAttempt = HashMap<String, Int>()
@@ -46,6 +48,8 @@ class EntryRemindersState(private val model: AppModel) {
         refreshJob = null
         watcherJob?.cancel()
         watcherJob = null
+        fireJob?.cancel()
+        fireJob = null
         clockOffsetMs = 0L
         firedIds.clear()
         retryAfter.clear()
@@ -249,7 +253,8 @@ class EntryRemindersState(private val model: AppModel) {
                 }
 
                 if (dueAny) {
-                    fireDueItems(myGen)
+                    val firing = fireJob?.takeIf { it.isActive } ?: model.scope.launch { fireDueItems(myGen) }.also { fireJob = it }
+                    firing.join()
                     delay(1_500L)
                     continue
                 }

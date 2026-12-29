@@ -29,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
 
 /** What a person could lose without being told: a view-once photo that didn't load, and a reminder nothing would show. */
 @RunWith(RobolectricTestRunner::class)
@@ -127,7 +128,7 @@ class ViewOnceAndReminderNoticeUiTest {
     }
 
     /** The app with a reminder due now on each of [titles], and its message on screen. */
-    private fun due(vararg titles: String) {
+    private fun due(vararg titles: String, meanwhile: () -> Unit = {}) {
         server.vaults.add(Vault(id = "v-rem", name = "Home", owner_id = "u-demo", created_at = 2_000L))
         titles.forEachIndexed { i, title ->
             server.putRecord("c-$i", "v-rem", jobj("type" to j("note"), "title" to j(title), "createdAt" to j(1_000L), "tags" to jarr(emptyList()), "content" to Doc.fromText("")).toString())
@@ -138,6 +139,7 @@ class ViewOnceAndReminderNoticeUiTest {
         composeRule.setContent { NotesTheme { CompositionLocalProvider(LocalModel provides model) { ToastView() } } }
         model.entryReminders.setActive(true)
         model.entryReminders.refresh()
+        meanwhile()
         NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.choices?.isNotEmpty() == true }
     }
 
@@ -152,6 +154,20 @@ class ViewOnceAndReminderNoticeUiTest {
         val next = server.reminders.single()
         assertEquals("me", next.scope)
         assertTrue(next.remindAt - System.currentTimeMillis() in 3_500_000L..3_600_000L)
+    }
+
+    @Test
+    fun aDueReminderIsSaidThoughItIsRefreshedAwayMeanwhile() {
+        val gate = CountDownLatch(1)
+        server.dueGate = gate
+        due("Water the plants") {
+            // The server has cleared it, and its answer is on the way.
+            NotesUiTestEnv.waitUntil { server.reminders.isEmpty() }
+            model.entryReminders.refresh()
+            NotesUiTestEnv.waitUntil { model.entryReminders.reminders.isEmpty() }
+            gate.countDown()
+        }
+        assertTrue(shown("Reminder: Water the plants"))
     }
 
     @Test

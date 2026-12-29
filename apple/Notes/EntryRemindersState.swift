@@ -17,6 +17,9 @@ final class EntryRemindersState {
     @ObservationIgnored private var refreshAgain: Bool = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var watcherTask: Task<Void, Never>?
+    /// Saying what's due, once the server has cleared it. A refresh meanwhile starts the watcher afresh, but not this: cut
+    /// short, it would never be said.
+    @ObservationIgnored private var fireTask: Task<Void, Never>?
     @ObservationIgnored private var firedIds: Set<String> = []
     @ObservationIgnored private var retryAfter: [String: Int64] = [:]
     @ObservationIgnored private var retryAttempt: [String: Int] = [:]
@@ -28,6 +31,8 @@ final class EntryRemindersState {
         refreshTask = nil
         watcherTask?.cancel()
         watcherTask = nil
+        fireTask?.cancel()
+        fireTask = nil
         clockOffsetMs = 0
         firedIds.removeAll()
         retryAfter.removeAll()
@@ -198,7 +203,13 @@ final class EntryRemindersState {
                 }
 
                 if dueAny {
-                    await self.fireDueItems(myGen: myGen, model: model)
+                    if self.fireTask == nil {
+                        self.fireTask = Task {
+                            await self.fireDueItems(myGen: myGen, model: model)
+                            if myGen == self.generation { self.fireTask = nil }
+                        }
+                    }
+                    await self.fireTask?.value
                     try? await Task.sleep(for: .milliseconds(1500))
                     continue
                 }

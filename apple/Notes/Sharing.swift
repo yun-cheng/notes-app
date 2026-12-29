@@ -199,8 +199,7 @@ struct SharePanel: View {
     private func addPerson() {
         let address = email.trimmingCharacters(in: .whitespaces)
         guard address.contains("@") else { return }
-        email = ""
-        change(email: address, role)
+        run(onSuccess: { email = "" }) { [role] in try await $0.share(id, email: address, role: role) }
     }
 
     private func change(email: String, _ role: SharedCard.Role) { run { try await $0.share(id, email: email, role: role) } }
@@ -213,12 +212,13 @@ struct SharePanel: View {
         model.sync?.schedule(after: 0.5)
     }
 
-    private func run(done: String? = nil, missing: String? = nil, _ work: @escaping (ServerAPI) async throws -> CardShares) {
+    private func run(done: String? = nil, missing: String? = nil, onSuccess: @escaping () -> Void = {}, _ work: @escaping (ServerAPI) async throws -> CardShares) {
         let api = model.api
         Task {
             do {
                 shares = try await work(api)
                 failed = nil
+                onSuccess()
                 if let done { model.say(done) }
             } catch APIError.offline {
                 failed = "Sharing needs a connection."
@@ -237,8 +237,14 @@ struct CommentsSection: View {
     @State private var comments: [CardComment] = []
     @State private var draft = ""
     private var sealed: Bool { model.vault(card.vaultId)?.isEncrypted == true }
-    @State private var failed = false
+    /// The entry `comments` are of: an answer that comes after another one is opened isn't shown on it.
+    @State private var shownFor = ""
+    @State private var sending = false
+    @State private var problem: String?
     @State private var showResolved = false
+
+    private var canWrite: Bool { model.canComment(card) && !model.viewOnly && !card.deleted }
+    private var canEdit: Bool { model.canEdit(card) && !card.deleted }
 
     private var key: SymmetricKey? { model.vault(card.vaultId)?.isEncrypted == true ? model.repo.keyring.key(card.vaultId) : nil }
 
@@ -256,14 +262,15 @@ struct CommentsSection: View {
                 if !resolved.isEmpty { Button(showResolved ? "Hide resolved" : "\(resolved.count) resolved") { showResolved.toggle() }.buttonStyle(.borderless).font(.caption) }
             }
             ForEach(open + (showResolved ? resolved : [])) { comment in
+                let own = Presence.isOwnAuthor(comment.author_id, accountId: model.accountId, vault: model.vault(card.vaultId))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         Text(comment.author).font(.caption.weight(.semibold))
                         Text(Date(ms: comment.created_at), format: .relative(presentation: .named)).font(.caption).foregroundStyle(Theme.muted)
                         Spacer()
-                        Button(comment.resolved_at == nil ? "Resolve" : "Reopen") { run { try await $0.resolveComment(card.id, id: comment.id, resolved: comment.resolved_at == nil) } }
-                        if Presence.isOwnAuthor(comment.author_id, accountId: model.accountId, vault: model.vault(card.vaultId)) {
-                            Button("Delete", role: .destructive) { run { try await $0.deleteComment(card.id, id: comment.id) } }
+                        if canEdit || (canWrite && own) {
+                            Button(comment.resolved_at == nil ? "Resolve" : "Reopen") { Task { await run { try await $0.resolveComment(card.id, id: comment.id, resolved: comment.resolved_at == nil) } } }.foregroundStyle(Theme.accent)
+                            Button("Delete", role: .destructive) { Task { await run { try await $0.deleteComment(card.id, id: comment.id) } } }.foregroundStyle(Theme.alert)
                         }
                     }
                     .buttonStyle(.borderless)
@@ -273,22 +280,40 @@ struct CommentsSection: View {
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
             }
-            HStack(alignment: .bottom) {
-                TextField("Write a comment", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...5)
-                let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                Button("Send", action: send).disabled(empty)
-                    #if os(iOS)
-                    .foregroundStyle(empty ? Theme.muted.opacity(0.6) : Theme.accent)
-                    #endif
+            if canWrite {
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField("Add a comment", text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...5)
+                        .disabled(sending)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+                    let off = sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button { Task { await send() } } label: {
+                        Text(sending ? "Sending…" : "Comment")
+                            .fontWeight(.semibold)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(off ? Theme.muted.opacity(0.6) : Theme.accent)
+                    .disabled(off)
+                }
             }
-            if failed { Text("Comments need a connection.").font(.caption).foregroundStyle(Theme.alert) }
+            if let problem { Text(problem).font(.caption).foregroundStyle(Theme.alert) }
         }
         .padding(.top, 12)
         }
         }
         .task(id: card.id) {
             draft = Drafts.shared.get("comment", card.id)?.stringValue ?? ""
-            run { try await $0.comments(card.id) }
+            comments = []
+            problem = nil
+            shownFor = card.id
+            await run(failing: "Comments couldn't be loaded.") { try await $0.comments(card.id) }
         }
         .onChange(of: draft) { _, t in
             let keepLocal = sealed || model.vault(card.vaultId)?.isPrivate == true
@@ -302,30 +327,42 @@ struct CommentsSection: View {
         return VaultKeys.decryptComment(key, comment.body, cardId: card.id, vaultId: card.vaultId) ?? "A comment this key can't open"
     }
 
-    private func send() {
+    private func send() async {
+        guard !sending else { return }
+        let written = draft
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let sealed: String
         if model.vault(card.vaultId)?.isEncrypted == true {
-            guard let key, let s = try? VaultKeys.encryptComment(key, body, cardId: card.id, vaultId: card.vaultId) else { return }
+            guard let key, let s = try? VaultKeys.encryptComment(key, body, cardId: card.id, vaultId: card.vaultId) else {
+                problem = "Unlock the space to comment in it."
+                return
+            }
             sealed = s
         } else {
             sealed = body
         }
-        draft = ""
-        run { try await $0.addComment(card.id, body: sealed) }
+        sending = true
+        defer { sending = false }
+        // Its words stay in the box, and kept, until the server has them.
+        guard await run({ try await $0.addComment(card.id, body: sealed) }) else { return }
+        if shownFor == card.id && draft == written { draft = "" }
+        Drafts.shared.set("comment", card.id, nil)
     }
 
-    private func run(_ work: @escaping (ServerAPI) async throws -> [CardComment]) {
-        let api = model.api
-        Task {
-            do {
-                comments = try await work(api)
-                failed = false
-                model.sync?.schedule(after: 0.5)
-            } catch {
-                failed = true
+    @discardableResult
+    private func run(failing: String = "That comment couldn't be saved.", _ work: (ServerAPI) async throws -> [CardComment]) async -> Bool {
+        do {
+            let got = try await work(model.api)
+            if shownFor == card.id {
+                comments = got
+                problem = nil
             }
+            model.sync?.schedule(after: 0.5)
+            return true
+        } catch {
+            if shownFor == card.id, !(error is CancellationError) { problem = (error as? APIError) == .offline ? "Comments need a connection." : failing }
+            return false
         }
     }
 }

@@ -159,6 +159,7 @@ class FakeNotesHttpServer : AutoCloseable {
     val feedsByVault = java.util.concurrent.ConcurrentHashMap<String, MutableList<dev.notesapp.core.SpaceFeedItem>>()
     val pttCommentsByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.PttCommentsResponse>()
     @Volatile var failPttComments = false
+    @Volatile var failComments = false
     var feedTasteProfile = dev.notesapp.core.FeedTasteProfile()
     @Volatile var feedAiAvailable = true
     @Volatile var failNextTasteSave = false
@@ -392,6 +393,8 @@ class FakeNotesHttpServer : AutoCloseable {
                 purePath.startsWith("/api/vaults/") && purePath.endsWith("/purge-plaintext") -> {
                     Triple(200, "application/json", """{"ok":true}""")
                 }
+                failComments && purePath.startsWith("/api/cards/") && purePath.endsWith("/comments") ->
+                    Triple(503, "application/json", """{"error":"forced failure"}""")
                 purePath.startsWith("/api/cards/") && purePath.endsWith("/comments") -> {
                     val cid = purePath.removePrefix("/api/cards/").removeSuffix("/comments")
                     val list = commentsByCard.getOrPut(cid) { mutableListOf() }

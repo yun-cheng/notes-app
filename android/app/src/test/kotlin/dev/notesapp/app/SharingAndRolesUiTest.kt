@@ -148,13 +148,23 @@ class SharingAndRolesUiTest {
                 composeRule.onAllNodesWithText("Comments").fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.onNodeWithText("Write a comment").performScrollTo()
+        composeRule.onNodeWithText("Add a comment").performScrollTo()
         val commentField = composeRule.onNode(
-            hasSetTextAction() and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("Write a comment")),
+            hasSetTextAction() and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("Add a comment")),
             useUnmergedTree = true,
         )
         commentField.performTextInput("Bring dessert")
-        composeRule.onNodeWithText("Send").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        // One that isn't sent stays in the box.
+        server.failComments = true
+        composeRule.onNodeWithText("Comment").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("That comment couldn't be saved.").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Bring dessert").assertExists()
+        assertTrue(server.commentsByCard[cardId].isNullOrEmpty())
+
+        server.failComments = false
+        composeRule.onNodeWithText("Comment").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
 
         NotesUiTestEnv.waitUntilUi(composeRule) {
             server.commentsByCard[cardId]?.any { it.body == "Bring dessert" } == true &&

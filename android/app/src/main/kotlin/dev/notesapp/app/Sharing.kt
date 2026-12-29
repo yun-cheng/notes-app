@@ -81,10 +81,10 @@ fun SharePanel(id: String) {
     val isPrivate = home?.isPrivate == true
     var confirmed by remember(id) { mutableStateOf(!isPrivate) }
     fun people(n: Int) = if (n == 1) "1 person" else "$n people"
-    fun request(done: String? = null, missing: String? = null, work: suspend (ServerApi) -> CardShares) {
+    fun request(done: String? = null, missing: String? = null, onSuccess: () -> Unit = {}, work: suspend (ServerApi) -> CardShares) {
         val api = model.api
         model.scope.launch {
-            try { shares = work(api); failed = null; done?.let { model.say(it) } }
+            try { shares = work(api); failed = null; onSuccess(); done?.let { model.say(it) } }
             catch (_: ApiError.Offline) { failed = "Sharing needs a connection." }
             catch (_: Exception) { failed = missing ?: "That didn't work. Try again." }
         }
@@ -111,7 +111,7 @@ fun SharePanel(id: String) {
             ChoiceRow("Access for this person", roles.first { it.first == role }.second) { close -> for ((r, l) in roles) MenuCheck(l, role == r) { role = r; close() } }
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
                 androidx.compose.material3.Button(
-                    onClick = { val a = email.trim(); email = ""; change(a, role) },
+                    onClick = { val (address, picked) = email.trim() to role; request(onSuccess = { email = "" }) { it.share(id, email = address, role = picked) } },
                     enabled = email.isNotBlank(),
                 ) { Text("Share") }
             }
@@ -184,19 +184,22 @@ fun CommentsSection(card: Card) {
     var comments by remember(card.id) { mutableStateOf<List<CardComment>>(emptyList()) }
     var draft by remember(card.id) { mutableStateOf(Drafts.get("comment", card.id)?.str ?: "") }
     var sending by remember(card.id) { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
+    var problem by remember(card.id) { mutableStateOf<String?>(null) }
     var showResolved by remember { mutableStateOf(false) }
     val vault = model.vault(card.vaultId)
     val encrypted = vault?.isEncrypted == true
     val isPrivate = encrypted || vault?.isPrivate == true
     val key = if (encrypted) model.repo.keyring.key(card.vaultId) else null
-    fun requestComments(work: suspend (ServerApi) -> List<CardComment>) {
+    val canWrite = model.canComment(card) && !model.viewOnly && !card.deleted
+    val canEdit = model.canEdit(card) && !card.deleted
+    fun said(e: Exception, otherwise: String = "That comment couldn't be saved.") = if (e is ApiError.Offline) "Comments need a connection." else otherwise
+    fun requestComments(failing: String = "That comment couldn't be saved.", work: suspend (ServerApi) -> List<CardComment>) {
         val api = model.api
         model.scope.launch {
-            try { comments = work(api); failed = false; model.sync?.schedule(model.scope, 500) } catch (_: Exception) { failed = true }
+            try { comments = work(api); problem = null; model.sync?.schedule(model.scope, 500) } catch (e: Exception) { problem = said(e, failing) }
         }
     }
-    LaunchedEffect(card.id) { requestComments { it.comments(card.id) } }
+    LaunchedEffect(card.id) { requestComments("Comments couldn't be loaded.") { it.comments(card.id) } }
     fun text(c: CardComment): String {
         if (!VaultCrypto.isEncrypted(c.body)) return c.body
         key ?: return "Locked comment"
@@ -207,20 +210,20 @@ fun CommentsSection(card: Card) {
         val raw = draft
         val body = raw.trim()
         if (body.isEmpty()) return
-        val sealed = if (encrypted) { key ?: return; VaultKeys.encryptComment(key, body, card.id, card.vaultId) } else body
+        val sealed = if (encrypted) { if (key == null) { problem = "Unlock the space to comment in it."; return }; VaultKeys.encryptComment(key, body, card.id, card.vaultId) } else body
         sending = true
         val api = model.api
         model.scope.launch {
             try {
                 comments = api.addComment(card.id, sealed)
-                failed = false
+                problem = null
                 if (draft == raw) {
                     draft = ""
                     Drafts.set("comment", card.id, null)
                 }
                 model.sync?.schedule(model.scope, 500)
-            } catch (_: Exception) {
-                failed = true
+            } catch (e: Exception) {
+                problem = said(e)
             } finally {
                 sending = false
             }
@@ -240,22 +243,23 @@ fun CommentsSection(card: Card) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(c.author, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
                     Text(DateUtils.getRelativeTimeSpanString(c.created_at).toString(), Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted)
-                    Text(if (c.resolved_at == null) "Resolve" else "Reopen", Modifier.clickable { requestComments { it.resolveComment(card.id, c.id, c.resolved_at == null) } }, fontSize = 12.sp, color = Theme.accent)
-                    if (c.author_id == model.accountId) Text("Delete", Modifier.clickable { requestComments { it.deleteComment(card.id, c.id) } }, fontSize = 12.sp, color = Theme.alert)
+                    val own = dev.notesapp.core.SpacePresence.isOwnAuthor(c.author_id, model.accountId, vault)
+                    if (canEdit || (canWrite && own)) Text(if (c.resolved_at == null) "Resolve" else "Reopen", Modifier.clickable { requestComments { it.resolveComment(card.id, c.id, c.resolved_at == null) } }, fontSize = 12.sp, color = Theme.accent)
+                    if (canEdit || (canWrite && own)) Text("Delete", Modifier.clickable { requestComments { it.deleteComment(card.id, c.id) } }, fontSize = 12.sp, color = Theme.alert)
                 }
                 SelectionContainer { Text(text(c), color = if (c.resolved_at == null) Theme.text else Theme.muted) }
             }
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (canWrite) Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicTextField(
                 draft, { t -> draft = t; Drafts.set("comment", card.id, if (t.isBlank()) null else j(t), onlyHere = isPrivate) },
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Theme.surface).padding(10.dp), maxLines = 5,
                 textStyle = TextStyle(color = Theme.text, fontSize = 15.sp), cursorBrush = SolidColor(Theme.accent),
-                decorationBox = { inner -> Box { if (draft.isEmpty()) Text("Write a comment", color = Theme.muted, fontSize = 15.sp); inner() } },
+                decorationBox = { inner -> Box { if (draft.isEmpty()) Text("Add a comment", color = Theme.muted, fontSize = 15.sp); inner() } },
             )
-            Button(onClick = ::send, enabled = !sending && draft.isNotBlank()) { Text("Send") }
+            Button(onClick = ::send, enabled = !sending && draft.isNotBlank()) { Text(if (sending) "Sending…" else "Comment") }
         }
-        if (failed) Text("Comments need a connection.", fontSize = 12.sp, color = Theme.alert)
+        problem?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
     }
 }
 

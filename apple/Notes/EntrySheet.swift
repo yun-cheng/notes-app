@@ -283,7 +283,7 @@ struct EntrySheet: View {
                     .id("\(card.id):\(page)")
                     // Its photos, voice messages and files are in the text, where they are (`DocEditor`); its links'
                     // previews under it, as the journal shows them.
-                    if page == 0 { BubbleLinks(card: card) }
+                    if page == 0 { BubbleLinks(card: card, opened: true) }
                     SheetTags(card: card, edit: edit)
                     if let loc = card.location {
                         SheetLocationChip(card: card, loc: loc, canEdit: edit)

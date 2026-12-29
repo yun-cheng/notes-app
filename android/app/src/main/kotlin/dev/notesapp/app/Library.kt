@@ -319,7 +319,11 @@ fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     }
     HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isNarrowed, { it },
         "No links yet. Paste or type a web address into an entry and it shows here.", "No links here match. Take a filter off above, or pick another.", openDrawer, id = { it },
-    ) { url, card -> LinkCard(url, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true, fullWidth = true) }
+    ) { url, card ->
+        ShortMediaCards(card, listOf(url), autoLoad = false) {
+            LinkCard(it, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true, fullWidth = true)
+        }
+    }
 }
 
 /** What sort of file one is, for the Files page's switch, as the web's `fileKind`. */

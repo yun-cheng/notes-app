@@ -3,6 +3,9 @@ package dev.notesapp.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.text.format.DateUtils
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,17 +54,18 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -79,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -103,8 +110,10 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -136,6 +145,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 
 /** Like and Save, under a post's text. */
@@ -174,14 +185,24 @@ private fun FeedPostActions(card: Card, vault: Vault?) {
 }
 
 /** Shared password broadcast bus so unlocking one `lurl.cc`/`myppt.cc` link unlocks sibling locked links in the same post. */
-private class ShortMediaGroupState {
+internal class ShortMediaGroupState {
     var sharedPassword by mutableStateOf<String?>(null)
     var lockedCount by mutableIntStateOf(0)
 }
 
 private const val SYNCED_FORMAT = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR or DateUtils.FORMAT_SHOW_TIME
 
-private val LocalShortMediaGroup = androidx.compose.runtime.compositionLocalOf<ShortMediaGroupState?> { null }
+internal val LocalShortMediaGroup = androidx.compose.runtime.compositionLocalOf<ShortMediaGroupState?> { null }
+
+/** Links that load by themselves take turns: their sites turn away several asked at once, and the first one's password often opens the rest. */
+private val shortMediaTurn = Mutex()
+private const val SHORT_MEDIA_PAUSE_MS = 280L
+
+/** Whether a space's links may be sent to the server to look inside: never an encrypted, locked or withheld one's. */
+internal fun mayLoadShortMedia(model: AppModel, vaultId: String): Boolean {
+    val vault = model.vault(vaultId) ?: return false
+    return !model.viewOnly && !vault.isEncrypted && !vault.isWithheld && vaultId !in model.lockedVaults
+}
 
 /**
  * Full-page Feed Post Detail view (matching Web's `EntrySheet` full-page Feed Post reader):
@@ -1471,17 +1492,34 @@ fun ShortMediaLinkCard(
 
     LaunchedEffect(match.canonicalUrl) {
         if (!autoLoad) return@LaunchedEffect
-        val verified = group?.sharedPassword?.takeIf { it.isNotBlank() }
-        resolve(explicitPassword = verified, includeDateCandidates = true)
+        shortMediaTurn.withLock {
+            resolve(explicitPassword = group?.sharedPassword?.takeIf { it.isNotBlank() }, includeDateCandidates = true)
+            delay(SHORT_MEDIA_PAUSE_MS)
+        }
     }
 
     // Sibling password broadcast: only retry when another card verified a password we haven't tried yet.
     val broadcastPwd = group?.sharedPassword
     LaunchedEffect(broadcastPwd, state?.status) {
         if (!broadcastPwd.isNullOrBlank() && broadcastPwd !in triedPasswords && state?.status == "password_required" && !loading) {
-            resolve(explicitPassword = broadcastPwd)
+            shortMediaTurn.withLock {
+                resolve(explicitPassword = broadcastPwd)
+                delay(SHORT_MEDIA_PAUSE_MS)
+            }
         }
     }
+
+    /** Opens the link on its own site, with the date it's likely locked by copied to paste there. */
+    val likelyPassword = ShortMediaLink.likelyPassword(state?.unlockedWith, passwordInput, state?.uploadDate, postCreatedAt)
+    val openOnSite = {
+        if (likelyPassword != null) {
+            copyToClipboard(context, likelyPassword)
+            model.say("Copied date password $likelyPassword — paste on ${match.host}")
+        }
+        runCatching { uriHandler.openUri(match.canonicalUrl) }
+        Unit
+    }
+    val openOnSiteLabel = if (likelyPassword != null) "Open & unlock ($likelyPassword) ↗" else "Open on ${match.host} ↗"
 
     // One password often opens every link in a post, so each says how many are still locked.
     val isLocked = state?.status == "password_required"
@@ -1615,20 +1653,7 @@ fun ShortMediaLinkCard(
                     color = Theme.muted,
                 )
                 if (res.reason == "video") {
-                    val password = ShortMediaLink.likelyPassword(res.unlockedWith, passwordInput, res.uploadDate, postCreatedAt)
-                    Text(
-                        if (password != null) "Open & unlock ($password) ↗" else "Open on ${match.host} ↗",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Theme.accent,
-                        modifier = Modifier.clickable {
-                            if (password != null) {
-                                copyToClipboard(context, password)
-                                model.say("Copied date password $password — paste on ${match.host}")
-                            }
-                            runCatching { uriHandler.openUri(match.canonicalUrl) }
-                        },
-                    )
+                    Text(openOnSiteLabel, Modifier.clickable(onClick = openOnSite), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Theme.accent)
                 }
             }
             state?.status == "ok" -> {
@@ -1654,21 +1679,10 @@ fun ShortMediaLinkCard(
                     Text(it, fontSize = 12.5.sp, color = Theme.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 if (!mediaHidden) {
-                    for (vid in res.videos) {
-                        if (ShortMediaLink.isDestructiveUrl(vid)) continue
-                        val safeVid = PttFeeds.safeHttpUrl(vid)?.takeIf { u ->
-                            val uri = runCatching { java.net.URI(u) }.getOrNull()
-                            uri != null &&
-                                uri.scheme.equals("https", ignoreCase = true) &&
-                                (uri.port == -1 || uri.port == 443) &&
-                                uri.host?.let(DcardParser::isPublicHostname) == true
-                        }
+                    res.videos.forEachIndexed { i, vid ->
+                        val safeVid = publicMediaUrl(vid)
                         if (safeVid != null) {
-                            OutlinedButton(onClick = { runCatching { uriHandler.openUri(safeVid) } }) {
-                                Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Play video ↗")
-                            }
+                            ShortMediaVideo(safeVid, res.poster?.takeIf { i == 0 }?.let(::publicMediaUrl), match.host, openOnSiteLabel, openOnSite)
                         }
                     }
                     for (img in res.images) {
@@ -1684,6 +1698,52 @@ fun ShortMediaLinkCard(
                 }
             }
         }
+    }
+}
+
+/** A video or its still that may be loaded straight from its site: https, on a public host, and not a link that deletes it. */
+private fun publicMediaUrl(raw: String): String? = PttFeeds.safeHttpUrl(raw)?.takeIf { url ->
+    val uri = runCatching { java.net.URI(url) }.getOrNull()
+    !ShortMediaLink.isDestructiveUrl(url) && uri != null && uri.scheme.equals("https", ignoreCase = true) &&
+        (uri.port == -1 || uri.port == 443) && uri.host?.let(DcardParser::isPublicHostname) == true
+}
+
+/** A link's video, played in its card once tapped. myppt.cc's plays only on its own site, as does one the phone can't play. */
+@Composable
+private fun ShortMediaVideo(url: String, poster: String?, host: String, openLabel: String, openOnSite: () -> Unit) {
+    var failed by remember(url) { mutableStateOf(host == "myppt.cc") }
+    var playing by remember(url) { mutableStateOf(false) }
+    if (failed) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("This video plays only on $host.", fontSize = 12.5.sp, color = Theme.muted)
+            Text(openLabel, Modifier.clickable(onClick = openOnSite), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Theme.accent)
+        }
+        return
+    }
+    val frame = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(Color.Black)
+    if (!playing) {
+        val still by produceState<ImageBitmap?>(null, poster) { value = poster?.let { WebImages.load(it) } }
+        Box(frame.clickable(onClickLabel = "Play video") { playing = true }, contentAlignment = Alignment.Center) {
+            still?.let { Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Fit) }
+            Icon(Icons.Outlined.PlayCircle, "Video", Modifier.size(48.dp), tint = Color.White)
+        }
+        return
+    }
+    var ready by remember(url) { mutableStateOf(false) }
+    Box(frame, contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { c ->
+                VideoView(c).apply {
+                    setMediaController(MediaController(c).also { it.setAnchorView(this) })
+                    setOnPreparedListener { ready = true }
+                    setOnErrorListener { _, _, _ -> failed = true; true }
+                    setVideoURI(url.toUri())
+                    start()
+                }
+            },
+            onRelease = { it.stopPlayback() },
+        )
+        if (!ready) CircularProgressIndicator(color = Color.White)
     }
 }
 

@@ -1628,7 +1628,7 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
         val canRemindEveryone = dev.notesapp.core.EntryReminders.canRemindEveryone(vault)
         val isEncrypted = vault?.isEncrypted == true
         val remList = model.entryReminders.remindersForCard(card.id)
-        val active = remList.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: remList.firstOrNull()
+        val active = remList.firstOrNull { it.id == panel.reminder } ?: remList.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: remList.firstOrNull()
         val editable = active?.takeIf {
             dev.notesapp.core.EntryReminders.canEditReminder(it, model.accountId, vault, model.viewOnly)
         }

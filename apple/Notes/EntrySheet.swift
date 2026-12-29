@@ -1026,13 +1026,13 @@ struct EntryPanelView: View {
             }
         } else if case .organizeSticker(let sticker) = panel {
             OrganizeStickerSheet(sticker: sticker)
-        } else if case .remind(let id) = panel {
+        } else if case .remind(let id, let reminder) = panel {
             if !model.viewOnly, let card = model.card(id), !card.deleted, !model.lockedVaults.contains(card.vaultId) {
                 let vault = model.vault(card.vaultId)
                 let canRemindEveryone = EntryReminders.canRemindEveryone(vault)
                 let isEncrypted = vault?.isEncrypted == true
                 let list = model.entryReminders.remindersForCard(card.id)
-                let active = list.first(where: { $0.userId == model.accountId && $0.scope == "me" }) ?? list.first
+                let active = list.first { $0.id == reminder } ?? list.first(where: { $0.userId == model.accountId && $0.scope == "me" }) ?? list.first
                 let editable = active.flatMap { r in
                     EntryReminders.canEditReminder(r, accountId: model.accountId, vault: vault, viewOnly: model.viewOnly) ? r : nil
                 }

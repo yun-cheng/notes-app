@@ -232,7 +232,8 @@ sealed class EntryPanel(open val id: String) {
     data class Vaults(override val id: String) : EntryPanel(id)
     data class Share(override val id: String) : EntryPanel(id)
     data class History(override val id: String) : EntryPanel(id)
-    data class Remind(override val id: String) : EntryPanel(id)
+    /** [reminder] is the one to change, where an entry has two; else the person's own. */
+    data class Remind(override val id: String, val reminder: String? = null) : EntryPanel(id)
     data class ScheduleExisting(override val id: String) : EntryPanel(id)
 }
 

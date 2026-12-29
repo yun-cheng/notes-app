@@ -3,6 +3,7 @@ package dev.notesapp.app
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -331,11 +333,13 @@ fun ReminderDialog(
 fun BubbleReminderBadge(card: Card) {
     val model = LocalModel.current
     val reminders = model.entryReminders.remindersForCard(card.id)
-    val active = reminders.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: reminders.firstOrNull() ?: return
+    val usual = reminders.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: reminders.firstOrNull() ?: return
+    var picked by remember(card.id) { mutableStateOf<String?>(null) }
+    val active = reminders.firstOrNull { it.id == picked } ?: usual
     val vault = model.vault(card.vaultId)
     val canEdit = EntryReminders.canEditReminder(active, model.accountId, vault, model.viewOnly)
     val nowTick = rememberReminderTick()
-    var menuOpen by remember(active.id) { mutableStateOf(false) }
+    var menuOpen by remember(card.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Box {
@@ -343,20 +347,36 @@ fun BubbleReminderBadge(card: Card) {
             Modifier
                 .clip(RoundedCornerShape(50))
                 .background(Theme.accentSoft.copy(alpha = 0.72f))
-                .clickable { menuOpen = true }
+                .clickable { picked = null; menuOpen = true }
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Notifications, "Reminder", Modifier.size(11.dp), tint = Theme.accent)
             Text(
-                EntryReminders.formatReminderBadge(active.remindAt, now = nowTick),
+                EntryReminders.formatReminderBadge(usual.remindAt, now = nowTick) + if (reminders.size > 1) " +${reminders.size - 1}" else "",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Theme.accent,
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Theme.raised) {
+            if (reminders.size > 1) Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (r in reminders) {
+                    val on = r.id == active.id
+                    Text(
+                        if (r.scope == "everyone") "Everyone" else "Only me",
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (on) Theme.accentSoft else Theme.sunken)
+                            .selectable(on, role = Role.Tab) { picked = r.id }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (on) Theme.accent else Theme.muted,
+                    )
+                }
+            }
             DropdownMenuItem(
                 text = {
                     Column {
@@ -392,7 +412,7 @@ fun BubbleReminderBadge(card: Card) {
                     text = { Text("Change time…") },
                     onClick = {
                         menuOpen = false
-                        model.panel = EntryPanel.Remind(card.id)
+                        model.panel = EntryPanel.Remind(card.id, active.id)
                     },
                 )
                 DropdownMenuItem(

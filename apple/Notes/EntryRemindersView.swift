@@ -248,37 +248,31 @@ struct BubbleReminderBadge: View {
     var body: some View {
         let rems = model.entryReminders.remindersForCard(card.id)
         if let active = rems.first(where: { $0.userId == model.accountId && $0.scope == "me" }) ?? rems.first {
-            let vault = model.vault(card.vaultId)
-            let canEdit = EntryReminders.canEditReminder(active, accountId: model.accountId, vault: vault, viewOnly: model.viewOnly)
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
                 let nowMs = Int64(ctx.date.timeIntervalSince1970 * 1000)
+                let more = rems.count > 1 ? " +\(rems.count - 1)" : ""
                 Menu {
-                    Section {
-                        Text(EntryReminders.formatReminderTime(active.remindAt, now: nowMs))
-                        Text(active.scope == "everyone" ? "Everyone in this space" : "Only for you")
-                    }
-                    if canEdit {
-                        Button("Snooze 15 min") { snooze(active, minutes: 15) }
-                        Button("Snooze 1 hour") { snooze(active, minutes: 60) }
-                        Button("Change time…") {
-                            window.panel = .remind(card.id)
+                    if rems.count == 1 {
+                        Section {
+                            Text(EntryReminders.formatReminderTime(active.remindAt, now: nowMs))
+                            Text(active.scope == "everyone" ? "Everyone in this space" : "Only for you")
                         }
-                        Divider()
-                        Button("Clear reminder", role: .destructive) {
-                            Task { @MainActor in
-                                do {
-                                    try await model.entryReminders.deleteReminder(id: active.id, model: model)
-                                    model.say("Reminder cleared")
-                                } catch {
-                                    model.say(error.localizedDescription)
-                                }
+                        actions(active)
+                    } else {
+                        // Its own and the space's: a menu can't hold the web's tabs, so each opens its own.
+                        ForEach(rems) { r in
+                            Menu {
+                                actions(r)
+                            } label: {
+                                Text(r.scope == "everyone" ? "Everyone" : "Only me")
+                                Text(EntryReminders.formatReminderTime(r.remindAt, now: nowMs))
                             }
                         }
                     }
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "bell.fill").scaledFont(9)
-                        Text(EntryReminders.formatReminderBadge(active.remindAt, now: nowMs))
+                        Text(EntryReminders.formatReminderBadge(active.remindAt, now: nowMs) + more)
                             .scaledFont(11, weight: .semibold)
                     }
                     .foregroundStyle(Theme.accent)
@@ -290,6 +284,26 @@ struct BubbleReminderBadge: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Reminder · \(EntryReminders.formatReminderTime(active.remindAt, now: nowMs))")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ reminder: EntryReminderItem) -> some View {
+        if EntryReminders.canEditReminder(reminder, accountId: model.accountId, vault: model.vault(card.vaultId), viewOnly: model.viewOnly) {
+            Button("Snooze 15 min") { snooze(reminder, minutes: 15) }
+            Button("Snooze 1 hour") { snooze(reminder, minutes: 60) }
+            Button("Change time…") { window.panel = .remind(card.id, reminder: reminder.id) }
+            Divider()
+            Button("Clear reminder", role: .destructive) {
+                Task { @MainActor in
+                    do {
+                        try await model.entryReminders.deleteReminder(id: reminder.id, model: model)
+                        model.say("Reminder cleared")
+                    } catch {
+                        model.say(error.localizedDescription)
+                    }
+                }
             }
         }
     }

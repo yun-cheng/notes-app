@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -168,5 +169,26 @@ class ViewOnceAndReminderNoticeUiTest {
         composeRule.onNodeWithText("Snooze all 15m").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message == "Snoozed 2 reminders for 15m" }
         assertEquals(2, server.reminders.size)
+    }
+
+    @Test
+    fun anEntryWithTwoRemindersOffersBoth() {
+        server.vaults.add(Vault(id = "v-rem", name = "Home", owner_id = "u-demo", created_at = 2_000L, members = 2))
+        server.putRecord("c-0", "v-rem", jobj("type" to j("note"), "title" to j("Plants"), "createdAt" to j(1_000L), "tags" to jarr(emptyList()), "content" to Doc.fromText("")).toString())
+        val at = System.currentTimeMillis() + 3_600_000L
+        server.reminders.add(EntryReminderItem("r-me", "c-0", "v-rem", "u-demo", remindAt = at, scope = "me", title = "Plants"))
+        server.reminders.add(EntryReminderItem("r-all", "c-0", "v-rem", "u-demo", remindAt = at + 3_600_000L, scope = "everyone", title = "Plants"))
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.waitUntil { model.card("c-0") != null }
+        model.entryReminders.refresh()
+        NotesUiTestEnv.waitUntil { model.entryReminders.remindersForCard("c-0").size == 2 }
+        composeRule.setContent { NotesTheme { CompositionLocalProvider(LocalModel provides model) { BubbleReminderBadge(model.card("c-0")!!) } } }
+
+        composeRule.onNodeWithContentDescription("Reminder", useUnmergedTree = true).performClick()
+        assertTrue(shown("Only for you"))
+        composeRule.onNodeWithText("Everyone").performClick()
+        assertTrue(shown("Everyone in this space"))
+        composeRule.onNodeWithText("Change time…").performClick()
+        assertEquals(EntryPanel.Remind("c-0", "r-all"), model.panel)
     }
 }

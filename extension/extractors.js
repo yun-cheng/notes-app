@@ -1828,6 +1828,16 @@
     }
 
     // Custom nickname (卡稱) link scoped strictly to header / top metadata roots so body `/@mention` links never hijack author.
+    // The picture and the name both link to the person: the name is the one of words alone, whatever they are ("1111" is
+    // someone's). The picture has none, or a letter drawn for one, with the name as its label.
+    const persona = metaRoots
+      .flatMap((root) => [root, ...root.querySelectorAll('a[href*="/@"]')])
+      .filter((a) => a.tagName === 'A' && (a.getAttribute('href') || '').includes('/@') && !isInsideDcardComment(a, scope) && !a.closest('footer, nav'));
+    const named = persona.find((a) => !a.firstElementChild && cleanDcardIdentityPart(a.textContent || ''));
+    const personaName = named
+      ? cleanDcardIdentityPart(named.textContent || '')
+      : cleanDcardIdentityPart(persona.map((a) => a.querySelector('[aria-label]')?.getAttribute('aria-label')).find(Boolean));
+    if (personaName) return personaName.slice(0, 120);
     for (const root of metaRoots) {
       for (const a of root.querySelectorAll('a[href*="/@"]')) {
         if (isInsideDcardComment(a, scope) || a.closest('footer, nav')) continue;
@@ -1845,7 +1855,7 @@
       const nodes = leaves.length ? leaves : [root];
       for (const el of nodes) {
         if (el.children.length > 0) continue;
-        if (isInsideDcardComment(el, scope) || el.closest('button, time')) continue;
+        if (isInsideDcardComment(el, scope) || el.closest('button, time, script, style')) continue;
         const href = el.tagName === 'A' ? el.getAttribute('href') || '' : '';
         if (href && /^\/f\/[a-z0-9_]+\/?$/i.test(href)) continue;
         const raw = cleanDcardIdentityPart(el.textContent || '');
@@ -2202,7 +2212,8 @@
           (forum ? DCARD_FORUM_LABELS[forum] || '' : ''),
       ).slice(0, 40);
       const domAuthor = extractDcardAuthorFromContainer(article, forumName, title, article);
-      const author = domAuthor !== '匿名' ? domAuthor : hydrated?.author || domAuthor;
+      // Dcard's own data names each of these; the page only shows them, so it's what's left without the data.
+      const author = hydrated?.author && hydrated.author !== '匿名' ? hydrated.author : domAuthor;
       const explicitContent = article.querySelector('[data-key="post-content"]');
       const bodyScope = explicitContent || article;
       const articleHeading = article.querySelector('h1');
@@ -2493,9 +2504,9 @@
         }
       }
       const counts = extractDcardCounts(article);
-      const likeCount = counts.likeCount ?? hydrated?.dcardLikeCount;
-      const commentCount = counts.commentCount ?? hydrated?.dcardCommentCount;
-      const collectionCount = counts.collectionCount ?? hydrated?.dcardCollectionCount;
+      const likeCount = hydrated?.dcardLikeCount ?? counts.likeCount;
+      const commentCount = hydrated?.dcardCommentCount ?? counts.commentCount;
+      const collectionCount = hydrated?.dcardCollectionCount ?? counts.collectionCount;
       const publishedAt = parseTimeEl(article) ?? hydrated?.publishedAt;
       const mergedComments = comments.length ? comments : hydrated?.dcardComments || [];
       if (title || text || images.length) {
@@ -2566,7 +2577,8 @@
           (forum ? DCARD_FORUM_LABELS[forum] || '' : ''),
       ).slice(0, 40);
       const domAuthor = extractDcardAuthorFromContainer(card, forumName, title, card);
-      const author = domAuthor !== '匿名' ? domAuthor : hydrated?.author || domAuthor;
+      // Dcard's own data names each of these; the page only shows them, so it's what's left without the data.
+      const author = hydrated?.author && hydrated.author !== '匿名' ? hydrated.author : domAuthor;
 
       const excerptParts = [];
       for (const el of card.querySelectorAll('[data-key="post-excerpt"], p, [dir="auto"]')) {
@@ -2592,9 +2604,9 @@
       });
       const images = domImages.length ? domImages : hydrated?.images || [];
       const counts = extractDcardCounts(card);
-      const likeCount = counts.likeCount ?? hydrated?.dcardLikeCount;
-      const commentCount = counts.commentCount ?? hydrated?.dcardCommentCount;
-      const collectionCount = counts.collectionCount ?? hydrated?.dcardCollectionCount;
+      const likeCount = hydrated?.dcardLikeCount ?? counts.likeCount;
+      const commentCount = hydrated?.dcardCommentCount ?? counts.commentCount;
+      const collectionCount = hydrated?.dcardCollectionCount ?? counts.collectionCount;
       const domImpressions = extractDcardImpressionsFromContainer(card, card);
       const dcardImpressions = domImpressions.dcardImpressions ?? hydrated?.dcardImpressions;
       const dcardImpressionLabel = domImpressions.dcardImpressionLabel || hydrated?.dcardImpressionLabel;

@@ -1,20 +1,30 @@
--- Dcard posts stored with a million likes: the browser extension read "42m", how long ago, as millions, and the likes as
--- the comments (server/spaceFeeds.ts now turns such counts away). Both go, and come back right when the post is next seen.
+-- Dcard posts whose counts the browser extension misread (server/spaceFeeds.ts, extension/extractors.js). It took the first
+-- number it met for the likes: how long ago, "42m", as millions, cut to one million, or the person's name, "1111". What it
+-- kept as the comments was the likes. Both go, and come back right when the post is next seen. A person named by a number
+-- had the letter in their picture for a name: the number is theirs.
 -- Each post is a change of its own, so every device hears of it.
 UPDATE seq_counter SET value = value + (
   SELECT count(*) FROM cards
-  WHERE deleted = 0 AND payload LIKE '%"dcardLikeCount":1000000%' AND json_valid(payload)
-    AND json_extract(payload, '$.feed.dcardLikeCount') = 1000000
+  WHERE deleted = 0 AND payload LIKE '%"dcardLikeCount":%' AND json_valid(payload) AND (
+    json_extract(payload, '$.feed.dcardLikeCount') = 1000000
+    OR (json_extract(payload, '$.feed.dcardLikeCount') >= 60 AND length(json_extract(payload, '$.feed.author')) = 1
+      AND json_extract(payload, '$.feed.dcardCommentCount') <= 2 AND json_extract(payload, '$.feed.dcardCollectionCount') IS NULL)
+  )
 ) WHERE id = 1;
 
 UPDATE cards SET
-  payload = json_remove(cards.payload, '$.feed.dcardLikeCount', '$.feed.dcardCommentCount'),
+  payload = CASE WHEN misread.likes < 1000000
+    THEN json_set(json_remove(cards.payload, '$.feed.dcardLikeCount', '$.feed.dcardCommentCount'), '$.feed.author', CAST(misread.likes AS TEXT))
+    ELSE json_remove(cards.payload, '$.feed.dcardLikeCount', '$.feed.dcardCommentCount') END,
   updated_at = cards.updated_at + 1,
   seq = (SELECT value FROM seq_counter WHERE id = 1) - misread.place
 FROM (
-  SELECT id, row_number() OVER (ORDER BY id) - 1 AS place FROM cards
-  WHERE deleted = 0 AND payload LIKE '%"dcardLikeCount":1000000%' AND json_valid(payload)
-    AND json_extract(payload, '$.feed.dcardLikeCount') = 1000000
+  SELECT id, row_number() OVER (ORDER BY id) - 1 AS place, json_extract(payload, '$.feed.dcardLikeCount') AS likes FROM cards
+  WHERE deleted = 0 AND payload LIKE '%"dcardLikeCount":%' AND json_valid(payload) AND (
+    json_extract(payload, '$.feed.dcardLikeCount') = 1000000
+    OR (json_extract(payload, '$.feed.dcardLikeCount') >= 60 AND length(json_extract(payload, '$.feed.author')) = 1
+      AND json_extract(payload, '$.feed.dcardCommentCount') <= 2 AND json_extract(payload, '$.feed.dcardCollectionCount') IS NULL)
+  )
 ) AS misread
 WHERE cards.id = misread.id;
 

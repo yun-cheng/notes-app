@@ -2400,6 +2400,30 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
             </div></div>
           </div>
         </div></article>
+        <article class="sc-card-persona"><div>
+          <div><a href="/@k_1111"><div aria-label="1111">K</div></a></div>
+          <div>
+            <div><span><a href="/@k_1111">1111</a></span><span><a href="/f/talk/p/256789008"><time datetime="2026-12-29T11:43:16.130Z">1h</time></a></span></div>
+            <div><h2><span>卡稱的文 1111</span></h2></div>
+            <div><div>
+              <div><button type="button"><div><svg></svg></div><div>2</div></button></div>
+              <button type="button"><div><svg></svg></div><div></div></button>
+              <button type="button"><div><svg></svg></div><div></div></button>
+            </div></div>
+          </div>
+        </div></article>
+        <article class="sc-card-persona"><div>
+          <div><a href="/@danneil"><picture></picture></a></div>
+          <div>
+            <div><span><a href="/@danneil">慢熟男</a></span><span><a href="/f/talk/p/256789009"><time datetime="2026-12-29T11:43:16.130Z">1h</time></a></span></div>
+            <div><h2><span>卡稱的文 慢熟男</span></h2></div>
+            <div><div>
+              <div><button type="button"><div><svg></svg></div><div></div></button></div>
+              <button type="button"><div><svg></svg></div><div>3</div></button>
+              <button type="button"><div><svg></svg></div><div></div></button>
+            </div></div>
+          </div>
+        </div></article>
       </div>
     `);
     await page.addScriptTag({ path: extractorPath });
@@ -2409,7 +2433,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
       }).NotesFeedExtractors;
       return api.extractDcardPosts(document, 'https://www.dcard.tw/f');
     });
-    expect(styledItems).toHaveLength(4);
+    expect(styledItems).toHaveLength(6);
     expect(styledItems[0]).toMatchObject({
       externalId: 'dcard:256789004',
       author: '國立臺灣大學 資訊工程學系',
@@ -2436,6 +2460,11 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     expect(styledItems[3]).toMatchObject({ externalId: 'dcard:256789007', author: '工程師', dcardCommentCount: 14 });
     expect(styledItems[3]).not.toHaveProperty('dcardLikeCount');
     expect(styledItems[3]).not.toHaveProperty('dcardCollectionCount');
+    // Someone named "1111" has neither 1,111 likes nor the letter in their picture for a name; nor is a name their account.
+    expect(styledItems[4]).toMatchObject({ externalId: 'dcard:256789008', author: '1111', dcardLikeCount: 2 });
+    expect(styledItems[4]).not.toHaveProperty('dcardCommentCount');
+    expect(styledItems[5]).toMatchObject({ externalId: 'dcard:256789009', author: '慢熟男', dcardCommentCount: 3 });
+    expect(styledItems[5]).not.toHaveProperty('dcardLikeCount');
 
     // 2. Create a Dcard Feed Space through + New space -> From a feed source -> Dcard 低卡!
     await signInDemo(page);

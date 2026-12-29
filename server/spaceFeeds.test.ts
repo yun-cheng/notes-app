@@ -1517,13 +1517,17 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     // Two as they were stored before.
     db.raw.exec(`UPDATE cards SET payload = json_set(payload, '$.feed.dcardLikeCount', 1000000, '$.feed.dcardCommentCount', 1)
       WHERE payload LIKE '%262655304%' OR payload LIKE '%262651436%'`);
+    // And one by someone named "1111".
+    await push({ dcardLikeCount: 5, dcardCommentCount: 2 }, '262652997');
+    db.raw.exec(`UPDATE cards SET payload = json_set(payload, '$.feed.dcardLikeCount', 1111, '$.feed.author', 'K') WHERE payload LIKE '%262652997%'`);
     const before = await feeds();
     const last = Math.max(...before.map((c) => c.seq));
     db.raw.exec(readFileSync(new URL('../migrations/0082_dcard_misread.sql', import.meta.url), 'utf8'));
 
     const after = await feeds();
     const repaired = after.filter((c) => c.feed.externalId !== 'dcard:262640329');
-    expect(repaired.map((c) => c.seq).sort((a, b) => a - b)).toEqual([last + 1, last + 2]);
+    expect(repaired.map((c) => c.seq).sort((a, b) => a - b)).toEqual([last + 1, last + 2, last + 3]);
+    expect(repaired.map((c) => c.feed.author).filter(Boolean)).toEqual(['1111']);
     for (const c of repaired) {
       expect(c.feed).not.toHaveProperty('dcardLikeCount');
       expect(c.feed).not.toHaveProperty('dcardCommentCount');
@@ -1575,6 +1579,33 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     // Each is a change of its own, and the one that was right isn't touched.
     expect((await authors()).slice(0, 3).map((a) => a.seq).sort((a, b) => a - b)).toEqual([last + 1, last + 2, last + 3]);
     expect((await authors())[3].seq).toBeLessThanOrEqual(last);
+  });
+
+  it("replaces the letter in a Dcard author's picture, or their account, with their name once it comes", async () => {
+    const { call, signIn, pull } = setup({ startAt: Date.parse('2026-12-29T02:45:00Z') });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Dcard', chat: { feed: { enabled: true } } }) }, ann.cookie)
+    ).json()) as { id: string };
+    const bridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard' }) }, ann.cookie)
+    ).json()) as { token: string };
+    const push = (author: string) =>
+      call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({ items: [{ externalId: 'dcard:262658161', platform: 'dcard', author, title: 'Post', text: 'Words', url: 'https://www.dcard.tw/f/talk/p/262658161' }] }),
+      });
+    const author = async () =>
+      (JSON.parse((await pull(ann.cookie)).records.find((r) => r.vault_id === space.id)!.payload!) as { feed: { author: string } }).feed.author;
+    await push('D');
+    await push('@danneil');
+    expect(await author()).toBe('D');
+    await push('慢熟男');
+    expect(await author()).toBe('慢熟男');
+    // A name isn't lost to an older copy of the extension.
+    await push('D');
+    expect(await author()).toBe('慢熟男');
   });
 
   it('upgrades Dcard cards in-place with gender, topics, quoted posts, pinned/multiline comments, subcomments, and CDN image variant dedupe', async () => {

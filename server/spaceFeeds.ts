@@ -1277,7 +1277,9 @@ async function refreshExistingDcardCardMetrics(
     const nextAuthor = typeof upd.author === 'string' ? upd.author.trim() : '';
     if (nextAuthor && !isGenericAnonymousAuthor(nextAuthor)) {
       const prevAuthor = typeof feedObj.author === 'string' ? feedObj.author.trim() : '';
-      if (!prevAuthor || isGenericAnonymousAuthor(prevAuthor)) {
+      // The extension before 0.15.4 took the letter in someone's picture ("K"), or their account ("@k17"), for their name.
+      const standsIn = (name: string) => [...name].length === 1 || /^@[A-Za-z0-9_.-]+$/.test(name);
+      if (!prevAuthor || isGenericAnonymousAuthor(prevAuthor) || (standsIn(prevAuthor) && !standsIn(nextAuthor))) {
         nextFeed.author = nextAuthor;
         changed = true;
       }

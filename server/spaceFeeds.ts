@@ -1277,7 +1277,9 @@ async function refreshExistingDcardCardMetrics(
     const nextAuthor = typeof upd.author === 'string' ? upd.author.trim() : '';
     if (nextAuthor && !isGenericAnonymousAuthor(nextAuthor)) {
       const prevAuthor = typeof feedObj.author === 'string' ? feedObj.author.trim() : '';
-      if (!prevAuthor || isGenericAnonymousAuthor(prevAuthor)) {
+      // The extension before 0.15.4 took the letter in someone's picture ("K"), or their account ("@k17"), for their name.
+      const standsIn = (name: string) => [...name].length === 1 || /^@[A-Za-z0-9_.-]+$/.test(name);
+      if (!prevAuthor || isGenericAnonymousAuthor(prevAuthor) || (standsIn(prevAuthor) && !standsIn(nextAuthor))) {
         nextFeed.author = nextAuthor;
         changed = true;
       }
@@ -2439,7 +2441,12 @@ function normalizePushedItem(
         })()
       : undefined;
   const markdown = rawMd ? rawMd.trim().slice(0, 8_000) : rawHtml ? feedHtmlToMarkdown(rawHtml, url) : '';
-  const rawAuthor = typeof o.author === 'string' ? o.author.replace(/\s+/g, ' ').trim().slice(0, 120) : undefined;
+  // Dcard's badge for a first post under a job title, "成為 工程師 的第一篇內容", came with the title from the extension
+  // before 0.15.4: only the title is the author's.
+  const rawAuthor =
+    typeof o.author === 'string'
+      ? o.author.replace(/\s+/g, ' ').trim().replace(/^成為\s*(.+?)\s*的第一篇內容(?:\s*\1)?$/, '$1').slice(0, 120)
+      : undefined;
   const author =
     rawAuthor &&
     !/^\[object\s+\w+\]$/i.test(rawAuthor) &&
@@ -2507,12 +2514,15 @@ function normalizePushedItem(
     : typeof o.dcardForumName === 'string' && o.dcardForumName.trim()
       ? o.dcardForumName.replace(/\s+/g, ' ').trim().slice(0, 40)
       : undefined;
+  // No Dcard post has a million likes. The extension before 0.15.4 read "42m", how long ago, as 42 million, and the
+  // likes as the comments, so neither is kept.
+  const misreadCounts = typeof o.dcardLikeCount === 'number' && o.dcardLikeCount >= 1_000_000;
   const dcardLikeCount =
-    typeof o.dcardLikeCount === 'number' && Number.isFinite(o.dcardLikeCount) && o.dcardLikeCount >= 0
-      ? Math.min(1_000_000, Math.round(o.dcardLikeCount))
+    typeof o.dcardLikeCount === 'number' && Number.isFinite(o.dcardLikeCount) && o.dcardLikeCount >= 0 && !misreadCounts
+      ? Math.round(o.dcardLikeCount)
       : undefined;
   const dcardCollectionCount =
-    typeof o.dcardCollectionCount === 'number' && Number.isFinite(o.dcardCollectionCount) && o.dcardCollectionCount >= 0
+    typeof o.dcardCollectionCount === 'number' && Number.isFinite(o.dcardCollectionCount) && o.dcardCollectionCount >= 0 && !misreadCounts
       ? Math.min(1_000_000, Math.round(o.dcardCollectionCount))
       : undefined;
   const dcardImpressionLabel = sanitizeDcardImpressionLabel(o.dcardImpressionLabel);
@@ -2524,7 +2534,7 @@ function normalizePushedItem(
   const dcardComments = sanitizeDcardComments(o.dcardComments);
   if (!title && !markdown && !images.length && !url && dcardComments.length === 0) return null;
   const rawDcardCommentCount =
-    typeof o.dcardCommentCount === 'number' && Number.isFinite(o.dcardCommentCount) && o.dcardCommentCount >= 0
+    typeof o.dcardCommentCount === 'number' && Number.isFinite(o.dcardCommentCount) && o.dcardCommentCount >= 0 && !misreadCounts
       ? Math.min(100_000, Math.round(o.dcardCommentCount))
       : undefined;
   const dcardCommentCount =

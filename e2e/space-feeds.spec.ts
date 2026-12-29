@@ -3288,6 +3288,8 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await spaceVerifyBanner.getByRole('button', { name: 'Retry sync' }).click();
     await expect(spaceVerifyBanner).toHaveCount(0, { timeout: 10_000 });
 
+    // The sync refreshed the feed, which puts away what's been read, the excerpt post too.
+    await page.getByRole('button', { name: 'Show read posts' }).click();
     // Re-click the excerpt post -> cooldown was NOT poisoned by the earlier verification failure, so auto-sync succeeds immediately!
     await page.locator('.newsroom-card', { hasText: bgPostTitle }).click();
     await expect(upgradedSheet).toBeVisible({ timeout: 10_000 });

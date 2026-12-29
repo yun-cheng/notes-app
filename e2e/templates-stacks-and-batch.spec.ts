@@ -126,7 +126,7 @@ test('compound: template creation & instantiation ({date} substitution) + multi-
     await expect(page.locator('.bubble__lines', { hasText: batchA })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.bubble__lines', { hasText: batchB })).toBeVisible({ timeout: 15_000 });
 
-    await page.locator('.stream__item', { hasText: batchA }).getByRole('article').click({ modifiers: ['Control'] });
+    await page.locator('.stream__item', { hasText: batchA }).getByRole('article').click({ modifiers: ['ControlOrMeta'] });
     await page.locator('.stream__item', { hasText: batchB }).getByRole('article').click();
     await expect(batchToolbar).toContainText('2 selected');
     await batchToolbar.getByRole('button', { name: 'Unarchive' }).click();

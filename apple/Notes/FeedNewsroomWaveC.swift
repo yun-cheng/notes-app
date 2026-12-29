@@ -918,7 +918,7 @@ struct FeedFetchLogsSection: View {
                     .foregroundStyle(Theme.muted)
                 let summaryParts = countSummary(item)
                 if !summaryParts.isEmpty {
-                    Text("·").font(.caption2).foregroundStyle(Theme.muted)
+                    Text("·").font(.caption2).foregroundStyle(Theme.muted).accessibilityHidden(true)
                     Text(summaryParts)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(Theme.muted)

@@ -6,6 +6,9 @@ import dev.notesapp.core.Account
 import dev.notesapp.core.CardComment
 import dev.notesapp.core.CardRecord
 import dev.notesapp.core.ChatFolder
+import dev.notesapp.core.EntryReminderEnvelope
+import dev.notesapp.core.EntryReminderItem
+import dev.notesapp.core.EntryRemindersResponse
 import dev.notesapp.core.PullResponse
 import dev.notesapp.core.Report
 import dev.notesapp.core.SessionInfo
@@ -152,9 +155,11 @@ class FakeNotesHttpServer : AutoCloseable {
     val failedVersionIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val chatFolders = mutableListOf<ChatFolder>()
     val reports = mutableListOf<Report>()
+    val reminders = mutableListOf<EntryReminderItem>()
     val feedsByVault = java.util.concurrent.ConcurrentHashMap<String, MutableList<dev.notesapp.core.SpaceFeedItem>>()
     val pttCommentsByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.PttCommentsResponse>()
     @Volatile var failPttComments = false
+    @Volatile var failComments = false
     var feedTasteProfile = dev.notesapp.core.FeedTasteProfile()
     @Volatile var feedAiAvailable = true
     @Volatile var failNextTasteSave = false
@@ -388,6 +393,8 @@ class FakeNotesHttpServer : AutoCloseable {
                 purePath.startsWith("/api/vaults/") && purePath.endsWith("/purge-plaintext") -> {
                     Triple(200, "application/json", """{"ok":true}""")
                 }
+                failComments && purePath.startsWith("/api/cards/") && purePath.endsWith("/comments") ->
+                    Triple(503, "application/json", """{"error":"forced failure"}""")
                 purePath.startsWith("/api/cards/") && purePath.endsWith("/comments") -> {
                     val cid = purePath.removePrefix("/api/cards/").removeSuffix("/comments")
                     val list = commentsByCard.getOrPut(cid) { mutableListOf() }
@@ -944,6 +951,21 @@ class FakeNotesHttpServer : AutoCloseable {
                     val found = reports.firstOrNull { it.id == rid }
                     if (found == null) Triple(404, "application/json", """{"error":"not found"}""")
                     else Triple(200, "application/json", json.encodeToString(Report.serializer(), found))
+                }
+                purePath == "/api/entry-reminders" && method == "GET" ->
+                    Triple(200, "application/json", json.encodeToString(EntryRemindersResponse.serializer(), EntryRemindersResponse(reminders = reminders.toList(), serverNow = System.currentTimeMillis())))
+                purePath == "/api/entry-reminders" && method == "POST" -> {
+                    val b = parseJson(body).obj!!
+                    val cardId = b["cardId"].str!!
+                    val made = EntryReminderItem("rem-${requests.size}", cardId, b["vaultId"].str!!, activeAccount.id, b["remindAt"].long!!, b["scope"].str ?: "me", b["title"].str ?: "")
+                    reminders.removeAll { it.cardId == cardId && it.scope == made.scope }
+                    reminders.add(made)
+                    Triple(200, "application/json", json.encodeToString(EntryReminderEnvelope.serializer(), EntryReminderEnvelope(made)))
+                }
+                purePath == "/api/entry-reminders/deliver-due" -> {
+                    val due = reminders.count { it.remindAt <= System.currentTimeMillis() }
+                    reminders.removeAll { it.remindAt <= System.currentTimeMillis() }
+                    Triple(200, "application/json", """{"published":0,"reminded":$due}""")
                 }
                 purePath == "/api/versions" -> Triple(200, "application/json", """{"versions":[],"total":0}""")
                 purePath == "/api/ai/apps" -> Triple(200, "application/json", """{"apps":[],"default_access":"off","settings":false}""")

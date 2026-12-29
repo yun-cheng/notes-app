@@ -409,8 +409,10 @@ export function useEntryRemindersWatcher() {
 
       const labelOf = (rem: EntryReminderItem) => {
         const card = curIndex.byId.get(rem.cardId);
-        const isLocked = curLocked.has(rem.vaultId);
-        return isLocked
+        const vault = vaultById.get(rem.vaultId);
+        // Of a private space even while it's open: the message stays on screen, past the space locking again.
+        const isPrivate = curLocked.has(rem.vaultId) || !vault || vault.lock === 'pin' || !!vault.encryption;
+        return isPrivate
           ? 'Private reminder'
           : (card && card.type !== 'tag' ? displayTitle(card) : '') || rem.title || 'Reminder';
       };

@@ -1037,6 +1037,67 @@ struct BigEmojiBubbleView: View {
     }
 }
 
+/// When an entry was written. In a chat with one other person nobody's name is shown, as the side says who wrote it, so
+/// VoiceOver is told here.
+private struct SentTime: View {
+    @Environment(AppModel.self) private var model
+    let card: Card
+
+    private var unnamedSender: String? {
+        guard let vault = model.vault(card.vaultId), (vault.members ?? 1) > 1,
+              vault.isOneOnOne(others: model.otherAuthorsCount(in: vault.id)) else { return nil }
+        return Presence.isOwnAuthor(card.author?.id, accountId: model.accountId, vault: vault) ? "You" : card.author?.name
+    }
+
+    var body: some View {
+        let time = Date(ms: card.createdAt).formatted(.dateTime.hour().minute())
+        Text(time).accessibilityLabel(unnamedSender.map { "\($0), \(time)" } ?? time)
+    }
+}
+
+/// Comment and Reply beside the smiley, as the web's. Comment is on an entry others can comment on that has no open
+/// comments yet (one that has some shows their count instead).
+private struct CommentAndReply: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    let card: Card
+
+    var body: some View {
+        if !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
+            Button { window.openEntry = card.id } label: { Image(systemName: "bubble.left").scaledFont(12) }
+                .smallButton(across: 4, along: 10)
+                .foregroundStyle(Theme.muted)
+                .help("Comment")
+                .accessibilityLabel("Comment")
+        }
+        if !card.deleted && !card.archived && !model.viewOnly {
+            Button {
+                window.startReply(to: card)
+            } label: { Image(systemName: "arrowshape.turn.up.left").scaledFont(11) }
+                .smallButton(across: 4, along: 10)
+                .foregroundStyle(Theme.muted.opacity(0.7))
+                .help("Reply")
+                .accessibilityLabel("Reply")
+        }
+    }
+}
+
+/// How many open comments an entry has, which opens them.
+private struct CommentCount: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    let card: Card
+
+    var body: some View {
+        if let comments = model.commentCounts[card.id], comments > 0 {
+            Button { window.openEntry = card.id } label: { Label("\(comments)", systemImage: "bubble.left").labelStyle(.titleAndIcon) }
+                .smallButton(across: 4, along: 10)
+                .help(comments == 1 ? "1 open comment: show" : "\(comments) open comments: show")
+                .accessibilityLabel(comments == 1 ? "1 open comment" : "\(comments) open comments")
+        }
+    }
+}
+
 private struct CompactPillMeta: View {
     @Environment(AppModel.self) private var model
     let card: Card
@@ -1044,10 +1105,14 @@ private struct CompactPillMeta: View {
     var body: some View {
         HStack(spacing: 6) {
             Reactions(card: card)
+            CommentAndReply(card: card)
+            CommentCount(card: card)
+                .scaledFont(11)
+                .foregroundStyle(Theme.muted)
             HStack(spacing: 4) {
                 if model.unsynced.contains(card.id) { SyncMark() }
                 if card.editedAt != nil { Text("edited").italic() }
-                Text(Date(ms: card.createdAt), format: .dateTime.hour().minute())
+                SentTime(card: card)
                 ReadReceiptMark(card: card)
             }
             .scaledFont(10)
@@ -1364,7 +1429,8 @@ enum BubbleMemo {
             version = model.cardsVersion
         }
         let key = "\(card.id)|\(card.updatedAt)|\(what)" as NSString
-        if let hit = cache.object(forKey: key)?.value as? T { return hit }
+        // The box first: where T is optional, nothing kept casts to a kept nil.
+        if let box = cache.object(forKey: key), let hit = box.value as? T { return hit }
         let made = make()
         cache.setObject(MemoBox(made), forKey: key)
         return made
@@ -1872,7 +1938,7 @@ struct BubbleTags: View {
         let tags = model.index.resolveTags(model.index.tagGroups.order(card.tags))
         let dated = dates && card.type == .todo && (card.due != nil || card.start != nil)
         if !tags.isEmpty || dated {
-            FlowLayout(spacing: 6) {
+            FlowLayout(spacing: 6, fills: dated) {
                 // As on the web, a tag on a bubble is only a label: pressing it does what pressing the bubble does.
                 ForEach(tags) { tag in TagChip(tag: tag) }
                 if dated {
@@ -2033,24 +2099,7 @@ struct BubbleMeta: View {
             }
             if card.viewOnly { Image(systemName: "eye").foregroundStyle(Theme.accent).help("View only").accessibilityLabel("View only") }
             Reactions(card: card, showPicker: !compact)
-            // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet (one
-            // that has some shows their count instead).
-            if !compact, !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
-                Button { window.openEntry = card.id } label: { Image(systemName: "bubble.left").scaledFont(12) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.muted)
-                    .help("Comment")
-                    .accessibilityLabel("Comment")
-            }
-            if !compact && !card.deleted && !card.archived && !model.viewOnly {
-                Button {
-                    window.startReply(to: card)
-                } label: { Image(systemName: "arrowshape.turn.up.left").scaledFont(11) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.muted.opacity(0.7))
-                    .help("Reply")
-                    .accessibilityLabel("Reply")
-            }
+            if !compact { CommentAndReply(card: card) }
             Spacer(minLength: 8).layoutPriority(-1)
             if card.template { UseTemplateButton(card: card) }
             if let progress = BubbleMemo.value(model, card, "checklist", { Doc.checklistProgress(card.content) }) {
@@ -2061,11 +2110,7 @@ struct BubbleMeta: View {
                     .foregroundStyle(all ? Theme.text : Theme.muted)
                     .help("\(progress.done) of \(progress.total) checklist items done")
             }
-            if let comments = model.commentCounts[card.id], comments > 0 {
-                Button { window.openEntry = card.id } label: { Label("\(comments)", systemImage: "bubble.left").labelStyle(.titleAndIcon) }
-                    .buttonStyle(.plain)
-                    .help(comments == 1 ? "1 open comment: show" : "\(comments) open comments: show")
-            }
+            CommentCount(card: card)
             if pages > 1 {
                 Text("\(page + 1)/\(pages)").scaledFont(12, weight: .semibold).monospacedDigit().foregroundStyle(Theme.accent)
                     .help("Page \(page + 1) of \(pages)")
@@ -2093,7 +2138,7 @@ struct BubbleMeta: View {
             }
             if !compact {
                 if card.editedAt != nil { Text("edited").italic() }
-                Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
+                SentTime(card: card).padding(.leading, 4)
                 ReadReceiptMark(card: card)
             }
         }

@@ -403,13 +403,13 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null, fullWid
         Column(outerMod.clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { if (isCurrent) playback.toggle() else play() }, contentAlignment = Alignment.Center) {
-                    Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Play", tint = Theme.onAccent)
+                    Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Play ${file.name}", tint = Theme.onAccent)
                 }
                 Waveform(file.peaks, if (duration > 0) time / duration else 0.0, Modifier.weight(1f).widthIn(min = 100.dp).height(26.dp)) { f -> play(f * duration) }
                 Text(Doc.clipLength(if (playing || time > 0) time else duration), fontSize = 12.sp, color = Theme.muted)
                 Text(
                     rateLabel(playback.rate),
-                    Modifier.clip(RoundedCornerShape(50)).border(1.dp, Theme.line, RoundedCornerShape(50)).clickable { playback.faster() }.padding(horizontal = 6.dp),
+                    Modifier.clip(RoundedCornerShape(50)).border(1.dp, Theme.line, RoundedCornerShape(50)).clickable { playback.faster() }.speedSpoken(playback.rate).padding(horizontal = 6.dp),
                     fontSize = 12.sp, color = Theme.muted,
                 )
                 VolumeButton()
@@ -491,6 +491,8 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null, fullWid
 /** Transcripts hidden from their players, on this device, as the web keeps them. */
 private val hiddenTranscripts = androidx.compose.runtime.mutableStateListOf<String>()
 
+private fun Modifier.speedSpoken(rate: Float) = semantics { contentDescription = "Playback speed ${rateLabel(rate)}" }
+
 private fun rateLabel(rate: Float): String {
     val label = when (rate) {
         1f -> "1"
@@ -516,13 +518,13 @@ private fun VolumeButton() {
     Box {
         Icon(
             volumeIcon,
-            if (silent) "Unmute voice messages" else "Mute voice messages",
+            if (silent) "Voice message volume: muted" else "Voice message volume: ${(Settings.voiceVolume * 100).roundToInt()}%",
             Modifier.size(20.dp).clip(CircleShape).clickable { open = true }, tint = Theme.muted,
         )
         DropdownMenu(open, { open = false }, containerColor = Theme.raised) {
             Row(Modifier.padding(horizontal = 12.dp).widthIn(min = 200.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(if (silent) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, if (silent) "Unmute" else "Mute", Modifier.size(22.dp).clickable { VoicePlayback.toggleMute() }, tint = Theme.text)
-                androidx.compose.material3.Slider(if (Settings.voiceMuted) 0f else Settings.voiceVolume, { VoicePlayback.setVolume(it) }, Modifier.widthIn(min = 160.dp))
+                androidx.compose.material3.Slider(if (Settings.voiceMuted) 0f else Settings.voiceVolume, { VoicePlayback.setVolume(it) }, Modifier.widthIn(min = 160.dp).semantics { contentDescription = "Voice message volume" })
             }
         }
     }
@@ -555,7 +557,7 @@ fun VoiceBar() {
                 saying?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 1) }
             }
             Text("${Doc.clipLength(playback.time)} / ${Doc.clipLength(playback.total)}", fontSize = 12.sp, color = Theme.muted)
-            Text(rateLabel(playback.rate), Modifier.clickable { playback.faster() }.padding(horizontal = 4.dp), fontSize = 12.sp, color = Theme.text)
+            Text(rateLabel(playback.rate), Modifier.clickable { playback.faster() }.speedSpoken(playback.rate).padding(horizontal = 4.dp), fontSize = 12.sp, color = Theme.text)
             VolumeButton()
             Icon(Icons.Outlined.Close, "Stop and close", Modifier.size(28.dp).clip(CircleShape).clickable { playback.stop() }.padding(4.dp), tint = Theme.text)
         }

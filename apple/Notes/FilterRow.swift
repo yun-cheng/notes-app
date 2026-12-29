@@ -141,12 +141,12 @@ struct FilterRow<Lead: View, End: View>: View {
                     .frame(width: Self.edgeFade)
                     .allowsHitTesting(false)
             }
-            #if os(iOS)
-            if End.self != EmptyView.self {
-                Theme.line.opacity(0.6).frame(width: 1, height: 18)
-            }
-            #endif
             end()
+                #if os(iOS)
+                // On what it sets apart, so there's no line where that's empty (a page across spaces has no layouts).
+                .padding(.leading, 5)
+                .overlay(alignment: .leading) { Theme.line.opacity(0.6).frame(width: 1, height: 18) }
+                #endif
         }
         .background(Theme.bg)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }

@@ -455,7 +455,7 @@ struct JournalBox: View {
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
                     .focused($focused)
-                    .accessibilityLabel("Write in the journal")
+                    .accessibilityLabel(placeholderText)
                     // A picture or file pasted in is added to the box, as on the web; text pastes where the cursor is.
                     .onPasteCommand(of: [.image, .fileURL]) { _ in pasteFromClipboard() }
                     .onKeyPress(.return, phases: .down) { press in
@@ -482,6 +482,7 @@ struct JournalBox: View {
                 IOSBoxTextView(
                     text: $text,
                     isFocused: $focused,
+                    label: placeholderText,
                     onBeginEditing: { if showEmojiTray { showEmojiTray = false } },
                     onPasteImage: { addImageData($0) },
                     onPasteImageUrls: { urls, fallback in
@@ -2018,6 +2019,8 @@ import UIKit
 private struct IOSBoxTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
+    /// What VoiceOver calls it: the prompt drawn behind it isn't the text view's own.
+    let label: String
     let onBeginEditing: () -> Void
     let onPasteImage: (Data) -> Void
     let onPasteImageUrls: ([String], String?) -> Void
@@ -2033,7 +2036,6 @@ private struct IOSBoxTextView: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.textColor = UIColor(Theme.text)
         view.tintColor = UIColor(Theme.accent)
-        view.accessibilityLabel = "Write in the journal"
         view.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
@@ -2053,6 +2055,7 @@ private struct IOSBoxTextView: UIViewRepresentable {
     func updateUIView(_ view: PasteAwareTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        if view.accessibilityLabel != label { view.accessibilityLabel = label }
         if view.text != text {
             view.setTextKeepingTail(text)
             view.invalidateIntrinsicContentSize()

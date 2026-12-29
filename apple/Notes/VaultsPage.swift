@@ -147,7 +147,7 @@ private struct SpacesTabSection: View {
                 let isLocked = locked.contains(vault.id)
                 let display = vault.resolveLockedDisplay(locked: isLocked)
                 let rowIcon = (isLocked && display.showLockIcon) ? "lock" : (!isLocked && vault.isPrivate) ? "lock" : "doc.text"
-                OpenRow(title: display.name, icon: rowIcon, detail: state(vault, count: counts[vault.id] ?? 0)) { onOpen(.space(vault.id)) }
+                OpenRow(title: display.name, icon: rowIcon, detail: state(vault, count: counts[vault.id] ?? 0), strong: true) { onOpen(.space(vault.id)) }
             }
             if !words.isEmpty && shown.isEmpty { Text("No space is called that.").foregroundStyle(Theme.muted) }
             if words.isEmpty && (model.isFeatureEnabled(FeatureFlags.privateSpaces) || model.vaults.contains(where: \.hidden)) {
@@ -213,6 +213,8 @@ struct OpenRow: View {
     var detail: String? = nil
     var accent = false
     var quiet = false
+    /// A name as heavy without a line under it, for a list where only some have one (a locked space says nothing more).
+    var strong = false
     /// The arrow on the right; a row with buttons of its own there (a folder's arrows up and down) has none.
     var arrow = true
     /// Something new there.
@@ -229,7 +231,7 @@ struct OpenRow: View {
             HStack(spacing: 10) {
                 Image(systemName: icon).foregroundStyle(accent ? Theme.accent : Theme.muted).frame(width: iconWidth)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).fontWeight(detail == nil ? .regular : .semibold).foregroundStyle(accent ? Theme.accent : quiet ? Theme.muted : Theme.text)
+                    Text(title).fontWeight(detail != nil || strong ? .semibold : .regular).foregroundStyle(accent ? Theme.accent : quiet ? Theme.muted : Theme.text)
                     if let detail { Text(detail).font(.caption).foregroundStyle(Theme.muted) }
                 }
                 Spacer()

@@ -1844,7 +1844,14 @@ private fun BubbleMeta(
                 val timeMod = if (timePill) {
                     Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)
                 } else Modifier.padding(start = 4.dp)
-                Text(formatMillis(card.createdAt, date = null), timeMod)
+                val time = formatMillis(card.createdAt, date = null)
+                // With one other person nobody's name is shown, as the side says who wrote it: a screen reader is told here.
+                val unnamedSender = when {
+                    !LocalOneOnOne.current -> null
+                    dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId)) -> "You"
+                    else -> card.author?.name
+                }
+                Text(time, if (unnamedSender != null) timeMod.semantics { contentDescription = "$unnamedSender, $time" } else timeMod)
                 ReadReceiptMark(card)
             }
         }

@@ -1755,7 +1755,7 @@ export const FilterPanel = memo(function FilterPanel({
         <span className="nav-item__pad" />
       )}
       <span>{label}</span>
-      {badge !== undefined && badge > 0 ? <span className="nav-item__badge">{badge}</span> : count !== undefined && <span className="nav-item__count">{count}</span>}
+      {badge !== undefined && badge > 0 ? <span className="nav-item__badge" role="img" aria-label={`${badge} unread`}>{badge}</span> : count !== undefined && <span className="nav-item__count">{count}</span>}
     </Link>
   );
 
@@ -1995,7 +1995,7 @@ export const FilterPanel = memo(function FilterPanel({
                       </span>
                       <span className="nav-chat__bottom">
                         <SidebarPreview vault={v} activity={act} locked={isLocked} skipLangs={skipLangs} />
-                        {badge > 0 && <span className="nav-item__badge">{badge}</span>}
+                        {badge > 0 && <span className="nav-item__badge" role="img" aria-label={`${badge} unread`}>{badge}</span>}
                       </span>
                     </span>
                   </Link>
@@ -2173,7 +2173,7 @@ export const FilterPanel = memo(function FilterPanel({
             >
               <span className="sidebar-tab__icon">
                 {t.id === 'account' && account ? account.icon : <Icon name={t.icon} size={18} />}
-                {badge > 0 && <span className="sidebar-tab__badge">{badge > 99 ? '99+' : badge}</span>}
+                {badge > 0 && <span className="sidebar-tab__badge" role="img" aria-label={`${badge} unread`}>{badge > 99 ? '99+' : badge}</span>}
                 {dot && <span className="sidebar-tab__dot" aria-hidden="true" />}
               </span>
               <span className="sidebar-tab__label">{t.label}</span>

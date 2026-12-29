@@ -98,7 +98,7 @@ test('compound: wiki-links ([[Title]]) & Backlinks navigation + Stack creation v
       await expect(page.locator('.bubble__lines', { hasText: text })).toBeVisible();
     }
 
-    await page.locator('.stream__item', { hasText: stackA }).getByRole('article').click({ modifiers: ['Control'] });
+    await page.locator('.stream__item', { hasText: stackA }).getByRole('article').click({ modifiers: ['ControlOrMeta'] });
     await page.locator('.stream__item', { hasText: stackB }).getByRole('article').click();
     const batchToolbar = page.getByRole('toolbar', { name: 'Change selected entries' });
     await expect(batchToolbar).toContainText('2 selected');

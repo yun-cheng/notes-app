@@ -324,6 +324,7 @@ struct StreamAlbumGrid: View {
                 #endif
                 onTap(tile)
             }
+            .spokenButton(tile.media.spokenName(tile.facts) + (more > 0 ? ", and \(more) more" : ""), picked: tile.selected)
             .modifier(PickOnCommandClick { onPick(tile) })
             .contextMenu {
                 EntryMenu(card: tile.card, revealHidden: {})

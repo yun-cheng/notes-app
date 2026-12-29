@@ -1,8 +1,13 @@
 package dev.notesapp.app
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
@@ -136,6 +141,7 @@ import dev.notesapp.core.PhotoFacts
 import dev.notesapp.core.PhotoInfo
 import dev.notesapp.core.PhotoMeta
 import dev.notesapp.core.RawPreview
+import dev.notesapp.core.ShortMediaLink
 import dev.notesapp.core.StoredAttachment
 import dev.notesapp.core.get
 import dev.notesapp.core.str
@@ -308,7 +314,7 @@ fun AttachedFiles(card: Card) {
         for (f in files) FileChip(f, card.vaultId)
         if (showLinks) {
             val preview = model.vault(card.vaultId)?.isEncrypted == false
-            for (url in links.take(3)) LinkCard(url, linkStyle == "compact", preview, inBubble = true)
+            ShortMediaCards(card, links.take(3), autoLoad = false) { LinkCard(it, linkStyle == "compact", preview, inBubble = true) }
             if (links.size > 3) Text("and ${links.size - 3} more links", color = Theme.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
         }
     }
@@ -318,14 +324,40 @@ fun AttachedFiles(card: Card) {
 @Composable
 fun EntryLinks(card: Card) {
     val model = LocalModel.current
-    val links = remember(card.id, card.updatedAt) { Doc.linkUrls(card.content).filter { !Doc.isImageUrl(it) } }
     val linkStyle = card.payload["preview"]["links"].str ?: Settings.linkStyle
-    if (links.isEmpty() || linkStyle == "off") return
+    // Short-media links, on any page, open here by themselves, even with link cards off: they stand for photos.
+    val (shortMedia, links) = remember(card.id, card.updatedAt, linkStyle) {
+        val all = (listOf(card.content) + card.morePages).flatMap { Doc.linkUrls(it) }
+        val short = all.filter { ShortMediaLink.parse(it) != null }.distinctBy { ShortMediaLink.parse(it)?.canonicalUrl }.take(MAX_ENTRY_SHORT_MEDIA)
+        val other = if (linkStyle == "off") emptyList() else Doc.linkUrls(card.content).filter { !Doc.isImageUrl(it) && ShortMediaLink.parse(it) == null }
+        short to other
+    }
+    if (shortMedia.isEmpty() && links.isEmpty()) return
     Column(Modifier.widthIn(max = 560.dp).padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val preview = model.vault(card.vaultId)?.isEncrypted == false
+        ShortMediaCards(card, shortMedia, autoLoad = true) {}
         for (url in links.take(3)) LinkCard(url, linkStyle == "compact", preview)
         if (links.size > 3) Text("and ${links.size - 3} more links", color = Theme.muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
     }
+}
+
+private const val MAX_ENTRY_SHORT_MEDIA = 12
+
+/** An entry's links in order: a lurl.cc or ppt.cc one as what it holds, the rest as [other] shows them. One password opens them all. */
+@Composable
+internal fun ShortMediaCards(card: Card, links: List<String>, autoLoad: Boolean, other: @Composable (String) -> Unit) {
+    val model = LocalModel.current
+    val group = remember(card.id) { ShortMediaGroupState() }
+    var pressed by remember(card.id) { mutableStateOf<FeedPhotoPress?>(null) }
+    val allowed = mayLoadShortMedia(model, card.vaultId)
+    CompositionLocalProvider(LocalShortMediaGroup provides group) {
+        for (url in links) {
+            val short = ShortMediaLink.parse(url)
+            if (short != null) key(short.canonicalUrl) { ShortMediaLinkCard(short, card.createdAt, allowed, autoLoad) { pressed = it } }
+            else other(url)
+        }
+    }
+    pressed?.let { FeedPhotoViewer(card, it, allowed) { pressed = null } }
 }
 
 private const val MAX_PHOTOS = 6
@@ -1045,7 +1077,7 @@ fun MediaViewer(
                             items(active.size) { i ->
                                 val on = i == currentIdx
                                 PhotoThumb(active[i], vaultId, 48.dp, proxy = proxyPhotos, modifier = Modifier.clip(RoundedCornerShape(6.dp)).border(if (on) 2.dp else 0.dp, Color.White, RoundedCornerShape(6.dp))
-                                    .graphicsLayer(alpha = if (on) 1f else 0.6f).clickable { scope.launch { pager.scrollToPage(i) } })
+                                    .graphicsLayer(alpha = if (on) 1f else 0.6f).semantics { contentDescription = "${mediaName(active[i])} ${i + 1}"; selected = on }.clickable { scope.launch { pager.scrollToPage(i) } })
                             }
                         }
                     }

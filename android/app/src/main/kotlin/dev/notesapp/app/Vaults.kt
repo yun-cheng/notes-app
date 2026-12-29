@@ -96,7 +96,12 @@ import dev.notesapp.core.DcardParser
 import dev.notesapp.core.Doc
 import dev.notesapp.core.HIDDEN_SPACE_LOSES
 import dev.notesapp.core.PrivacyTier
+import dev.notesapp.core.CreateSpaceFeedResponse
+import dev.notesapp.core.FeedSpaceChoice
+import dev.notesapp.core.NewFeedSource
+import dev.notesapp.core.NewFeedSpace
 import dev.notesapp.core.PttFeeds
+import dev.notesapp.core.SpaceFeedSettings
 import dev.notesapp.core.ServerApi
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.Vault
@@ -912,6 +917,14 @@ private data class CreatedFeedBridge(
     val pushUrl: String,
 )
 
+private fun picked(boards: List<String>) = if (boards.isEmpty()) "" else " (${boards.size} selected)"
+
+private suspend fun ServerApi.addSource(vaultId: String, source: NewFeedSource): CreateSpaceFeedResponse = when {
+    source.pttBoard != null -> createPttBoardFeed(vaultId, source.pttBoard!!)
+    source.kind == "rss" -> createRssFeed(vaultId, source.url!!, source.platform, source.title)
+    else -> createPushBridge(vaultId, source.platform!!, source.title)
+}
+
 /** A new space: either a normal space (with optional PIN/E2EE) or created directly from a feed source. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -927,27 +940,22 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
     var recovery by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // Feed space state
-    var presetId by remember { mutableStateOf("ptt") }
-    var feedSpaceName by remember { mutableStateOf(PttFeeds.suggestFeedSpaceName("ptt")) }
+    var choice by remember { mutableStateOf(FeedSpaceChoice("ptt")) }
+    var feedSpaceName by remember { mutableStateOf(choice.suggestedName) }
     var feedNameTouched by remember { mutableStateOf(false) }
-    var pttBoard by remember { mutableStateOf("") }
-    var pttMinPush by remember { mutableStateOf(0) }
-    var pttSkipAnn by remember { mutableStateOf(true) }
-    var pttTags by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pttKeywords by remember { mutableStateOf("") }
-    var feedUrl by remember { mutableStateOf("") }
-    var subreddit by remember { mutableStateOf("") }
     var createdBridge by remember { mutableStateOf<CreatedFeedBridge?>(null) }
 
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val needsPin = tier != PrivacyTier.Standard
     val encrypt = tier == PrivacyTier.Encrypted
-    val preset = PttFeeds.FEED_SOURCE_CATALOG.firstOrNull { it.id == presetId } ?: PttFeeds.FEED_SOURCE_CATALOG.first()
+    val preset = choice.preset
 
-    fun updateSuggestedName(nextPreset: String, board: String = pttBoard, url: String = feedUrl, sub: String = subreddit, force: Boolean = false) {
-        if (feedNameTouched && !force) return
-        feedSpaceName = PttFeeds.suggestFeedSpaceName(nextPreset, pttBoard = board, url = url, subreddit = sub)
+    fun choose(next: FeedSpaceChoice) {
+        if (working) return
+        choice = next
+        message = null
+        if (!feedNameTouched) feedSpaceName = next.suggestedName
     }
 
     fun copyToClipboard(label: String, text: String) {
@@ -991,57 +999,12 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
     fun createFromFeed() {
         if (working) return
         message = null
-        val customName = feedSpaceName.trim().take(80)
-        var resolvedBoard: String? = null
-        var resolvedUrl: String? = null
-        var resolvedSub: String? = null
-        when (preset.mode) {
-            "ptt" -> {
-                resolvedBoard = PttFeeds.normalizeBoardName(pttBoard)
-                if (resolvedBoard == null) {
-                    message = "Pick a PTT board above or enter a valid board name (e.g. Gossiping, Stock, Soft_Job)."
-                    return
-                }
-            }
-            "reddit" -> {
-                resolvedSub = PttFeeds.normalizeRedditSubreddit(subreddit)
-                if (resolvedSub == null) {
-                    message = "Enter a valid subreddit name (e.g. LocalLLaMA or r/programming)."
-                    return
-                }
-                resolvedUrl = "https://www.reddit.com/r/$resolvedSub/.rss"
-            }
-            "rss" -> {
-                val trimmed = feedUrl.trim()
-                if (trimmed.isEmpty()) {
-                    message = if (preset.id == "youtube") {
-                        "Paste a YouTube channel URL, @handle, or channel feed URL."
-                    } else {
-                        "Paste a website, RSS, Atom, JSON Feed, or RSSHub URL."
-                    }
-                    return
-                }
-                val normalized = PttFeeds.normalizeFeedUrl(trimmed, preset.id)
-                if (normalized == null) {
-                    message = if (preset.id == "youtube") {
-                        "Enter a valid YouTube channel URL or @handle (e.g. @3blue1brown)."
-                    } else {
-                        "Enter a valid public http(s) URL."
-                    }
-                    return
-                }
-                resolvedUrl = normalized
-            }
+        val space = try {
+            NewFeedSpace.of(choice.copy(name = feedSpaceName))
+        } catch (e: NewFeedSpace.Problem) {
+            message = e.message
+            return
         }
-        val finalName = customName.ifEmpty {
-            PttFeeds.suggestFeedSpaceName(preset.id, pttBoard = resolvedBoard ?: "", url = resolvedUrl ?: "", subreddit = resolvedSub ?: "")
-        }
-        val chosenTags = pttTags
-        val chosenKeywords = pttKeywords.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8)
-        val chosenMinPush = pttMinPush
-        val chosenSkipAnn = pttSkipAnn
-        val chosenPreset = preset
-
         working = true
         val targetAccountId = model.accountId
         val targetApi = model.api
@@ -1050,39 +1013,36 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
             try {
                 val created = targetApi.createVault(
                     VaultChanges(
-                        name = finalName,
-                        chat = VaultChatSettings(feed = dev.notesapp.core.SpaceFeedSettings(enabled = true)),
+                        name = space.name,
+                        chat = VaultChatSettings(
+                            feed = SpaceFeedSettings(
+                                enabled = true,
+                                retentionDays = NewFeedSpace.RETENTION_DAYS,
+                                dcardBoards = space.dcardBoards.ifEmpty { null },
+                            ),
+                        ),
                     ),
                 )
                 createdVaultId = created.id
-                val feedRes = when (chosenPreset.mode) {
-                    "ptt" -> targetApi.createPttBoardFeed(
-                        vaultId = created.id,
-                        pttBoard = resolvedBoard!!,
-                        minPush = chosenMinPush,
-                        skipAnnouncements = chosenSkipAnn,
-                        titleTags = chosenTags,
-                        keywords = chosenKeywords,
-                    )
-                    "reddit" -> targetApi.createRssFeed(
-                        vaultId = created.id,
-                        url = resolvedUrl!!,
-                        platform = "reddit",
-                        title = "r/$resolvedSub",
-                    )
-                    "rss" -> targetApi.createRssFeed(
-                        vaultId = created.id,
-                        url = resolvedUrl!!,
-                        platform = if (chosenPreset.id == "youtube") "youtube" else null,
-                    )
-                    else -> targetApi.createPushBridge(
-                        vaultId = created.id,
-                        platform = chosenPreset.platform,
-                        title = if (chosenPreset.id == "ptt-live") "PyPtt Real-Time Bridge" else "${chosenPreset.name} Push Bridge",
-                    )
+                val added = mutableListOf<CreateSpaceFeedResponse>()
+                val missed = mutableListOf<String>()
+                var trouble: String? = null
+                // One at a time, so each board has a request of its own on the server.
+                for (source in space.sources) {
+                    try {
+                        val res = targetApi.addSource(created.id, source)
+                        // With one source in, the space stays, whatever goes wrong after.
+                        createdVaultId = null
+                        added += res
+                        trouble = trouble ?: res.feed.lastError?.takeIf { it.isNotBlank() }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (added.isEmpty()) throw e
+                        missed += source.pttBoard ?: source.title ?: "a source"
+                        trouble = trouble ?: PttFeeds.friendlyError(e, "it couldn't be added")
+                    }
                 }
-                // Feed is attached — never delete the vault if local persist or sync blips transiently.
-                createdVaultId = null
                 if (model.accountId != targetAccountId) return@launch
                 model.trackEvent("space_created")
                 runCatching { model.repo.putVaults(listOf(created)) }
@@ -1090,22 +1050,25 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
                 if (model.accountId != targetAccountId) return@launch
                 model.refresh()
 
-                val bridgeToken = feedRes.token
-                val bridgeUrl = feedRes.pushUrl
-                if (chosenPreset.mode == "push" && !bridgeToken.isNullOrBlank() && !bridgeUrl.isNullOrBlank()) {
+                val bridge = added.firstOrNull { !it.token.isNullOrBlank() && !it.pushUrl.isNullOrBlank() }
+                if (bridge != null) {
                     createdBridge = CreatedFeedBridge(
                         vaultId = created.id,
                         spaceName = created.name,
-                        presetId = chosenPreset.id,
-                        token = bridgeToken,
-                        pushUrl = bridgeUrl,
+                        presetId = choice.source,
+                        token = bridge.token!!,
+                        pushUrl = bridge.pushUrl!!,
                     )
-                    model.say("Created ${created.name} — copy your bridge token")
+                    model.say("Created “${created.name}” — copy your bridge token")
                 } else {
-                    val count = feedRes.imported ?: 0
+                    val count = added.sumOf { it.imported ?: 0 }
                     model.say(
-                        feedRes.feed.lastError?.takeIf { it.isNotBlank() }?.let { "Created ${created.name}, first sync failed: $it" }
-                            ?: if (count > 0) "Created ${created.name} · imported $count posts" else "Created ${created.name}",
+                        when {
+                            missed.isNotEmpty() -> "Created “${created.name}”, but couldn't attach ${missed.joinToString(", ")} ($trouble)"
+                            trouble != null -> "Created “${created.name}”, but first sync had an issue: $trouble"
+                            count > 0 -> "Created “${created.name}” · imported $count ${if (count == 1) "post" else "posts"}"
+                            else -> "Created “${created.name}”"
+                        },
                     )
                     if (onCreatedVault != null) onCreatedVault(created.id) else back()
                 }
@@ -1205,138 +1168,29 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for (src in PttFeeds.FEED_SOURCE_CATALOG) {
-                                val active = src.id == presetId
-                                Text(
-                                    text = "${src.name} · ${src.badge}",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) Theme.text else Theme.muted,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (active) Theme.accentSoft else Theme.sunken)
-                                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                        .clickable(enabled = !working) {
-                                            presetId = src.id
-                                            message = null
-                                            updateSuggestedName(src.id)
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
+                                FeedSmallChip(src.name, src.id == choice.source) { choose(choice.copy(source = src.id)) }
                             }
                         }
-                        FormText(preset.subtitle)
+                        FormText("${preset.subtitle} · ${preset.badge}")
                     }
 
                     FormSection(preset.name) {
                         when (preset.mode) {
                             "ptt" -> {
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    for (b in PttFeeds.BOARD_PRESETS) {
-                                        val active = pttBoard.trim().equals(b.board, ignoreCase = true)
-                                        Text(
-                                            text = "${b.board} ${b.label}",
-                                            fontSize = 12.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) Theme.text else Theme.muted,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (active) Theme.accentSoft else Theme.sunken)
-                                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                                .clickable(enabled = !working) {
-                                                    pttBoard = b.board
-                                                    message = null
-                                                    updateSuggestedName("ptt", board = b.board)
-                                                }
-                                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-                                FormField(
-                                    value = pttBoard,
-                                    set = {
-                                        if (!working) {
-                                            pttBoard = it.take(120)
-                                            updateSuggestedName("ptt", board = pttBoard)
-                                        }
-                                    },
-                                    placeholder = "PTT board name or URL (e.g. Gossiping, Stock)",
-                                )
-                                val minLabel = PttFeeds.MIN_PUSH_OPTIONS.firstOrNull { it.first == pttMinPush }?.second ?: "All posts"
-                                ChoiceRow("Minimum push count", minLabel) { close ->
-                                    for ((value, label) in PttFeeds.MIN_PUSH_OPTIONS) {
-                                        MenuCheck(label, pttMinPush == value) {
-                                            if (!working) pttMinPush = value
-                                            close()
-                                        }
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(enabled = !working) { pttSkipAnn = !pttSkipAnn }
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Checkbox(checked = pttSkipAnn, onCheckedChange = null, enabled = !working)
-                                    Text("Skip pinned [公告] announcements", fontSize = 14.sp, color = Theme.text)
-                                }
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    for (tag in PttFeeds.COMMON_TAGS) {
-                                        val active = pttTags.any { it.equals(tag, ignoreCase = true) }
-                                        Text(
-                                            text = "[$tag]",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) Theme.text else Theme.muted,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (active) Theme.accentSoft else Theme.sunken)
-                                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                                                .clickable(enabled = !working) {
-                                                    pttTags = if (active) pttTags.filterNot { it.equals(tag, ignoreCase = true) } else pttTags + tag
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
-                                FormField(
-                                    value = pttKeywords,
-                                    set = { if (!working) pttKeywords = it.take(160) },
-                                    placeholder = "Title keywords (optional, e.g. 台積電, 特價)",
-                                )
+                                FormText("Pick one or more popular boards to follow" + picked(choice.pttBoards) + ":")
+                                PttBoardPicker(choice.pttBoards, choice.pttTyped, { choose(choice.copy(pttBoards = it)) }, { choose(choice.copy(pttTyped = it)) })
                             }
-                            "reddit" -> {
-                                FormField(
-                                    value = subreddit,
-                                    set = {
-                                        if (!working) {
-                                            subreddit = it.take(120)
-                                            updateSuggestedName("reddit", sub = subreddit)
-                                        }
-                                    },
-                                    placeholder = "Subreddit (e.g. LocalLLaMA, r/programming)",
-                                )
+                            "dcard" -> {
+                                FormText("Pick the Dcard forums you plan to follow" + picked(choice.dcardBoards) + ":")
+                                DcardBoardPicker(choice.dcardBoards, choice.dcardTyped, { choose(choice.copy(dcardBoards = it)) }, { choose(choice.copy(dcardTyped = it)) })
+                                FormText("Dcard blocks servers from reading it, so this makes a token for our Chrome extension on a computer, which reads Dcard in your own browser tabs.")
+                                FormField(choice.url, { choose(choice.copy(url = it.take(500))) }, "Your own RSSHub’s URL (optional)")
                             }
-                            "rss" -> {
-                                FormField(
-                                    value = feedUrl,
-                                    set = {
-                                        if (!working) {
-                                            feedUrl = it.take(500)
-                                            updateSuggestedName(preset.id, url = feedUrl)
-                                        }
-                                    },
-                                    placeholder = if (preset.id == "youtube") "YouTube channel or feed URL" else "Website, RSS, Atom, or RSSHub URL",
-                                )
-                            }
+                            "reddit" -> FormField(choice.subreddit, { choose(choice.copy(subreddit = it.take(120))) }, "Subreddit (e.g. LocalLLaMA, r/programming)")
+                            "rss" -> FormField(
+                                choice.url, { choose(choice.copy(url = it.take(500))) },
+                                if (preset.id == "youtube") "YouTube channel or feed URL" else "Website, RSS, Atom, or RSSHub URL",
+                            )
                             else -> {
                                 FormText(
                                     if (preset.id == "ptt-live") "Creates a space and Push bridge token for bridges/ptt_bbs_bridge.py --watch."
@@ -1344,6 +1198,7 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
                                 )
                             }
                         }
+                        FormText("Space name")
                         FormField(
                             value = feedSpaceName,
                             set = {
@@ -1354,11 +1209,12 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
                             },
                             placeholder = "Space name",
                         )
+                        FormText("Untouched posts go after ${NewFeedSpace.RETENTION_DAYS} days (anything you pin, save, or edit stays). You can add or remove sources anytime in the space's settings.")
                         FormButton(
                             label = when {
-                                working && preset.mode == "push" -> "Creating space & token…"
+                                working && choice.givesToken -> "Creating space & token…"
                                 working -> "Creating & syncing…"
-                                preset.mode == "push" -> "Create space & get token"
+                                choice.givesToken -> "Create space & get token"
                                 else -> "Create space & sync"
                             },
                             enabled = !working,

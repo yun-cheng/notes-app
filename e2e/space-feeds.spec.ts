@@ -912,7 +912,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     const pttBubble = page.locator('.bubble--feed', { hasText: postCleanTitle }).filter({ hasNotText: `Re: ${postCleanTitle}` });
     await expect(pttBubble).toBeVisible();
     // Modifier-clicking a feed card selects it instead of opening the post page.
-    await pttBubble.locator('.bubble__title').click({ modifiers: ['Control'] });
+    await pttBubble.locator('.bubble__title').click({ modifiers: ['ControlOrMeta'] });
     await expect(pttBubble).toHaveAttribute('aria-current', 'true');
     await expect(page.locator('.feed-post-page')).toHaveCount(0);
     await expect(page.locator('.note-sheet')).toHaveCount(0);

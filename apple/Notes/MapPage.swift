@@ -588,6 +588,7 @@ struct MapPage: View {
             .overlay(alignment: .bottomLeading) { if facts?.favorite == true { FavoriteMark() } }
             .contentShape(Rectangle())
             .onTapGesture { openPhoto(item.id, among: shelf.shown.points) }
+            .spokenButton("\(item.media.spokenName(facts)) in \(item.card.displayTitle)\(facts?.favorite == true ? ", favorite" : "")")
             .onHover { over in point(over ? shelf.shown.points.filter { $0.id == item.id } : nil) }
             .contextMenu { PhotoItemMenu(item: item) }
     }

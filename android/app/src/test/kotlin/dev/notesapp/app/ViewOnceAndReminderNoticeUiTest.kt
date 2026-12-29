@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -28,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
 
 /** What a person could lose without being told: a view-once photo that didn't load, and a reminder nothing would show. */
 @RunWith(RobolectricTestRunner::class)
@@ -126,7 +128,7 @@ class ViewOnceAndReminderNoticeUiTest {
     }
 
     /** The app with a reminder due now on each of [titles], and its message on screen. */
-    private fun due(vararg titles: String) {
+    private fun due(vararg titles: String, meanwhile: () -> Unit = {}) {
         server.vaults.add(Vault(id = "v-rem", name = "Home", owner_id = "u-demo", created_at = 2_000L))
         titles.forEachIndexed { i, title ->
             server.putRecord("c-$i", "v-rem", jobj("type" to j("note"), "title" to j(title), "createdAt" to j(1_000L), "tags" to jarr(emptyList()), "content" to Doc.fromText("")).toString())
@@ -137,6 +139,7 @@ class ViewOnceAndReminderNoticeUiTest {
         composeRule.setContent { NotesTheme { CompositionLocalProvider(LocalModel provides model) { ToastView() } } }
         model.entryReminders.setActive(true)
         model.entryReminders.refresh()
+        meanwhile()
         NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.choices?.isNotEmpty() == true }
     }
 
@@ -154,6 +157,20 @@ class ViewOnceAndReminderNoticeUiTest {
     }
 
     @Test
+    fun aDueReminderIsSaidThoughItIsRefreshedAwayMeanwhile() {
+        val gate = CountDownLatch(1)
+        server.dueGate = gate
+        due("Water the plants") {
+            // The server has cleared it, and its answer is on the way.
+            NotesUiTestEnv.waitUntil { server.reminders.isEmpty() }
+            model.entryReminders.refresh()
+            NotesUiTestEnv.waitUntil { model.entryReminders.reminders.isEmpty() }
+            gate.countDown()
+        }
+        assertTrue(shown("Reminder: Water the plants"))
+    }
+
+    @Test
     fun openingADueReminderShowsItsEntry() {
         due("Water the plants")
         composeRule.onNodeWithText("Open").performClick()
@@ -168,5 +185,26 @@ class ViewOnceAndReminderNoticeUiTest {
         composeRule.onNodeWithText("Snooze all 15m").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message == "Snoozed 2 reminders for 15m" }
         assertEquals(2, server.reminders.size)
+    }
+
+    @Test
+    fun anEntryWithTwoRemindersOffersBoth() {
+        server.vaults.add(Vault(id = "v-rem", name = "Home", owner_id = "u-demo", created_at = 2_000L, members = 2))
+        server.putRecord("c-0", "v-rem", jobj("type" to j("note"), "title" to j("Plants"), "createdAt" to j(1_000L), "tags" to jarr(emptyList()), "content" to Doc.fromText("")).toString())
+        val at = System.currentTimeMillis() + 3_600_000L
+        server.reminders.add(EntryReminderItem("r-me", "c-0", "v-rem", "u-demo", remindAt = at, scope = "me", title = "Plants"))
+        server.reminders.add(EntryReminderItem("r-all", "c-0", "v-rem", "u-demo", remindAt = at + 3_600_000L, scope = "everyone", title = "Plants"))
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.waitUntil { model.card("c-0") != null }
+        model.entryReminders.refresh()
+        NotesUiTestEnv.waitUntil { model.entryReminders.remindersForCard("c-0").size == 2 }
+        composeRule.setContent { NotesTheme { CompositionLocalProvider(LocalModel provides model) { BubbleReminderBadge(model.card("c-0")!!) } } }
+
+        composeRule.onNodeWithContentDescription("Reminder", useUnmergedTree = true).performClick()
+        assertTrue(shown("Only for you"))
+        composeRule.onNodeWithText("Everyone").performClick()
+        assertTrue(shown("Everyone in this space"))
+        composeRule.onNodeWithText("Change time…").performClick()
+        assertEquals(EntryPanel.Remind("c-0", "r-all"), model.panel)
     }
 }

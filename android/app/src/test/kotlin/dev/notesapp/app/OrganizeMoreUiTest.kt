@@ -153,6 +153,7 @@ class OrganizeMoreUiTest {
         }
         composeRule.onNodeWithText("Timeline").assertIsDisplayed()
         composeRule.onNodeWithText("Doctor appointment").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Doctor appointment: ${dev.notesapp.core.DateKey.formatDay(today)}").assertIsDisplayed()
         composeRule.onNodeWithText("Paid invoice").assertDoesNotExist()
         composeRule.onNodeWithText("Show done (1)").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Paid invoice").assertIsDisplayed()

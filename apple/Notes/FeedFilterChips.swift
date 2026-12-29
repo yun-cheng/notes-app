@@ -101,3 +101,30 @@ extension View {
             .foregroundStyle(set ? tint : Theme.text)
     }
 }
+
+/// One of several to pick, whether one of them or any number.
+struct PickableChip: View {
+    let label: String
+    let on: Bool
+    let action: () -> Void
+
+    #if os(iOS)
+    private let size = 13.5, across = 12.0, along = 8.0
+    #else
+    private let size = 12.0, across = 9.0, along = 4.0
+    #endif
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .scaledFont(size, weight: on ? .semibold : .regular)
+                .foregroundStyle(on ? Theme.text : Theme.muted)
+                .padding(.horizontal, across)
+                .padding(.vertical, along)
+                .background(on ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                .overlay(Capsule().strokeBorder(on ? Theme.accent : Theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}

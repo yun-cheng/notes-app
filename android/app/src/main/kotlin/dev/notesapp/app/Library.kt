@@ -1,5 +1,8 @@
 package dev.notesapp.app
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
@@ -319,7 +322,11 @@ fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     }
     HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isNarrowed, { it },
         "No links yet. Paste or type a web address into an entry and it shows here.", "No links here match. Take a filter off above, or pick another.", openDrawer, id = { it },
-    ) { url, card -> LinkCard(url, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true, fullWidth = true) }
+    ) { url, card ->
+        ShortMediaCards(card, listOf(url), autoLoad = false) {
+            LinkCard(it, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true, fullWidth = true)
+        }
+    }
 }
 
 /** What sort of file one is, for the Files page's switch, as the web's `fileKind`. */
@@ -823,7 +830,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                             Modifier.size(170.dp, 120.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Theme.line, RoundedCornerShape(12.dp))
                                 .clickable { viewingCustom = Triple(mem.items, coverMedia.id, null) },
                         ) {
-                            FillThumb(coverMedia, coverCard.vaultId, Modifier.fillMaxSize(), facts = coverFacts, edge = 400)
+                            FillThumb(coverMedia, coverCard.vaultId, Modifier.fillMaxSize(), facts = coverFacts, edge = 400, name = "")
                             Box(
                                 Modifier.fillMaxSize().background(
                                     androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))),
@@ -845,7 +852,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
             val told = facts[m.id]
             FillThumb(
                 m, card.vaultId,
-                Modifier.testTag("photo-tile").fillMaxSize().combinedClickable(
+                Modifier.testTag("photo-tile").fillMaxSize().semantics { if (picked.isNotEmpty()) selected = m.id in picked }.combinedClickable(
                     onClick = {
                         if (picked.isNotEmpty()) {
                             picked = if (m.id in picked) picked - m.id else picked + m.id
@@ -859,6 +866,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 ),
                 facts = told,
                 edge = 400,
+                name = if (slot.items.size > 1) "Photo stack of ${slot.items.size} shots in ${card.displayTitle}" else "${mediaName(m)} in ${card.displayTitle}",
             )
             if (told?.favorite == true) FavoriteMark()
             if (picked.isNotEmpty()) {
@@ -884,6 +892,15 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
         MediaViewer(items.map { it.first }, start, items.firstOrNull { it.first.id == start }?.second?.vaultId ?: "", items.associate { it.first.id to it.second }, stackKey = stackKey) { viewingCustom = null }
     }
     viewing?.let { start -> MediaViewer(all.map { it.first }, start, all.firstOrNull { it.first.id == start }?.second?.vaultId ?: "", all.associate { it.first.id to it.second }) { viewing = null } }
+}
+
+/** What a screen reader calls a photo or a video. */
+fun mediaName(media: Doc.Media): String = when {
+    media.look == "sticker" -> "Sticker"
+    media.look == "gif" -> "GIF"
+    media.look == "round" -> "Video message"
+    media is Doc.Media.Video -> "Video"
+    else -> "Photo"
 }
 
 /** The star on a favorite's tile. */
@@ -1027,6 +1044,8 @@ fun FillThumb(
     facts: PhotoFacts? = null,
     cornerRadius: Dp = 6.dp,
     edge: Int = 800,
+    /** What a screen reader calls it; empty where words beside it already say. */
+    name: String = mediaName(media),
 ) {
     val model = LocalModel.current
     val id = when (media) {
@@ -1043,7 +1062,8 @@ fun FillThumb(
     }
     val isSticker = media.look == "sticker"
     val boxMod = if (cornerRadius > 0.dp) modifier.clip(RoundedCornerShape(cornerRadius)) else modifier
-    Box(boxMod.background(if (isSticker) Color.Transparent else Theme.sunken), contentAlignment = Alignment.Center) {
+    val named = if (name.isEmpty()) boxMod else boxMod.semantics { contentDescription = name }
+    Box(named.background(if (isSticker) Color.Transparent else Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image
         val img = remember(b) { b?.asImageBitmap() }
         if (img != null) androidx.compose.foundation.Image(

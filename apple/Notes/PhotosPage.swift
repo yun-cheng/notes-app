@@ -843,16 +843,9 @@ struct PhotosPage: View {
             }
         }
         let tileLabel: String = {
-            var parts: [String] = []
-            switch item.media {
-            case .photo: parts.append("Photo")
-            case .video: parts.append("Video")
-            }
-            if let slot = stackSlot, slot.items.count > 1 {
-                parts.append("stack of \(slot.items.count)")
-            }
-            if isFav { parts.append("favorite") }
-            return parts.joined(separator: ", ")
+            let count = stackSlot?.items.count ?? 1
+            let what = count > 1 ? "Photo stack of \(count) shots" : item.media.spokenName(facts)
+            return "\(what) in \(item.card.displayTitle)" + (isFav ? ", favorite" : "")
         }()
         return ShapedFill(media: item.media, facts: facts, vaultId: item.card.vaultId)
             .overlay(alignment: .topLeading) {
@@ -993,6 +986,24 @@ enum PhotoCanvasRange {
 struct FavoriteMark: View {
     var body: some View {
         Image(systemName: "star.fill").font(.caption.weight(.semibold)).foregroundStyle(.yellow).shadow(color: .black.opacity(0.6), radius: 2).padding(6)
+    }
+}
+
+extension Doc.Media {
+    /// What a screen reader calls it.
+    func spokenName(_ facts: PhotoFacts?) -> String {
+        if let look = facts?.look { return look.displayName }
+        if case .video = self { return "Video" }
+        return "Photo"
+    }
+}
+
+extension View {
+    /// Something drawn and tapped, as one button with a name to a screen reader.
+    func spokenButton(_ name: String, picked: Bool = false) -> some View {
+        accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
+            .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
     }
 }
 

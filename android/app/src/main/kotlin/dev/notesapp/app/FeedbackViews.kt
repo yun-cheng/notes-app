@@ -649,13 +649,15 @@ fun FeedbackPage(back: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current.applicationContext
     var reports by remember(model.accountId) { mutableStateOf<List<Report>?>(null) }
-    var offline by remember(model.accountId) { mutableStateOf(false) }
+    // Why what was sent isn't listed.
+    var problem by remember(model.accountId) { mutableStateOf<String?>(null) }
     var open by remember(model.accountId) { mutableStateOf<Long?>(null) }
     // Again as one is sent, or closed after reading it.
     LaunchedEffect(model.accountId, Feedback.changed, open) {
         if (open != null) return@LaunchedEffect
         val api = model.api
-        runCatching { api.reports() }.onSuccess { reports = it; offline = false }.onFailure { offline = true }
+        runCatching { api.reports() }.onSuccess { reports = it; problem = null }
+            .onFailure { problem = if (it is ApiError.Offline) "Connect to the internet to see them." else "They couldn't be loaded. Try again in a moment." }
         Feedback.look(context, model, now = true)
     }
     open?.let { id ->
@@ -675,7 +677,7 @@ fun FeedbackPage(back: () -> Unit) {
             FormSection("What you sent") {
                 val list = reports
                 when {
-                    list == null -> FormText(if (offline) "Connect to the internet to see them." else "Loading…")
+                    list == null -> FormText(problem ?: "Loading…")
                     list.isEmpty() -> FormText("Nothing sent yet.")
                     else -> list.forEachIndexed { i, r ->
                         if (i > 0) FormDivider()
@@ -708,7 +710,13 @@ private fun ReportPage(id: Long, back: () -> Unit) {
     LaunchedEffect(model.accountId, id) {
         val api = model.api
         runCatching { api.report(id) }.onSuccess { report = it }
-            .onFailure { problem = if ((it as? ApiError.Status)?.code == 404) "This report isn't here. It may have been deleted, or sent from another account." else "Connect to the internet to see this." }
+            .onFailure {
+                problem = when {
+                    (it as? ApiError.Status)?.code == 404 -> "This report isn't here. It may have been deleted, or sent from another account."
+                    it is ApiError.Offline -> "Connect to the internet to see this."
+                    else -> "This couldn't be loaded. Try again in a moment."
+                }
+            }
     }
     val r = report
     Column(Modifier.fillMaxSize().background(Theme.bg).imePadding()) {

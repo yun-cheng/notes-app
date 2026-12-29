@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
+import dev.notesapp.core.ChatFolder
 import dev.notesapp.core.Doc
 import dev.notesapp.core.Entry
 import dev.notesapp.core.SaveOptions
@@ -35,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -119,6 +121,82 @@ class OrganizeAndHistoryUiTest {
         }
         NotesUiTestEnv.awaitMainIdle { model.sync?.sync() }
         assertTrue(server.vaults.any { it.id == created.id && it.name == "Studio notes" })
+    }
+
+    @Test
+    fun aSpaceToSaveToIsFoundByFolderAndByName() {
+        startModel()
+        composeRule.runOnIdle { model.saveChatFolders(listOf(ChatFolder("f-eng", "Engineering", listOf("s1", "s2")))) }
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.chatFolders.isNotEmpty() }
+        val spaces = (1..9).map { Vault("s$it", "Space $it", "u1", created_at = it.toLong(), members = if (it == 2) 3 else 1, pinned_at = if (it == 2) 5 else null) }
+        var saved: String? = null
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    ForwardSpaceDialog(cards = emptyList(), destinations = spaces, onDismiss = {}, titleOverride = "Save to Space") { saved = it.id }
+                }
+            }
+        }
+        composeRule.onNodeWithText("Pinned · Shared · 3 members").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Engineering 2").performScrollTo().performClick()
+        composeRule.onNodeWithText("Engineering 2").assertIsSelected()
+        composeRule.onNodeWithText("Space 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Space 3").assertDoesNotExist()
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("space 7")
+        composeRule.onNodeWithText("No matching spaces").assertIsDisplayed()
+        composeRule.onNodeWithText("Show every space").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("space 7")
+        composeRule.onNodeWithText("Space 7").performClick()
+        assertEquals("s7", saved)
+    }
+
+    private fun openNewFeedSpace() {
+        startModel()
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    VaultsPage(openDrawer = {})
+                }
+            }
+        }
+        composeRule.onNodeWithText("New space").performClick()
+        composeRule.onNodeWithText("From a feed source").performClick()
+    }
+
+    @Test
+    fun aFeedSpaceTakesSeveralBoardsAtOnceAndKeepsWhatCouldBeAdded() {
+        openNewFeedSpace()
+        server.refusedBoards += "NBA"
+
+        composeRule.onNodeWithText("Create space & sync").performScrollTo().performClick()
+        composeRule.onNodeWithText("Pick at least one PTT board above", substring = true).performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithText("Stock 股板").performScrollTo().performClick()
+        composeRule.onNodeWithText("Stock 股板").assertIsSelected()
+        composeRule.onNodeWithText("PTT Stock").assertExists()
+        composeRule.onNodeWithText("Other board name or URL (optional)").performScrollTo().performTextInput("NBA, Tech_Job")
+        composeRule.onNodeWithText("Create space & sync").performScrollTo().performClick()
+
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.vaults.any { it.name == "PTT" } }
+        val made = server.vaults.single { it.name == "PTT" }
+        assertEquals(listOf("PTT Stock", "PTT Tech_Job"), server.feedsByVault[made.id]?.map { it.title }?.sorted())
+        assertEquals(14, made.chat?.feed?.retentionDays)
+        NotesUiTestEnv.waitUntilUi(composeRule) { model.toast?.message.orEmpty().contains("couldn't attach NBA") }
+    }
+
+    @Test
+    fun aDcardSpaceKeepsItsBoardsAndGivesTheExtensionsToken() {
+        openNewFeedSpace()
+        composeRule.onNodeWithText("Dcard 低卡").performScrollTo().performClick()
+        composeRule.onNodeWithText("科技業").performScrollTo().performClick()
+        composeRule.onNodeWithText("股票").performScrollTo().performClick()
+        composeRule.onNodeWithText("Create space & get token").performScrollTo().performClick()
+
+        NotesUiTestEnv.waitUntilUi(composeRule) { server.vaults.any { it.name == "Dcard" } }
+        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithText("tok-initial-secret", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("tech_job", "stock"), server.vaults.single { it.name == "Dcard" }.chat?.feed?.dcardBoards)
     }
 
     @Test

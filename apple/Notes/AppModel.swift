@@ -429,6 +429,19 @@ final class AppModel {
     private(set) var index = CardIndex() {
         didSet { indexVersion += 1 }
     }
+    @ObservationIgnored private var feedPlatformsMemo: (version: Int, byVault: [String: Set<String>])?
+    /// The sites a space's feed posts come from, gone through once after each change: the feed asks for every post it shows.
+    func feedPlatforms(in vaultId: String) -> Set<String> {
+        let live = index.live
+        if let memo = feedPlatformsMemo, memo.version == indexVersion { return memo.byVault[vaultId] ?? [] }
+        var byVault: [String: Set<String>] = [:]
+        for card in live where !card.deleted && !card.archived && !card.template {
+            guard let site = card.feed?.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !site.isEmpty else { continue }
+            byVault[card.vaultId, default: []].insert(site)
+        }
+        feedPlatformsMemo = (indexVersion, byVault)
+        return byVault[vaultId] ?? []
+    }
     /// The cards have been read once: until then the journal is empty because it hasn't been read, not because it is.
     private(set) var loaded = false
     /// Search over `index`, built off the main actor when first asked for after `index` changes so searching thousands

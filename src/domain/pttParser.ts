@@ -6,6 +6,7 @@ import {
   type PttStyleAttrs,
   type PttStyledRun,
 } from './pttStyle';
+import { pttDisplayWidth } from './pttReflow';
 import type { JSONNode } from './types';
 
 /**
@@ -220,6 +221,35 @@ const HTML_TAG_RE = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
 const ATTR_CLASS_RE = /(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const ATTR_HREF_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const MAX_STYLE_STACK = 24;
+
+const LINE_ENDING_IN_LINK_RE = /^(.*)<a\b[^>]*\bhref="([^"]+)"[^>]*>([^<]+)<\/a>$/;
+const REST_OF_LINK_RE = /^(?!https?:)(?=.*[A-Za-z0-9])[\w\-.~%/?#=&+:@!$,;]+$/i;
+
+/**
+ * PTT's editor cuts a line at 80 columns, through the middle of a long address, and the site then links only its first
+ * part. Puts such an address back together: a full line ending in one, then a line holding nothing but what's left of it.
+ */
+function joinCutLinks(bodyHtml: string): string {
+  const fillsTheLine = (text: string) => {
+    const columns = pttDisplayWidth(text);
+    return columns >= 78 && columns <= 80;
+  };
+  const out: string[] = [];
+  let cut = false;
+  for (const line of bodyHtml.split('\n')) {
+    const link = cut && REST_OF_LINK_RE.test(line) ? out[out.length - 1].match(LINE_ENDING_IN_LINK_RE) : null;
+    if (link) {
+      const url = link[2] + line;
+      out[out.length - 1] = `${link[1]}<a href="${url}">${url}</a>`;
+      cut = fillsTheLine(decodePttEntities(line));
+    } else {
+      out.push(line);
+      const shown = line.endsWith('</a>') && line.length < 2_000 ? line.match(LINE_ENDING_IN_LINK_RE) : null;
+      cut = !!shown && shown[2] === shown[3] && fillsTheLine(stripTags(line));
+    }
+  }
+  return out.join('\n');
+}
 
 /**
  * Parses PTT `#main-content` body HTML into a TipTap `JSONNode` document, stripping comments/non-content blocks
@@ -878,6 +908,7 @@ export function parsePttArticleHtml(
     const cutAt = bodyHtml.slice(originIdx).startsWith('</span>') ? originIdx + 7 : originIdx;
     bodyHtml = bodyHtml.slice(0, cutAt);
   }
+  bodyHtml = joinCutLinks(bodyHtml);
 
   // Extract up to 6 public HTTPS image URLs from anchor hrefs and bare URLs in the body (including Imgur links).
   const images: string[] = [];

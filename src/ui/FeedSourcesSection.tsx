@@ -1728,7 +1728,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                         }}
                       >
                         <strong>{preset.board}</strong>
-                        <span>{preset.label}</span>
+                        {preset.label !== preset.board && <span>{preset.label}</span>}
                       </button>
                     );
                   })}

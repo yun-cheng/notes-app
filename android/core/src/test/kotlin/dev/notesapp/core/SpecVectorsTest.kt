@@ -6,7 +6,9 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -588,6 +590,56 @@ class SpecVectorsTest {
         for (c in requireArray(v, "dcardNames")) {
             val alias = requireStr(c, "alias", "dcardNames")
             assertEquals(requireStr(c, "expected", alias), DcardParser.forumDisplayName(alias, null), alias)
+        }
+    }
+
+    @Test
+    fun matchesNewFeedSpaceVectors() {
+        fun list(o: JsonObject, key: String) = o[key]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        fun text(o: JsonObject, key: String) = o[key]?.jsonPrimitive?.content.orEmpty()
+        for (c in requireArray(loadVector("feed-new-space.json"), "cases")) {
+            val name = requireStr(c, "name", "cases")
+            val o = assertNotNull(c["choice"], name).jsonObject
+            val choice = FeedSpaceChoice(
+                requireStr(o, "source", name), list(o, "pttBoards"), text(o, "pttTyped"), list(o, "dcardBoards"), text(o, "dcardTyped"),
+                text(o, "url"), text(o, "subreddit"), text(o, "name"),
+            )
+            assertEquals(requireStr(c, "suggested", name), choice.suggestedName, name)
+            val made = runCatching { NewFeedSpace.of(choice) }
+            assertEquals(c["problem"]?.jsonPrimitive?.content, made.exceptionOrNull()?.message, name)
+            made.getOrNull()?.let { space ->
+                assertEquals(requireStr(c, "space", name), space.name, name)
+                val expected = requireArray(c, "feeds").map { f ->
+                    NewFeedSource(text(f.jsonObject, "kind"), text(f.jsonObject, "platform"), f.jsonObject["pttBoard"]?.jsonPrimitive?.content, f.jsonObject["url"]?.jsonPrimitive?.content, f.jsonObject["title"]?.jsonPrimitive?.content)
+                }
+                // A website's kind is left for the server to tell.
+                assertEquals(expected, space.sources.map { it.copy(platform = it.platform ?: "rss") }, name)
+            }
+        }
+    }
+
+    @Test
+    fun matchesSpacePickerVectors() {
+        val v = loadVector("space-picker.json")
+        fun ids(o: JsonObject, key: String) = assertNotNull(o[key], key).jsonArray.map { it.jsonPrimitive.content }
+        val spaces = requireArray(v, "spaces").map { it.jsonObject }.map { s ->
+            Vault(
+                requireStr(s, "id", "spaces"), requireStr(s, "name", "spaces"), "u1", created_at = 1,
+                members = s["members"]?.jsonPrimitive?.int, pinned_at = s["pinned_at"]?.jsonPrimitive?.long,
+                encryption = if ("encrypted" in s) JsonObject(mapOf("v" to JsonPrimitive(1))) else null,
+            )
+        }
+        val folders = requireArray(v, "folders").map { it.jsonObject }.map { ChatFolder(requireStr(it, "id", "folders"), requireStr(it, "name", "folders"), ids(it, "vaultIds")) }
+        for (c in requireArray(v, "tabs").map { it.jsonObject }) {
+            val expected = requireArray(c, "expected").map { t -> t.jsonArray.let { SpacePicker.Tab(it[0].jsonPrimitive.content, it[1].jsonPrimitive.content, it[2].jsonPrimitive.int) } }
+            assertEquals(expected, SpacePicker.tabs(spaces.filter { it.id in ids(c, "spaces") }, folders), requireStr(c, "name", "tabs"))
+        }
+        for (c in requireArray(v, "cases").map { it.jsonObject }) {
+            val name = requireStr(c, "name", "cases")
+            assertEquals(ids(c, "expected"), SpacePicker.shown(spaces, requireStr(c, "folder", name), folders, requireStr(c, "query", name)).map { it.id }, name)
+        }
+        for (c in requireArray(v, "about").map { it.jsonObject }) {
+            assertEquals(requireStr(c, "expected", "about"), SpacePicker.about(spaces.first { it.id == requireStr(c, "space", "about") }))
         }
     }
 

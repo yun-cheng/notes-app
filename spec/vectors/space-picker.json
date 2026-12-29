@@ -1,0 +1,200 @@
+{
+  "spaces": [
+    {
+      "id": "personal",
+      "name": "Personal"
+    },
+    {
+      "id": "ideas",
+      "name": "Side Project Ideas",
+      "pinned_at": 100
+    },
+    {
+      "id": "family",
+      "name": "Family Chat",
+      "members": 3
+    },
+    {
+      "id": "work",
+      "name": "Work Notes",
+      "members": 4,
+      "pinned_at": 200,
+      "encrypted": true
+    },
+    {
+      "id": "zh",
+      "name": "家庭 Café"
+    }
+  ],
+  "folders": [
+    {
+      "id": "f-eng",
+      "name": "Engineering",
+      "vaultIds": [
+        "work",
+        "ideas"
+      ]
+    },
+    {
+      "id": "f-empty",
+      "name": "Empty",
+      "vaultIds": [
+        "missing"
+      ]
+    }
+  ],
+  "tabs": [
+    {
+      "name": "both kinds, without an empty folder",
+      "spaces": [
+        "personal",
+        "ideas",
+        "family",
+        "work",
+        "zh"
+      ],
+      "expected": [
+        [
+          "all",
+          "All",
+          5
+        ],
+        [
+          "shared",
+          "Shared",
+          2
+        ],
+        [
+          "personal",
+          "Personal",
+          3
+        ],
+        [
+          "f-eng",
+          "Engineering",
+          2
+        ]
+      ]
+    },
+    {
+      "name": "one kind needs no Shared or Personal",
+      "spaces": [
+        "personal",
+        "ideas"
+      ],
+      "expected": [
+        [
+          "all",
+          "All",
+          2
+        ],
+        [
+          "f-eng",
+          "Engineering",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "only shared ones",
+      "spaces": [
+        "family"
+      ],
+      "expected": [
+        [
+          "all",
+          "All",
+          1
+        ]
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "all, the latest pinned first and the rest in their order",
+      "folder": "all",
+      "query": "",
+      "expected": [
+        "work",
+        "ideas",
+        "personal",
+        "family",
+        "zh"
+      ]
+    },
+    {
+      "name": "shared",
+      "folder": "shared",
+      "query": "",
+      "expected": [
+        "work",
+        "family"
+      ]
+    },
+    {
+      "name": "personal",
+      "folder": "personal",
+      "query": "",
+      "expected": [
+        "ideas",
+        "personal",
+        "zh"
+      ]
+    },
+    {
+      "name": "a folder of one's own",
+      "folder": "f-eng",
+      "query": "",
+      "expected": [
+        "work",
+        "ideas"
+      ]
+    },
+    {
+      "name": "by name, in any case and with spaces around it",
+      "folder": "all",
+      "query": "  WORK ",
+      "expected": [
+        "work"
+      ]
+    },
+    {
+      "name": "by name within a folder",
+      "folder": "personal",
+      "query": "work",
+      "expected": []
+    },
+    {
+      "name": "part of a name in Chinese",
+      "folder": "all",
+      "query": "家",
+      "expected": [
+        "zh"
+      ]
+    },
+    {
+      "name": "nothing by that name",
+      "folder": "all",
+      "query": "zzz",
+      "expected": []
+    }
+  ],
+  "about": [
+    {
+      "space": "personal",
+      "expected": "Personal"
+    },
+    {
+      "space": "ideas",
+      "expected": "Pinned · Personal"
+    },
+    {
+      "space": "family",
+      "expected": "Shared · 3 members"
+    },
+    {
+      "space": "work",
+      "expected": "Pinned · Shared · 4 members · Encrypted"
+    }
+  ]
+}

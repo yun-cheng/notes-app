@@ -61,7 +61,7 @@ export function filterSpacePickerDestinations(
   });
 }
 
-function spaceMetaSummary(dest: Vault): string {
+export function spaceMetaSummary(dest: Vault): string {
   const parts: string[] = [];
   if (dest.pinned_at && dest.pinned_at > 0) parts.push('Pinned');
   if ((dest.members ?? 1) > 1) parts.push(`Shared · ${dest.members} members`);

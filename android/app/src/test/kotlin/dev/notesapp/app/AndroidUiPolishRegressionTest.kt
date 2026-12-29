@@ -1,11 +1,19 @@
 package dev.notesapp.app
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ActivityInfo
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertCountEquals
@@ -18,11 +26,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.notesapp.core.Doc
 import dev.notesapp.core.StreamFilter
 import dev.notesapp.core.Vault
 import dev.notesapp.core.VaultPin
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -31,7 +41,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import kotlin.test.assertTrue
 
 /** Regression tests for the Android Phone & Tablet UI/UX polish sprint (run 51418723020 audit). */
 @RunWith(RobolectricTestRunner::class)
@@ -61,6 +70,48 @@ class AndroidUiPolishRegressionTest {
         val l1 = maxOf(a.luminance(), b.luminance())
         val l2 = minOf(a.luminance(), b.luminance())
         return (l1 + 0.05) / (l2 + 0.05)
+    }
+
+    @Test
+    fun turningThePhoneOrGoingDarkDoesNotRebuildTheScreen() {
+        @Suppress("DEPRECATION")
+        val handled = context.packageManager.getActivityInfo(ComponentName(context, MainActivity::class.java), 0).configChanges
+        for (change in listOf(ActivityInfo.CONFIG_ORIENTATION, ActivityInfo.CONFIG_SCREEN_SIZE, ActivityInfo.CONFIG_UI_MODE, ActivityInfo.CONFIG_KEYBOARD_HIDDEN)) {
+            assertTrue(handled and change != 0, "a half-typed form would be lost on change $change")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w1000dp-h1000dp")
+    fun turningThePhoneKeepsWhatsHalfTypedAndBackStillClosesIt() {
+        model = NotesUiTestEnv.createModel(context, server)
+        var width by mutableStateOf(400.dp)
+        lateinit var back: OnBackPressedDispatcher
+        composeRule.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            NotesTheme { CompositionLocalProvider(LocalModel provides model) { Box(Modifier.width(width)) { Root() } } }
+        }
+        fun turn() {
+            for (w in listOf(900.dp, 400.dp)) {
+                width = w
+                composeRule.waitForIdle()
+                composeRule.onNodeWithText("Half typed").assertExists()
+            }
+        }
+
+        // In the page itself.
+        composeRule.runOnIdle { model.page = Page.Vaults }
+        composeRule.onNodeWithText("New space").performScrollTo().performClick()
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("Half typed")
+        turn()
+
+        // And over it, where Back still closes the form first, not the page under it.
+        composeRule.runOnIdle { model.page = Page.Photos(); model.openNewSpace = true }
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("Half typed")
+        turn()
+        composeRule.runOnIdle { back.onBackPressed() }
+        composeRule.waitForIdle()
+        assertTrue(!model.openNewSpace && model.page == Page.Photos())
     }
 
     @Test

@@ -3,11 +3,14 @@ package dev.notesapp.core
 import kotlinx.serialization.Serializable
 import java.net.URI
 
-data class PttBoardPreset(val board: String, val label: String, val category: String)
+data class PttBoardPreset(val board: String, val label: String, val category: String) {
+    /** Its name and what it's about, said once where they're the same (NBA). */
+    val shown: String get() = if (label == board) board else "$board $label"
+}
 
 data class FeedSourcePreset(
     val id: String,
-    val mode: String, // "ptt" | "rss" | "reddit" | "push"
+    val mode: String, // "ptt" | "dcard" | "rss" | "reddit" | "push"
     val platform: String,
     val name: String,
     val subtitle: String,
@@ -47,15 +50,15 @@ object PttFeeds {
 
     val FEED_SOURCE_CATALOG: List<FeedSourcePreset> = listOf(
         FeedSourcePreset("ptt", "ptt", "ptt", "PTT 批踢踢", "Taiwan BBS boards with live 推文", "Zero-login", "PTT"),
-        FeedSourcePreset("dcard", "push", "dcard", "Dcard", "Taiwan boards & hot posts via push bridge / extension", "Push bridge", "Dcard"),
+        FeedSourcePreset("dcard", "dcard", "dcard", "Dcard 低卡", "Taiwan Dcard forums with likes and comments", "Extension / RSSHub", "Dcard"),
         FeedSourcePreset("rss", "rss", "rss", "RSS / Website", "Blogs, Substacks, news, or RSSHub", "Auto-discover", "News"),
         FeedSourcePreset("youtube", "rss", "youtube", "YouTube", "Channel page or Atom feed", "Zero-login", "YouTube"),
         FeedSourcePreset("reddit", "reddit", "reddit", "Reddit", "Public subreddit RSS feed", "Zero-login", "Reddit"),
         FeedSourcePreset("ptt-live", "push", "ptt", "PTT 即時 BBS", "Zero-lag PyPtt bridge with your PTT account", "Real-time", "PTT Live"),
         FeedSourcePreset("instagram", "push", "instagram", "Instagram", "Browser extension or instagrapi bridge", "Push bridge", "Instagram"),
-        FeedSourcePreset("threads", "push", "threads", "Threads", "Browser extension push bridge", "Push bridge", "Threads"),
+        FeedSourcePreset("threads", "push", "threads", "Threads", "Browser extension", "Push bridge", "Threads"),
         FeedSourcePreset("x", "push", "x", "X (Twitter)", "Browser extension or twikit bridge", "Push bridge", "X"),
-        FeedSourcePreset("facebook", "push", "facebook", "Facebook", "Browser extension push bridge", "Push bridge", "Facebook"),
+        FeedSourcePreset("facebook", "push", "facebook", "Facebook", "Browser extension", "Push bridge", "Facebook"),
     )
 
     private val BARE_SUBREDDIT_RE = Regex("^(?:/?r/)?([A-Za-z0-9][A-Za-z0-9_]{1,29})/?$", RegexOption.IGNORE_CASE)
@@ -103,10 +106,16 @@ object PttFeeds {
         return safe
     }
 
-    fun suggestFeedSpaceName(presetId: String, pttBoard: String = "", url: String = "", subreddit: String = ""): String {
+    /** The boards picked and typed, each once, and the first typed one that isn't a board. */
+    fun boardChoice(picked: List<String>, typed: String): Pair<List<String>, String?> {
+        val parts = typed.split(Regex("[,，\\s]+")).filter { it.isNotEmpty() }
+        return (picked + parts).mapNotNull(::normalizeBoardName).distinctBy { it.lowercase() } to parts.firstOrNull { normalizeBoardName(it) == null }
+    }
+
+    /** The name offered for a space of one website, channel or subreddit. PTT's and Dcard's go by their boards (`FeedSpaceChoice`). */
+    internal fun suggestFeedSpaceName(presetId: String, url: String = "", subreddit: String = ""): String {
         val preset = FEED_SOURCE_CATALOG.firstOrNull { it.id == presetId } ?: FEED_SOURCE_CATALOG.first()
         return when (preset.mode) {
-            "ptt" -> normalizeBoardName(pttBoard)?.let { "PTT $it" } ?: preset.defaultSpaceName
             "reddit" -> normalizeRedditSubreddit(subreddit)?.let { "r/$it" } ?: preset.defaultSpaceName
             "rss" -> {
                 val trimmed = url.trim()

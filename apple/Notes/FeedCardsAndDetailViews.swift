@@ -2238,7 +2238,11 @@ struct ShortMediaLinkCardView: View {
             if showMedia, result?.status == "ok", let r = result {
                 let safeImages = (r.images ?? []).compactMap { FeedDisplay.cleanPublicHttpUrl($0) }
                 let safeVideos = (r.videos ?? []).compactMap { FeedDisplay.cleanPublicHttpUrl($0) }
-                if !safeVideos.isEmpty {
+                // myppt.cc plays its videos only on its own page.
+                if !safeVideos.isEmpty, link.host == "myppt.cc" {
+                    Text("This video plays only on \(link.host).").font(.caption).foregroundStyle(Theme.muted)
+                    openOnSiteButton
+                } else if !safeVideos.isEmpty {
                     ForEach(safeVideos, id: \.self) { vidStr in
                         if let vidUrl = URL(string: vidStr) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -2259,11 +2263,8 @@ struct ShortMediaLinkCardView: View {
                                         }
                                         .prominentOnAccent()
                                         .controlSize(.small)
-                                        // Hide direct video URL link on myppt.cc (requires Referer/cookie unlock); header link still opens the page.
-                                        if link.host != "myppt.cc" {
-                                            Link("Open video ↗", destination: vidUrl)
-                                                .font(.caption)
-                                        }
+                                        Link("Open video ↗", destination: vidUrl)
+                                            .font(.caption)
                                     }
                                 }
                             }
@@ -2291,25 +2292,31 @@ struct ShortMediaLinkCardView: View {
                 )
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
-                if result?.reason == "video", let url = URL(string: link.canonicalUrl) {
-                    let password = ShortMediaLink.likelyPassword(
-                        unlockedWith: result?.unlockedWith, typed: passwordInput, uploadDate: result?.uploadDate, postCreatedAt: postCreatedAt
-                    )
-                    Button(password.map { "Open & unlock (\($0)) ↗" } ?? "Open on \(link.host) ↗") {
-                        if let password {
-                            FeedClipboard.copy(password)
-                            model.say("Copied date password \(password) — paste on \(link.host)")
-                        }
-                        openURL(url)
-                    }
-                    .font(.caption)
-                    .buttonStyle(.borderless)
-                }
+                if result?.reason == "video" { openOnSiteButton }
             }
         }
         .padding(10)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    /// Opens the link on its own site, with the date it's likely locked by copied to paste there.
+    @ViewBuilder
+    private var openOnSiteButton: some View {
+        if let url = URL(string: link.canonicalUrl) {
+            let password = ShortMediaLink.likelyPassword(
+                unlockedWith: result?.unlockedWith, typed: passwordInput, uploadDate: result?.uploadDate, postCreatedAt: postCreatedAt
+            )
+            Button(password.map { "Open & unlock (\($0)) ↗" } ?? "Open on \(link.host) ↗") {
+                if let password {
+                    FeedClipboard.copy(password)
+                    model.say("Copied date password \(password) — paste on \(link.host)")
+                }
+                openURL(url)
+            }
+            .font(.caption)
+            .buttonStyle(.borderless)
+        }
     }
 
     private func submitManualPassword() {
@@ -3046,13 +3053,7 @@ struct FeedStreamCardView: View {
             if isRead { model.markFeedCardUnread(card.id) } else { model.markFeedCardRead(card.id) }
         }
         if !nonFeedTargets.isEmpty {
-            Menu("Save to Space…") {
-                ForEach(nonFeedTargets) { target in
-                    Button(target.name) {
-                        Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) }
-                    }
-                }
-            }
+            Button("Save to Space…") { window.panel = .saveToSpace(card.id) }
         }
         SaveFeedPhotosButton(card: card)
         if model.canPin(card) {
@@ -3517,11 +3518,7 @@ struct FeedPostDetailView: View {
 
                     Menu {
                         if !model.viewOnly && !card.deleted && !card.viewOnce && !nonFeedTargets.isEmpty {
-                            Menu("Save to Space…", systemImage: "folder.badge.plus") {
-                                ForEach(nonFeedTargets) { target in
-                                    Button(target.name) { Task { await model.saveFeedCardToSpace(card, targetVaultId: target.id) } }
-                                }
-                            }
+                            Button("Save to Space…", systemImage: "folder.badge.plus") { window.panel = .saveToSpace(card.id) }
                         }
                         if feed.platform.lowercased() == "ptt" {
                             Toggle("Original line breaks", systemImage: "text.alignleft", isOn: $originalLineBreaks)

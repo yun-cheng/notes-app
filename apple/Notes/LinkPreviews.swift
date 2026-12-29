@@ -70,6 +70,8 @@ struct BubbleLinks: View {
     @AppStorage("linkStyle") private var deviceStyle = LinkStyle.card.rawValue
     let card: Card
     var embedded = false
+    /// In the open entry, its short-media links open by themselves, on any page and with link cards off: they stand for photos.
+    var opened = false
 
     static func style(_ card: Card) -> LinkStyle {
         card.payload["preview"]?["links"]?.stringValue.flatMap(LinkStyle.init(rawValue:)) ?? LinkStyle(rawValue: UserDefaults.standard.string(forKey: "linkStyle") ?? "") ?? .card
@@ -85,15 +87,62 @@ struct BubbleLinks: View {
     var body: some View {
         let style = card.payload["preview"]?["links"]?.stringValue.flatMap(LinkStyle.init(rawValue:)) ?? LinkStyle(rawValue: deviceStyle) ?? .card
         let isPrivateOrEncrypted = model.vault(card.vaultId).map { $0.isEncrypted || $0.isPrivate || $0.hidden } ?? true
-        let urls = Self.urls(card, model: model)
+        let all = Self.urls(card, model: model)
+        let short = opened ? ShortMediaCards.links(in: card, model: model) : []
+        let urls = opened ? all.filter { ShortMediaLink.parse($0) == nil } : all
+        if !short.isEmpty { ShortMediaCards(card: card, urls: short, previewing: !isPrivateOrEncrypted, autoLoad: true) }
         if style != .off {
-            ForEach(urls.prefix(3), id: \.self) { url in
-                LinkCard(url: url, compact: style == .compact, previewing: !isPrivateOrEncrypted, embedded: embedded)
+            if !opened, urls.prefix(3).contains(where: { ShortMediaLink.parse($0) != nil }) {
+                ShortMediaCards(card: card, urls: Array(urls.prefix(3)), previewing: !isPrivateOrEncrypted, compact: style == .compact, embedded: embedded)
+            } else {
+                ForEach(urls.prefix(3), id: \.self) { url in
+                    LinkCard(url: url, compact: style == .compact, previewing: !isPrivateOrEncrypted, embedded: embedded)
+                }
             }
             if urls.count > 3 {
                 Text("and \(urls.count - 3) more links").font(.caption).foregroundStyle(Theme.muted).padding(.leading, 4)
             }
         }
+    }
+}
+
+/// An entry's links in order, a lurl.cc or ppt.cc one as what it holds: one password opens them all, and a photo opens
+/// in the app's own viewer.
+struct ShortMediaCards: View {
+    static let most = 12
+
+    let card: Card
+    let urls: [String]
+    let previewing: Bool
+    var compact = false
+    var embedded = false
+    var autoLoad = false
+    @State private var group = ShortMediaGroupCoordinator()
+    @State private var pressed: FeedPhotoPress?
+
+    /// Every one on any of the entry's pages, once each.
+    static func links(in card: Card, model: AppModel) -> [String] {
+        BubbleMemo.value(model, card, "short-media") {
+            var seen = Set<String>()
+            let all = ([card.content] + card.morePages).flatMap { Doc.linkUrls($0) }
+            return Array(all.filter { ShortMediaLink.parse($0).map { seen.insert($0.canonicalUrl).inserted } ?? false }.prefix(most))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(urls, id: \.self) { url in
+                if let link = ShortMediaLink.parse(url) {
+                    ShortMediaLinkCardView(
+                        link: link, allowServerPreview: previewing, postCreatedAt: card.createdAt, compact: embedded,
+                        autoLoad: autoLoad, group: group, onTapImage: { pressed = $0 }
+                    )
+                } else {
+                    LinkCard(url: url, compact: compact, previewing: previewing, embedded: embedded)
+                }
+            }
+        }
+        .feedPhotoViewer($pressed, card: card, proxy: previewing)
     }
 }
 
@@ -142,7 +191,7 @@ struct LinkCard: View {
     }
 
     var body: some View {
-        if let shortMedia, !address {
+        if let shortMedia {
             ShortMediaLinkCardView(
                 link: shortMedia,
                 allowServerPreview: previewing,

@@ -92,6 +92,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -173,7 +174,7 @@ fun Root() {
                             // A tablet or an unfolded phone shows the sidebar beside the page, as the web app does on a wide screen.
                             val compact = maxWidth < 840.dp
                             androidx.compose.runtime.CompositionLocalProvider(LocalCompactLayout provides compact) {
-                                if (compact) PhoneFrame() else WideFrame()
+                                Frames(compact)
                             }
                         }
                     }
@@ -282,25 +283,20 @@ internal val ScrollStripFadeWidth = 18.dp
 private val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
- * The phone's frame: opens on `SpacesHome` (Spaces, More, and Account tabs, with Search in its top bar and New note
- * floating at its foot) for the bare journal. Any other page — a space or a view — fills the screen with a back arrow
- * to `SpacesHome`.
+ * The phone's frame or the wide one, with what goes over either. The page is carried from one to the other, and the rest
+ * is kept here, so turning the phone loses nothing half typed or open.
  */
 @Composable
-private fun PhoneFrame() {
+private fun Frames(compact: Boolean) {
     val model = LocalModel.current
-    // Non-null marker telling pages they're in narrow/phone layout.
-    val openDrawer: (() -> Unit) = {}
-    val page = model.page
-    val filter = (page as? Page.Journal)?.filter
-    // The list of spaces shows for the bare journal: no stream mixes every space.
-    val onList = filter?.mixesSpaces == true
-    // Back (the arrow or the system's) goes to the page this one was opened from, or the list of spaces.
-    val home = { model.back() }
-    BackHandler(!onList, home)
-    Box(Modifier.fillMaxSize().background(Theme.bg)) {
-        if (onList) SpacesHome()
-        else androidx.compose.runtime.CompositionLocalProvider(LocalPhoneBack provides home) { PageView(page, openDrawer) }
+    val pageView = remember { movableContentOf { page: Page, openDrawer: (() -> Unit)? -> PageView(page, openDrawer) } }
+    // The list of spaces shows for the bare journal on a phone: no stream mixes every space.
+    val onList = compact && (model.page as? Page.Journal)?.filter?.mixesSpaces == true
+    // Back (the arrow or the system's) goes to the page this one was opened from, or on a phone the list of spaces. On a
+    // wide screen it stays in the space: from its root there's nowhere to go. Asked for before the page, whose own come first.
+    BackHandler(if (compact) !onList else model.trail.isNotEmpty()) { model.back() }
+    Box(Modifier.fillMaxSize()) {
+        if (compact) PhoneFrame(onList, pageView) else WideFrame(pageView)
         if (model.openNewSpace) {
             NewSpacePage(
                 back = { model.openNewSpace = false },
@@ -319,6 +315,23 @@ private fun PhoneFrame() {
     }
     OpenEntry(model)
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
+}
+
+/**
+ * The phone's frame: opens on `SpacesHome` (Spaces, More, and Account tabs, with Search in its top bar and New note
+ * floating at its foot) for the bare journal. Any other page — a space or a view — fills the screen with a back arrow
+ * to `SpacesHome`.
+ */
+@Composable
+private fun PhoneFrame(onList: Boolean, pageView: @Composable (Page, (() -> Unit)?) -> Unit) {
+    val model = LocalModel.current
+    // Non-null marker telling pages they're in narrow/phone layout.
+    val openDrawer: (() -> Unit) = {}
+    val home = { model.back() }
+    Box(Modifier.fillMaxSize().background(Theme.bg)) {
+        if (onList) SpacesHome()
+        else androidx.compose.runtime.CompositionLocalProvider(LocalPhoneBack provides home) { pageView(model.page, openDrawer) }
+    }
 }
 
 /**
@@ -376,47 +389,25 @@ private fun tabLabel(tab: String) = when (tab) {
 
 /** A wide screen's frame: the sidebar beside the page, hidable on this device. */
 @Composable
-private fun WideFrame() {
+private fun WideFrame(pageView: @Composable (Page, (() -> Unit)?) -> Unit) {
     val model = LocalModel.current
-    // Space-scoped Back on Tablet: unwind sub-pages inside the active Space (FeedPost, SpaceSettings, Archive/Trash)
-    // without jumping across Spaces once at the Space root.
-    BackHandler(model.trail.isNotEmpty()) { model.back() }
-    Box(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
-            if (!Settings.sidebarHidden) {
-                Box(Modifier.width(280.dp).fillMaxSize().padding(top = pageTop())) { Sidebar(onPick = {}) }
-                androidx.compose.material3.VerticalDivider(color = Theme.line)
-            }
-            Box(Modifier.weight(1f)) {
-                PageView(model.page, null)
-                if (Settings.sidebarHidden) {
-                    IconButton(
-                        onClick = { Settings.sidebarHiddenAs(false) },
-                        modifier = Modifier.align(Alignment.TopStart).padding(top = pageTop() + 4.dp, start = 4.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
-                    }
+    Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
+        if (!Settings.sidebarHidden) {
+            Box(Modifier.width(280.dp).fillMaxSize().padding(top = pageTop())) { Sidebar(onPick = {}) }
+            androidx.compose.material3.VerticalDivider(color = Theme.line)
+        }
+        Box(Modifier.weight(1f)) {
+            pageView(model.page, null)
+            if (Settings.sidebarHidden) {
+                IconButton(
+                    onClick = { Settings.sidebarHiddenAs(false) },
+                    modifier = Modifier.align(Alignment.TopStart).padding(top = pageTop() + 4.dp, start = 4.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
                 }
             }
         }
-        if (model.openNewSpace) {
-            NewSpacePage(
-                back = { model.openNewSpace = false },
-                onCreatedVault = { vaultId ->
-                    model.openNewSpace = false
-                    val created = model.vault(vaultId)
-                    model.page = if (created != null) {
-                        Page.forSpace(created, vaultId in model.lockedVaults)
-                    } else {
-                        Page.Journal(StreamFilter(vaultId = vaultId))
-                    }
-                },
-            )
-        }
-        ToastView(Modifier.align(Alignment.BottomCenter))
     }
-    OpenEntry(model)
-    model.panel?.let { EntryPanelView(it) { model.panel = null } }
 }
 
 /** The page the main column shows. */

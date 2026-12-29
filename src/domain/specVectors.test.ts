@@ -35,13 +35,15 @@ import {
   type FeedSourceChoice,
 } from './feedFilters';
 import { isOnlyCardedLinks, linkCardKey, linksToCard, MAX_LINK_CARDS, withSavedPhotos } from './feedPostMedia';
-import { dcardBoardChoice, formatSyncedAgo } from './feedSourcesCatalog';
+import { buildFeedSpacePayload, dcardBoardChoice, type FeedSourcePresetId, formatSyncedAgo, suggestFeedSpaceName } from './feedSourcesCatalog';
 import { formatPttFilterSummary, parsePttBoardUrl } from './pttParser';
 import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from './privacyTiers';
 import { completeTodo, isOverdue } from './todos';
 import type { Card, CardFeedSource, FeedPlatform, JSONNode, NoteCard, Repeat, TodoCard, Vault } from './types';
 import { unlockedPrivateFeedSpaces } from '../ui/feedDigestCache';
+import type { ChatFolder } from './chatFolders';
+import { buildSpacePickerFolders, filterSpacePickerDestinations, spaceMetaSummary } from '../ui/SpacePickerDialog';
 import { mergeRemoteSeen, unreadBySpace, type SeenEntry } from '../ui/vaultSeen';
 
 const VECTORS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../spec/vectors');
@@ -690,6 +692,60 @@ describe('spec/vectors/feed-source-settings.json', () => {
   });
   it.each(requireNonEmpty(dcardNames, 'dcardNames'))('Dcard name: $alias', (c) => {
     expect(dcardForumDisplayName(c.alias)).toBe(c.expected);
+  });
+});
+
+describe('spec/vectors/feed-new-space.json', () => {
+  const { cases } = loadJson<{
+    cases: {
+      name: string;
+      choice: { source: FeedSourcePresetId; pttBoards?: string[]; pttTyped?: string; dcardBoards?: string[]; dcardTyped?: string; url?: string; subreddit?: string; name?: string };
+      suggested: string;
+      space?: string;
+      feeds?: { kind: string; platform: string; pttBoard?: string; url?: string; title?: string }[];
+      problem?: string;
+    }[];
+  }>('feed-new-space.json');
+
+  it.each(requireNonEmpty(cases, 'cases'))('$name', ({ choice, ...c }) => {
+    const input = {
+      presetId: choice.source,
+      pttBoards: choice.pttBoards,
+      pttBoard: choice.pttTyped,
+      dcardForums: choice.dcardBoards,
+      dcardForum: choice.dcardTyped,
+      url: choice.url,
+      subreddit: choice.subreddit,
+      spaceName: choice.name,
+    };
+    expect(suggestFeedSpaceName(choice.source, input)).toBe(c.suggested);
+    const built = buildFeedSpacePayload(input);
+    if (!built.ok) return expect(built.error).toBe(c.problem);
+    expect(c.problem).toBeUndefined();
+    expect(built.spaceName).toBe(c.space);
+    expect(built.feeds.map(({ kind, platform, pttBoard, url, title }) => ({ kind, platform, pttBoard, url, title }))).toEqual(c.feeds);
+  });
+});
+
+describe('spec/vectors/space-picker.json', () => {
+  const v = loadJson<{
+    spaces: { id: string; name: string; members?: number; pinned_at?: number; encrypted?: boolean }[];
+    folders: ChatFolder[];
+    tabs: { name: string; spaces: string[]; expected: [string, string, number][] }[];
+    cases: { name: string; folder: string; query: string; expected: string[] }[];
+    about: { space: string; expected: string }[];
+  }>('space-picker.json');
+  const spaces = v.spaces.map(({ encrypted, ...s }) => ({ ...s, encryption: encrypted ? {} : null }) as unknown as Vault);
+
+  it.each(requireNonEmpty(v.tabs, 'tabs'))('tabs: $name', (c) => {
+    const tabs = buildSpacePickerFolders(spaces.filter((s) => c.spaces.includes(s.id)), v.folders);
+    expect(tabs.map((t) => [t.id, t.label, t.count])).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(v.cases, 'cases'))('$name', (c) => {
+    expect(filterSpacePickerDestinations(spaces, c.folder, v.folders, c.query).map((s) => s.id)).toEqual(c.expected);
+  });
+  it.each(requireNonEmpty(v.about, 'about'))('about $space', (c) => {
+    expect(spaceMetaSummary(spaces.find((s) => s.id === c.space)!)).toBe(c.expected);
   });
 });
 

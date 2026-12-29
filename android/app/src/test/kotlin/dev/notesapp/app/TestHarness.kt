@@ -164,7 +164,11 @@ class FakeNotesHttpServer : AutoCloseable {
     @Volatile var feedAiAvailable = true
     @Volatile var failNextTasteSave = false
     @Volatile var failFeedDigest = false
+    /** PTT boards the server says it can't add. */
+    val refusedBoards = mutableSetOf<String>()
     @Volatile var failNextFeedFeedback = false
+    /** Holds the answer about what's due back until it's opened, the server having cleared it. */
+    @Volatile var dueGate: java.util.concurrent.CountDownLatch? = null
     /** Holds a vote's answer back until it's opened. */
     @Volatile var voteGate: java.util.concurrent.CountDownLatch? = null
     /** GIF pages by where each starts, the first by "". */
@@ -248,6 +252,7 @@ class FakeNotesHttpServer : AutoCloseable {
             val body = bodyBytes.decodeToString()
             val (status, contentType, respBody) = route(method, target, body, bearerToken)
             if ("\"vote_" in body) voteGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            if ("/deliver-due" in target) dueGate?.await(20, java.util.concurrent.TimeUnit.SECONDS)
             val payload = attachments[target.removePrefix("/api/attachments/")]?.takeIf { status == 200 } ?: respBody.toByteArray(Charsets.UTF_8)
             val header = buildString {
                 append("HTTP/1.1 ").append(status).append(" OK\r\n")
@@ -564,6 +569,8 @@ class FakeNotesHttpServer : AutoCloseable {
                     val list = feedsByVault[vid].orEmpty()
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.SpaceFeedListResponse.serializer(), dev.notesapp.core.SpaceFeedListResponse(list)))
                 }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds") && method == "POST" && parseJson(body).obj?.get("pttBoard").str in refusedBoards ->
+                    Triple(422, "application/json", """{"error":"No such board"}""")
                 purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds") && method == "POST" -> {
                     val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/feeds")
                     val o = parseJson(body).obj

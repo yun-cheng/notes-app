@@ -41,6 +41,7 @@ import { clearCachedCommentSummaries, clearFeedCommentsCacheForVault } from './f
 import { clearFeedDigestCacheForVault, patchFeedDigestCacheProfile, unlockedPrivateFeedSpaces } from './feedDigestCache';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
+import { clearFeedPasses } from './feedPasses';
 import { resetFeedSignalsSession } from './useFeedSignals';
 import { useViewOnly } from './viewOnly';
 
@@ -873,6 +874,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) return;
         if (mountedRef.current) {
           resetFeedSignalsSession();
+          clearFeedPasses(targetAccountId);
           applyServerProfile(res.profile, seq, targetAccountId);
           toast('Cleared learned reading signals');
         }

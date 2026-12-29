@@ -50,6 +50,7 @@ import {
   type FeedFeedbackSignal,
   type FeedTasteProfile,
 } from '../src/domain/feedDigest';
+import { feedCommentCount, isFeedPassRevived, MAX_FEED_PASSES, type FeedPass } from '../src/domain/feedPasses';
 import { decodeEmbedding } from '../src/domain/photoVision';
 import { parsePayload } from '../src/domain/payload';
 import type { DcardComment, FeedPlatform, NoteCard, TodoCard } from '../src/domain/types';
@@ -1307,6 +1308,46 @@ async function loadFeedbackForCards(
     if (r.saved === 1) saved.set(r.card_id, r.saved_at > 0 ? r.saved_at : 1);
   }
   return { votes, saved };
+}
+
+/** What someone does with a post they're interested in: scrolling past it then says nothing. */
+const ENGAGED_SIGNALS: readonly FeedFeedbackSignal[] = ['open', 'dwell', 'expand_summary', 'pin', 'save_photo', 'todo', 'remind'];
+
+/** Older posts have lost what being new gave them, so there's little left to lower. */
+const PASSES_WINDOW_MS = 10 * 86_400_000;
+/** Two sent closer together than this are one, sent twice. */
+const PASS_GAP_MS = 60_000;
+
+/** The posts scrolled past and never opened, liked or saved, of the spaces open to this person, the latest first. */
+async function loadFeedPasses(
+  db: Database,
+  userId: string,
+  opts: { vaultId?: string; includePrivate?: boolean; at: number },
+): Promise<Record<string, FeedPass>> {
+  const { results } = await db
+    .prepare(
+      `SELECT ff.card_id, ff.signals, ff.passes, ff.passed_comments
+       FROM feed_feedback ff
+       JOIN cards c ON c.id = ff.card_id
+       JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+       JOIN vaults v ON v.id = c.vault_id
+       LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+       WHERE ff.user_id = ? AND ff.updated_at > ? AND ff.passed_at > ? AND ff.passes > 0 AND ff.vote != 1 AND ff.saved = 0
+         AND c.deleted = 0
+         AND v.encryption IS NULL AND v.cloud_translate = 1
+         ${opts.vaultId ? 'AND c.vault_id = ?' : opts.includePrivate ? '' : `AND ${OPEN_SPACE}`}
+       ORDER BY ff.updated_at DESC
+       LIMIT 600`,
+    )
+    .bind(userId, userId, userId, opts.at - PASSES_WINDOW_MS, opts.at - PASSES_WINDOW_MS, ...(opts.vaultId ? [opts.vaultId] : []))
+    .all<{ card_id: string; signals: string; passes: number; passed_comments: number | null }>();
+  const out: Record<string, FeedPass> = {};
+  for (const r of results) {
+    const signals = parseJsonStringArray(r.signals, 24);
+    if (ENGAGED_SIGNALS.some((s) => signals.includes(s))) continue;
+    out[r.card_id] = { times: r.passes, comments: r.passed_comments };
+  }
+  return out;
 }
 
 interface EnrichModelItem {
@@ -3152,6 +3193,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         profile,
         votes: {},
         saved: {},
+        passes: {},
         unenrichedCount: 0,
         usage,
         aiAvailable: !!c.env.AI,
@@ -3161,12 +3203,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const spaceSummaryLangs = new Map<string, string>();
-    const [profile, usage, cards, savedBookmarks, recentVotes, configuredSources] = await Promise.all([
+    const [profile, usage, cards, savedBookmarks, recentVotes, passes, configuredSources] = await Promise.all([
       loadTasteProfile(c.env.DB, userId),
       readFeedAiUsage(c.env.DB, userId, day),
       loadUserFeedCards(c.env.DB, userId, { vaultId, limit, privateSpaces, outSpaceSummaryLangs: spaceSummaryLangs, at }),
       loadSavedFeedBookmarks(c.env.DB, userId, { vaultId, includePrivate, at }),
       loadRecentFeedVotes(c.env.DB, userId, { vaultId, includePrivate, at }),
+      loadFeedPasses(c.env.DB, userId, { vaultId, includePrivate, at }),
       loadConfiguredFeedSources(c.env.DB, userId, includePrivate),
     ]);
 
@@ -3181,6 +3224,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         profile,
         votes,
         saved,
+        passes,
         unenrichedCount: 0,
         usage,
         aiAvailable: !!c.env.AI,
@@ -3324,6 +3368,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       profile,
       votes,
       saved,
+      passes,
       unenrichedCount: cards.filter((card) => !aiMap.has(card.id)).length,
       usage,
       aiAvailable: !!c.env.AI,
@@ -3530,7 +3575,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     });
     if (body.resetLearned === true) {
       // A vote stays, but what it taught is gone, so taking it back later has nothing to undo.
-      await c.env.DB.prepare(`UPDATE feed_feedback SET signals = CASE WHEN vote != 0 THEN ? ELSE '[]' END, updated_at = ? WHERE user_id = ?`)
+      await c.env.DB.prepare(`UPDATE feed_feedback SET signals = CASE WHEN vote != 0 THEN ? ELSE '[]' END, passes = 0, updated_at = ? WHERE user_id = ?`)
         .bind(JSON.stringify([VOTE_FORGOTTEN]), at, userId)
         .run();
     }
@@ -3801,11 +3846,11 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!body || !Array.isArray(body.events)) {
       return c.json({ error: 'Provide an events array' }, 400);
     }
-    const events: { cardId: string; signal: FeedFeedbackSignal }[] = [];
+    const events: { cardId: string; signal: FeedFeedbackSignal; passed: boolean }[] = [];
     const seenPairs = new Set<string>();
     for (const raw of body.events) {
       if (!raw || typeof raw !== 'object') continue;
-      const obj = raw as { cardId?: unknown; signal?: unknown };
+      const obj = raw as { cardId?: unknown; signal?: unknown; passed?: unknown };
       const cardId = typeof obj.cardId === 'string' ? obj.cardId.trim() : '';
       const signal = obj.signal as FeedFeedbackSignal;
       if (!cardId || !VALID_SIGNALS.has(signal)) continue;
@@ -3814,7 +3859,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       const pairKey = `${cardId}:${signal}`;
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
-      events.push({ cardId, signal });
+      // Said by the web only, for a post scrolled off the top: the iPhone and Mac apps also send `skip` for one that left at the bottom.
+      events.push({ cardId, signal, passed: signal === 'skip' && obj.passed === true });
       if (events.length >= MAX_FEEDBACK_BATCH) break;
     }
 
@@ -3828,10 +3874,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const [cardRows, { results: fbRows }] = await Promise.all([
       loadReadableFeedCardRows(c.env.DB, userId, uniqueCardIds, at),
       c.env.DB.prepare(
-        `SELECT card_id, vote, signals FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT value FROM json_each(?))`,
+        `SELECT card_id, vote, signals, passes, passed_at, passed_comments FROM feed_feedback WHERE user_id = ? AND card_id IN (SELECT value FROM json_each(?))`,
       )
         .bind(userId, JSON.stringify(uniqueCardIds))
-        .all<{ card_id: string; vote: number; signals: string }>(),
+        .all<{ card_id: string; vote: number; signals: string; passes: number; passed_at: number; passed_comments: number | null }>(),
     ]);
 
     const cardsById = new Map<string, NoteCard | TodoCard>();
@@ -3864,11 +3910,12 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       loadEmbeddingsForCards(c.env.DB, validCards),
     ]);
 
-    const fbByCard = new Map<string, { vote: number; signals: Set<string>; dirty: boolean }>();
+    const fbByCard = new Map<string, { vote: number; signals: Set<string>; pass?: FeedPass & { at: number }; passed?: boolean; dirty: boolean }>();
     for (const row of fbRows) {
       fbByCard.set(row.card_id, {
         vote: row.vote,
         signals: new Set(parseJsonStringArray(row.signals, 24)),
+        pass: { times: row.passes, comments: row.passed_comments, at: row.passed_at },
         dirty: false,
       });
     }
@@ -3876,17 +3923,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     let processed = 0;
     const positiveInBatch = new Set<string>();
     for (const ev of events) {
-      if (
-        ev.signal === 'open' ||
-        ev.signal === 'dwell' ||
-        ev.signal === 'expand_summary' ||
-        ev.signal === 'pin' ||
-        ev.signal === 'save_photo' ||
-        ev.signal === 'todo' ||
-        ev.signal === 'remind'
-      ) {
-        positiveInBatch.add(ev.cardId);
-      }
+      if (ENGAGED_SIGNALS.includes(ev.signal)) positiveInBatch.add(ev.cardId);
     }
     const acceptedEvents: { card: NoteCard | TodoCard; signal: FeedFeedbackSignal; countsAsRead: boolean }[] = [];
     for (const ev of events) {
@@ -3897,21 +3934,26 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         state = { vote: 0, signals: new Set(), dirty: false };
         fbByCard.set(ev.cardId, state);
       }
-      if (state.signals.has(ev.signal)) continue;
+      if (state.signals.has(ev.signal) && ev.signal !== 'skip') continue;
       // Ignore a scroll-past `skip` if the user already engaged positively with this card (earlier or in this batch).
       if (
         ev.signal === 'skip' &&
         (positiveInBatch.has(ev.cardId) ||
           state.vote === 1 ||
-          state.signals.has('open') ||
-          state.signals.has('dwell') ||
-          state.signals.has('expand_summary') ||
-          state.signals.has('pin') ||
-          state.signals.has('save_photo') ||
-          state.signals.has('todo') ||
-          state.signals.has('remind'))
+          ENGAGED_SIGNALS.some((s) => state.signals.has(s)))
       ) {
         continue;
+      }
+      if (ev.signal === 'skip') {
+        const { pass } = state;
+        const changesRank =
+          !pass || pass.times < MAX_FEED_PASSES || pass.at <= at - PASSES_WINDOW_MS || isFeedPassRevived(pass, feedCommentCount(card.feed));
+        if (ev.passed && changesRank) {
+          state.passed = true;
+          state.dirty = true;
+        }
+        // The topic and board learn from the first time only: not opening one post thrice isn't disliking its board.
+        if (state.signals.has('skip')) continue;
       }
       const hadRead = state.signals.has('open') || state.signals.has('dwell');
       state.signals.add(ev.signal);
@@ -3964,9 +4006,14 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       // Never overwrite `vote` on conflict, and merge `signals` atomically in SQL so concurrent events never lose history.
       fbStmts.push(
         c.env.DB.prepare(
-          `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at, passes, passed_at, passed_comments)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (user_id, card_id) DO UPDATE SET
+             passes = CASE WHEN excluded.passes = 1 AND feed_feedback.passed_at <= excluded.passed_at - ${PASS_GAP_MS}
+               THEN min(feed_feedback.passes + 1, ${MAX_FEED_PASSES}) ELSE feed_feedback.passes END,
+             passed_at = CASE WHEN excluded.passes = 1 AND feed_feedback.passed_at <= excluded.passed_at - ${PASS_GAP_MS}
+               THEN excluded.passed_at ELSE feed_feedback.passed_at END,
+             passed_comments = CASE WHEN excluded.passes = 1 THEN excluded.passed_comments ELSE feed_feedback.passed_comments END,
              signals = COALESCE(
                (SELECT json_group_array(value) FROM (
                  SELECT value FROM json_each(CASE WHEN json_valid(feed_feedback.signals) THEN feed_feedback.signals ELSE '[]' END)
@@ -3976,7 +4023,16 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
                excluded.signals
              ),
              updated_at = excluded.updated_at`,
-        ).bind(userId, cardId, state.vote, JSON.stringify(without(state.signals, VOTE_FORGOTTEN)), at),
+        ).bind(
+          userId,
+          cardId,
+          state.vote,
+          JSON.stringify(without(state.signals, VOTE_FORGOTTEN)),
+          at,
+          state.passed ? 1 : 0,
+          state.passed ? at : 0,
+          state.passed ? feedCommentCount(cardsById.get(cardId)?.feed) : null,
+        ),
       );
     }
     if (fbStmts.length) await c.env.DB.batch(fbStmts);

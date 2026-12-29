@@ -20,6 +20,7 @@ import {
   isVaultFeedCommentSummaryCacheEligible,
   pruneIneligibleFeedCommentsCache,
 } from './feedCommentsCache';
+import { pruneStoredFeedPasses } from './feedPasses';
 import { sameLanguageCode } from './translate';
 
 /**
@@ -773,7 +774,9 @@ export function useFeedCachePruning(): void {
     const open = vaultsRef.current.filter((v) => !lockedRef.current.has(v.id));
     const idsOf = (rule: (v: Vault) => boolean, among = open) => new Set(among.filter(rule).map((v) => v.id));
     const eligibleAll = idsOf(vaultAllowsFeedAi);
-    pruneIneligibleFeedDigestCache(accountId, eligibleAll, idsOf(isVaultFeedCacheEligible, vaultsRef.current));
+    const storable = idsOf(isVaultFeedCacheEligible, vaultsRef.current);
+    pruneIneligibleFeedDigestCache(accountId, eligibleAll, storable);
+    pruneStoredFeedPasses(accountId, storable);
     pruneCachedFeedCardAi(accountId, eligibleAll);
     const eligibleComments = idsOf(isVaultFeedCommentsCacheEligible);
     const eligibleSummaries = idsOf(isVaultFeedCommentSummaryCacheEligible);

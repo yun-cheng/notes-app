@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import type { FeedFeedbackSignal, FeedTasteProfile } from '../domain/feedDigest';
 import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import { sendFeedFeedbackBatch } from '../sync/http';
+import { forgetFeedPass } from './feedPasses';
 
 /**
  * Lightweight, account-isolated, privacy-safe implicit feed signal collector:
@@ -21,6 +22,8 @@ const MAX_ENGAGED_CARDS = 2_000;
 interface QueuedEvent {
   cardId: string;
   signal: FeedFeedbackSignal;
+  /** A `skip` of a post scrolled off the top, which For You then lowers. */
+  passed?: true;
 }
 
 let activeAccountId: string | null = null;
@@ -30,7 +33,7 @@ const engagedCards = new Set<string>();
 const pendingQueue: QueuedEvent[] = [];
 const profileListeners = new Set<(profile: FeedTasteProfile) => void>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
-let flushingGen: number | null = null;
+let flushing: Promise<void> | null = null;
 let lifecycleHooked = false;
 
 // Purge queued signals and session card-ID sets immediately whenever private spaces lock.
@@ -52,7 +55,7 @@ export function setFeedSignalsAccount(accountId: string | null): void {
   if (accountId === activeAccountId) return;
   activeAccountId = accountId;
   accountGeneration++;
-  flushingGen = null;
+  flushing = null;
   clearPendingTimer();
   pendingQueue.length = 0;
   sentSignals.clear();
@@ -62,7 +65,7 @@ export function setFeedSignalsAccount(accountId: string | null): void {
 /** Clears session dedupe sets and invalidates any in-flight flush after the user resets learned taste signals. */
 export function resetFeedSignalsSession(): void {
   accountGeneration++;
-  flushingGen = null;
+  flushing = null;
   clearPendingTimer();
   pendingQueue.length = 0;
   sentSignals.clear();
@@ -81,44 +84,41 @@ function scheduleFlush(): void {
   }, FLUSH_DELAY_MS);
 }
 
-export async function flushFeedSignals(opts: { keepalive?: boolean } = {}): Promise<void> {
-  if (!pendingQueue.length || !activeAccountId || activeAccountId === 'local') return;
-  const gen = accountGeneration;
-  const targetAccountId = activeAccountId;
-  if (opts.keepalive) {
-    // On pagehide / visibilitychange, bypass any in-flight non-keepalive flush with a single bounded keepalive batch
-    // (avoids concurrent server CAS races while staying well inside the 64KB keepalive budget).
-    clearPendingTimer();
-    const batch = pendingQueue.splice(0, 20);
-    try {
-      const res = await sendFeedFeedbackBatch(batch, opts, targetAccountId);
-      if (gen === accountGeneration && res?.profile) {
-        for (const listener of profileListeners) listener(res.profile);
-      }
-    } catch {
-      // Best-effort during unload.
-    }
-    if (gen === accountGeneration && pendingQueue.length > 0 && activeAccountId && activeAccountId !== 'local') {
-      scheduleFlush();
-    }
-    return;
+/** Sends what's waiting, for the ranking asked for next to count it. Gives up after two seconds. */
+export async function settleFeedSignals(): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (activeAccountId && activeAccountId !== 'local' && (flushing || pendingQueue.length > 0) && Date.now() < deadline) {
+    await Promise.race([flushFeedSignals(), new Promise((resolve) => globalThis.setTimeout(resolve, deadline - Date.now()))]);
   }
-  if (flushingGen === gen) return;
+}
+
+/** These posts were ranked anew, so scrolling past one counts once more. */
+export function startFeedPassRound(cardIds: Iterable<string>): void {
+  for (const id of cardIds) sentSignals.delete(`${id}:skip`);
+}
+
+/** Sends a batch of what's queued. One at a time, except with `keepalive`, as the page goes: that can't wait. */
+export function flushFeedSignals(opts: { keepalive?: boolean } = {}): Promise<void> {
+  if (flushing && !opts.keepalive) return flushing;
+  if (!pendingQueue.length || !activeAccountId || activeAccountId === 'local') return Promise.resolve();
   clearPendingTimer();
-  flushingGen = gen;
-  const batch = pendingQueue.splice(0, 20);
+  const gen = accountGeneration;
+  const sent = sendBatch(pendingQueue.splice(0, 20), opts, activeAccountId, gen).then(() => {
+    if (flushing === sent) flushing = null;
+    if (gen === accountGeneration && pendingQueue.length > 0) scheduleFlush();
+  });
+  if (!opts.keepalive) flushing = sent;
+  return sent;
+}
+
+async function sendBatch(batch: QueuedEvent[], opts: { keepalive?: boolean }, accountId: string, gen: number): Promise<void> {
   try {
-    const res = await sendFeedFeedbackBatch(batch, opts, targetAccountId);
+    const res = await sendFeedFeedbackBatch(batch, opts, accountId);
     if (gen === accountGeneration && res?.profile) {
       for (const listener of profileListeners) listener(res.profile);
     }
   } catch {
-    // Implicit signals are best-effort; drop silently on offline / transient errors so we never spam retries.
-  } finally {
-    if (flushingGen === gen) flushingGen = null;
-    if (gen === accountGeneration && pendingQueue.length > 0 && activeAccountId && activeAccountId !== 'local') {
-      scheduleFlush();
-    }
+    // Best effort: dropped when offline or on an error, never sent again.
   }
 }
 
@@ -139,6 +139,7 @@ function recordEngagedCard(cardId: string): void {
   if (!cardId) return;
   engagedCards.delete(cardId);
   engagedCards.add(cardId);
+  forgetFeedPass(activeAccountId, cardId);
   if (engagedCards.size > MAX_ENGAGED_CARDS) {
     const oldest = engagedCards.values().next().value;
     if (oldest !== undefined) engagedCards.delete(oldest);
@@ -157,23 +158,27 @@ export function markFeedCardEngaged(cardId: string): void {
   recordEngagedCard(cardId);
 }
 
-/** Queues an implicit feed signal (`open`, `dwell`, `skip`, etc.) deduplicated for this session. */
-export function queueFeedSignal(cardId: string, signal: FeedFeedbackSignal): void {
-  if (!cardId || !activeAccountId || activeAccountId === 'local') return;
-  if (signal === 'skip' && engagedCards.has(cardId)) return;
+/**
+ * Queues an implicit feed signal (`open`, `dwell`, `skip`, etc.) deduplicated for this session, a `skip` until the
+ * feed is refreshed. Says whether it was queued.
+ */
+export function queueFeedSignal(cardId: string, signal: FeedFeedbackSignal): boolean {
+  if (!cardId || !activeAccountId || activeAccountId === 'local') return false;
+  if (signal === 'skip' && engagedCards.has(cardId)) return false;
   if (signal !== 'skip' && signal !== 'dismiss' && signal !== 'vote_down') {
     recordEngagedCard(cardId);
   }
   const key = `${cardId}:${signal}`;
-  if (sentSignals.has(key)) return;
+  if (sentSignals.has(key)) return false;
   sentSignals.add(key);
   if (sentSignals.size > 2000) {
     const first = sentSignals.values().next().value;
     if (first) sentSignals.delete(first);
   }
   ensureLifecycleHooks();
-  pendingQueue.push({ cardId, signal });
+  pendingQueue.push(signal === 'skip' ? { cardId, signal, passed: true } : { cardId, signal });
   scheduleFlush();
+  return true;
 }
 
 /** Subscribes to updated `FeedTasteProfile` snapshots returned by batched implicit signal flushes. */
@@ -253,7 +258,10 @@ export function useFeedScrollSkipObserver(
   containerRef: RefObject<HTMLElement | null>,
   enabled: boolean,
   depsKey: string,
+  onPass: (cardId: string) => void,
 ): void {
+  const onPassRef = useRef(onPass);
+  onPassRef.current = onPass;
   useEffect(() => {
     if (!enabled || typeof IntersectionObserver === 'undefined') return;
     const root = containerRef.current;
@@ -292,7 +300,7 @@ export function useFeedScrollSkipObserver(
               visibleSince.delete(cardId);
               // Require non-zero height + strictly negative bottom so display:none / collapsed panels never emit false skips.
               if (rect.height > 0 && rect.bottom < 0 && now - started >= SKIP_VISIBLE_MIN_MS && !engagedCards.has(cardId)) {
-                queueFeedSignal(cardId, 'skip');
+                if (queueFeedSignal(cardId, 'skip')) onPassRef.current(cardId);
               }
             }
           }

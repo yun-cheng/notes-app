@@ -7206,6 +7206,148 @@ const pttPost = (marker: string, n: number, minutesAgo: number, over: Record<str
   ...over,
 });
 
+test('For You puts posts scrolled past unopened below ones not seen yet, at the next refresh and on other devices', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const marker = `ps${Date.now().toString(36)}`;
+  const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 780 }, colorScheme: 'dark' });
+  const laptopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+  const [phone, laptop] = [await phoneCtx.newPage(), await laptopCtx.newPage()];
+  const guards = [watchPageErrors(phone), watchPageErrors(laptop)];
+  let feedId = '';
+  await laptop.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ comments: [], pushCount: 0, booCount: 0, arrowCount: 0, pushScore: 0, totalComments: 0, fetchedAt: Date.now(), cached: true }),
+    }),
+  );
+
+  const order = (p: Page) =>
+    p.locator('.newsroom-story-list .newsroom-card__title').evaluateAll((els) => els.map((el) => Number(/Post (\d+)/.exec(el.textContent ?? '')?.[1])));
+  const refresh = async (p: Page) => {
+    const answered = p.waitForResponse((res) => res.url().includes('/api/feeds/digest') && res.ok());
+    await p.getByRole('button', { name: 'Refresh feed' }).first().click();
+    await (await answered).finished();
+    await expect(p.locator('.newsroom-story-list')).toBeVisible();
+  };
+  /** Reads what's on screen, then scrolls until `n` posts have gone off the top. */
+  const scrollPast = async (p: Page, n: number) => {
+    for (let i = 0; i < n; i++) {
+      await p.waitForTimeout(1_700);
+      await p.locator('.newsroom-story-list > .newsroom-card').nth(i).evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().bottom + 2));
+    }
+    await p.waitForTimeout(300);
+  };
+
+  try {
+    await Promise.all([signInDemo(phone), signInDemo(laptop)]);
+    const feed = await makeFeedSpace(laptop, `Passed ${marker}`);
+    feedId = feed.id;
+    const count = 12;
+    await pushPosts(laptop, feed.token, Array.from({ length: count }, (_, i) => pttPost(marker, i + 1, 5 + i, { author: `w${i + 1}${marker}`, text: `Body of post ${i + 1} ${marker}. `.repeat(12) })));
+    const inOrder = Array.from({ length: count }, (_, i) => i + 1);
+    await laptop.goto(`/journal?vault=${encodeURIComponent(feed.id)}`);
+    await expect.poll(() => order(laptop), { timeout: 20_000 }).toHaveLength(count);
+    const before = await order(laptop);
+    expect([...before].sort((a, b) => a - b)).toEqual(inOrder);
+
+    // Nothing moves while scrolling. Passed ones go below the unseen at the next refresh, in the order they had.
+    const passed = before.slice(0, 3);
+    await scrollPast(laptop, 3);
+    expect(await order(laptop)).toEqual(before);
+    await refresh(laptop);
+    await expect.poll(async () => (await order(laptop)).slice(-3)).toEqual(passed);
+    const lowered = await order(laptop);
+    expect([...lowered].sort((a, b) => a - b)).toEqual(inOrder);
+
+    // The score says why.
+    const lowest = laptop.locator('.newsroom-story-list > .newsroom-card', { hasText: `Post ${passed[2]} ${marker}` });
+    await lowest.getByRole('button', { name: /★/ }).first().click();
+    await expect(lowest.getByText('Scrolled past once')).toBeVisible();
+    await assertLayoutInvariants(laptop, 'Scrolled past 1280px Light');
+
+    // Opened again, the page still has them there, and so does another device.
+    await laptop.reload();
+    await expect.poll(() => order(laptop), { timeout: 20_000 }).toEqual(lowered);
+    await phone.goto(`/journal?vault=${encodeURIComponent(feed.id)}`);
+    await expect.poll(() => order(phone), { timeout: 20_000 }).toEqual(lowered);
+    await assertLayoutInvariants(phone, 'Scrolled past 390px Dark');
+
+    // Another view neither lowers them nor says so.
+    const explain = async (n: number) => {
+      const card = laptop.locator('.newsroom-story-list > .newsroom-card', { hasText: `Post ${n} ${marker}` });
+      await card.getByRole('button', { name: /★/ }).first().click();
+      await expect(card.getByText(/^Why ranked/)).toBeVisible();
+      return card;
+    };
+    await expect((await explain(passed[0])).getByText('Scrolled past once')).toBeVisible();
+    await pickMenu(laptop.locator('main.main'), /^Feed view/, 'Explore');
+    await expect.poll(() => order(laptop)).toHaveLength(count);
+    expect((await order(laptop)).slice(-3)).not.toEqual(passed);
+    await expect((await explain(passed[1])).getByText('Scrolled past once')).toHaveCount(0);
+    await pickMenu(laptop.locator('main.main'), /^Feed view/, 'For You');
+    await expect.poll(async () => (await order(laptop)).slice(-3)).toEqual(passed);
+
+    // Someone who starts reading before a refresh is answered keeps the order they have, until the next one.
+    const refreshSlowly = async (meanwhile: () => Promise<void>, changeAnswer = (json: Record<string, unknown>) => json) => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await laptop.route(/\/api\/feeds\/digest/, async (route) => {
+        await held;
+        const res = await route.fetch();
+        await route.fulfill({ response: res, json: changeAnswer((await res.json()) as Record<string, unknown>) });
+      });
+      await laptop.locator('main.main').getByRole('button', { name: 'Refresh feed' }).first().click();
+      await laptop.waitForTimeout(500);
+      const shown = await order(laptop);
+      await meanwhile();
+      const answered = laptop.waitForResponse((res) => res.url().includes('/api/feeds/digest') && res.ok());
+      release();
+      await (await answered).finished();
+      await laptop.waitForTimeout(800);
+      expect(await order(laptop)).toEqual(shown);
+      await laptop.unroute(/\/api\/feeds\/digest/);
+      return shown;
+    };
+    // The same with the first post opened meanwhile, though the answer says another device passed the next two.
+    const nextIds = await laptop.locator('.newsroom-story-list > .newsroom-card').evaluateAll((els) => els.slice(1, 3).map((el) => el.getAttribute('data-feed-anchor-id') ?? ''));
+    await refreshSlowly(
+      async () => {
+        await laptop.locator('.newsroom-story-list .newsroom-card__title').first().click();
+        await expect(laptop.locator('.feed-post-page')).toBeVisible();
+      },
+      (json) => ({ ...json, passes: { ...(json.passes as object), ...Object.fromEntries(nextIds.map((id) => [id, { times: 3, comments: null }])) } }),
+    );
+    await laptop.keyboard.press('Escape');
+    await expect(laptop.locator('.feed-post-page')).toHaveCount(0);
+    await refresh(laptop);
+    await expect.poll(() => order(laptop)).toHaveLength(count - 1);
+    expect((await order(laptop)).slice(-3)).toEqual(passed);
+
+    const shown = await refreshSlowly(() => scrollPast(laptop, 2));
+    await refresh(laptop);
+    await expect.poll(async () => (await order(laptop)).slice(-5).sort((x, y) => x - y)).toEqual([...passed, ...shown.slice(0, 2)].sort((x, y) => x - y));
+
+    // Once the space has a PIN, the browser's storage names none of its posts.
+    const stored = () => laptop.evaluate((id) => Object.entries(localStorage).some(([k, v]) => k.startsWith('notes.feedPasses') && v.includes(id)), feed.id);
+    expect(await stored()).toBe(true);
+    const pinned = await laptop.evaluate(
+      async ({ id, pin }) =>
+        (await fetch(`/api/vaults/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lock: 'pin', pin }) })).status,
+      { id: feed.id, pin: await hashPin('1234') },
+    );
+    expect(pinned).toBe(200);
+    await laptop.reload();
+    await expect.poll(stored, { timeout: 15_000 }).toBe(false);
+
+    for (const guard of guards) guard.assertClean();
+  } finally {
+    if (feedId) await laptop.evaluate((v) => fetch(`/api/vaults/${encodeURIComponent(v)}`, { method: 'DELETE' }).then(() => undefined), feedId).catch(() => undefined);
+    await phoneCtx.close();
+    await laptopCtx.close();
+  }
+});
+
 test('A Feed Space counts the posts that came since its last visit, and read status follows the account to its other devices', async ({ browser }) => {
   test.setTimeout(120_000);
   const marker = `rs${Date.now().toString(36)}`;

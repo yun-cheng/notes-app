@@ -37,6 +37,7 @@ import {
   type FeedTimeRange,
 } from '../domain/feedDisplay';
 import { formatFeedCategoryFilterLabel, type FeedCategoryFilter, type FeedGenderFilter } from '../domain/feedFilters';
+import { feedCommentCount } from '../domain/feedPasses';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsFeedAi, vaultIsOpenToFeedAi } from '../domain/privacyTiers';
 import type { NoteCard, TodoCard } from '../domain/types';
@@ -82,6 +83,7 @@ import {
   isFeedQuickTopicActive,
   useFeedQuickFilter,
 } from './feedQuickFilter';
+import { feedPassesToRank, noteFeedPass, takeServerFeedPasses } from './feedPasses';
 import { markFeedCardRead, useReadFeedIds, useReadFeedTimes } from './feedReadState';
 import {
   applyFrozenFeedClusterOrder,
@@ -113,7 +115,14 @@ import { isPttArticleCard } from './PttComments';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, sameLanguageCode } from './translate';
 import { canProxyFeedImageForVault } from './useFeedImageSrc';
-import { markFeedCardEngaged, queueFeedSignal, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
+import {
+  markFeedCardEngaged,
+  queueFeedSignal,
+  settleFeedSignals,
+  startFeedPassRound,
+  useFeedScrollSkipObserver,
+  useFeedSignalProfileUpdates,
+} from './useFeedSignals';
 import { usePermissions, useViewOnly } from './viewOnly';
 
 export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
@@ -394,8 +403,14 @@ export default function FeedNewsroom({
     () => initialCache?.rankingSnapshot.votes ?? new Map(),
   );
   const [rankingNow, setRankingNow] = useState(() => initialCache?.rankingSnapshot.now ?? Date.now());
-  const latestLiveRef = useRef({ profile, votes: sharedVotes });
-  latestLiveRef.current = { profile, votes: sharedVotes };
+  const latestLiveRef = useRef({ profile, votes: sharedVotes, saved: sharedSaved, read: readFeedIds });
+  latestLiveRef.current = { profile, votes: sharedVotes, saved: sharedSaved, read: readFeedIds };
+  /** Posts to lower for having been scrolled past: as they were when last ranked, so that nothing moves while scrolling. */
+  const passesToRank = useCallback(() => feedPassesToRank(accountId, latestLiveRef.current), [accountId]);
+  const [rankingPasses, setRankingPasses] = useState(passesToRank);
+  /** The highest the page has been scrolled since the last refresh: further down than that, someone is reading. */
+  const topSinceRefreshRef = useRef(0);
+  const shownOrderRef = useRef<{ viewKey: string; ids: string[] }>({ viewKey: '', ids: [] });
 
   // Windowed rendering count for smooth 60fps Space switches even with 500–1,000+ feed posts.
   const [drawnCount, setDrawnCount] = useState(NEWSROOM_PAGE_SIZE);
@@ -563,6 +578,16 @@ export default function FeedNewsroom({
     return map;
   }, [cards]);
 
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  useEffect(() => {
+    const onScroll = () => {
+      topSinceRefreshRef.current = Math.min(topSinceRefreshRef.current, Math.max(0, window.scrollY));
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
   const feedScrollPath = `${location.pathname}${location.search}`;
   const restoredForViewRef = useRef<string | null>(null);
   const stopRestoreRef = useRef<(() => void) | null>(null);
@@ -664,10 +689,11 @@ export default function FeedNewsroom({
       if (opts.rerank) {
         dropFeedOrder();
         setRankingProfile(p);
+        setRankingPasses(passesToRank());
         setRankingNow(Date.now());
       }
     },
-    [accountId, vaultId, dropFeedOrder],
+    [accountId, vaultId, passesToRank, dropFeedOrder],
   );
 
   const loadState = useCallback(
@@ -710,6 +736,10 @@ export default function FeedNewsroom({
       const interactionScopeKey = vaultId ? `vault:${vaultId}` : 'all';
       const startedToken = captureFeedInteractionsHydrationToken(targetAccountId);
       try {
+        if (opts.force) {
+          await settleFeedSignals();
+          if (!mountedRef.current || reqId !== stateReqRef.current) return;
+        }
         const browserLang = defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
         const asked = latest();
         const reqPromise = fetchFeedDigestState(
@@ -744,6 +774,15 @@ export default function FeedNewsroom({
           startedToken,
         });
         if (!isCurrent) return;
+        if (res.passes) {
+          const { index, vaults: vaultsNow } = latest();
+          const storableSpaces = new Set(vaultsNow.filter((v) => isVaultFeedCacheEligible(v)).map((v) => v.id));
+          const storable = new Map(index.live.filter((c) => storableSpaces.has(c.vaultId)).map((c) => [c.id, c.vaultId]));
+          takeServerFeedPasses(targetAccountId, res.passes, {
+            asked: vaultId ? index.live.filter((c) => c.vaultId === vaultId).map((c) => c.id) : undefined,
+            spaceOf: (id) => storable.get(id) ?? null,
+          });
+        }
         const resolvedLang = res.profile.lang || browserLang;
         const { vaults: allVaults, locked: lockedNow } = latest();
         // One may have been locked since it was asked for.
@@ -793,6 +832,13 @@ export default function FeedNewsroom({
             for (const [k, v] of Object.entries(res.votes)) m.set(k, v);
             return m;
           })();
+        // Someone already reading what the refresh put there keeps that order: it's ranked with this answer the next time.
+        const reading =
+          !!opts.force && (window.scrollY > topSinceRefreshRef.current + 40 || !!document.querySelector('.feed-post-page'));
+        if (reading) {
+          const { viewKey, ids } = shownOrderRef.current;
+          rememberFeedOrder(targetAccountId, targetKey, viewKey, ids);
+        }
         setEnrichments(aiMap);
         setEmbeddingsByCard(cacheEntry?.embeddingsByCard ?? EMPTY_EMBEDDINGS);
         setDiscoveries(res.discoveries ?? []);
@@ -802,10 +848,11 @@ export default function FeedNewsroom({
           lastConfirmedProfileRef.current = p;
           setProfile(p);
           updateFeedAutoSummarizePrefs(accountId, p);
-          if (!preserveRanking) {
+          if (!preserveRanking && !reading) {
             setRankingProfile(cacheEntry?.rankingSnapshot.profile ?? p);
             setRankingNow(cacheEntry?.rankingSnapshot.now ?? Date.now());
             setRankingVotes(cacheEntry?.rankingSnapshot.votes ?? new Map(voteMap));
+            setRankingPasses(passesToRank());
           }
         }
         const skipVaultIds = new Set(allVaults.filter((v) => !vaultAllowsFeedAi(v) || lockedNow.has(v.id)).map((v) => v.id));
@@ -828,7 +875,7 @@ export default function FeedNewsroom({
         }
       }
     },
-    [vaultId, accountId, latest],
+    [vaultId, accountId, latest, passesToRank],
   );
 
   useEffect(() => {
@@ -858,10 +905,13 @@ export default function FeedNewsroom({
     const nowMs = Date.now();
     setRankingProfile(latestLiveRef.current.profile);
     setRankingVotes(new Map(latestLiveRef.current.votes));
+    setRankingPasses(passesToRank());
+    startFeedPassRound(cardsRef.current.map((c) => c.id));
+    topSinceRefreshRef.current = window.scrollY;
     setRankingNow(nowMs);
     setNowTick(nowMs);
     void loadState({ force: true });
-  }, [refreshSeq, loadState, dropFeedOrder]);
+  }, [refreshSeq, loadState, passesToRank, dropFeedOrder]);
 
   // A space that was locked takes its summaries off the screen. One given a PIN, encrypted or without cloud AI from now on takes
   // off a briefing that may be about it too. Loading again then also drops an answer still on its way, asked for before.
@@ -1362,6 +1412,13 @@ export default function FeedNewsroom({
   const timeSortTimes = readSort !== 'read-time' ? null : savedOnly ? sharedSaved : readFilter === 'read' ? readFeedTimes : null;
   const orderScopeKey = feedDigestScopeKey(vaultId);
   const orderViewKey = `${orderScopeKey}|${mode}|${sourceFilter ?? ''}|${categoryFilter ? `${categoryFilter.sourceKey ?? ''}:${categoryFilter.category}` : ''}|${dcardTopicFilter ?? ''}|${genderFilter ?? ''}|${selectedLabel}|${readFilter}|${readSort}|${timeRange ?? ''}|${pinnedOnly ? '1' : '0'}|${savedOnly ? '1' : '0'}|${showSensitive ? '1' : '0'}|${searchWords ?? ''}`;
+  // A new filter ranks again too.
+  const passesKey = `${accountId}|${orderViewKey}`;
+  const [rankedPassesKey, setRankedPassesKey] = useState(passesKey);
+  if (rankedPassesKey !== passesKey) {
+    setRankedPassesKey(passesKey);
+    setRankingPasses(passesToRank());
+  }
   const clusters = useMemo(() => {
     if (!needsClusters) return [] as FeedStoryCluster[];
     const ranked = groupAndRankFeedCards(unmutedCards, enrichments, rankingProfile, rankingVotes, rankingNow, {
@@ -1369,6 +1426,7 @@ export default function FeedNewsroom({
       highSignalOnly,
       exploreMode,
       embeddingsByCard,
+      ...(mode === 'for-you' && !timeSortTimes ? { passes: rankingPasses } : {}),
     });
     if (timeSortTimes) {
       const clusterTime = (c: FeedStoryCluster) => {
@@ -1397,7 +1455,9 @@ export default function FeedNewsroom({
     enrichments,
     rankingProfile,
     rankingVotes,
+    rankingPasses,
     rankingNow,
+    mode,
     selectedLabel,
     highSignalOnly,
     exploreMode,
@@ -1437,6 +1497,8 @@ export default function FeedNewsroom({
     orderEpoch,
   ]);
 
+  shownOrderRef.current = { viewKey: orderViewKey, ids: clusters.map((c) => c.primary.card.id) };
+
   const savedAnchorCardId = getRememberedFeedScroll(accountId, feedScrollPath)?.anchorCardId;
   const effectiveClusterCount = useMemo(() => {
     let minCount = drawnCount;
@@ -1474,6 +1536,10 @@ export default function FeedNewsroom({
       !pinnedOnly &&
       (mode === 'for-you' || mode === 'high-signal' || mode === 'explore'),
     `${mode}:${skipTrackKey}`,
+    (cardId) => {
+      const card = cardById.get(cardId);
+      if (card) noteFeedPass(accountId, cardId, feedCommentCount(card.feed), isVaultFeedCacheEligible(vaultById.get(card.vaultId)) ? card.vaultId : null);
+    },
   );
 
   const visualItems = useMemo(() => {

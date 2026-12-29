@@ -21,6 +21,7 @@ import {
 import { parseDcardRssHubForum } from './dcardParser';
 import { isGenericAnonymousAuthor } from './feedDisplay';
 import { isFeedPlatform, safeHttpHref } from './feedParser';
+import { feedPassPenalty, type FeedPass } from './feedPasses';
 import { decodeEmbedding } from './photoVision';
 import { normalizePttSeriesKey, parsePttBoardUrl } from './pttParser';
 import { canonicalFeedLang, FEED_SUMMARY_LANG_AUTO } from './translatePieces';
@@ -964,6 +965,8 @@ export function groupAndRankFeedCards(
     highSignalOnly?: boolean;
     exploreMode?: boolean;
     embeddingsByCard?: ReadonlyMap<string, Int8Array>;
+    /** Posts scrolled past unopened, which go lower. Left out by the views that don't lower them. */
+    passes?: ReadonlyMap<string, FeedPass>;
   } = {},
 ): FeedStoryCluster[] {
   const compiledTerms = compileInterestPromptTerms(profile.interestPrompt);
@@ -1085,12 +1088,23 @@ export function groupAndRankFeedCards(
     else groups.push([item]);
   }
 
+  const passPenalty = (item: RankedFeedItem) =>
+    item.vote === 1 || item.card.pinnedAt ? null : feedPassPenalty(opts.passes?.get(item.card.id), item.card.feed);
+
   const clusters: FeedStoryCluster[] = [];
   const buildCluster = (items: RankedFeedItem[], clusterKey: string): FeedStoryCluster => {
     const ordered = [...items].sort(
       (a, b) => b.score - a.score || b.card.createdAt - a.card.createdAt || a.card.id.localeCompare(b.card.id),
     );
-    const primary = ordered[0];
+    // The whole story goes lower, not only the post shown for it: otherwise another post of it would take its place.
+    const penalty = passPenalty(ordered[0]);
+    const primary = penalty
+      ? {
+          ...ordered[0],
+          score: ordered[0].score + penalty.delta,
+          reasons: [penalty, ...ordered[0].reasons.slice(0, 3)].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)),
+        }
+      : ordered[0];
     const related = ordered.slice(1);
     const labelMap = new Map<string, string>();
     const platformSet = new Set<FeedPlatform>();
@@ -1155,8 +1169,10 @@ export function groupAndRankFeedCards(
   const serendipity = clampSerendipity(rawSerendipity);
   if (serendipity > 0 && clusters.length >= 6 && !labelFilterKey) {
     const targetExplore = Math.max(1, Math.min(4, Math.floor(clusters.length * serendipity)));
-    const mainCount = Math.min(clusters.length, Math.max(4, Math.floor(clusters.length * (1 - serendipity))));
-    const tail = clusters.slice(mainCount);
+    // Those scrolled past aren't picked, nor counted: at the end of the list, they'd leave nothing else to pick from there.
+    const unpassed = opts.passes?.size ? clusters.filter((c) => !passPenalty(c.primary)) : clusters;
+    const mainCount = Math.min(unpassed.length, Math.max(4, Math.floor(unpassed.length * (1 - serendipity))));
+    const tail = unpassed.slice(mainCount);
     const exploreCandidates = tail.filter((c) => {
       if (c.primary.vote === -1) return false;
       const ai = c.primary.ai;

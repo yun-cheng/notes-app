@@ -109,6 +109,8 @@ the top are icons only.
   yet.", or, when it says there are some, "This post has 24 comments." and how to get them.
 - **Dcard wants a check:** a bar above the text says why, with "Open Dcard to verify ↗" and "Retry". It tries again when you
   come back to the app.
+- **Dcard had too many requests:** the same bar says for how long syncing is paused, with "Open on Dcard ↗" and no "Retry". It
+  shows only on a post that hasn't loaded, and goes once it has: one opened on Dcard loads by itself, paused or not.
 - **Encrypted spaces and view-only:** nothing about a link leaves the app, short-media links
   too: its card shows only the site and path, and opens outside.
 - **Encrypted, Cloud translation off, or view-only:** no AI, Like or Save.

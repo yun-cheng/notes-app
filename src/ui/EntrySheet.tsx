@@ -73,6 +73,7 @@ import { safeHttpHref } from '../domain/feedParser';
 import { canUnfurlFeedLinksForVault, vaultAllowsFeedAi } from '../domain/privacyTiers';
 import {
   clearDcardPostAutoSynced,
+  dcardPausedMessage,
   isDcardExtensionLinkedToVault,
   markDcardPostAutoSynced,
   pingDcardExtension,
@@ -560,8 +561,13 @@ function EntryDetail({
     card.seq > 0 &&
     !!card.feed?.url;
   const spaceDcardVerify = useDcardVerification(canSyncDcardPost ? card.vaultId : undefined);
-  const showPostDcardVerify =
-    canSyncDcardPost && (dcardSyncNeedsVerify || (!!spaceDcardVerify && !spaceDcardVerify.dismissed));
+  const syncedDcardDetailAt = card.feed?.dcardDetailSyncedAt ?? 0;
+  // A pause doesn't matter to a post that has loaded.
+  const spaceVerifyMatters =
+    !!spaceDcardVerify &&
+    !spaceDcardVerify.dismissed &&
+    !(spaceDcardVerify.kind === 'rate_limit' && syncedDcardDetailAt > 0);
+  const showPostDcardVerify = canSyncDcardPost && (dcardSyncNeedsVerify || spaceVerifyMatters);
   const postDcardVerifyUrl =
     parseDcardPostUrl(card.feed?.url)?.canonicalUrl ?? spaceDcardVerify?.url ?? 'https://www.dcard.tw/f';
 
@@ -659,10 +665,7 @@ function EntryDetail({
         clearDcardPostAutoSynced(cooldownKey);
         if (cRes.rateLimited) {
           setDcardSyncNeedsVerify(true);
-          setDcardSyncNotice(
-            cRes.error ||
-              'Dcard rate-limited comment sync (429) — automatic sync is paused. Browsing Dcard normally still passively captures posts.',
-          );
+          setDcardSyncNotice(dcardPausedMessage(cRes.rateLimitedUntil));
         } else if (cRes.needsVerification) {
           setDcardSyncNeedsVerify(true);
           setDcardSyncNotice('Dcard needs browser verification before syncing comments.');
@@ -723,10 +726,7 @@ function EntryDetail({
         clearDcardPostAutoSynced(cooldownKey);
         if (res.rateLimited) {
           setDcardSyncNeedsVerify(true);
-          setDcardSyncNotice(
-            res.error ||
-              'Dcard rate-limited requests (429) — automatic sync is paused. Browsing Dcard normally still passively captures posts.',
-          );
+          setDcardSyncNotice(dcardPausedMessage(res.rateLimitedUntil));
         } else if (res.needsVerification) {
           setDcardSyncNeedsVerify(true);
           setDcardSyncNotice('Dcard needs browser verification before syncing this post.');
@@ -805,10 +805,10 @@ function EntryDetail({
         return;
       }
       if (status?.rateLimitedUntil && status.rateLimitedUntil > Date.now()) {
-        setDcardSyncNeedsVerify(true);
-        setDcardSyncNotice(
-          'Dcard rate-limited requests (429) — automatic sync is paused. Browsing Dcard normally still passively captures posts.',
-        );
+        if (needsSync) {
+          setDcardSyncNeedsVerify(true);
+          setDcardSyncNotice(dcardPausedMessage(status.rateLimitedUntil));
+        }
         setDcardCheckingSync(false);
         return;
       }
@@ -834,12 +834,16 @@ function EntryDetail({
 
   // Clear stale non-verify notices as soon as comments arrive passively via live sync.
   const syncedDcardCommentsCount = card.feed?.dcardComments?.length ?? 0;
-  const syncedDcardDetailAt = card.feed?.dcardDetailSyncedAt ?? 0;
   useEffect(() => {
     if (!dcardSyncNeedsVerify && dcardSyncNotice && (syncedDcardCommentsCount > 0 || syncedDcardDetailAt > 0)) {
       setDcardSyncNotice(null);
     }
   }, [dcardSyncNeedsVerify, dcardSyncNotice, syncedDcardCommentsCount, syncedDcardDetailAt]);
+
+  // Opened on Dcard, the post comes by itself, so whatever kept it from loading is over.
+  useEffect(() => {
+    if (syncedDcardDetailAt > 0) setDcardSyncNeedsVerify(false);
+  }, [syncedDcardDetailAt]);
 
   // When returning from the Dcard verification tab, check if the extension cleared verification state
   // and immediately auto-sync an un-synced post so the user doesn't even have to click Retry.

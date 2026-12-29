@@ -72,6 +72,7 @@ import { clearFeedDigestCacheForVault } from './feedDigestCache';
 import {
   clearDcardFetchLogViaExtension,
   configureDcardExtension,
+  dcardPausedMessage,
   getDcardFetchLogViaExtension,
   isDcardExtensionLinkedToVault,
   pingDcardExtension,
@@ -1450,7 +1451,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           }
           if (boardRes.rateLimited || boardRes.inCooldown) {
             rateLimited = true;
-            hadError = boardRes.error || 'Dcard rate-limited requests (429) — automatic sync paused temporarily.';
+            hadError = boardRes.rateLimited ? dcardPausedMessage(boardRes.rateLimitedUntil) : boardRes.error || dcardPausedMessage();
           } else if (boardRes.needsVerification) {
             needsVerification = true;
           } else if (boardRes.error) {
@@ -1473,7 +1474,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           }
           if (batchRes.rateLimited || batchRes.inCooldown) {
             rateLimited = true;
-            if (!hadError) hadError = batchRes.error || 'Dcard rate-limited requests (429) — automatic sync paused temporarily.';
+            if (!hadError) hadError = batchRes.rateLimited ? dcardPausedMessage(batchRes.rateLimitedUntil) : batchRes.error || dcardPausedMessage();
           } else if (batchRes.needsVerification) {
             needsVerification = true;
           } else if (batchRes.error && !hadError) {

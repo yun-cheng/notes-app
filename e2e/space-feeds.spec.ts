@@ -5549,6 +5549,96 @@ test('Dcard post-first then comments two-phase loading and multi-link myppt.cc a
   }
 });
 
+test("A pause in Dcard syncing goes from a post once it's opened on Dcard, and doesn't show on one that has loaded", async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const marker = `pause-${Date.now().toString(36)}`;
+  let vaultId = '';
+  await signInDemo(page, 'demo');
+  try {
+    const setup = await page.evaluate(async (m) => {
+      const post = async (url: string, body: unknown, token?: string) =>
+        (
+          await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify(body),
+          })
+        ).json();
+      const space = (await post('/api/vaults', { name: `Pause ${m}`, chat: { feed: { enabled: true, defaultMode: 'latest' } } })) as { id: string };
+      const feed = (await post(`/api/vaults/${space.id}/feeds`, { kind: 'push', platform: 'dcard', title: 'Dcard' })) as { token: string };
+      const item = (n: number) => ({
+        externalId: `dcard:27995600${n}`,
+        platform: 'dcard',
+        dcardForum: 'tech_job',
+        title: `Post ${n} ${m}`,
+        text: `Words of post ${n}`,
+        url: `https://www.dcard.tw/f/tech_job/p/27995600${n}`,
+        author: '國立臺灣大學',
+        dcardCommentCount: 1,
+      });
+      await post('/api/feeds/push', { items: [item(1), item(2)] }, feed.token);
+      return { vaultId: space.id, token: feed.token, opened: item(1) };
+    }, marker);
+    vaultId = setup.vaultId;
+
+    // An extension that Dcard has just refused.
+    await page.addInitScript((vid) => {
+      const until = Date.now() + 44.5 * 60_000;
+      window.addEventListener('message', (ev) => {
+        const d = ev.data as { channel?: string; direction?: string; requestId?: string; action?: string } | null;
+        if (ev.source !== window || d?.channel !== 'notes-feed-bridge' || d.direction !== 'web-to-ext') return;
+        const reply = (body: object) =>
+          window.postMessage({ channel: d.channel, direction: 'ext-to-web', requestId: d.requestId, ...body }, location.origin);
+        if (d.action === 'PING') {
+          reply({ ok: true, installed: true, version: '0.15.6', hasDcardToken: true, dcardVaultId: vid, dcardBoards: ['tech_job'], rateLimitedUntil: until });
+        } else {
+          reply({ ok: false, rateLimited: true, rateLimitedUntil: until, error: 'Dcard rate-limited requests (429)' });
+        }
+      });
+    }, vaultId);
+
+    const list = page.locator('main.main');
+    const sheet = page.locator('.feed-post-page');
+    const bar = sheet.locator('.dcard-verify-bar--post');
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await list.getByText(`Post 1 ${marker}`).click();
+    await expect(bar).toContainText(/syncing is paused for about 4\d min\. Posts you open on Dcard still load here\./);
+    await expect(bar.getByRole('link', { name: 'Open on Dcard ↗' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+
+    // Opened on Dcard, the post and its comments come from there.
+    await page.evaluate(
+      ({ token, opened }) =>
+        fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            items: [{ ...opened, dcardComments: [{ floor: 1, author: '國立清華大學', content: 'Came from the open tab' }], dcardDetailSyncedAt: Date.now() }],
+          }),
+        }),
+      setup,
+    );
+    await expect(sheet.getByText('Came from the open tab')).toBeVisible({ timeout: 15_000 });
+    await expect(bar).toHaveCount(0);
+
+    const loadedPost = page.url();
+
+    // Opened again, it says nothing of the pause, which another post still does.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await list.getByText(`Post 2 ${marker}`).click();
+    await expect(bar).toBeVisible();
+    await assertLayoutInvariants(page, 'Dcard syncing paused');
+    await page.goto(loadedPost);
+    await expect(sheet.getByText('Came from the open tab')).toBeVisible();
+    // Long enough for the extension's answer, which brought the bar on the other post.
+    await page.waitForTimeout(1_000);
+    await expect(bar).toHaveCount(0);
+    guard.assertClean();
+  } finally {
+    if (vaultId) await page.evaluate((vid) => fetch(`/api/vaults/${vid}`, { method: 'DELETE' }), vaultId).catch(() => undefined);
+  }
+});
+
 test('Feed UX polish: no AI Digest btn, matching Sensitive chip + auto-show on sensitive board, compact Gender icon, Like & Save bookmarks synced across views', async ({
   page,
 }) => {

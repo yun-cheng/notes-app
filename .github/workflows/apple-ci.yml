@@ -10,12 +10,14 @@ name: Apple CI
 # This choice isn't what keeps strangers' code off the Mac, as a pull request can change this file. The repository's
 # settings are: pull requests from collaborators only, and workflows for anyone else held for the owner's approval.
 #
-# The Mac release's build is the one that always runs on GitHub's machines, for a pull request: that's where it's released.
+# The Mac release's build is the one that always runs on GitHub's machines, for a pull request that changes the app: that's
+# where it's released.
 
 on:
   pull_request:
     paths:
       - 'apple/**'
+      - 'public/places/cities.tsv'
       - 'spec/**'
       - '.github/workflows/apple-ci.yml'
       - '.github/workflows/mac-release.yml'
@@ -49,10 +51,13 @@ jobs:
     timeout-minutes: 5
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
+      mac-release: ${{ steps.release.outputs.needed }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # A pull request's merge into main, and main before it, to see what the pull request changes.
+          fetch-depth: 2
       - name: Verify cross-platform spec tokens
         run: node scripts/ci/check-spec-tokens.mjs
       - id: pick
@@ -66,6 +71,16 @@ jobs:
           else
             echo 'runner=["self-hosted","macOS","ARM64","notes-mac"]' >> "$GITHUB_OUTPUT"
           fi
+      - id: release
+        name: See whether the Mac release needs building
+        if: github.event_name == 'pull_request'
+        run: |
+          # What the app and its release are made from. The rest that starts this workflow (spec/) is only for the tests.
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- apple ':!apple/**/*.md' public/places/cities.tsv \
+            .github/workflows/apple-ci.yml .github/workflows/mac-release.yml \
+            scripts/ci/cache-dir.sh scripts/ci/install-xcodegen.sh)
+          echo "${changed:-Nothing the Mac release is made from}"
+          echo "needed=$([ -n "$changed" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   test-noteskit:
     needs: where
@@ -149,8 +164,10 @@ jobs:
   build-mac-release:
     name: Build the Mac release
     # As mac-release.yml does once merged, on the same machine: its Xcode is older than the owner's Mac's, and gives up on
-    # code that builds there. Eleven releases in a row failed that way before this checked for it.
-    if: github.event_name == 'pull_request'
+    # code that builds there. Eleven releases in a row failed that way before this checked for it. Only when something it's
+    # made from changed: GitHub often has no Mac free, which held up pull requests that never touched the app.
+    needs: where
+    if: needs.where.outputs.mac-release == 'true'
     runs-on: macos-26
     timeout-minutes: 35
     steps:

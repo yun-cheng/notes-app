@@ -200,6 +200,8 @@ class FakeNotesHttpServer : AutoCloseable {
     val feedReads = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.FeedReadChange>()
     var seq = 0L
     @Volatile var forceStatusOnSync: Int? = null
+    /** Every answer's `X-App-Paused`, as when the owner paused this version. */
+    @Volatile var paused: String? = null
     @Volatile var conflictOnNextPush = false
 
     /** Stores [payload] as a synced record in [vaultId], bumping [seq] the way an accepted push would. */
@@ -261,6 +263,7 @@ class FakeNotesHttpServer : AutoCloseable {
                 append("HTTP/1.1 ").append(status).append(" OK\r\n")
                 append("Content-Type: ").append(contentType).append("\r\n")
                 append("Content-Length: ").append(payload.size).append("\r\n")
+                paused?.let { append("X-App-Paused: ").append(it).append("\r\n") }
                 append("Connection: close\r\n\r\n")
             }
             out.write(header.toByteArray(Charsets.US_ASCII))

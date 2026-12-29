@@ -49,6 +49,8 @@ import { translateRoutes } from './translate';
 import { draftRoutes } from './drafts';
 import { feedReadRoutes } from './feedReads';
 import { featureRoutes, loadUserFeatureState } from './features';
+import { holdPausedVersions, pausedVersionRoutes, pauseFor } from './pausedVersions';
+import { PAUSED_HEADER } from '../src/domain/appVersions';
 import { reportRoutes } from './reports';
 import { callPublicRoutes, callRoutes } from './calls';
 import { captureExportPublicRoutes, captureExportSessionRoutes } from './captureExport';
@@ -140,7 +142,9 @@ export function createApp({
     if (c.res.status === 101) return;
     if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');
     const status = c.res.status;
-    if (status >= 500 && !c.error && typeof c.env?.DB?.prepare === 'function') {
+    // A paused app's changes are turned away on purpose: not a fault to alert the owner of.
+    const held = status === 503 && c.res.headers.has(PAUSED_HEADER);
+    if (status >= 500 && !held && !c.error && typeof c.env?.DB?.prepare === 'function') {
       runTelemetryTask(
         c,
         recordServerError(c.env.DB, {
@@ -252,9 +256,14 @@ export function createApp({
     return next();
   });
 
+  app.use(holdPausedVersions(now));
+
   app.get('/me', async (c) => {
     const user = c.get('user');
-    const [vaults, features] = await Promise.all([listVaults(c.env.DB, user.id, now()), loadUserFeatureState(c.env.DB, c.env, user)]);
+    const [vaults, features] = await Promise.all([
+      listVaults(c.env.DB, user.id, now()),
+      loadUserFeatureState(c.env.DB, c.env, user, !!(await pauseFor(c, now()))),
+    ]);
     return c.json<SessionInfo>({ user, vaults, features });
   });
 
@@ -279,6 +288,7 @@ export function createApp({
 
   vaultRoutes(app, now, googleFetch);
   featureRoutes(app, now);
+  pausedVersionRoutes(app, now);
   settingsLogRoutes(app);
   syncRoutes(app, now, sendPush);
   liveRoutes(app, now);

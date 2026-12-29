@@ -16,6 +16,9 @@ import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
 import type { SpaceEvent } from '../domain/spaceEvents';
 import type { FullReport, NewReport, NewShot, Report, ReportsSummary } from '../domain/reports';
+import { APP_HEADER, PAUSED_HEADER, type PausedVersions, type PausePlatform } from '../domain/appVersions';
+import { APP_VERSION } from '../domain/appVersion';
+import { heardPaused } from '../state/appPaused';
 import { note, plainRequest } from '../state/trail';
 export type { VaultPeople } from './protocol';
 
@@ -39,8 +42,10 @@ async function rawRequest(path: string, init?: RequestInit, boundAccount?: strin
   const headers = new Headers(init?.headers);
   const acct = boundAccount !== undefined ? boundAccount : requestAccount;
   if (acct) headers.set('X-Account', acct);
+  headers.set(APP_HEADER, `web ${APP_VERSION}`);
   try {
     const res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init, headers });
+    heardPaused(res.headers.get(PAUSED_HEADER));
     if (!res.ok) note('request', `${init?.method ?? 'GET'} ${plainRequest(path)} answered ${res.status}`);
     if (res.status === 401) throw new SyncAuthExpired('Not signed in');
     return res;
@@ -1326,6 +1331,22 @@ export async function updateAdminFeatureFlag(
   }
   return (await res.json()) as { ok: true; flags: import('../domain/features').ServerFeatureFlags };
 }
+
+const pausedVersions = (path: string, init?: RequestInit) => ownerRequest<{ paused: PausedVersions[] }>(`/admin/paused-versions${path}`, init);
+
+/** A request only the owner may make, whose refusal says why. */
+async function ownerRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await rawRequest(path, init);
+  if (res.ok) return (await res.json()) as T;
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  throw new SyncHttpError(res.status, body?.error ?? `HTTP ${res.status}`);
+}
+
+/** The app versions the owner has paused, and pausing and letting go of one platform's (`/api/admin/paused-versions`). */
+export const fetchPausedVersions = () => pausedVersions('');
+export const pauseVersions = (platform: PausePlatform, range: { from: string; through: string; message: string }) =>
+  pausedVersions(`/${platform}`, { method: 'PUT', body: JSON.stringify(range) });
+export const unpauseVersions = (platform: PausePlatform) => pausedVersions(`/${platform}`, { method: 'DELETE' });
 
 /** Sends a small batch of allowlisted anonymous product events when signed in (best-effort, never throws). */
 export async function sendTelemetryEvents(payload: {

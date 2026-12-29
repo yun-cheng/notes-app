@@ -56,6 +56,7 @@ public struct ServerAPI: SyncAPI {
         request.setValue(type, forHTTPHeaderField: "Content-Type")
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         if authenticated {
+            request.setValue(AppPause.app, forHTTPHeaderField: AppPause.header)
             if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
             if let device {
                 request.setValue(device.id, forHTTPHeaderField: "X-Device-Id")
@@ -75,6 +76,7 @@ public struct ServerAPI: SyncAPI {
             throw APIError.offline
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if authenticated { await AppPause.shared.heard((response as? HTTPURLResponse)?.value(forHTTPHeaderField: AppPause.paused)) }
         if !(200..<300).contains(status) { Trail.shared.note("request", "\(method) \(Trail.plainRequest(path)) answered \(status)") }
         if status == 401 && authenticated { throw APIError.signedOut }
         return (data, status)

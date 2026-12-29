@@ -12,6 +12,7 @@ import { SyncHttpError } from '../../sync/engine';
 import { fetchAdminFeatures, fetchAdminHealth, sendAdminTestAlert, updateAdminFeatureFlag } from '../../sync/http';
 import type { AdminHealthResponse } from '../../sync/protocol';
 import { Page, Section } from '../components';
+import { PausedVersionsSection } from './PausedVersionsSection';
 
 const WINDOWS = [7, 14, 30] as const;
 const PLATFORMS = ['all', 'web', 'pwa', 'android', 'ios', 'macos'] as const;
@@ -775,6 +776,8 @@ export function AdminHealthPage() {
               <p className="muted">Loading developer feature flags…</p>
             )}
           </Section>
+
+          <PausedVersionsSection />
 
           <Section title="Connected integrations & storage">
             <div className="admin-kv">

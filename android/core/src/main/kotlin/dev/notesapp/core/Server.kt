@@ -36,7 +36,8 @@ interface SyncApi {
 
 /** One request and its answer, so tests and the app can carry them their own way. */
 data class HttpRequest(val method: String, val url: String, val headers: Map<String, String>, val body: ByteArray?)
-data class HttpResponse(val status: Int, val body: ByteArray)
+/** `paused` is the answer's `AppPause.PAUSED` header. */
+data class HttpResponse(val status: Int, val body: ByteArray, val paused: String? = null)
 
 fun interface Transport { fun send(request: HttpRequest): HttpResponse }
 
@@ -62,7 +63,7 @@ object UrlConnectionTransport : Transport {
             }
             val status = connection.responseCode
             val bytes = (if (status >= 400) connection.errorStream else connection.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
-            return HttpResponse(status, bytes)
+            return HttpResponse(status, bytes, connection.getHeaderField(AppPause.PAUSED))
         } finally {
             connection.disconnect()
         }
@@ -342,6 +343,7 @@ class ServerApi(
         h.putAll(headers)
         token?.let { h["Authorization"] = "Bearer $it" }
         device?.let { h["X-Device-Id"] = it.first; h["X-Device-Name"] = it.second }
+        AppPause.app?.let { h[AppPause.HEADER] = it }
         val request = HttpRequest(method, site.trimEnd('/') + "/api" + path, h, raw)
         val response = try {
             withContext(Dispatchers.IO) { transport.send(request) }
@@ -349,6 +351,7 @@ class ServerApi(
             Trail.note("request", "$method ${Trail.plainRequest(path)} didn’t get through")
             throw ApiError.Offline()
         }
+        AppPause.heard(response.paused)
         if (response.status !in 200..299) Trail.note("request", "$method ${Trail.plainRequest(path)} answered ${response.status}")
         if (response.status == 401) throw ApiError.SignedOut()
         return response

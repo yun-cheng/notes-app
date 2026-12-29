@@ -652,10 +652,8 @@ function EntryDetail({
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (!cRes.ok) {
         if (cRes.deferredDirectApi) {
+          // The comments' own empty text says how to get them.
           markDcardPostAutoSynced(cooldownKey);
-          setDcardSyncNotice(
-            'Skipped automatic direct comment fetch to avoid Cloudflare verification. Click Refresh above to load comments.',
-          );
           return;
         }
         clearDcardPostAutoSynced(cooldownKey);
@@ -834,7 +832,7 @@ function EntryDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, canSyncDcardPost]);
 
-  // Clear stale non-verify notices (e.g. deferred auto-comment hint) as soon as comments arrive passively via live sync.
+  // Clear stale non-verify notices as soon as comments arrive passively via live sync.
   const syncedDcardCommentsCount = card.feed?.dcardComments?.length ?? 0;
   const syncedDcardDetailAt = card.feed?.dcardDetailSyncedAt ?? 0;
   useEffect(() => {

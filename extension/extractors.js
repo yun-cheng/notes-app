@@ -1692,6 +1692,127 @@
     return normalized[0] || null;
   }
 
+  // Row tags in React's page data whose content is a length in hex, a comma, then that many bytes (the rest end in a newline).
+  const FLIGHT_SIZED_ROW_TAGS = 'TAOobUSsLlGgMmV';
+
+  /** Splits React's page data (what Next.js calls the flight, or RSC, payload) into its rows, by id. */
+  function parseFlightRows(bytes) {
+    const decoder = new TextDecoder();
+    const rows = new Map();
+    let at = 0;
+    while (at < bytes.length) {
+      const colon = bytes.indexOf(0x3a, at);
+      if (colon < 0) break;
+      const id = decoder.decode(bytes.subarray(at, colon)).trim();
+      const tag = String.fromCharCode(bytes[colon + 1] || 0);
+      if (FLIGHT_SIZED_ROW_TAGS.includes(tag)) {
+        const comma = bytes.indexOf(0x2c, colon);
+        const size = comma < 0 ? NaN : parseInt(decoder.decode(bytes.subarray(colon + 2, comma)), 16);
+        if (!Number.isFinite(size)) break;
+        if (tag === 'T') rows.set(id, { text: decoder.decode(bytes.subarray(comma + 1, comma + 1 + size)) });
+        at = comma + 1 + size;
+        continue;
+      }
+      const newline = bytes.indexOf(0x0a, colon);
+      const end = newline < 0 ? bytes.length : newline;
+      if (tag === '[' || tag === '{' || tag === '"') {
+        try {
+          rows.set(id, { json: JSON.parse(decoder.decode(bytes.subarray(colon + 1, end))) });
+        } catch {
+          // Not one we need.
+        }
+      }
+      at = end + 1;
+    }
+    return rows;
+  }
+
+  /** Fills in what a value in React's page data only points to: "$1f" is row 1f, and "$1f:props:data" a place inside it. */
+  function resolveFlightValue(rows, value, depth = 0) {
+    if (depth > 24) return undefined;
+    if (typeof value === 'string') {
+      if (!value.startsWith('$')) return value;
+      if (value.startsWith('$$')) return value.slice(1);
+      if (value.startsWith('$D')) return value.slice(2);
+      const ref = value.match(/^\$([0-9a-f]+)((?::[^:]+)*)$/);
+      const row = ref ? rows.get(ref[1]) : null;
+      if (!row) return undefined;
+      if (row.text !== undefined) return row.text;
+      let target = row.json;
+      for (const key of ref[2].split(':').slice(1)) {
+        if (typeof target === 'string') target = resolveFlightValue(rows, target, depth + 1);
+        if (!target || typeof target !== 'object') return undefined;
+        // An element is written ["$", type, key, props], but pointed into by name.
+        const elementIndex = Array.isArray(target) && target[0] === '$' ? { type: 1, key: 2, props: 3 }[key] : undefined;
+        const index = elementIndex ?? key;
+        if (!Object.hasOwn(target, index)) return undefined;
+        target = target[index];
+      }
+      return resolveFlightValue(rows, target, depth + 1);
+    }
+    if (Array.isArray(value)) return value.map((v) => resolveFlightValue(rows, v, depth + 1));
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveFlightValue(rows, v, depth + 1)]));
+    }
+    return value;
+  }
+
+  /**
+   * Reads the post and its first comments out of the page data Dcard sends with a post's page. Dcard asks for neither
+   * separately, so this is the only place they show. Returns `{ post, comments }`, both as its API gives them, or null.
+   */
+  function extractDcardFlightPost(bytes, postId) {
+    if (!ArrayBuffer.isView(bytes) || !bytes.length || !/^\d{6,15}$/.test(String(postId || ''))) return null;
+    const rows = parseFlightRows(bytes);
+    let post = null;
+    let comments = null;
+    const visit = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > 24) return;
+      const key = Array.isArray(node.queryKey) ? node.queryKey : null;
+      if (key) {
+        if (String(key[1]) !== String(postId)) return;
+        if (key[0] === 'post' && !post) {
+          const data = resolveFlightValue(rows, node.state?.data);
+          if (data && String(data.id) === String(postId)) post = data;
+        } else if (key[0] === 'comments' && !comments) {
+          const data = resolveFlightValue(rows, node.state?.data);
+          if (Array.isArray(data?.pages)) {
+            comments = data.pages.flatMap((page) => (Array.isArray(page?.items) ? page.items : [])).filter(Boolean);
+          }
+        }
+        return;
+      }
+      for (const child of Object.values(node)) visit(child, depth + 1);
+    };
+    for (const row of rows.values()) visit(row.json, 0);
+    return post ? { post, comments: comments || [] } : null;
+  }
+
+  /** The page data Next.js leaves in a page's scripts, as `self.__next_f.push([1, "…"])` (3 is the same in base64). */
+  function readPageFlightBytes(doc) {
+    const PREFIX = 'self.__next_f.push(';
+    const parts = [];
+    for (const script of doc?.querySelectorAll?.('script:not([src])') || []) {
+      const code = (script.textContent || '').trim();
+      if (!code.startsWith(PREFIX)) continue;
+      try {
+        const [kind, chunk] = JSON.parse(code.slice(PREFIX.length, code.lastIndexOf(')')));
+        if (typeof chunk !== 'string') continue;
+        if (kind === 1) parts.push(new TextEncoder().encode(chunk));
+        else if (kind === 3) parts.push(Uint8Array.from(atob(chunk), (c) => c.charCodeAt(0)));
+      } catch {
+        // Not page data.
+      }
+    }
+    const bytes = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      bytes.set(p, at);
+      at += p.length;
+    }
+    return bytes;
+  }
+
   /**
    * Extracts structured Dcard post objects embedded inside Next.js `<script id="__NEXT_DATA__">` hydration JSON.
    * Gives exact school/job/nickname authors and like/comment/saved counts even when DOM classes change or API returns 403.
@@ -2805,6 +2926,8 @@
     extractFacebookPosts,
     extractDcardPosts,
     extractDcardNextDataPosts,
+    extractDcardFlightPost,
+    readPageFlightBytes,
     extractDcardApiPost,
     extractDcardApiComment,
     extractDcardApiCommentsList,

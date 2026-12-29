@@ -2301,6 +2301,120 @@ test("Browser extension asks for a Dcard check only when it stays on the page, a
   expect(await sent()).toEqual(['NOTES_DCARD_PAGE_CHALLENGE', 'NOTES_DCARD_PAGE_READY']);
 });
 
+test('Browser extension reads the comments that come inside a Dcard post, opened in its own tab or by a click', async ({ page }) => {
+  const comment = (floor: number, content: string) => ({ id: `c-${floor}`, floor, content, likeCount: 1, school: '亞洲大學' });
+  /** A post's page data as Dcard sends it: a long body in a row of its own, measured in bytes, that the post points to. */
+  const pageData = (id: string, body: string) => {
+    const query = (queryKey: unknown[], data: unknown) => ({ queryKey, state: { data } });
+    const queries = [
+      query(['post', '999999999', false], { id: '999999999', title: '別篇', content: '別篇', commentCount: 1 }),
+      query(['post', id, false], { id, forumAlias: 'mood', title: '標題', content: '$5b', school: '亞洲大學', commentCount: 40 }),
+      query(['comments', id, { sort: 'popular' }], {
+        pages: [{ items: [comment(7, '$$100 元'), comment(2, '$5c:props:children')], nextKey: 'k' }],
+      }),
+    ];
+    const cached = '9:T1,\n8:{"a":1}\n';
+    return [
+      '1:"$Sreact.fragment"\n:HL["/a.css","style"]\n',
+      `3e:o${Buffer.byteLength(cached).toString(16)},${cached}`,
+      `5b:T${Buffer.byteLength(body).toString(16)},${body}`,
+      `5c:["$","p",null,{"children":"被指到的留言"}]\n`,
+      `6:["$","$L4",null,{"state":${JSON.stringify({ queries })}}]\n`,
+    ].join('');
+  };
+  const body = '第一行\n5b:"不是資料"\n最後一行 🐈';
+  const data = pageData('262655534', body);
+  const half = Math.floor(data.length / 2);
+  const scripts = [data.slice(0, half), data.slice(half)]
+    .map((part) => `<script>self.__next_f.push(${JSON.stringify([1, part]).replace(/</g, '\\u003c')})</script>`)
+    .join('');
+  await page.route('https://www.dcard.tw/**', (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.has('_rsc')) {
+      return route.fulfill({ contentType: 'text/x-component', body: pageData('262654766', body) });
+    }
+    if (url.pathname.includes('commentRanking')) return route.fulfill({ json: { items: [comment(31, '往下捲的')], nextKey: 'k2' } });
+    if (url.pathname.includes('/api/v3/')) return route.fulfill({ json: { items: [comment(1, '最舊的')] } });
+    return route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: `<title>標題 | Dcard</title><script>self.__next_f = []</script><main></main>${scripts}`,
+    });
+  });
+  await page.clock.install();
+  await page.addInitScript({ path: path.resolve(process.cwd(), 'extension/dcard-passive-hook.js') });
+  await page.goto('https://www.dcard.tw/f/mood/p/262655534');
+  await page.evaluate(() => {
+    const pushed: unknown[] = [];
+    type Listener = (msg: object, sender: object, reply: (r: unknown) => void) => void;
+    let answer: Listener;
+    Object.assign(window, {
+      pushed,
+      ask: (msg: object) => new Promise((resolve) => answer(msg, {}, resolve)),
+      chrome: {
+        runtime: {
+          id: 'ext-test',
+          onMessage: { addListener: (fn: Listener) => void (answer = fn) },
+          sendMessage: (msg: { type: string; items?: unknown[] }, cb?: (r: unknown) => void) => {
+            if (msg.type === 'NOTES_PUSH_ITEMS') pushed.push(...(msg.items ?? []));
+            cb?.({ ok: true });
+          },
+        },
+        storage: {
+          local: { get: (_k: unknown, cb?: (d: unknown) => void) => cb?.({ tokens: { dcard: 'tok' }, autoCapture: {} }) },
+          onChanged: { addListener: () => {} },
+        },
+      },
+    });
+  });
+  await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/extractors.js') });
+  await page.addScriptTag({ path: path.resolve(process.cwd(), 'extension/content.js') });
+
+  type Pushed = { externalId: string; text: string; dcardDetailSyncedAt?: number; dcardComments?: { floor: number; content: string }[] };
+  const last = async (id: string) => {
+    const all = await page.evaluate(() => (window as unknown as { pushed: Pushed[] }).pushed);
+    return all.filter((it) => it.externalId === `dcard:${id}`).at(-1);
+  };
+  const floors = async (id: string) => (await last(id))?.dcardComments?.map((c) => c.floor);
+
+  // In its own tab, both are in the page already. They're sent within two seconds, as the person may be going straight back.
+  await page.clock.runFor(2_000);
+  const opened = await last('262655534');
+  expect(opened).toMatchObject({ title: '標題', dcardDetailSyncedAt: expect.any(Number) });
+  expect(opened?.text).toContain('最後一行 🐈');
+  expect(opened?.dcardComments).toMatchObject([
+    { floor: 2, content: '被指到的留言' },
+    { floor: 7, content: '$100 元' },
+  ]);
+  expect(await last('999999999')).toBeUndefined();
+
+  // The app asking for them gets them from there too, without another request to Dcard.
+  const asked = await page.evaluate(() =>
+    (window as unknown as { ask: (msg: object) => Promise<unknown> }).ask({
+      type: 'NOTES_DCARD_FETCH_POST_COMMENTS',
+      postId: '262655534',
+      forum: 'mood',
+    }),
+  );
+  expect(asked).toMatchObject({ ok: true, source: 'passive', item: { dcardComments: [{ floor: 2 }, { floor: 7 }] } });
+
+  // Scrolling for more, and sorting by the oldest.
+  await page.evaluate(async () => {
+    await fetch('/service/api/v2/commentRanking/posts/262655534/comments?withPreview=true&nextKey=k');
+    await fetch('/service/api/v3/posts/262655534/comments?sort=oldest');
+  });
+  await expect(async () => {
+    await page.clock.runFor(16_000);
+    expect(await floors('262655534')).toEqual([1, 2, 7, 31]);
+  }).toPass();
+
+  // Clicked in a list, the page data comes by itself.
+  await page.evaluate(() => fetch('/f/mood/p/262654766?_rsc=abc'));
+  await expect(async () => {
+    await page.clock.runFor(2_000);
+    expect(await floors('262654766')).toEqual([2, 7]);
+  }).toPass();
+});
+
 test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2 comments), New Space wizard, board chips, Reader Sheet & AI summary', async ({ page }) => {
   const guard = watchPageErrors(page);
   const stamp = Date.now().toString(36).slice(-5);

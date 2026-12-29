@@ -1279,7 +1279,10 @@ async function refreshExistingDcardCardMetrics(
       const prevAuthor = typeof feedObj.author === 'string' ? feedObj.author.trim() : '';
       // The extension before 0.15.4 took the letter in someone's picture ("K"), or their account ("@k17"), for their name.
       const standsIn = (name: string) => [...name].length === 1 || /^@[A-Za-z0-9_.-]+$/.test(name);
-      if (!prevAuthor || isGenericAnonymousAuthor(prevAuthor) || (standsIn(prevAuthor) && !standsIn(nextAuthor))) {
+      // A name of one character ("璵") is told from such a letter only when the old one is a Latin letter or an account.
+      const isLatin = (name: string) => /^@?[A-Za-z0-9_.-]+$/.test(name);
+      const nameIsBetter = standsIn(prevAuthor) && (!standsIn(nextAuthor) || (isLatin(prevAuthor) && !isLatin(nextAuthor)));
+      if (!prevAuthor || isGenericAnonymousAuthor(prevAuthor) || nameIsBetter) {
         nextFeed.author = nextAuthor;
         changed = true;
       }

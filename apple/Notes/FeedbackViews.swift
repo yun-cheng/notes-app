@@ -492,7 +492,8 @@ private struct SentShots: View {
 struct FeedbackPage: View {
     @Environment(AppModel.self) private var model
     @State private var reports: [Report]?
-    @State private var offline = false
+    /// Why what was sent isn't listed.
+    @State private var problem: String?
     @State private var open: Int?
 
     private var how: String {
@@ -533,7 +534,7 @@ struct FeedbackPage: View {
                         .buttonStyle(.plain)
                     }
                 } else {
-                    Text(offline ? "Connect to the internet to see them." : "Loading…").foregroundStyle(Theme.muted)
+                    Text(problem ?? "Loading…").foregroundStyle(Theme.muted)
                 }
             }
         }
@@ -545,8 +546,8 @@ struct FeedbackPage: View {
             guard open == nil else { return }
             do {
                 reports = try await model.api.reports()
-                offline = false
-            } catch { offline = true }
+                problem = nil
+            } catch { problem = error as? APIError == .offline ? "Connect to the internet to see them." : "They couldn't be loaded. Try again in a moment." }
             await Feedback.shared.look(model, now: true)
         }
     }
@@ -614,7 +615,8 @@ private struct ReportPage: View {
         .navigationTitle(report.map { "\($0.kind.label) #\($0.id)" } ?? "Feedback")
         .task {
             do { report = try await model.api.report(id) } catch {
-                problem = (error as? ReportRefused)?.status == 404 ? "This report isn't here. It may have been deleted, or sent from another account." : "Connect to the internet to see this."
+                problem = (error as? ReportRefused)?.status == 404 ? "This report isn't here. It may have been deleted, or sent from another account."
+                    : error as? APIError == .offline ? "Connect to the internet to see this." : "This couldn't be loaded. Try again in a moment."
             }
         }
     }
@@ -644,7 +646,7 @@ private struct AnswerBox: View {
                         words = ""
                         shots = []
                         sent(now)
-                    } catch { model.say(error is APIError ? "Connect to the internet to send this." : (error as? ReportRefused)?.words ?? "That didn't go through. Try again.") }
+                    } catch { model.say(error as? APIError == .offline ? "Connect to the internet to send this." : (error as? ReportRefused)?.words ?? "That didn't go through. Try again.") }
                     busy = false
                 }
             }

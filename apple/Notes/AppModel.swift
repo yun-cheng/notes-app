@@ -26,8 +26,10 @@ final class AppModel {
                 FeedInteractionsStore.shared.clear(accountId: oldValue?.id)
                 if let leavingId = oldValue?.id {
                     FeedDigestCacheStore.shared.clear(accountId: leavingId)
+                    FeedPassStore.shared.clear(accountId: leavingId)
                 } else {
                     FeedDigestCacheStore.shared.clearMemory()
+                    FeedPassStore.shared.clearMemory()
                 }
                 Task {
                     await PttCommentThumbLoader.shared.clearCache()
@@ -1337,6 +1339,7 @@ final class AppModel {
         FeedAutoSummarizeStore.shared.clear()
         FeedInteractionsStore.shared.clear()
         FeedDigestCacheStore.shared.clearMemory()
+        FeedPassStore.shared.clearMemory()
         Reminders.clearAll()
         Task {
             await PttCommentThumbLoader.shared.clearCache()
@@ -1772,6 +1775,7 @@ final class AppModel {
         FeedAutoSummarizeStore.shared.clear(accountId: leaving.id)
         FeedInteractionsStore.shared.clear(accountId: leaving.id)
         FeedDigestCacheStore.shared.clear(accountId: leaving.id)
+        FeedPassStore.shared.clear(accountId: leaving.id)
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()
@@ -1927,11 +1931,13 @@ final class AppModel {
         if !sorted.isEmpty {
             let eligibleFeedCacheIds = Set(sorted.filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: lockedVaults) }.map(\.id))
             let ineligibleFeedIds = Set(sorted.map(\.id)).subtracting(eligibleFeedCacheIds)
+            let openFeedIds = Set(sorted.filter(\.isOpenToFeedAi).map(\.id))
             FeedDigestCacheStore.shared.pruneIneligible(
                 accountId: accountId,
                 eligibleVaultIds: eligibleFeedCacheIds,
-                openVaultIds: Set(sorted.filter(\.isOpenToFeedAi).map(\.id))
+                openVaultIds: openFeedIds
             )
+            FeedPassStore.shared.setOpenSpaces(openFeedIds, accountId: accountId)
             let spaceLangMap = Dictionary(
                 uniqueKeysWithValues: sorted.map { ($0.id, FeedDigest.canonicalFeedLang($0.chat?.feed?.summaryLang)) }
             )
@@ -2151,7 +2157,10 @@ final class AppModel {
         FeedInteractionsStore.shared.purgeLockedVaults(lockedIds) { [index] id in
             index.byId[id]?.vaultId ?? index.lockedCards[id]
         }
-        FeedDigestCacheStore.shared.clearMemoryOnLock(accountId: accountId, lockedVaultIds: lockedIds)
+        FeedDigestCacheStore.shared.clearMemoryOnLock(accountId: accountId, lockedVaultIds: lockedIds) { [index] id in
+            index.byId[id]?.vaultId ?? index.lockedCards[id]
+        }
+        FeedPassStore.shared.clearMemory()
         Reminders.clearDeliveredForVaults(lockedIds)
         Reminders.reschedule(
             index,

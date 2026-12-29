@@ -52,7 +52,7 @@ struct JournalView: View {
     @State private var expandedAiCardIds: Set<String> = []
     @State private var enrichingDetailCardIds: Set<String> = []
     @State private var feedBriefingTarget: FeedBriefingTarget?
-    @State private var feedCardVisibleSince: [String: Int64] = [:]
+    @Environment(\.scenePhase) private var scenePhase
     @State private var refreshingFeed = false
     @State private var syncingFeeds = false
     @State private var feedRefreshTask: Task<Void, Never>?
@@ -420,14 +420,17 @@ struct JournalView: View {
             )
         }
         .onAppear { syncFeedSpaceModeIfNeeded() }
-        .onChange(of: filter) { _, _ in feedCardVisibleSince.removeAll() }
-        .onChange(of: feedViewMode) { _, _ in feedCardVisibleSince.removeAll() }
-        .onChange(of: model.accountId) { _, _ in feedCardVisibleSince.removeAll() }
-        .onChange(of: model.lockEpoch) { _, _ in feedCardVisibleSince.removeAll() }
-        .onChange(of: "\(feedReadFilter.rawValue)|\(feedTimeRange.rawValue)|\(feedSourceFilter ?? "")|\(feedCategoryFilter.map(String.init(describing:)) ?? "")|\(feedTopicFilter ?? "")|\(feedLabelFilter ?? "")|\(feedGenderFilter.rawValue)|\(feedPinnedOnly)|\(feedSavedOnly)|\(feedShowSensitive)") { _, _ in
-            feedCardVisibleSince.removeAll()
+        // What's on screen counts as seen from now on, in another list, and once back from a post or another app.
+        .onChange(of: filter) { _, _ in scrollState.watchAfresh() }
+        .onChange(of: feedViewMode) { _, _ in scrollState.watchAfresh() }
+        .onChange(of: model.accountId) { _, _ in scrollState.watchAfresh() }
+        .onChange(of: model.lockEpoch) { _, _ in scrollState.watchAfresh() }
+        .onChange(of: window.openEntry) { _, _ in scrollState.watchAfresh() }
+        .onChange(of: scenePhase) { _, phase in
+            scrollState.watchAfresh()
+            // The app may not be back to send what's waiting.
+            if phase != .active { FeedSignalsStore.shared.flushNow() }
         }
-        .onDisappear { feedCardVisibleSince.removeAll() }
         .onChange(of: window.pendingFeedTopic) { _, topic in
             guard let topic, !topic.isEmpty else { return }
             feedTopicFilter = topic
@@ -711,15 +714,6 @@ struct JournalView: View {
         let expectedAccount = model.accountId
         let expectedScopeVaultId = openReadableVault?.id
         let expectedFeedsFlag = filter.feeds
-        let targetVaultIds: [String] = {
-            if let v = openReadableVault { return [v.id] }
-            if filter.feeds {
-                return model.vaults
-                    .filter { $0.isFeedSpace && FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
-                    .map(\.id)
-            }
-            return []
-        }()
         feedRefreshTask?.cancel()
         let token = UUID()
         feedRefreshToken = token
@@ -736,45 +730,70 @@ struct JournalView: View {
             let pullsBefore = engine?.pulls ?? 0
             await engine?.sync()
             let checked = (engine?.pulls ?? 0) != pullsBefore
-            guard !Task.isCancelled, feedRefreshToken == token, model.accountId == expectedAccount,
-                  openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
-            if !model.viewOnly {
-                let appModel = model
-                if expectedFeedsFlag, expectedScopeVaultId == nil {
-                    await FeedDigestCacheStore.shared.revalidateAllFeeds(model: appModel, force: true)
-                }
-                for vid in targetVaultIds {
-                    guard !Task.isCancelled, feedRefreshToken == token, appModel.accountId == expectedAccount,
-                          openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
-                    guard let live = appModel.vault(vid),
-                          FeedDigestCacheEngine.isVaultEligible(live, lockedVaults: appModel.lockedVaults) else { continue }
-                    await FeedDigestCacheStore.shared.revalidateIfNeeded(
-                        accountId: expectedAccount,
-                        vault: live,
-                        lockedVaults: appModel.lockedVaults,
-                        api: appModel.api,
-                        expectedLang: nil,
-                        platforms: feedSpacePlatforms(for: live),
-                        privateSpaces: appModel.unlockedPrivateFeeds,
-                        force: true,
-                        isCurrentAccount: { appModel.accountId == expectedAccount },
-                        isStillEligible: {
-                            guard !appModel.viewOnly, let current = appModel.vault(vid) else { return false }
-                            return FeedDigestCacheEngine.isVaultEligible(current, lockedVaults: appModel.lockedVaults)
-                        }
-                    )
-                }
+            let isHere: @MainActor () -> Bool = {
+                !Task.isCancelled && feedRefreshToken == token && model.accountId == expectedAccount
+                    && openReadableVault?.id == expectedScopeVaultId && filter.feeds == expectedFeedsFlag
             }
-            guard !Task.isCancelled, feedRefreshToken == token, model.accountId == expectedAccount,
-                  openReadableVault?.id == expectedScopeVaultId, filter.feeds == expectedFeedsFlag else { return }
-            startFeedAgain()
-            feedRefreshes += 1
+            guard isHere() else { return }
+            rankFeedFromTheTop()
             if !checked {
                 model.say("Couldn't check for new posts. Showing what's on this device.")
             } else {
                 model.say(cleared > 0 ? "Refreshed feed · cleared \(cleared) read" : "Feed refreshed")
             }
+            await rankFeedByServer(isHere: isHere)
         }
+    }
+
+    /// The feeds shown that have summaries and learn from what's read.
+    private var feedVaultsWithAi: [Vault] {
+        (openReadableVault.map { [$0] } ?? (filter.feeds ? model.vaults.filter(\.isFeedSpace) : []))
+            .filter { FeedDigestCacheEngine.isVaultEligible($0, lockedVaults: model.lockedVaults) }
+    }
+
+    /// Refresh and Sync feeds: the posts read go, and the rest are ranked by what's known here, from the top.
+    private func rankFeedFromTheTop() {
+        rankFeedAgain()
+        startFeedAgain()
+        FeedSignalsStore.shared.startPassRound(baseFeedSpaceItems.map(\.card.id))
+        scrollState.offset = 0
+        feedRefreshes += 1
+    }
+
+    private func rankFeedAgain() {
+        guard let profile = FeedInteractionsStore.shared.cachedProfile(accountId: model.accountId) else { return }
+        FeedDigestCacheStore.shared.rankAgain(accountId: model.accountId, vaultIds: feedVaultsWithAi.map(\.id), profile: profile)
+    }
+
+    /// Then by what the server says, once it has for every space, unless someone is already reading: then that counts the
+    /// next time.
+    private func rankFeedByServer(isHere: @MainActor () -> Bool) async {
+        guard !model.viewOnly else { return }
+        let appModel = model, account = model.accountId
+        await FeedSignalsStore.shared.settle()
+        guard isHere() else { return }
+        if filter.feeds, openReadableVault == nil { await FeedDigestCacheStore.shared.revalidateAllFeeds(model: appModel, force: true) }
+        for vault in feedVaultsWithAi {
+            guard isHere() else { return }
+            let id = vault.id
+            guard let live = appModel.vault(id), FeedDigestCacheEngine.isVaultEligible(live, lockedVaults: appModel.lockedVaults) else { continue }
+            await FeedDigestCacheStore.shared.revalidateIfNeeded(
+                accountId: account,
+                vault: live,
+                lockedVaults: appModel.lockedVaults,
+                api: appModel.api,
+                expectedLang: nil,
+                platforms: feedSpacePlatforms(for: live),
+                privateSpaces: appModel.unlockedPrivateFeeds,
+                force: true,
+                isCurrentAccount: { appModel.accountId == account },
+                isStillEligible: {
+                    guard !appModel.viewOnly, let current = appModel.vault(id) else { return false }
+                    return FeedDigestCacheEngine.isVaultEligible(current, lockedVaults: appModel.lockedVaults)
+                }
+            )
+        }
+        if isHere(), scrollState.offset <= 40, window.openEntry == nil { rankFeedAgain() }
     }
 
     @MainActor
@@ -815,10 +834,12 @@ struct JournalView: View {
                 guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
                       !model.viewOnly, !model.lockedVaults.contains(vaultId) else { return }
                 await model.sync?.sync()
-                guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
-                      !model.lockedVaults.contains(vaultId) else { return }
-                startFeedAgain()
-                feedRefreshes += 1
+                let isHere: @MainActor () -> Bool = {
+                    !Task.isCancelled && feedSyncToken == token && model.accountId == expectedAccount
+                        && openReadableVault?.id == vaultId && !model.lockedVaults.contains(vaultId)
+                }
+                guard isHere() else { return }
+                rankFeedFromTheTop()
                 if syncable.isEmpty {
                     model.say("No active RSS feeds to sync")
                 } else if totalImported > 0 {
@@ -828,6 +849,7 @@ struct JournalView: View {
                 } else {
                     model.say("Feeds are up to date")
                 }
+                await rankFeedByServer(isHere: isHere)
             } catch {
                 guard !Task.isCancelled, feedSyncToken == token, model.accountId == expectedAccount, openReadableVault?.id == vaultId,
                       !model.lockedVaults.contains(vaultId) else { return }
@@ -1130,7 +1152,16 @@ struct JournalView: View {
                     settings: openSettings ?? vaultById[card.vaultId]?.chat?.feed
                 ) != nil
             },
-            embeddings: { ranking.embeddings }
+            embeddings: { ranking.embeddings },
+            passes: {
+                // The other views, and a list by time, keep their own order.
+                guard mode == .forYou, sortTimes == nil else { return [:] }
+                let saved = FeedInteractionsStore.shared.savedMap(accountId: model.accountId)
+                let votes = FeedInteractionsStore.shared.votesMap(accountId: model.accountId)
+                return FeedPassStore.shared.passes(accountId: model.accountId).filter { id, _ in
+                    !model.isFeedCardRead(id) && saved[id] == nil && votes[id] != 1
+                }
+            }
         )
         let ids: [String]
         if mode == .visual {
@@ -1836,6 +1867,7 @@ struct JournalView: View {
             // Where the page is: on a Mac by the entry at its reading line, as the web's; elsewhere by how far
             // it's scrolled.
             .onScrollGeometryChange(for: RailPlace.Geometry.self) { RailPlace.Geometry($0) } action: { _, g in
+                watchForPasses(g)
                 let ids = visible.map(\.card.id)
                 #if os(macOS)
                 railPlace.update(g, ids: ids, first: chat ? all.count - visible.count : 0, count: all.count, rows: places.rows)
@@ -1855,6 +1887,8 @@ struct JournalView: View {
                 let g = RailPlace.Geometry(context.geometry)
                 KeptPlaces.keep(placeKey, ids: visible.map(\.card.id), rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat, atRest: true)
             }
+            .onChange(of: feedStories.version) { _, _ in scrollState.watchAfresh() }
+            .onChange(of: feedRefreshes) { _, _ in withAnimation(nil) { proxy.scrollTo(StreamPlaces.space, anchor: .top) } }
             .railInsteadOfBar()
             .scrollDismissesKeyboard(.interactively)
             // A round button back to the newest entries, as the web's `ScrollJump`: once the list is more than
@@ -2496,7 +2530,30 @@ struct JournalView: View {
     }
 
     /// Posts passed over say something about taste only where the list is ranked by it.
-    private var tracksFeedSkips: Bool { [.forYou, .highSignal, .explore].contains(effectiveFeedViewMode) }
+    private var tracksFeedSkips: Bool {
+        isFeedSpaceStream && [.forYou, .highSignal, .explore].contains(effectiveFeedViewMode)
+            && feedReadFilter != .read && !feedSavedOnly && !feedPinnedOnly
+    }
+
+    /// Counts the posts scrolled past without being opened. By where the rows are, as a list lets go of one for other reasons too.
+    private func watchForPasses(_ g: RailPlace.Geometry) {
+        scrollState.offset = g.offset
+        guard tracksFeedSkips, window.openEntry == nil, window.page == .journal(filter), g.height > 0 else { return }
+        let screen = Double(g.offset)...Double(g.offset + g.height)
+        let rows = places.rows.mapValues { Double($0.minY)...Double($0.maxY) }
+        for id in scrollState.passes.step(rows: rows, screen: screen, nowMs: Repository.milliseconds()) {
+            guard let card = model.card(id), openReadableVault?.id == card.vaultId || filter.feeds,
+                  FeedSignalsStore.canTrackCard(
+                      card, vault: model.vault(card.vaultId), viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring
+                  ) else { continue }
+            let appModel = model, account = model.accountId
+            let isNew = FeedSignalsStore.shared.queue(
+                accountId: account, cardId: id, vaultId: card.vaultId, signal: "skip", api: appModel.api,
+                isCurrentAccount: { appModel.accountId == account }
+            )
+            if isNew { FeedPassStore.shared.note(accountId: account, card: card) }
+        }
+    }
 
     @ViewBuilder
     private func feedRow(_ card: Card) -> some View {
@@ -2575,32 +2632,6 @@ struct JournalView: View {
             },
             onSelect: place == .latest ? { picked = [card.id] } : nil
         )
-        .onAppear {
-            guard tracksFeedSkips, place == .alone || place == .story,
-                  FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
-            feedCardVisibleSince[card.id] = Repository.milliseconds()
-        }
-        .onDisappear {
-            guard let appearedAt = feedCardVisibleSince.removeValue(forKey: card.id),
-                  tracksFeedSkips,
-                  window.page == .journal(filter),
-                  (openReadableVault?.id == card.vaultId || filter.feeds),
-                  window.openEntry != card.id,
-                  !FeedSignalsStore.shared.isEngaged(cardId: card.id),
-                  FeedSignalsStore.canTrackCard(card, vault: cardVault, viewOnly: model.viewOnly, lockedVaults: model.lockedVaults, keyring: model.repo.keyring) else { return }
-            let visibleMs = Repository.milliseconds() - appearedAt
-            if visibleMs >= FeedSignalsStore.skipVisibleMinMs {
-                let appModel = model
-                FeedSignalsStore.shared.queue(
-                    accountId: accId,
-                    cardId: card.id,
-                    vaultId: card.vaultId,
-                    signal: "skip",
-                    api: appModel.api,
-                    isCurrentAccount: { appModel.accountId == accId }
-                )
-            }
-        }
     }
 
     private func batchUnitRow(
@@ -3460,6 +3491,11 @@ final class JournalScrollState {
     var viewportHeight: CGFloat = 0
     var beforeResize = BeforeResize()
     var isScrolling = false
+    /// How far down the page is.
+    var offset: CGFloat = 0
+    var passes = FeedPassTracker()
+
+    func watchAfresh() { passes.reset(nowMs: Repository.milliseconds()) }
 }
 
 /// Non-observable scroll-frame bookkeeping so geometry updates don't re-evaluate `JournalView.body`.

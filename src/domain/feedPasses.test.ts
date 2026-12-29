@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_FEED_TASTE_PROFILE, groupAndRankFeedCards, type FeedCardAi } from './feedDigest';
 import { feedCommentCount, feedPassPenalty, isFeedPassRevived, type FeedPass } from './feedPasses';
-import type { NoteCard } from './types';
+import type { CardFeedSource, NoteCard } from './types';
 
 const NOW = Date.parse('2026-12-30T12:00:00Z');
 const HOUR = 3_600_000;
@@ -43,6 +46,16 @@ function rank(cards: NoteCard[], qualities: Record<string, number>, passes: Reco
   return groupAndRankFeedCards(cards, map, NO_SERENDIPITY, new Map(Object.entries(votes)), NOW, { passes: new Map(Object.entries(passes)) });
 }
 const ids = (clusters: ReturnType<typeof rank>) => clusters.map((c) => c.primary.card.id);
+
+const vectors = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../spec/vectors/feed-passes.json'), 'utf8')) as {
+  cases: { name: string; pass: FeedPass; feed: CardFeedSource; expected: { delta: number; text: string } | null }[];
+};
+
+describe('feedPassPenalty (spec/vectors/feed-passes.json)', () => {
+  it.each(vectors.cases)('$name', (c) => {
+    expect(feedPassPenalty(c.pass, c.feed)).toEqual(c.expected);
+  });
+});
 
 describe('feedPassPenalty', () => {
   it('takes more off each time, up to three', () => {

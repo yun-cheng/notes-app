@@ -42,7 +42,7 @@ class FeedStoriesTest {
     @Serializable
     private data class CaseSpec(
         val name: String, val profile: String, val label: String? = null, val highSignalOnly: Boolean = false,
-        val explore: Boolean = false, val expected: List<StorySpec>,
+        val explore: Boolean = false, val passes: Map<String, FeedPass> = emptyMap(), val expected: List<StorySpec>,
     )
 
     @Serializable
@@ -110,9 +110,9 @@ class FeedStoriesTest {
 
     @Test
     fun ranksAndGroupsAsTheWebDoes() {
-        assertTrue(spec.cases.isNotEmpty())
+        assertTrue(spec.cases.any { it.passes.isNotEmpty() })
         for (c in spec.cases) {
-            val got = stories(c.profile, FeedStories.Options(c.label, c.highSignalOnly, c.explore)).map { s ->
+            val got = stories(c.profile, FeedStories.Options(c.label, c.highSignalOnly, c.explore, passes = c.passes)).map { s ->
                 StorySpec(
                     s.id, s.headline, s.score, s.items.map { i -> ItemSpec(i.card.id, i.score, i.reasons.map { it.text }) },
                     s.labels, s.platforms, s.exploratory,

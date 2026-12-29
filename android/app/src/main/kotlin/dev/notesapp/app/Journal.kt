@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.repeatOnLifecycle
 import dev.notesapp.core.Board
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
@@ -354,6 +355,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var refreshingFeed by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(false) }
     var syncingFeeds by remember(openReadableId, model.accountId) { mutableStateOf(false) }
     var feedRefreshSeq by remember(openReadableId, isAllFeedsView, model.accountId) { mutableIntStateOf(0) }
+    /** Counts the times a refresh ranked the feed, each of which starts it at the top. */
+    var feedRankedSeq by remember(openReadableId, isAllFeedsView, model.accountId) { mutableIntStateOf(0) }
+    val readingOnSlack = with(LocalDensity.current) { 40.dp.toPx() }
+    val feedReadingOn = remember(openReadableId, isAllFeedsView, model.accountId) { FeedReadingOn(readingOnSlack) }
     // Picked on a post.
     var pickedCategory by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf(keptFilters.category) }
     var pickedTag by remember(openReadableId, isAllFeedsView, model.accountId) { mutableStateOf<String?>(null) }
@@ -425,7 +430,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
 
-    suspend fun loadSummaries(force: Boolean = false) {
+    suspend fun loadSummaries(force: Boolean = false, keepsOrder: () -> Boolean = { false }) {
         if (!inFeedView || !feedCanInteractEarly) return
         FeedInteractionsStore.ensureHydrated(
             accountId = model.accountId,
@@ -437,6 +442,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             isVaultAllowed = model::mayUseFeedAi,
             mayPersist = model::mayKeepFeedAi,
             privateSpaces = { model.unlockedPrivateFeeds },
+            keepsOrder = keepsOrder,
         )
     }
     LaunchedEffect(openReadableId, isAllFeedsView, model.accountId, inFeedView, model.viewOnly, feedCanInteractEarly, feedProfileLang, feedSpaceSummaryLang, feedPrivateSpaces) {
@@ -742,7 +748,23 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             val snap = remember(openReadableId, model.accountId, explicitProfileRev, feedRefreshSeq, ordersRev) {
                 FeedInteractionsStore.rankingSnapshotOf(model.accountId, openReadableId)
             }
-            val ranking = remember(all, feedMode, snap, feedCardAiById, vaultById, feedSettings, selectedTopic) {
+            val view = listOf(
+                feedMode, readFilter, readSort, savedOnly, pinnedOnly, timeRange, selectedSourceKey, selectedTopic, genderFilter,
+                pickedCategory, pickedTag, effectiveShowSensitive, query.trim(), snap.nowMs,
+            ).joinToString("|")
+            val ready = !feedCanInteract || FeedInteractionsStore.isHydrated(model.accountId, openReadableId)
+            val orderKey = "${model.accountId}:${openReadableId ?: "all"}"
+            // Taken as the order is made, so scrolling past a post moves nothing until the feed is ranked again.
+            val lowersPassed = feedMode == FeedNewsroomMode.FOR_YOU && sortTimes == null
+            val passes = remember(orderKey, view, ready, ordersRev, lowersPassed) {
+                if (!lowersPassed) emptyMap() else FeedOrders.passes(orderKey, view) {
+                    FeedPassStore.toRank(
+                        model.accountId, model.readFeedIds,
+                        FeedInteractionsStore.savedIds(model.accountId), FeedInteractionsStore.votesSnapshot(model.accountId),
+                    )
+                }
+            }
+            val ranking = remember(all, feedMode, snap, feedCardAiById, vaultById, feedSettings, selectedTopic, passes) {
                 val (muted, shown) = all.map { it.card }.partition { c ->
                     dev.notesapp.core.FeedDisplay.feedMuteReason(c, feedSettings ?: vaultById[c.vaultId]?.chat?.feed) != null
                 }
@@ -753,15 +775,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         explore = feedMode == FeedNewsroomMode.EXPLORE,
                         picksFromOutside = feedMode == FeedNewsroomMode.FOR_YOU && selectedTopic == null,
                         vectors = FeedInteractionsStore.vectorsSnapshot(model.accountId),
+                        passes = passes,
                     ),
                 ) to muted
             }
-            val view = listOf(
-                feedMode, readFilter, readSort, savedOnly, pinnedOnly, timeRange, selectedSourceKey, selectedTopic, genderFilter,
-                pickedCategory, pickedTag, effectiveShowSensitive, query.trim(), snap.nowMs,
-            ).joinToString("|")
-            val ready = !feedCanInteract || FeedInteractionsStore.isHydrated(model.accountId, openReadableId)
-            val stories = remember(ranking, view, ready) { FeedOrders.keep("${model.accountId}:${openReadableId ?: "all"}", view, ranking.first, ready) }
+            val stories = remember(ranking, view, ready) { FeedOrders.keep(orderKey, view, ranking.first, ready, passes) }
             val byId = remember(all) { all.associateBy { it.card.id } }
             all = remember(stories, ranking, byId, sortTimes, feedMode) {
                 val ordered = if (sortTimes == null) stories else FeedStories.byTime(stories, sortTimes)
@@ -791,6 +809,32 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
 
+    /** Refresh and Sync feeds: the posts read go, and the rest are ranked by what's known here, from the top. */
+    fun rankFeedFromTheTop(accId: String) {
+        model.refreshFeedSessionReadSnapshot(feedScopeKey)
+        FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
+        FeedSignalCollector.startPassRound(accId) { isAllFeedsView || model.index.byId[it]?.vaultId == openReadableId }
+        timeTick = System.currentTimeMillis()
+        feedRankedSeq++
+        feedRefreshSeq++
+        model.feedRefreshes++
+        feedReadingOn.start()
+    }
+
+    /** Then by what the server says, unless someone is already reading: then that counts the next time. */
+    suspend fun rankFeedByServer(accId: String) {
+        FeedSignalCollector.settle(accId, model.api, model.scope)
+        if (model.accountId != accId) return
+        var ranks = false
+        loadSummaries(force = true) {
+            // A post being opened as the answer comes hasn't taken the feed off the screen yet.
+            val readsOn = feedReadingOn.isFurtherDown() || model.page is Page.FeedPost
+            ranks = !readsOn
+            readsOn
+        }
+        if (ranks && model.accountId == accId) feedRankedSeq++
+    }
+
     fun handleRefreshFeedView() {
         if (refreshingFeed) return
         val accId = model.accountId
@@ -805,13 +849,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 } catch (_: Exception) {
                 }
                 if (model.accountId != accId) return@launch
-                loadSummaries(force = true)
-                if (model.accountId != accId) return@launch
-                model.refreshFeedSessionReadSnapshot(feedScopeKey)
-                FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
-                timeTick = System.currentTimeMillis()
-                feedRefreshSeq++
-                model.feedRefreshes++
+                rankFeedFromTheTop(accId)
                 val failed = model.sync?.status?.value?.couldNotSync == true
                 model.say(
                     when {
@@ -820,6 +858,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                         else -> "Feed refreshed"
                     },
                 )
+                rankFeedByServer(accId)
             } finally {
                 if (model.accountId == accId) refreshingFeed = false
             }
@@ -856,19 +895,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 } catch (_: Exception) {
                 }
                 if (model.accountId != accId) return@launch
-                loadSummaries(force = true)
-                if (model.accountId != accId) return@launch
-                model.refreshFeedSessionReadSnapshot(feedScopeKey)
-                FeedInteractionsStore.refreshRankingSnapshot(accId, openReadableId)
-                timeTick = System.currentTimeMillis()
-                feedRefreshSeq++
-                model.feedRefreshes++
+                rankFeedFromTheTop(accId)
                 val msg = when {
                     failed > 0 && imported == 0 -> "Could not sync ${if (failed == active.size) "feeds" else "$failed of ${active.size} feeds"}."
                     imported > 0 -> "Synced ${active.size} ${if (active.size == 1) "feed" else "feeds"} · $imported new ${if (imported == 1) "post" else "posts"}"
                     else -> "Feeds are up to date"
                 }
                 model.say(msg)
+                rankFeedByServer(accId)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1350,10 +1384,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     DisposableEffect(list) { onDispose { model.feedAtTop = true } }
                 }
                 if (inFeedView) {
-                    // A new filter or sort starts at the top: the list would otherwise stay on the post it was at, with what the filter let in above it.
+                    // A new filter or sort, and a refresh, start at the top: the list would otherwise stay on the post it was at, with what the filter let in above it.
                     val narrowedBy = listOf(
                         feedMode, readFilter, readSort, latestSort, savedOnly, pinnedOnly, timeRange, selectedSourceKey, selectedTopic,
-                        genderFilter, pickedCategory, pickedTag, showSensitive,
+                        genderFilter, pickedCategory, pickedTag, showSensitive, feedRankedSeq,
                     )
                     val lastNarrowedBy = remember(list, feedScopeKey, model.accountId) { arrayOf(narrowedBy) }
                     SideEffect {
@@ -1404,18 +1438,25 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val rows = (if (hasMoreHeader) 1 else 0) + scheduledRowCount + (if (hasTopCards) 1 else 0) + dayUnits.sumOf { (if (showDayHeaders) 1 else 0) + it.second.size }
                 val latestRowOf by androidx.compose.runtime.rememberUpdatedState(rowOf)
                 val latestRows by androidx.compose.runtime.rememberUpdatedState(rows)
-                // Scroll-skip tracker for For You Feed Spaces: tracks feed cards visible >= 1.5s that scroll off the top without engagement.
-                val rowToCard = remember(rowOf, visible) {
-                    val cardById = visible.associateBy { it.card.id }
-                    val map = HashMap<Int, dev.notesapp.core.Card>(rowOf.size)
-                    for ((cid, rIdx) in rowOf) {
-                        cardById[cid]?.card?.takeIf { it.feed != null }?.let { map[rIdx] = it }
+                if (inFeedView) {
+                    DisposableEffect(list, feedReadingOn) {
+                        feedReadingOn.attach(list) { key -> (key as? String)?.let { latestRowOf[it] } }
+                        onDispose { feedReadingOn.detach(list) }
                     }
-                    map
+                    LaunchedEffect(list, feedReadingOn) {
+                        snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { feedReadingOn.follow() }
+                    }
                 }
-                val latestRowToCard by androidx.compose.runtime.rememberUpdatedState(rowToCard)
+                // Posts on screen for 1.5 s that then leave past the top unopened: For You lowers them from the next refresh.
+                val feedPostById = remember(rowOf, visible) {
+                    if (inFeedView) visible.mapNotNull { it.card.takeIf { c -> c.feed != null } }.associateBy { it.id } else emptyMap()
+                }
+                val feedPostRows = remember(rowOf, feedPostById) { rowOf.keys.filter { it in feedPostById } }
+                val latestFeedPostById by androidx.compose.runtime.rememberUpdatedState(feedPostById)
+                val latestFeedPostRows by androidx.compose.runtime.rememberUpdatedState(feedPostRows)
                 val latestOpenVault by androidx.compose.runtime.rememberUpdatedState(openReadableVault)
                 val latestVaultById by androidx.compose.runtime.rememberUpdatedState(vaultById)
+                val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
                 LaunchedEffect(
                     openReadableId,
                     isAllFeedsView,
@@ -1434,57 +1475,49 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     pickedCategory,
                     pickedTag,
                     feedRefreshSeq,
+                    lifecycle,
                 ) {
                     if (!inFeedView || feedMode == FeedNewsroomMode.STREAM || feedMode == FeedNewsroomMode.VISUAL || !feedCanInteract) return@LaunchedEffect
-                    val seenSince = HashMap<String, Long>()
-                    val qualified = HashMap<String, dev.notesapp.core.Card>()
+                    if (savedOnly || pinnedOnly || readFilter == FeedReadFilter.READ) return@LaunchedEffect
                     val accId = model.accountId
-                    snapshotFlow {
-                        val info = list.layoutInfo
-                        val vh = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
-                        val visIds = HashMap<String, Int>()
-                        for (itemInfo in info.visibleItemsInfo) {
-                            val c = latestRowToCard[itemInfo.index] ?: continue
-                            val itemTop = maxOf(itemInfo.offset, info.viewportStartOffset)
-                            val itemBot = minOf(itemInfo.offset + itemInfo.size, info.viewportEndOffset)
-                            val visPx = (itemBot - itemTop).coerceAtLeast(0)
-                            val enough = if (itemInfo.size > 0) {
-                                visPx * 100 >= itemInfo.size * 40 || visPx * 100 >= vh * 50
-                            } else false
-                            if (enough) visIds[c.id] = itemInfo.index
-                        }
-                        Triple(list.firstVisibleItemIndex, visIds, System.currentTimeMillis())
-                    }.collect { (firstVisIdx, visIds, nowMs) ->
-                        // Drop brief views that left the viewport before qualifying so scrolling back later doesn't false-skip.
-                        seenSince.keys.retainAll { it in visIds || it in qualified }
-                        for ((cid, rIdx) in visIds) {
-                            val started = seenSince.getOrPut(cid) { nowMs }
-                            if (nowMs - started >= FeedSignalCollector.SKIP_VISIBLE_MIN_MS && cid !in qualified) {
-                                latestRowToCard[rIdx]?.let { c -> qualified[cid] = c }
-                            }
-                        }
-                        val iter = qualified.entries.iterator()
-                        while (iter.hasNext()) {
-                            val (cid, c) = iter.next()
-                            val curIdx = latestRowOf[cid]
-                            if (curIdx == null) {
-                                iter.remove()
-                                seenSince.remove(cid)
-                            } else if (cid !in visIds && curIdx < firstVisIdx) {
-                                iter.remove()
-                                seenSince.remove(cid)
-                                if (!FeedSignalCollector.isEngaged(accId, cid)) {
-                                    FeedSignalCollector.track(
+                    val api = model.api
+                    // Started again each time the app comes back: time away from it isn't time on screen.
+                    lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                        val tracker = FeedPassTracker()
+                        try {
+                            snapshotFlow {
+                                val info = list.layoutInfo
+                                val vh = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                                val onScreen = HashMap<String, Boolean>()
+                                var firstRow = -1
+                                for (itemInfo in info.visibleItemsInfo) {
+                                    val itemTop = maxOf(itemInfo.offset, info.viewportStartOffset)
+                                    val itemBot = minOf(itemInfo.offset + itemInfo.size, info.viewportEndOffset)
+                                    val visPx = itemBot - itemTop
+                                    if (visPx <= 0) continue
+                                    if (firstRow < 0) firstRow = itemInfo.index
+                                    val id = itemInfo.key as? String ?: continue
+                                    if (id in latestFeedPostById) onScreen[id] = visPx * 100 >= itemInfo.size * 40 || visPx * 100 >= vh * 50
+                                }
+                                Triple(firstRow, onScreen, latestFeedPostRows)
+                            }.collect { (firstRow, onScreen, postRows) ->
+                                for (id in tracker.look(postRows, onScreen, System.currentTimeMillis()) { (latestRowOf[it] ?: Int.MAX_VALUE) < firstRow }) {
+                                    val c = latestFeedPostById[id] ?: continue
+                                    FeedSignalCollector.trackPassed(
                                         accountId = accId,
                                         card = c,
                                         vault = latestOpenVault ?: latestVaultById[c.vaultId],
                                         viewOnly = model.viewOnly,
-                                        signal = "skip",
-                                        api = model.api,
+                                        read = id in model.readFeedIds,
+                                        mayStore = model.mayKeepFeedAi(c.vaultId),
+                                        api = api,
                                         scope = model.scope,
                                     )
                                 }
                             }
+                        } finally {
+                            // The app may not be back to send what's waiting.
+                            model.scope.launch(kotlinx.coroutines.Dispatchers.IO) { FeedSignalCollector.flushNow(accId, api) }
                         }
                     }
                 }

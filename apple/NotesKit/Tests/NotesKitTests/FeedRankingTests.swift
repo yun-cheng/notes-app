@@ -26,7 +26,7 @@ import Testing
             let id: String, headline: String, score: Int, posts: [Item], labels: [String], platforms: [String], exploratory: Bool
         }
         struct Case: Decodable {
-            let name: String, profile: String, label: String?, highSignalOnly: Bool?, explore: Bool?, expected: [Story]
+            let name: String, profile: String, label: String?, highSignalOnly: Bool?, explore: Bool?, passes: [String: FeedPass]?, expected: [Story]
         }
         struct Kept: Decodable { let profile: String, shown: [String], expected: [String] }
         struct Timed: Decodable { let profile: String, times: [String: Int64], expected: [String] }
@@ -41,7 +41,7 @@ import Testing
         nowMs = Int64(try Date(spec.nowIso, strategy: .iso8601).timeIntervalSince1970 * 1000)
     }
 
-    private func stories(_ name: String, label: String? = nil, highSignalOnly: Bool = false, explore: Bool = false) throws -> [FeedStory] {
+    private func stories(_ name: String, label: String? = nil, highSignalOnly: Bool = false, explore: Bool = false, passes: [String: FeedPass] = [:]) throws -> [FeedStory] {
         let p = try #require(spec.profiles[name])
         let profile = FeedTasteProfile(
             interestPrompt: p.interestPrompt ?? "", labelWeights: p.labelWeights ?? [:], authorWeights: p.authorWeights ?? [:],
@@ -74,7 +74,8 @@ import Testing
             cards, ai: ai, profile: profile, votes: spec.cards.reduce(into: [:]) { $0[$1.id] = $1.vote }, nowMs: nowMs,
             options: FeedRanking.Options(
                 label: label, highSignalOnly: highSignalOnly, explore: explore,
-                vectors: spec.cards.reduce(into: [:]) { $0[$1.id] = PhotoVision.decodeEmbedding($1.vector) }
+                vectors: spec.cards.reduce(into: [:]) { $0[$1.id] = PhotoVision.decodeEmbedding($1.vector) },
+                passes: passes
             )
         )
     }
@@ -84,7 +85,9 @@ import Testing
     @Test func ranksAndGroupsAsTheWebDoes() throws {
         #expect(!spec.cases.isEmpty)
         for c in spec.cases {
-            let got = try stories(c.profile, label: c.label, highSignalOnly: c.highSignalOnly ?? false, explore: c.explore ?? false).map { s in
+            let got = try stories(
+                c.profile, label: c.label, highSignalOnly: c.highSignalOnly ?? false, explore: c.explore ?? false, passes: c.passes ?? [:]
+            ).map { s in
                 Vectors.Story(
                     id: s.id, headline: s.headline, score: s.score,
                     posts: ([s.primary] + s.related).map { .init(id: $0.card.id, score: $0.score, reasons: $0.reasons.map(\.text)) },

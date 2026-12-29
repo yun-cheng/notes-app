@@ -1,0 +1,244 @@
+{
+ "$schemaVersion": 1,
+ "$description": "What scrolling past a feed post without opening it takes off its score in For You. Expected values come from src/domain/feedPasses.ts; web, NotesKit and Android :core all run them. `feed` is the post as it is now, `pass.comments` how many comments it had when last passed.",
+ "cases": [
+  {
+   "name": "never passed",
+   "pass": {
+    "times": 0,
+    "comments": null
+   },
+   "feed": {
+    "platform": "rss",
+    "externalId": "r"
+   },
+   "expected": null
+  },
+  {
+   "name": "once",
+   "pass": {
+    "times": 1,
+    "comments": null
+   },
+   "feed": {
+    "platform": "rss",
+    "externalId": "r"
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  },
+  {
+   "name": "twice",
+   "pass": {
+    "times": 2,
+    "comments": null
+   },
+   "feed": {
+    "platform": "rss",
+    "externalId": "r"
+   },
+   "expected": {
+    "delta": -35,
+    "text": "Scrolled past twice"
+   }
+  },
+  {
+   "name": "three times",
+   "pass": {
+    "times": 3,
+    "comments": null
+   },
+   "feed": {
+    "platform": "rss",
+    "externalId": "r"
+   },
+   "expected": {
+    "delta": -120,
+    "text": "Scrolled past 3 times or more"
+   }
+  },
+  {
+   "name": "more changes nothing",
+   "pass": {
+    "times": 9,
+    "comments": null
+   },
+   "feed": {
+    "platform": "rss",
+    "externalId": "r"
+   },
+   "expected": {
+    "delta": -120,
+    "text": "Scrolled past 3 times or more"
+   }
+  },
+  {
+   "name": "19 new comments aren't many",
+   "pass": {
+    "times": 1,
+    "comments": 10
+   },
+   "feed": {
+    "platform": "dcard",
+    "externalId": "d",
+    "dcardCommentCount": 29
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  },
+  {
+   "name": "20 new comments take one time off",
+   "pass": {
+    "times": 1,
+    "comments": 10
+   },
+   "feed": {
+    "platform": "dcard",
+    "externalId": "d",
+    "dcardCommentCount": 30
+   },
+   "expected": null
+  },
+  {
+   "name": "20 new comments, passed twice",
+   "pass": {
+    "times": 2,
+    "comments": 10
+   },
+   "feed": {
+    "platform": "dcard",
+    "externalId": "d",
+    "dcardCommentCount": 30
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  },
+  {
+   "name": "20 new comments, passed more than three times",
+   "pass": {
+    "times": 9,
+    "comments": 10
+   },
+   "feed": {
+    "platform": "ptt",
+    "externalId": "p",
+    "pttCommentCount": 30
+   },
+   "expected": {
+    "delta": -35,
+    "text": "Scrolled past twice"
+   }
+  },
+  {
+   "name": "a busy post needs half as many again",
+   "pass": {
+    "times": 1,
+    "comments": 200
+   },
+   "feed": {
+    "platform": "ptt",
+    "externalId": "p",
+    "pttCommentCount": 299
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  },
+  {
+   "name": "a busy post with half as many again",
+   "pass": {
+    "times": 1,
+    "comments": 200
+   },
+   "feed": {
+    "platform": "ptt",
+    "externalId": "p",
+    "pttCommentCount": 300
+   },
+   "expected": null
+  },
+  {
+   "name": "an odd number of comments is halved, not rounded",
+   "pass": {
+    "times": 1,
+    "comments": 41
+   },
+   "feed": {
+    "platform": "ptt",
+    "externalId": "p",
+    "pttCommentCount": 61
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  },
+  {
+   "name": "from none to 20",
+   "pass": {
+    "times": 1,
+    "comments": 0
+   },
+   "feed": {
+    "platform": "ptt",
+    "externalId": "p",
+    "pttCommentCount": 20
+   },
+   "expected": null
+  },
+  {
+   "name": "comments not known then",
+   "pass": {
+    "times": 1,
+    "comments": null
+   },
+   "feed": {
+    "platform": "ptt",
+    "externalId": "p",
+    "pttCommentCount": 500
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  },
+  {
+   "name": "comments not known now",
+   "pass": {
+    "times": 1,
+    "comments": 5
+   },
+   "feed": {
+    "platform": "rss",
+    "externalId": "r"
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  },
+  {
+   "name": "fewer comments than before",
+   "pass": {
+    "times": 1,
+    "comments": 50
+   },
+   "feed": {
+    "platform": "ptt",
+    "externalId": "p",
+    "pttCommentCount": 3
+   },
+   "expected": {
+    "delta": -12,
+    "text": "Scrolled past once"
+   }
+  }
+ ]
+}

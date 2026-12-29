@@ -460,16 +460,19 @@ public enum FeedRanking {
         /// For You's few picks from outside the reader's taste. One topic's posts have none.
         public var picksFromOutside = true
         public var vectors: [String: [Int8]] = [:]
+        /// Posts scrolled past unopened, which go lower. Left out by the views that don't lower them.
+        public var passes: [String: FeedPass] = [:]
 
         public init(
             label: String? = nil, highSignalOnly: Bool = false, explore: Bool = false, picksFromOutside: Bool = true,
-            vectors: [String: [Int8]] = [:]
+            vectors: [String: [Int8]] = [:], passes: [String: FeedPass] = [:]
         ) {
             self.label = label
             self.picksFromOutside = picksFromOutside
             self.highSignalOnly = highSignalOnly
             self.explore = explore
             self.vectors = vectors
+            self.passes = passes
         }
     }
 
@@ -512,7 +515,7 @@ public enum FeedRanking {
             scored.append(item)
         }
 
-        let stories = grouped(scored).sorted(by: storyOrder)
+        let stories = grouped(scored, passes: options.passes).sorted(by: storyOrder)
         if options.explore {
             return stories.map { story in
                 var story = story
@@ -522,7 +525,7 @@ public enum FeedRanking {
                 return story
             }
         }
-        return label.isEmpty && options.picksFromOutside ? withPicksFromOutside(stories, profile: profile) : stories
+        return label.isEmpty && options.picksFromOutside ? withPicksFromOutside(stories, profile: profile, passes: options.passes) : stories
     }
 
     private static func isLeftOutOfExplore(_ card: Card, ai: FeedCardAi?, vote: Int, profile: FeedTasteProfile, terms: Terms) -> Bool {
@@ -588,7 +591,7 @@ public enum FeedRanking {
         return a.latestAt != b.latestAt ? a.latestAt > b.latestAt : a.id < b.id
     }
 
-    private static func grouped(_ items: [RankedFeedItem]) -> [FeedStory] {
+    private static func grouped(_ items: [RankedFeedItem], passes: [String: FeedPass]) -> [FeedStory] {
         var groups: [(key: String, items: [RankedFeedItem])] = []
         var byKey: [String: [Int]] = [:]
         for item in items.sorted(by: newerFirst) {
@@ -602,12 +605,25 @@ public enum FeedRanking {
                 groups.append((key, [item]))
             }
         }
-        return groups.map { story($0.items, key: $0.items.count > 1 ? $0.key : "") }
+        return groups.map { story($0.items, key: $0.items.count > 1 ? $0.key : "", passes: passes) }
     }
 
-    private static func story(_ items: [RankedFeedItem], key: String) -> FeedStory {
+    /// What scrolling past a post takes off it. Not one that's liked or pinned.
+    private static func passPenalty(_ item: RankedFeedItem, passes: [String: FeedPass]) -> FeedRankReason? {
+        item.vote == 1 || item.card.pinnedAt != nil ? nil : passes[item.card.id]?.penalty(for: item.card.feed)
+    }
+
+    private static func story(_ items: [RankedFeedItem], key: String, passes: [String: FeedPass]) -> FeedStory {
         let ordered = items.sorted { $0.score != $1.score ? $0.score > $1.score : newerFirst($0, $1) }
-        let primary = ordered[0]
+        var primary = ordered[0]
+        // The whole story goes lower, not only the post shown for it: otherwise another post of it would take its place.
+        if let penalty = passPenalty(primary, passes: passes) {
+            let reasons = ([penalty] + primary.reasons.prefix(3)).enumerated()
+                .sorted { abs($0.element.delta) != abs($1.element.delta) ? abs($0.element.delta) > abs($1.element.delta) : $0.offset < $1.offset }
+            primary = RankedFeedItem(
+                card: primary.card, ai: primary.ai, score: primary.score + penalty.delta, reasons: reasons.map(\.element), vote: primary.vote
+            )
+        }
         var labels: [String] = [], labelKeys = Set<String>(), platforms: [String] = [], sources = Set<String>()
         for item in ordered {
             let raw = item.card.feed?.platform ?? "", platform = FeedDigest.supportedPlatforms.contains(raw) ? raw : "web"
@@ -635,15 +651,18 @@ public enum FeedRanking {
     }
 
     /// For You's few picks from outside the reader's taste, spread among the rest.
-    private static func withPicksFromOutside(_ stories: [FeedStory], profile: FeedTasteProfile) -> [FeedStory] {
+    private static func withPicksFromOutside(_ stories: [FeedStory], profile: FeedTasteProfile, passes: [String: FeedPass]) -> [FeedStory] {
         var share = profile.serendipity
         if share == 0.15, let budget = profile.readingBudget, let paced = pacedSerendipity(budget) { share = paced }
         share = (min(0.5, max(0, share)) * 100).rounded() / 100
-        guard share > 0, stories.count >= 6 else { return stories }
-        let count = Double(stories.count)
+        // Taken from, and spread over, the posts not scrolled past. Those passed are mostly at the end, where they'd leave nothing
+        // else to pick from, and a pick spaced out over them would end up below what's been seen.
+        let unpassed = passes.isEmpty ? stories : stories.filter { passPenalty($0.primary, passes: passes) == nil }
+        guard share > 0, unpassed.count >= 6 else { return stories }
+        let count = Double(unpassed.count)
         let wanted = max(1, min(4, Int(count * share)))
-        let main = min(stories.count, max(4, Int(count * (1 - share))))
-        let picked = stories[main...].filter { story in
+        let main = min(unpassed.count, max(4, Int(count * (1 - share))))
+        let picked = unpassed[main...].filter { story in
             let item = story.primary
             if item.vote == -1 { return false }
             if let ai = item.ai, ai.quality < 3 || ai.kind == "promo" || (profile.kindWeights[ai.kind] ?? 0) < 0 { return false }
@@ -656,7 +675,8 @@ public enum FeedRanking {
         }.prefix(wanted)
         guard !picked.isEmpty else { return stories }
         let ids = Set(picked.map(\.id)), base = stories.filter { !ids.contains($0.id) }
-        let step = min(max(2, Int(1 / max(0.1, share))), max(2, base.count / (picked.count + 1)))
+        let step = min(max(2, Int(1 / max(0.1, share))), max(2, (unpassed.count - picked.count) / (picked.count + 1)))
+        let lastUnpassed = unpassed.last { !ids.contains($0.id) }?.id
         var rest = picked.map { story in
             var story = story
             story.exploratory = true
@@ -666,8 +686,12 @@ public enum FeedRanking {
         for (i, story) in base.enumerated() {
             out.append(story)
             if (i + 1) % step == 0, let next = rest.popFirst() { out.append(next) }
+            if story.id == lastUnpassed {
+                out += rest
+                rest = []
+            }
         }
-        return out + rest
+        return out
     }
 
     /// More from outside for someone who reads a lot. Nil when nothing has been read yet.

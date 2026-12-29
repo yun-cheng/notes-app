@@ -59,6 +59,7 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.Doc
 import dev.notesapp.core.FeedDigest
 import dev.notesapp.core.FeedDisplay
+import dev.notesapp.core.FeedPass
 import dev.notesapp.core.FeedStories
 import dev.notesapp.core.FeedStory
 import dev.notesapp.core.FeedTasteProfile
@@ -76,21 +77,40 @@ enum class FeedCardPlace { ALONE, STORY, RELATED, WALL, LATEST }
 
 /**
  * The order each feed was first shown in, so opening a post, liking one or a sync never moves the others. Only in
- * memory, and forgotten as any private space locks.
+ * memory, and a private space's is forgotten as it locks.
  */
 object FeedOrders {
-    private val kept = HashMap<String, Pair<String, List<String>>>()
+    private class Kept(val view: String, val passes: Map<String, FeedPass>, val ids: List<String>)
 
-    /** Changes with each [forgetAll], for the list to rank again. */
+    private val kept = HashMap<String, Kept>()
+
+    /** Changes with each forgetting, for the list to rank again. */
     var generation by mutableIntStateOf(0)
         private set
 
-    /** [stories] in the order [feed]'s [view] was first shown in, which is this one if it's [ready] and has none yet. */
-    fun keep(feed: String, view: String, stories: List<FeedStory>, ready: Boolean): List<FeedStory> = synchronized(kept) {
-        val known = kept[feed]?.takeIf { it.first == view }?.second
+    /** The posts scrolled past that [feed]'s [view] was ranked with, so why a post is where it is stays too, or those of [now]. */
+    fun passes(feed: String, view: String, now: () -> Map<String, FeedPass>): Map<String, FeedPass> =
+        synchronized(kept) { kept[feed]?.takeIf { it.view == view }?.passes } ?: now()
+
+    /**
+     * [stories], ranked with [passes], in the order [feed]'s [view] was first shown in, which is this one if it's [ready]
+     * and has none yet.
+     */
+    fun keep(feed: String, view: String, stories: List<FeedStory>, ready: Boolean, passes: Map<String, FeedPass>): List<FeedStory> = synchronized(kept) {
+        val known = kept[feed]?.takeIf { it.view == view }?.ids
         if (known != null) return FeedStories.keepingOrder(stories, known)
-        if (ready && stories.isNotEmpty()) kept[feed] = view to stories.map { it.primary.card.id }
+        if (ready && stories.isNotEmpty()) kept[feed] = Kept(view, passes, stories.map { it.primary.card.id })
         stories
+    }
+
+    /** As [spaces] lock: their feeds, and their posts in the others, whose order someone may be reading. */
+    fun forgetSpaces(spaces: Set<String>, spaceOf: (String) -> String?) {
+        val stays = { id: String -> spaceOf(id)?.let { it !in spaces } == true }
+        synchronized(kept) {
+            kept.keys.removeAll { it.substringAfterLast(':') in spaces }
+            kept.replaceAll { _, order -> Kept(order.view, order.passes.filterKeys(stays), order.ids.filter(stays)) }
+        }
+        generation++
     }
 
     fun forgetAll() {

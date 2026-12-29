@@ -11,6 +11,7 @@ import dev.notesapp.core.Card
 import dev.notesapp.core.ConfiguredFeedSource
 import dev.notesapp.core.FeedBriefing
 import dev.notesapp.core.FeedCardAi
+import dev.notesapp.core.FeedPasses
 import dev.notesapp.core.FeedSignalEvent
 import dev.notesapp.core.FeedTasteProfile
 import dev.notesapp.core.ServerApi
@@ -24,8 +25,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -84,6 +87,7 @@ object FeedInteractionsStore {
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("feed_digest_cache", Context.MODE_PRIVATE)
+        FeedPassStore.init(context)
     }
 
     private fun prefKey(accountId: String): String = "cache:$accountId"
@@ -356,6 +360,7 @@ object FeedInteractionsStore {
      */
     fun prunePersistedScopes(accountId: String?, allowedVaultIds: Set<String>) {
         if (prefs == null || accountId.isNullOrBlank() || accountId == "local") return
+        FeedPassStore.prune(accountId, allowedVaultIds)
         synchronized(diskLock) {
             val existing = readPersistedBlobLocked(accountId) ?: return
             val filtered = existing.scopes.filterKeys { it in allowedVaultIds }
@@ -720,6 +725,8 @@ object FeedInteractionsStore {
         mayPersist: ((String) -> Boolean)? = null,
         /** The PIN, hidden and other people's Feed Spaces unlocked now, read again for each request. */
         privateSpaces: () -> List<String> = { emptyList() },
+        /** Asked as a forced answer comes: true leaves the order on screen as it is, for someone already reading on. */
+        keepsOrder: () -> Boolean = { false },
     ) {
         if (accountId.isNullOrBlank() || accountId == "local") return
         val trimmedVaultId = vaultId?.takeIf { it.isNotBlank() }
@@ -745,9 +752,11 @@ object FeedInteractionsStore {
             val startProfileEpoch: Long
             val startLangEpoch: Long
             val startEvictionEpoch: Long
+            val startPasses: Any
             val hadPriorCacheAtStart: Boolean
             synchronized(lock) {
                 val st = stateOf(accountId)
+                startPasses = FeedPassStore.session(accountId)
                 val cachedSpaceLang = st.scopeSummaryLangs[scopeKey]
                 val spaceLangMismatch = trimmedVaultId != null && cachedSpaceLang != null && cachedSpaceLang != normalizedSpaceLang
                 if (spaceLangMismatch) {
@@ -805,12 +814,14 @@ object FeedInteractionsStore {
             val failureKey = accountId to scopeKey
             synchronized(lock) { loadFailures -= failureKey }
             try {
+                val askedPrivate = privateSpaces()
                 val res = api.fetchFeedDigestState(
                     vaultId = trimmedVaultId,
                     limit = 250,
                     lang = FeedAutoSummarizeCache.canonicalDeviceLang(),
-                    privateSpaces = privateSpaces(),
+                    privateSpaces = askedPrivate,
                 )
+                val staysInOrder = needForcedRefetch && keepsOrder()
                 val filteredEnrichments = if (isVaultAllowed != null) {
                     res.enrichments.filter { it.vaultId.isBlank() || isVaultAllowed(it.vaultId) }
                 } else res.enrichments
@@ -837,6 +848,7 @@ object FeedInteractionsStore {
                 var scopeDisallowedNow = false
                 var persistScopeSnapshot: PersistedFeedScope? = null
                 var persistProfileSnapshot: FeedTasteProfile? = null
+                var ranksAnew = false
                 val fetchedAtNow = nowMsProvider()
                 synchronized(lock) {
                     val st = states[accountId]
@@ -906,6 +918,21 @@ object FeedInteractionsStore {
                                 if (cid !in touchedSaves) st.saved[cid] = ts
                             }
 
+                            res.passes?.let { passes ->
+                                val spaceOf = { cid: String -> resolveCardVault(cid, st.cardVaults[cid]) }
+                                FeedPassStore.takeServer(
+                                    accountId, startPasses,
+                                    // One opened or liked here since may not have reached the server yet.
+                                    passes.filterKeys { cardAllowed(spaceOf(it)) && !FeedSignalCollector.isEngaged(accountId, it) },
+                                    asked = { vid ->
+                                        if (trimmedVaultId != null) vid == trimmedVaultId
+                                        else vid == null || vid in askedPrivate || mayPersist == null || mayPersist(vid)
+                                    },
+                                    spaceOf = { spaceOf(it) ?: trimmedVaultId?.takeIf { _ -> it in passes } },
+                                    mayStore = { mayPersist?.invoke(it) == true },
+                                )
+                            }
+
                             if (st.profileEpoch == startProfileEpoch) {
                                 val prevExplicitLang = SpaceFeedSettings.canonicalFeedLang(st.profile.lang)
                                     .takeIf { it.isNotEmpty() && it != SpaceFeedSettings.FEED_SUMMARY_LANG_AUTO }
@@ -950,7 +977,8 @@ object FeedInteractionsStore {
                             }
                             // Freeze `For You` order across background SWR hydration (`hadPriorCacheAtStart && !needForcedRefetch`):
                             // update ranking snapshot ONLY on cold load or explicit forced refresh.
-                            if (!hadPriorCacheAtStart || needForcedRefetch || scopeKey !in st.rankingSnapshots) {
+                            ranksAnew = !hadPriorCacheAtStart || needForcedRefetch && !staysInOrder
+                            if (ranksAnew || scopeKey !in st.rankingSnapshots) {
                                 st.provisionalSnapshots.remove(scopeKey)
                                 st.rankingSnapshots[scopeKey] = FeedRankingSnapshot(st.profile, st.votes.toMap(), fetchedAtNow)
                             }
@@ -1057,7 +1085,7 @@ object FeedInteractionsStore {
                         }
                         version++
                         // Keep `For You` order frozen across silent background SWR revalidations (`hadPriorCacheAtStart && !needForcedRefetch`).
-                        if (!hadPriorCacheAtStart || needForcedRefetch) explicitProfileVersion++
+                        if (ranksAnew) explicitProfileVersion++
                     }
                     // Only mark completedNormally when this session was NOT orphaned by `clear()`.
                     completedNormally = stillOwnedSession
@@ -1359,7 +1387,10 @@ object FeedInteractionsStore {
                 // Bump eviction epochs & clear scope timestamps so in-flight responses can't re-poison caches.
                 st.evictionEpoch++
                 st.scopeFetchedAt.clear()
-                st.rankingSnapshots.remove("all")
+                // Its time stays, or All feeds would be put in another order under someone reading it.
+                st.rankingSnapshots.computeIfPresent("all") { _, snapshot ->
+                    snapshot.copy(votes = snapshot.votes.filterKeys { cid -> (st.cardVaults[cid] ?: vaultIdOfCard(cid))?.let { it !in vaultIds } == true })
+                }
                 st.latestMorningBriefing = null
                 for (vid in vaultIds) {
                     st.vaultEvictionEpoch[vid] = st.evictionEpoch
@@ -1397,9 +1428,10 @@ object FeedInteractionsStore {
                 st.embeddings.keys.retainAll(st.cardAiById.keys)
             }
         }
-        FeedOrders.forgetAll()
+        FeedOrders.forgetSpaces(vaultIds, vaultIdOfCard)
         removePersistedScopes(accountId, vaultIds)
         FeedSignalCollector.evictVaults(accountId, vaultIds)
+        FeedPassStore.evictVaults(accountId, vaultIds)
         if (changed) version++
         if (previewChanged) topPreviewVersion++
     }
@@ -1432,6 +1464,7 @@ object FeedInteractionsStore {
         }
         for (deferred in orphanedHydrations) deferred.complete(false)
         FeedSignalCollector.reset(accountId)
+        FeedPassStore.clear(accountId, forgetDisk)
         version++
         explicitProfileVersion++
         topPreviewVersion++
@@ -1442,7 +1475,8 @@ object FeedInteractionsStore {
  * Batched implicit Feed ranking signal collector (`open`, `dwell`, `expand_summary`, `skip`, etc.)
  * posting to `POST /api/feeds/feedback/batch`, matching Web's `src/ui/useFeedSignals.ts`:
  * - Debounces `3.5s` (`FLUSH_DELAY_MS`) or flushes immediately at `8` queued events (max `20` per HTTP POST).
- * - Deduplicates `(cardId, signal)` up to `2_000` entries and tracks engaged cards up to `2_000` entries.
+ * - Deduplicates `(cardId, signal)` up to `2_000` entries, a `skip` until the feed is refreshed ([startPassRound]),
+ *   and tracks engaged cards up to `2_000` entries.
  * - Any positive signal marks the card engaged and strips any pending `skip` for that card.
  * - Fail-closed: strictly gated by [FeedInteractionsStore.canInteractWithFeedCard], and reset on account switch/sign-out/resetLearned.
  */
@@ -1465,6 +1499,8 @@ object FeedSignalCollector {
         val sentSignals = LinkedHashSet<String>()
         val engagedCards = LinkedHashSet<String>()
         var flushJob: Job? = null
+        /** Batches on their way to the server. */
+        val sending = LinkedHashSet<CompletableDeferred<Unit>>()
     }
 
     private val lock = Any()
@@ -1500,11 +1536,51 @@ object FeedSignalCollector {
                 q.flushJob = null
             }
         }
+        FeedPassStore.forget(accountId, cardId)
+    }
+
+    /**
+     * Counts a post scrolled off the top unopened, once until the feed is refreshed, and tells the server. Not one that was
+     * opened, liked, saved or pinned, which For You doesn't lower.
+     */
+    fun trackPassed(
+        accountId: String?,
+        card: Card,
+        vault: Vault?,
+        viewOnly: Boolean,
+        read: Boolean,
+        mayStore: Boolean,
+        api: ServerApi,
+        scope: CoroutineScope,
+    ): Boolean {
+        if (read || card.pinnedAt != null) return false
+        if (FeedInteractionsStore.voteOf(accountId, card.id) == 1 || FeedInteractionsStore.isSaved(accountId, card.id)) return false
+        if (!track(accountId, card, vault, viewOnly, "skip", api, scope)) return false
+        FeedPassStore.note(accountId, card.id, FeedPasses.commentCount(card.feed), card.vaultId, mayStore)
+        return true
+    }
+
+    /** A feed was ranked anew, so scrolling past a post of it counts once more. [inFeed] says which are. */
+    fun startPassRound(accountId: String?, inFeed: (String) -> Boolean) {
+        if (accountId.isNullOrBlank()) return
+        synchronized(lock) {
+            queues[accountId]?.sentSignals?.removeAll { it.endsWith(":skip") && inFeed(it.removeSuffix(":skip")) }
+        }
+    }
+
+    /** Sends what's waiting, for the ranking asked for next to count it. Gives up after [maxWaitMs]. */
+    suspend fun settle(accountId: String?, api: ServerApi, scope: CoroutineScope, maxWaitMs: Long = 2_000L) {
+        if (accountId.isNullOrBlank() || accountId == "local") return
+        withTimeoutOrNull(maxWaitMs) {
+            // On its own, so that giving up doesn't call off what's being sent.
+            scope.launch(Dispatchers.IO) { flushNow(accountId, api) }.join()
+            synchronized(lock) { queues[accountId]?.sending?.toList() }?.joinAll()
+        }
     }
 
     /**
      * Enqueues an implicit ranking signal (`open`, `dwell`, `expand_summary`, `skip`, `pin`, `save_photo`, `todo`, `remind`, `dismiss`)
-     * when the card & space pass [FeedInteractionsStore.canInteractWithFeedCard].
+     * when the card & space pass [FeedInteractionsStore.canInteractWithFeedCard]. Says whether it was queued.
      */
     fun track(
         accountId: String?,
@@ -1514,20 +1590,21 @@ object FeedSignalCollector {
         signal: String,
         api: ServerApi,
         scope: CoroutineScope,
-    ) {
-        if (accountId.isNullOrBlank() || accountId == "local") return
-        if (!FeedInteractionsStore.canInteractWithFeedCard(card, vault, viewOnly)) return
-        val cardId = card?.id?.takeIf { it.isNotBlank() } ?: return
+    ): Boolean {
+        if (accountId.isNullOrBlank() || accountId == "local") return false
+        if (!FeedInteractionsStore.canInteractWithFeedCard(card, vault, viewOnly)) return false
+        val cardId = card?.id?.takeIf { it.isNotBlank() } ?: return false
         val cleanSig = signal.trim().lowercase()
-        if (cleanSig.isEmpty()) return
+        if (cleanSig.isEmpty()) return false
+        val isPositive = cleanSig != "skip" && cleanSig != "dismiss" && cleanSig != "vote_down"
+        if (isPositive) FeedPassStore.forget(accountId, cardId)
 
         var shouldFlushNow = false
         var startGen = 0L
         synchronized(lock) {
             val q = queueOfLocked(accountId)
             startGen = q.generation
-            if (cleanSig == "skip" && cardId in q.engagedCards) return
-            val isPositive = cleanSig != "skip" && cleanSig != "dismiss" && cleanSig != "vote_down"
+            if (cleanSig == "skip" && cardId in q.engagedCards) return false
             if (isPositive) {
                 q.engagedCards.remove(cardId)
                 q.engagedCards.add(cardId)
@@ -1535,7 +1612,7 @@ object FeedSignalCollector {
                 q.pending.removeAll { it.cardId == cardId && it.signal == "skip" }
             }
             val key = "$cardId:$cleanSig"
-            if (!q.sentSignals.add(key)) return
+            if (!q.sentSignals.add(key)) return false
             trimLru(q.sentSignals)
             q.pending.add(QueuedSignal(cardId = cardId, vaultId = card.vaultId, signal = cleanSig))
             if (q.pending.size >= FLUSH_BATCH_SIZE) {
@@ -1554,6 +1631,7 @@ object FeedSignalCollector {
                 flushNow(accountId, api, expectedGen = startGen)
             }
         }
+        return true
     }
 
     /** Immediately flushes up to [MAX_BATCH_PER_REQUEST] queued events to `POST /api/feeds/feedback/batch`. */
@@ -1562,6 +1640,8 @@ object FeedSignalCollector {
         while (true) {
             val batch: List<FeedSignalEvent>
             val gen: Long
+            val from: AccountQueue
+            val sent = CompletableDeferred<Unit>()
             synchronized(lock) {
                 val q = queues[accountId] ?: return
                 if (expectedGen != null && q.generation != expectedGen) return
@@ -1570,10 +1650,15 @@ object FeedSignalCollector {
                     return
                 }
                 val take = minOf(MAX_BATCH_PER_REQUEST, q.pending.size)
-                batch = q.pending.subList(0, take).map { FeedSignalEvent(cardId = it.cardId, signal = it.signal) }
+                batch = q.pending.subList(0, take).map {
+                    // Said only of posts that left past the top: `trackPassed` sends no other.
+                    FeedSignalEvent(cardId = it.cardId, signal = it.signal, passed = it.signal == "skip")
+                }
                 q.pending.subList(0, take).clear()
                 if (q.pending.isEmpty()) q.flushJob = null
                 gen = q.generation
+                from = q
+                q.sending += sent
             }
             try {
                 val res = api.sendFeedFeedbackBatch(batch)
@@ -1587,6 +1672,9 @@ object FeedSignalCollector {
             } catch (_: Exception) {
                 // Best-effort implicit signals: silently drop on network error.
                 return
+            } finally {
+                synchronized(lock) { from.sending -= sent }
+                sent.complete(Unit)
             }
         }
     }

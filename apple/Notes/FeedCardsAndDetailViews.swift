@@ -724,7 +724,8 @@ final class FeedDigestCacheStore {
 
     /// SWR revalidation for a single Feed Space: skips network when `< 30s` fresh (unless `force == true`),
     /// preserves the frozen `rankingSnapshot` on background revalidation, and hydrates `FeedInteractionsStore` &
-    /// `FeedAutoSummarizeStore`.
+    /// `FeedAutoSummarizeStore`. Not even a forced one moves the posts: that's for whoever asked for it, once they know that
+    /// nobody is reading.
     func revalidateIfNeeded(
         accountId: String,
         vault: Vault,
@@ -806,6 +807,7 @@ final class FeedDigestCacheStore {
             do {
                 let res = try await api.fetchFeedDigest(vaultId: vault.id, limit: 300, lang: reqLang, privateSpaces: privateSpaces)
                 guard let self, !Task.isCancelled, isCurrentAccount(), isStillEligible?() ?? true else { return }
+                FeedPassStore.shared.take(accountId: accountId, res.passes, spaces: [vault.id]) { _ in vault.id }
                 self.ensureDiskHydrated(accountId: accountId)
                 let prior = self.engine.entry(accountId: accountId, vaultId: vault.id, expectedLang: nil)
                 var scopeKnownIds = Set(res.enrichments.map(\.cardId))
@@ -844,7 +846,7 @@ final class FeedDigestCacheStore {
                     lang: resolvedLang,
                     spaceSummaryLang: spaceSummaryLang,
                     persistable: true,
-                    preserveRankingSnapshot: hadCache && !force,
+                    preserveRankingSnapshot: hadCache,
                     seededFromGlobal: false,
                     nowMs: Repository.milliseconds()
                 )
@@ -900,6 +902,7 @@ final class FeedDigestCacheStore {
                     .map(\.id)
             )
             guard !stillEligible.isEmpty else { return }
+            FeedPassStore.shared.take(accountId: accId, res.passes, spaces: stillEligible) { model.index.byId[$0]?.vaultId }
             self.ensureDiskHydrated(accountId: accId)
             let eligibleEnrichIds = Set(res.enrichments.filter { stillEligible.contains($0.vaultId) }.map(\.cardId))
             let overlaid = FeedInteractionsStore.shared.overlayMutatedInteractions(
@@ -1020,6 +1023,17 @@ final class FeedDigestCacheStore {
         bump()
     }
 
+    /// Ranks these spaces' feeds anew, all as of one moment: All feeds goes by the latest of theirs, which would otherwise
+    /// change, and its order with it, as the space ranked last locks.
+    func rankAgain(accountId: String, vaultIds: [String], profile: FeedTasteProfile) {
+        guard !accountId.isEmpty, accountId != "local", !vaultIds.isEmpty else { return }
+        ensureDiskHydrated(accountId: accountId)
+        let now = Repository.milliseconds()
+        for id in vaultIds { engine.patchProfile(accountId: accountId, profile: profile, rerankScopeKey: id, nowMs: now) }
+        persist(accountId: accountId)
+        bump()
+    }
+
     /// Once a suggested board is followed, it's no longer suggested anywhere.
     func forgetDiscovery(accountId: String, board: String) {
         engine.forgetDiscovery(accountId: accountId, board: board)
@@ -1095,9 +1109,9 @@ final class FeedDigestCacheStore {
         if pruned { bump() }
     }
 
-    func clearMemoryOnLock(accountId: String, lockedVaultIds: Set<String>) {
+    func clearMemoryOnLock(accountId: String, lockedVaultIds: Set<String>, spaceOf: (String) -> String? = { _ in nil }) {
         guard !lockedVaultIds.isEmpty else { return }
-        FeedOrders.forgetAll()
+        FeedOrders.forget(spaces: lockedVaultIds, spaceOf: spaceOf)
         for entry in inflight.values { entry.task.cancel() }
         inflight.removeAll()
         if !accountId.isEmpty, accountId != "local" {

@@ -2253,7 +2253,10 @@ fun FeedAlgorithmSection(vault: Vault? = null) {
         val targetAccountId = model.accountId
         saveForm(
             FeedTasteProfilePatch(resetLearned = true), "Cleared learned reading signals", "Could not reset signals.", { resetting = it },
-        ) { FeedSignalCollector.reset(targetAccountId) }
+        ) {
+            FeedSignalCollector.reset(targetAccountId)
+            FeedPassStore.clear(targetAccountId, forgetDisk = true)
+        }
     }
 
     fun setWeight(bucket: String, key: String, label: String, next: Double) {

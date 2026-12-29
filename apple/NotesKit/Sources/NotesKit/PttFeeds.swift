@@ -1413,6 +1413,8 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
     /// What each post is about, as numbers, to rank it by what was read before.
     public let embeddings: [String: String]?
     public let discoveries: [FeedBoardDiscovery]?
+    /// Posts scrolled past unopened, on any device. Nil from a server that doesn't count them.
+    public let passes: [String: FeedPass]?
 
     public init(
         enrichments: [FeedCardAi],
@@ -1425,7 +1427,8 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
         configuredSources: [FeedConfiguredSource]? = nil,
         latestMorningBriefing: FeedBriefing? = nil,
         embeddings: [String: String]? = nil,
-        discoveries: [FeedBoardDiscovery]? = nil
+        discoveries: [FeedBoardDiscovery]? = nil,
+        passes: [String: FeedPass]? = nil
     ) {
         self.enrichments = enrichments
         self.profile = profile
@@ -1438,6 +1441,7 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
         self.latestMorningBriefing = latestMorningBriefing
         self.embeddings = embeddings
         self.discoveries = discoveries
+        self.passes = passes
     }
 }
 
@@ -1485,10 +1489,13 @@ public struct FeedFeedbackResponse: Codable, Sendable, Equatable {
 public struct FeedFeedbackEvent: Codable, Sendable, Equatable, Hashable {
     public let cardId: String
     public let signal: String
+    /// A `skip` that lowers the post in For You: seen, then gone past the top. Without it, a skip only teaches taste.
+    public let passed: Bool?
 
-    public init(cardId: String, signal: String) {
+    public init(cardId: String, signal: String, passed: Bool? = nil) {
         self.cardId = cardId
         self.signal = signal
+        self.passed = passed
     }
 }
 

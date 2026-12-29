@@ -1441,7 +1441,8 @@ class ServerApi(
     suspend fun sendFeedFeedbackBatch(events: List<FeedSignalEvent>): FeedFeedbackBatchResponse {
         val arr = JsonArray(
             events.take(20).map { ev ->
-                jobj("cardId" to j(ev.cardId), "signal" to j(ev.signal))
+                val fields = jobj("cardId" to j(ev.cardId), "signal" to j(ev.signal))
+                if (ev.passed) JsonObject(fields + ("passed" to j(true))) else fields
             },
         )
         return json(FeedFeedbackBatchResponse.serializer(), "/feeds/feedback/batch", "POST", jobj("events" to arr))

@@ -2939,6 +2939,7 @@ struct FeedAlgorithmSettingsView: View {
                     profile = saved
                     syncFields(from: saved)
                     FeedSignalsStore.shared.resetSession()
+                    FeedPassStore.shared.forgetAll(accountId: expectedAccount)
                     FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
                     FeedInteractionsStore.shared.updateProfile(accountId: expectedAccount, profile: saved)
                     FeedDigestCacheStore.shared.patchProfile(accountId: expectedAccount, profile: saved, rerankAll: true)

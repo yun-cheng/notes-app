@@ -54,9 +54,10 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
   - Once your pull request is merged, go back with `git switch main && git pull --ff-only`, so the folder has the latest
     code. The dev servers on ports `8788` and `5191` run from it: leave them running.
   - Subagents share the folder when they only read, or when each has files of its own to change. Only the main agent
-    commits and switches branches, and neither switches nor pulls while one is still reading. Ones that must change the same files get a temporary worktree each, which the main
-    agent merges in and removes. Never run the dev servers or `npm run demo` from one: the demo clears the database of
-    the folder it's run in, but fills the one behind port `8788`.
+    commits and switches branches, and it neither switches nor pulls while one is still reading. Ones that must change
+    the same files get a temporary worktree each, which the main agent merges in and removes. Never run the dev servers
+    or `npm run demo` from one: the demo clears the database of the folder it's run in, but fills the one behind port
+    `8788`.
   - Resolve any merge clashes in shared files (`PARITY.md`, `README.md`, `PLAN.md`, `AGENTS.md`) by keeping both sides.
   - Once local checks and the 4-gate review pass, push your PR branch explicitly (`git push -u origin HEAD:refs/heads/<branch>`),
     open a PR against `main`, watch all CI checks until green, and merge it as below.

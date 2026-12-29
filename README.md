@@ -98,6 +98,7 @@ Open **http://localhost:5191/demo** (or **http://localhost:5191/demo/sam** for t
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | Repository layout, local-first storage, sync, E2EE crypto, history/undo, and MCP isolation |
 | [docs/setup-and-deploy.md](docs/setup-and-deploy.md) | Local dev (`tmux`), demo seed details, Google/Drive/Telegram/Notion/VAPID secrets, and Cloudflare deploys |
+| [docs/recovery.md](docs/recovery.md) | When something goes wrong: pausing a bad version, undoing a web, Android or Mac release, taking the database back (7 days at most), and photos deleted from Drive |
 | [docs/native-apps.md](docs/native-apps.md) | Building, testing, signing, and releasing the Apple (SwiftUI) and Android (Compose) apps + Mac CI runner |
 | [docs/telegram.md](docs/telegram.md) | Chat feature parity matrix against Telegram and live Telegram integration details |
 | [docs/chat.md](docs/chat.md) | Chat & collaboration roadmap (Telegram, Discord, Slack, Signal, WhatsApp, Line) |

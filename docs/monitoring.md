@@ -21,6 +21,8 @@ Accounts listed in the Cloudflare Worker secret `OWNER_EMAILS` see **Monitoring 
 - **Developer feature flags:** turn one feature off for everyone, in apps already installed too (within five minutes).
 - **Paused app versions:** stop a release that does harm. Pick the app, its first and last bad versions (as the releases name them, like `2026.12.29.2`) and say what was wrong, in words for the people using it. Within a minute the server takes no changes from those versions, Telegram included, and each asks to be updated; what's written meanwhile stays on the device and goes up after. **Let go** undoes it, from a paused version too.
 
+What to do when something has gone wrong is in [recovery.md](recovery.md).
+
 All daily rollup tables are automatically pruned after 90 days in `server/cleanup.ts`.
 
 ## Proactive Alerts (Owner’s Reports Space)

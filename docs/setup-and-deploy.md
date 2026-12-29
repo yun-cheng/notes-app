@@ -129,6 +129,7 @@ Telegram live sync runs directly in the browser/device against Telegram's server
   - Required GitHub Actions secret: `CLOUDFLARE_API_TOKEN` (Cloudflare API token with **Workers Scripts: Edit** and **D1: Edit** permissions).
   - Optional GitHub Actions secret: `CLOUDFLARE_ACCOUNT_ID` (required if the token can access more than one Cloudflare account).
   - Disable **Cloudflare Workers Builds** automatic git builds in the Cloudflare dashboard so Cloudflare and GitHub Actions do not both deploy on every push to `main`.
+- **Undoing a release, or taking the database back:** see [recovery.md](recovery.md). Each version on Cloudflare is tagged with its release, like `web-v2026.12.30.2`.
 - **Manual deploy:** Run `npx wrangler login` once, then `npm run deploy`.
 
 ## Testing & Verification Commands

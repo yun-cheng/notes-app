@@ -517,6 +517,15 @@ final class AppleHardeningRegressionTests: XCTestCase {
         XCTAssertEqual(afterClear, 77)
         XCTAssertEqual(builds, 2)
 
+        // What may be nil is worked out the first time too, and a nil is kept.
+        let progress: Int? = BubbleMemo.value(model, dummy, "maybe") { 5 }
+        XCTAssertEqual(progress, 5)
+        let none: Int? = BubbleMemo.value(model, dummy, "none") { builds += 1; return nil }
+        let noneAgain: Int? = BubbleMemo.value(model, dummy, "none") { builds += 1; return 1 }
+        XCTAssertNil(none)
+        XCTAssertNil(noneAgain)
+        XCTAssertEqual(builds, 3)
+
         // JournalScrollState must be non-observable so 60–120Hz scroll frame geometry mutations never re-run body.
         let scrollState = JournalScrollState()
         let invalidated = Mutex(false)

@@ -1429,7 +1429,8 @@ enum BubbleMemo {
             version = model.cardsVersion
         }
         let key = "\(card.id)|\(card.updatedAt)|\(what)" as NSString
-        if let hit = cache.object(forKey: key)?.value as? T { return hit }
+        // The box first: where T is optional, nothing kept casts to a kept nil.
+        if let box = cache.object(forKey: key), let hit = box.value as? T { return hit }
         let made = make()
         cache.setObject(MemoBox(made), forKey: key)
         return made

@@ -385,6 +385,7 @@ private struct BubbleEmbeddedMedia: View {
                         window.viewer = ViewerRequest(media: media, start: m.id, vaultId: card.vaultId, entries: entryMap)
                     }
                 }
+                .spokenButton(m.spokenName(itemFacts))
                 .contextMenu {
                     if let sched {
                         ScheduledEntryMenu(item: sched.item, card: card, readOnly: sched.readOnly, busy: sched.busy, onEdit: sched.onEdit, onReschedule: sched.onReschedule, onSendNow: sched.onSendNow, onCancel: sched.onCancel, onSaveCard: sched.onSaveCard)
@@ -746,7 +747,7 @@ struct MediaBubbleView: View {
 
     @ViewBuilder
     private func stickerBubble(media: Doc.Media, photoId: String, facts: PhotoFacts?) -> some View {
-        framelessBubble(media: media, showPhotoMenu: false) {
+        framelessBubble(media: media, name: MediaLook.sticker.displayName, showPhotoMenu: false) {
             StickerMediaView(photoId: photoId, facts: facts)
                 .padding(picked || highlighted ? 4 : 0)
                 .overlay {
@@ -760,7 +761,7 @@ struct MediaBubbleView: View {
 
     @ViewBuilder
     private func roundVideoBubble(media: Doc.Media, videoFile: Doc.FileInfo) -> some View {
-        framelessBubble(media: media, showPhotoMenu: true) {
+        framelessBubble(media: media, name: MediaLook.round.displayName, showPhotoMenu: true) {
             LoopingMutedVideoView(file: videoFile)
                 .frame(width: Self.roundVideoSize, height: Self.roundVideoSize)
                 .clipShape(Circle())
@@ -935,6 +936,7 @@ struct MediaBubbleView: View {
         .clipped()
         .contentShape(Rectangle())
         .onMediaTap(picking: picking, onPick: onPick) { openViewer(media) }
+        .spokenButton(media.spokenName(facts))
         .modifier(PickOnCommandClick(onPick: onPick))
     }
 
@@ -952,6 +954,7 @@ struct MediaBubbleView: View {
     @ViewBuilder
     private func framelessBubble<Content: View>(
         media: Doc.Media,
+        name: String,
         showPhotoMenu: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
@@ -959,6 +962,7 @@ struct MediaBubbleView: View {
             BubbleHeader(card: card, mine: mine, grouped: grouped, hideSender: hideSender, replyMaxWidth: 260)
             content()
                 .onMediaTap(picking: picking, onPick: onPick) { openViewer(media) }
+                .spokenButton(name)
                 .modifier(PickOnCommandClick(onPick: onPick))
             if sched != nil {
                 BubbleMeta(card: card, page: 0, pages: 1, fold: BubbleFold(long: false, unfolded: .constant(false)))

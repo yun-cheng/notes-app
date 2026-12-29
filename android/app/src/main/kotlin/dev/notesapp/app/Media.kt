@@ -1,5 +1,8 @@
 package dev.notesapp.app
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1074,7 +1077,7 @@ fun MediaViewer(
                             items(active.size) { i ->
                                 val on = i == currentIdx
                                 PhotoThumb(active[i], vaultId, 48.dp, proxy = proxyPhotos, modifier = Modifier.clip(RoundedCornerShape(6.dp)).border(if (on) 2.dp else 0.dp, Color.White, RoundedCornerShape(6.dp))
-                                    .graphicsLayer(alpha = if (on) 1f else 0.6f).clickable { scope.launch { pager.scrollToPage(i) } })
+                                    .graphicsLayer(alpha = if (on) 1f else 0.6f).semantics { contentDescription = "${mediaName(active[i])} ${i + 1}"; selected = on }.clickable { scope.launch { pager.scrollToPage(i) } })
                             }
                         }
                     }

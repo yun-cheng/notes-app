@@ -1,5 +1,7 @@
 package dev.notesapp.app
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -798,6 +800,9 @@ private fun TimelineBar(span: Span, at: Int, length: Int, days: List<String>, da
                     ) { _, d -> drag += d }
                 } else Modifier
             )
+            .semantics {
+                contentDescription = "${span.card.displayTitle}: ${DateKey.formatDay(span.from)}" + if (span.from == span.to) "" else " to ${DateKey.formatDay(span.to)}"
+            }
             .clickable { model.openEntry = span.card.id },
         verticalAlignment = Alignment.CenterVertically,
     ) {

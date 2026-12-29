@@ -51,6 +51,11 @@ struct Span: Identifiable {
     let from: String
     let to: String
     var id: String { card.id }
+    /// What a screen reader says of its bar, as the web's.
+    var spoken: String {
+        let days = from == to ? DateKey.formatDay(to) : "\(DateKey.formatDay(from)) to \(DateKey.formatDay(to))"
+        return "\(card.displayTitle): \(days)" + (card.dueTime.map { ", \($0)" } ?? "")
+    }
 
     /// The todos' spans, the earliest first, a longer one before a shorter from the same day, then by time and title.
     static func of(_ todos: [Card]) -> [Span] {
@@ -348,6 +353,7 @@ struct MonthWeek: View {
         .opacity(span.card.isDone ? 0.7 : 1)
         .contentShape(Rectangle())
         .onTapGesture { window.openEntry = span.card.id }
+        .spokenButton(span.spoken)
         .draggable("\(span.card.id)|\(max(span.from, week[0]))")
         .help(span.card.displayTitle + (span.from != span.to ? " (\(DateKey.formatDay(span.from)) – \(DateKey.formatDay(span.to)))" : ""))
     }
@@ -695,6 +701,7 @@ struct TimelineBar: View {
             drag = 0
         } : nil)
         .onTapGesture { window.openEntry = span.card.id }
+        .spokenButton(span.spoken)
         .help(span.from == span.to ? DateKey.formatDay(span.to) : "\(DateKey.formatDay(span.from)) – \(DateKey.formatDay(span.to))")
     }
 

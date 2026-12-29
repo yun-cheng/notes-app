@@ -1601,6 +1601,11 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     await push('D');
     await push('@danneil');
     expect(await author()).toBe('D');
+    // Some names are one character.
+    await push('璵');
+    expect(await author()).toBe('璵');
+    await push('D');
+    expect(await author()).toBe('璵');
     await push('慢熟男');
     expect(await author()).toBe('慢熟男');
     // A name isn't lost to an older copy of the extension.

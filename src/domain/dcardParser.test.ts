@@ -100,6 +100,9 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     // Bounded raw scan & MAX_DCARD_COMMENTS (50) cap
     const huge = Array.from({ length: 300 }, (_, i) => ({ floor: i + 1, author: '匿名', content: `reply ${i + 1}` }));
     expect(sanitizeDcardComments(huge)).toHaveLength(MAX_DCARD_COMMENTS);
+    // Dcard gives comments by likes: the best liked aren't lost to earlier ones.
+    const liked = { floor: 330, author: 'A', content: 'Liked', likeCount: 9 };
+    expect(sanitizeDcardComments([liked, ...huge]).at(-1)).toMatchObject({ floor: 330 });
     expect(dcardLikeTone(0)).toBe('neutral');
     expect(dcardLikeTone(25)).toBe('warm');
     expect(dcardLikeTone(120)).toBe('hot');

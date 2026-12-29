@@ -18,6 +18,9 @@
   const MAX_SENT_CACHE = 1000;
   const BASE_FLUSH_MS = 15000;
   const PASSIVE_FLUSH_MS = 15000;
+  // A post someone is looking at is sent sooner: they may be waiting for its comments in the app. In a hidden tab the
+  // background asks for it too, so it isn't sent early as well.
+  const OPEN_POST_FLUSH_MS = 1500;
   const MAX_BACKOFF_MS = 60_000;
   const API_TIMEOUT_MS = 10_000;
   const MIN_API_GAP_MS = 3500;
@@ -55,6 +58,7 @@
   // Bounded in-memory caches populated passively from Dcard's own SPA network responses (0 extra requests).
   const passiveBoards = new Map(); // forum -> { items, at }
   const passivePosts = new Map(); // postId -> { post, commentsByFloor, popularFloors, subCommentsByParent, at, commentsAt, chronologicalCommentsAt }
+  // `chronologicalCommentsAt` is when the first page of all comments came, by age or, as Dcard now sorts most posts, by likes.
   const passiveTopics = new Map(); // topicLower -> { items, at }
   const passivePushQueue = new Map(); // externalId -> item
 
@@ -414,7 +418,7 @@
     const ordered = buildOrderedDcardComments(entry.post, rawComments, entry.popularFloors);
     const item = api.extractDcardApiPost(entry.post, ordered.length ? ordered : null, fallbackForum, null);
     if (!item) return null;
-    // Only stamp `dcardDetailSyncedAt` once chronological comments (not just popular/subcomments) resolved, or the post has 0 comments.
+    // Only stamp `dcardDetailSyncedAt` once a first page of all comments (not just popular/subcomments) resolved, or the post has 0 comments.
     const hasResolvedComments = (entry.chronologicalCommentsAt || 0) > 0 || entry.post.commentCount === 0;
     return {
       ...item,
@@ -462,6 +466,12 @@
     });
   }
 
+  function sendOpenPostSoon() {
+    if (document.visibilityState !== 'visible' || errorStreak > 0 || passiveFlushTimer === null) return;
+    clearTimeout(passiveFlushTimer);
+    passiveFlushTimer = setTimeout(flushPassivePushQueue, OPEN_POST_FLUSH_MS);
+  }
+
   function schedulePassivePush(minDelayMs = 0) {
     if (!dcardPassiveEnabled || autoPausedOnFatal || passiveFlushTimer !== null) return;
     const baseDelay = errorStreak > 0 ? Math.min(PASSIVE_FLUSH_MS * 2 ** errorStreak, MAX_BACKOFF_MS) : PASSIVE_FLUSH_MS;
@@ -489,8 +499,30 @@
     }
   }
 
+  /** Takes the post and comments that came inside its page as if Dcard had asked for each. */
+  function handlePostPage(postId, bytes) {
+    const page = typeof api.extractDcardFlightPost === 'function' ? api.extractDcardFlightPost(bytes, postId) : null;
+    if (!page) return;
+    handlePassiveMessage({ kind: 'post', postId, data: page.post });
+    if (page.comments.length) handlePassiveMessage({ kind: 'comments', postId, data: page.comments });
+    sendOpenPostSoon();
+  }
+
+  function readOpenedPostPage() {
+    const open = typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+    if (open?.postId && typeof api.readPageFlightBytes === 'function') {
+      handlePostPage(open.postId, api.readPageFlightBytes(document));
+    }
+  }
+
   function handlePassiveMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
+    if (msg.kind === 'page') {
+      handlePostPage(String(msg.postId || ''), msg.bytes);
+      return;
+    }
+    // Dcard's newer comment addresses wrap the list: { items, nextKey }.
+    if (msg.kind === 'comments' && Array.isArray(msg.data?.items)) msg = { ...msg, data: msg.data.items };
     if (msg.kind === 'rate_limit') {
       notifyPassiveRateLimit(msg.status || 429, msg);
       return;
@@ -1017,7 +1049,16 @@
       };
       pendingSpaModal = modalState;
     } else {
-      await closeDcardSpaModal(prevHref);
+      // The post's data can come before Dcard opens it: closing it too soon would leave the tab on the post.
+      if (!hitRateLimit && !hitVerify) {
+        await waitForDomCondition(
+          () => api.parseDcardPostHref?.(location.href, location.href)?.postId === postId,
+          1500,
+          100,
+        );
+      }
+      // Someone who has switched to this tab meanwhile stays on what they see.
+      if (document.visibilityState !== 'visible') await closeDcardSpaModal(prevHref);
     }
 
     if (hitRateLimit || lastPassiveRateLimitAt >= clickStartedAt) {
@@ -2077,6 +2118,7 @@
             } catch {
               // ignore
             }
+            readOpenedPostPage();
           }
           if (!nextEnabled) {
             passivePushQueue.clear();

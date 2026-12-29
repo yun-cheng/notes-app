@@ -6,7 +6,7 @@
 // Strict invariants:
 // - Read-only: never alters, delays, blocks, retries, or initiates any network request.
 // - Never reads cookies, tokens, Authorization headers, or private endpoints (/me, /messages, etc.).
-// - Only observes same-origin GET responses to public Dcard post/board/comment/topic JSON endpoints.
+// - Only observes same-origin GET responses to public Dcard post/board/comment/topic JSON endpoints and post pages.
 // - Emits `kind: 'rate_limit'` immediately on HTTP 429 and `kind: 'verify'` on HTTP 403/503 or HTML challenge responses.
 (() => {
   const HOOK_GUARD = Symbol.for('notes.dcard.passive.hooked');
@@ -53,6 +53,25 @@
     }
     if (u.origin !== location.origin) return null;
     const p = u.pathname;
+
+    // 0. A post opened by a click: its page data, with the post and its first comments, instead of JSON.
+    const pageMatch = u.searchParams.has('_rsc') ? p.match(/^\/f\/[a-z0-9_]{1,40}\/p\/(\d{6,15})\/?$/i) : null;
+    if (pageMatch) return { kind: 'page', postId: pageMatch[1] };
+
+    // Comments sorted by likes (v2/commentRanking) or by age (v3). "nextKey" asks for more of them.
+    const sortedMatch =
+      p.match(/^\/service\/api\/v2\/commentRanking\/posts\/(\d{6,15})\/comments\/?$/) ||
+      p.match(/^\/service\/api\/v3\/posts\/(\d{6,15})\/comments\/?$/);
+    if (sortedMatch) {
+      return {
+        kind: 'comments',
+        postId: sortedMatch[1],
+        popular: false,
+        paginated: u.searchParams.has('nextKey'),
+        parentId: (u.searchParams.get('parentId') || '').trim(),
+      };
+    }
+
     if (!p.startsWith('/service/api/v2/')) return null;
 
     // 1. Single post comments: /service/api/v2/posts/:id/comments
@@ -228,6 +247,21 @@
             try {
               if (!res) return;
               const ct = (res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') || '' : '').toLowerCase();
+              if (meta.kind === 'page') {
+                if (res.status === 429) handleStatus({ ...meta, kind: 'post' }, 429);
+                // Refused otherwise, Dcard loads the page itself, where a check shows: nothing to say here.
+                if (!res.ok || !ct.includes('text/x-component') || typeof res.clone !== 'function') return;
+                res
+                  .clone()
+                  .arrayBuffer()
+                  .then((buffer) => {
+                    if (buffer.byteLength > 0 && buffer.byteLength <= MAX_JSON_BYTES) {
+                      postPassive({ ...meta, bytes: new Uint8Array(buffer) });
+                    }
+                  })
+                  .catch(() => undefined);
+                return;
+              }
               const cfMitigated =
                 res.headers && typeof res.headers.get === 'function' ? res.headers.get('cf-mitigated') || '' : '';
               if (!handleStatus(meta, res.status, ct, cfMitigated)) return;

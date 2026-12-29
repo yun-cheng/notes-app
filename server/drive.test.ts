@@ -91,7 +91,7 @@ describe('server Google Drive auth retry, folder self-heal, and deletion queue',
       clientSecret: 'csec',
       redirectUri: '',
       fetch: async (input) => {
-        const fileId = String(input).split('/').pop()!;
+        const fileId = new URL(String(input)).pathname.split('/').pop()!;
         calls.push(fileId);
         return new Response('rate limit', { status: 429 });
       },

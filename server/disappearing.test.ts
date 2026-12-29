@@ -58,7 +58,8 @@ describe('disappearing cards pruning & privacy scrubbing', () => {
     expect(await db.prepare(`SELECT 1 FROM attachments WHERE id = 'att-exp-only'`).first()).toBeNull();
     expect(await db.prepare(`SELECT 1 FROM photo_vision WHERE photo_id = 'att-exp-only'`).first()).toBeNull();
     expect(await db.prepare(`SELECT 1 FROM photo_places WHERE photo_id = 'att-exp-only'`).first()).toBeNull();
-    expect(await db.prepare(`SELECT drive_file_id FROM drive_deletions WHERE drive_file_id = 'drive-att-exp-only'`).first()).toBeTruthy();
+    // For good, not to Drive's own trash.
+    expect(await db.prepare(`SELECT erase FROM drive_deletions WHERE drive_file_id = 'drive-att-exp-only'`).first()).toEqual({ erase: 1 });
     const draftAfter = await db.prepare(`SELECT body FROM drafts WHERE user_id = ? AND kind = 'comment' AND key = 'exp-1'`).bind(ann.user.id).first<{ body: string | null }>();
     expect(draftAfter?.body).toBeNull();
 

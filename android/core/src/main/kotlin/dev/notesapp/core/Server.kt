@@ -997,7 +997,7 @@ class ServerApi(
 
     enum class DeleteResult { Ok, Gone, InUse, NeedsDrive, Error }
 
-    /** Deletes a photo or file in the Trash for good, from Google Drive too. */
+    /** Deletes a photo or file in the Trash for good; its file goes to Google Drive's own trash. */
     suspend fun deleteAttachment(id: String): DeleteResult {
         val r = send("/attachments/" + part(id), "DELETE")
         if (r.status in 200..299) return DeleteResult.Ok

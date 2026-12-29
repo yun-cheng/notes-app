@@ -14,6 +14,18 @@ function vaultApi() {
   return { ...t, create: (cookie: string, body: unknown) => send(cookie, 'POST', '/api/vaults', body), patch: (cookie: string, id: string, body: unknown) => send(cookie, 'PATCH', `/api/vaults/${id}`, body) };
 }
 
+/** Google Drive, noting each file taken out of it: to its trash, or erased. */
+function driveGone() {
+  const gone: string[] = [];
+  const googleFetch = async (url: string, init?: RequestInit) => {
+    const file = new URL(url).pathname.split('/files/')[1];
+    if (init?.method === 'DELETE') gone.push(file.endsWith('/permissions/anyoneWithLink') ? `unlink ${file.split('/')[0]}` : `erase ${file}`);
+    if (init?.method === 'PATCH' && init.body === '{"trashed":true}') gone.push(`trash ${file}`);
+    return new Response(null, { status: 204 });
+  };
+  return { gone, googleFetch };
+}
+
 describe('vaults', () => {
   it('starts with an open default vault', async () => {
     const { signIn } = vaultApi();
@@ -58,16 +70,12 @@ describe('vaults', () => {
     expect(history.changes.find((c) => c.field === 'space_deleted')?.before).toBe('Bake club');
   });
   it('takes its own photos and files with it, from Drive when asked, and leaves those of entries moved out of it', async () => {
-    const deleted: string[] = [];
-    const googleFetch = async (url: string, init?: RequestInit) => {
-      if (init?.method === 'DELETE') deleted.push(decodeURIComponent(url.split('/files/')[1]));
-      return new Response(null, { status: 204 });
-    };
+    const { gone, googleFetch } = driveGone();
     const t = setup({ googleFetch, clientSecret: 'shh' });
     const ann = await t.signIn('ann');
     const vault = ((await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Trip' }) }, ann.cookie)).json()) as Vault).id;
     await t.db.prepare(`INSERT INTO drive_accounts (user_id, refresh_token, access_token, access_expires_at, connected_at) VALUES (?, 'r', 'tok', ?, 0)`).bind(ann.user.id, 10 ** 13).run();
-    for (const [photo, file] of [['photo-stays-1', 'drive-a'], ['photo-goes-1', 'drive-b'], ['demo-photo-1', '']])
+    for (const [photo, file] of [['photo-stays-1', 'drive-a'], ['photo-goes-1', 'drive-b'], ['photo-once-1', 'drive-c'], ['demo-photo-1', '']])
       await t.db
         .prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES (?, ?, ?, ?, 'image/jpeg', 1, 0)`)
         .bind(photo, ann.user.id, vault, file)
@@ -75,11 +83,14 @@ describe('vaults', () => {
     await t.push(ann.cookie, [rec(vault, 'beach', { payload: 'photo-stays-1' }), rec(vault, 'sunset', { payload: 'photo-goes-1' })]);
     // The beach entry moves to Personal; its photo's record stays with the space it was added in.
     await t.push(ann.cookie, [rec(ann.vault, 'beach', { payload: 'photo-stays-1', updated_at: 200 })]);
+    await t.db.prepare(`UPDATE attachments SET erase = 1 WHERE id = 'photo-once-1'`).run();
+    await t.db.prepare(`UPDATE attachments SET drive_link = 'https://drive.google.com/b' WHERE id = 'photo-goes-1'`).run();
     const res = await t.call(`/api/vaults/${vault}?files=1`, { method: 'DELETE' }, ann.cookie);
-    expect(await res.json()).toEqual({ deleted: true, files: 1 });
+    expect(await res.json()).toEqual({ deleted: true, files: 2 });
     const left = await t.db.prepare(`SELECT id, vault_id FROM attachments ORDER BY id`).all<{ id: string; vault_id: string }>();
     expect(left.results).toEqual([{ id: 'photo-stays-1', vault_id: ann.vault }]);
-    expect(deleted).toEqual(['drive-b']);
+    // To Drive's own trash, its link closed as it would still open it there; but what was ever in a view-once or disappearing entry goes for good.
+    expect(gone).toEqual(['unlink drive-b', 'trash drive-b', 'erase drive-c']);
     expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n).toBe(0);
   });
   it('keeps what was read in photos that follow moved entries into a space with photo OCR on, Screen-Locked or not, and drops it where it is off', async () => {
@@ -102,11 +113,7 @@ describe('vaults', () => {
     expect(left.results).toEqual([{ photo_id: 'photo-locked-1', vault_id: locked }]);
   });
   it('never deletes another user’s Drive files when deleting a space with ?files=1', async () => {
-    const deleted: string[] = [];
-    const googleFetch = async (url: string, init?: RequestInit) => {
-      if (init?.method === 'DELETE') deleted.push(decodeURIComponent(url.split('/files/')[1]));
-      return new Response(null, { status: 204 });
-    };
+    const { gone, googleFetch } = driveGone();
     const t = setup({ googleFetch, clientSecret: 'shh' });
     const ann = await t.signIn('ann');
     const ben = await t.signIn('ben');
@@ -125,7 +132,7 @@ describe('vaults', () => {
     // Ben deletes his space with ?files=1: only Ben's Drive file is deleted, never Ann's.
     const res = await t.call(`/api/vaults/${benSpace}?files=1`, { method: 'DELETE' }, ben.cookie);
     expect(await res.json()).toEqual({ deleted: true, files: 1 });
-    expect(deleted).toEqual(['drive-ben']);
+    expect(gone).toEqual(['trash drive-ben']);
     expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n).toBe(0);
   });
   it('rejects invalid input', async () => {

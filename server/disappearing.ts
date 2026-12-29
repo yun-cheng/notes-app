@@ -232,8 +232,8 @@ async function pruneOneBatch(
       stmts.push(
         db
           .prepare(
-            `INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at)
-             SELECT attachments.owner_id, attachments.drive_file_id, ?3
+            `INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at, erase)
+             SELECT attachments.owner_id, attachments.drive_file_id, ?3, 1
              FROM attachments
              JOIN vaults v ON v.id = attachments.vault_id
              WHERE attachments.drive_file_id != ''

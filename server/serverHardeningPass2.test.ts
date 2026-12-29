@@ -53,7 +53,7 @@ describe('server hardening pass 2: photos, drive, places, vision, cleanup & acco
     // Unit-level Drive ID validation
     for (const badId of ['', '   ', '../files', 'abc?alt=media', 'a/b']) {
       await expect(downloadFile(t.db, cfg, ann.user.id, badId, 1_000_000)).rejects.toBeInstanceOf(DriveFailed);
-      await expect(deleteFile(t.db, cfg, ann.user.id, badId, 1_000_000)).rejects.toBeInstanceOf(DriveFailed);
+      await expect(deleteFile(t.db, cfg, ann.user.id, badId, 1_000_000, { erase: false, linked: false })).rejects.toBeInstanceOf(DriveFailed);
       await expect(shareFile(t.db, cfg, ann.user.id, badId, 1_000_000)).rejects.toBeInstanceOf(DriveFailed);
       await expect(unshareFile(t.db, cfg, ann.user.id, badId, 1_000_000)).rejects.toBeInstanceOf(DriveFailed);
     }
@@ -119,7 +119,7 @@ describe('server hardening pass 2: photos, drive, places, vision, cleanup & acco
     // Camera RAW bytes served as application/octet-stream (non-image/* mime): stripPlace cannot parse -> must fail closed (404) for non-uploader
     const fakeRaw = new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef]);
     const googleFetch = async (url: string, init?: RequestInit) => {
-      if (init?.method === 'DELETE') {
+      if (init?.method === 'DELETE' || init?.method === 'PATCH') {
         deletedDriveIds.push(url);
         return new Response(null, { status: 204 });
       }
@@ -576,8 +576,9 @@ describe('server hardening pass 2: photos, drive, places, vision, cleanup & acco
       clientSecret: 'sec',
       redirectUri: '',
       fetch: async (url) => {
-        if (String(url).endsWith('/ann-f1')) return new Response('rate limited', { status: 429 });
-        deleted.push(String(url).split('/').pop()!);
+        const file = new URL(String(url)).pathname.split('/').pop()!;
+        if (file === 'ann-f1') return new Response('rate limited', { status: 429 });
+        deleted.push(file);
         return new Response(null, { status: 204 });
       },
     };

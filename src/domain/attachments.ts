@@ -2,7 +2,7 @@ import { fileAttachments, photoEditedIds, photoIds, photoMotions, photoOriginals
 import { onEveryPage } from './library';
 import type { Card } from './types';
 
-/** How long a photo or file no entry holds waits in the Trash before it's deleted, from Google Drive too. */
+/** How long a photo or file no entry holds waits in the Trash before it's deleted, and its file goes to Google Drive's own. */
 export const TRASH_DAYS = 30;
 const DAY = 86_400_000;
 const TRASH_MS = TRASH_DAYS * DAY;

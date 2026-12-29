@@ -2473,11 +2473,9 @@ private struct DeleteSpaceSection: View {
                     .foregroundStyle(Theme.muted)
                     if asking.files > 0 {
                         Toggle("Also delete its \(plural(asking.files, "photo or file", "photos and files")) from your Google Drive", isOn: $fromDrive)
-                        if !fromDrive {
-                            Text("They stay in the app’s folder in your Google Drive, where you can delete them yourself.")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                        }
+                        Text(fromDrive ? "Google Drive keeps them in its own trash for 30 days." : "They stay in the app’s folder in your Google Drive, where you can delete them yourself.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
                     }
                     HStack(spacing: 12) {
                         Button("Cancel") { self.asking = nil }

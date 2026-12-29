@@ -12,6 +12,8 @@ function fakeGoogle() {
   let email = 'ann@gmail.com';
   let folders = 0;
   const deleted: string[] = [];
+  /** Moved to Drive's own trash, where they can be had back. */
+  const trashed: string[] = [];
   // Files anyone may open by their link, and whether the account's Workspace forbids that.
   const shared = new Set<string>();
   let refuseSharing = false;
@@ -49,6 +51,13 @@ function fakeGoogle() {
       // Slow enough that two uploads at once both make one.
       await new Promise((done) => setTimeout(done, 5));
       return json({ id });
+    }
+    const trash = init.method === 'PATCH' && url.match(/drive\/v3\/files\/([^/?]+)\?fields=id$/);
+    if (trash) {
+      expect(JSON.parse(String(init.body))).toEqual({ trashed: true });
+      if (!files.has(trash[1])) return json({ error: 'not found' }, 404);
+      trashed.push(trash[1]);
+      return json({ id: trash[1] });
     }
     const gone = init.method === 'DELETE' && url.match(/drive\/v3\/files\/([^/?]+)$/);
     if (gone) {
@@ -121,6 +130,7 @@ function fakeGoogle() {
     names,
     calls,
     deleted,
+    trashed,
     sessions,
     shared,
     refuseSharing: () => (refuseSharing = true),
@@ -591,9 +601,38 @@ describe('photos and files in the Trash', () => {
     expect((await t.call('/api/attachments/photo-9999', { method: 'DELETE' }, t.ann.cookie)).status).toBe(404);
     await state(t, t.ann.cookie, { trash: [{ id: 'photo-0001' }] });
     expect((await t.call('/api/attachments/photo-0001', { method: 'DELETE' }, t.ann.cookie)).status).toBe(200);
-    expect([...t.files.keys()]).toEqual(['file-2']);
+    // In Drive's own trash, where it can still be had back.
+    expect([t.trashed, t.deleted]).toEqual([['file-1'], []]);
     expect((await list(t, t.ann.cookie)).map((a) => a.id)).toEqual(['photo-0002']);
     expect((await t.call('/api/attachments/photo-0001', {}, t.ann.cookie)).status).toBe(404);
+  });
+
+  it('erases one that was ever in a view-once or disappearing entry, whichever came first, the photo or its entry', async () => {
+    const t = await connected();
+    const video = { type: 'file', attrs: { id: 'video-0001', name: 'v.mp4', mime: 'video/mp4', size: 1, poster: 'poster-0001' } };
+    const holding = (more: object, ...content: object[]) => ({ type: 'note', title: '', tags: [], createdAt: 1, content: { type: 'doc', content }, ...more });
+    const photo = (id: string) => ({ type: 'photo', attrs: { id } });
+    const entries = [
+      card('once', t.ann.vault, holding({ viewOnce: true }, photo('photo-0001'), video)),
+      card('brief', t.ann.vault, holding({ expiresAt: 9_000_000_000_000 }, photo('photo-0002'))),
+      card('plain', t.ann.vault, holding({}, photo('photo-0003'))),
+    ];
+    const ids = ['photo-0001', 'poster-0001', 'photo-0002', 'photo-0003'];
+    const erased = async () => (await t.db.prepare(`SELECT id FROM attachments WHERE erase = 1 ORDER BY id`).all<{ id: string }>()).results.map((r) => r.id);
+    await upload(t, 'photo-0001', t.ann.cookie, t.ann.vault);
+    await upload(t, 'poster-0001', t.ann.cookie, t.ann.vault);
+    await t.push(t.ann.cookie, entries);
+    expect(await erased()).toEqual(['photo-0001', 'poster-0001']);
+    await upload(t, 'photo-0002', t.ann.cookie, t.ann.vault);
+    await upload(t, 'photo-0003', t.ann.cookie, t.ann.vault);
+    expect(await erased()).toEqual(['photo-0001', 'photo-0002', 'poster-0001']);
+
+    // Their entries are long gone by the time they're deleted.
+    t.db.raw.exec(`UPDATE cards SET deleted = 1, payload = '{}', expires_at = NULL`);
+    await state(t, t.ann.cookie, { trash: ids.map((id) => ({ id })) });
+    for (const id of ids) expect((await t.call(`/api/attachments/${id}`, { method: 'DELETE' }, t.ann.cookie)).status).toBe(200);
+    expect(t.deleted.sort()).toEqual(['file-1', 'file-2', 'file-3']);
+    expect(t.trashed).toEqual(['file-4']);
   });
 
   it('forgets one with no Drive file, and leaves those in vaults it may not change alone', async () => {

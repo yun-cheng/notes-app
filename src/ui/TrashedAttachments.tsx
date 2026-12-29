@@ -21,7 +21,7 @@ const videoFacts = (a: StoredAttachment) => ({ ...(a.width && a.height ? { width
 
 /**
  * Photos, videos and files taken out of every entry, on the Trash page (a video's still goes with it): each with the entry it was in and the days left
- * before it's deleted, from Google Drive too. Restore puts it back at the end of that entry, or in a new note when
+ * before it's deleted, to Google Drive's trash. Restore puts it back at the end of that entry, or in a new note when
  * the entry can't take it; Delete forever, pressed twice, deletes it now. Asks for a fresh check when it opens.
  * `vaultId` narrows it to one vault, as the sidebar's vault does the Trash.
  */
@@ -54,7 +54,7 @@ export function TrashedAttachments({ vaultId }: { vaultId?: string }) {
     <section className="section trash-held" aria-label="Photos and files in the Trash">
       <h2>Photos and files</h2>
       <p className="trash-held__note">
-        Taken out of their entries. Each is deleted for good {TRASH_DAYS} days after, from Google Drive too.
+        Taken out of their entries. Each is deleted {TRASH_DAYS} days after. Google Drive then keeps it in its own trash for 30 days.
         {problem === 'offline' && ' Offline: this may not be the latest.'}
       </p>
       <ul className="trash-held__items">
@@ -167,7 +167,7 @@ function ConfirmDelete({ what, onDelete }: { what: string; onDelete: () => void 
       Delete for good?
     </button>
   ) : (
-    <button type="button" className="icon-btn" aria-label={`Delete this ${what} forever`} title={`Delete forever, from Google Drive too`} onClick={() => setAsking(true)}>
+    <button type="button" className="icon-btn" aria-label={`Delete this ${what} forever`} title="Delete forever. Google Drive keeps it in its own trash for 30 days" onClick={() => setAsking(true)}>
       <Icon name="trash" />
     </button>
   );

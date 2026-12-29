@@ -195,6 +195,20 @@ interface AttachmentRow {
   mime: string;
 }
 
+/**
+ * Marks a photo or file (?1) in a vault (?2) to be erased from Drive when it goes, if entries there disappear or a view-once
+ * or disappearing one holds it. Written so the partial indexes on such entries answer it, not a look through the vault's.
+ */
+export const MARK_IF_EPHEMERAL = `UPDATE attachments SET erase = 1 WHERE id = ?1 AND (
+  EXISTS (SELECT 1 FROM vaults WHERE id = ?2 AND COALESCE(json_extract(chat_settings, '$.autoDeleteSeconds'), 0) > 0)
+  OR EXISTS (SELECT 1 FROM cards WHERE vault_id = ?2 AND expires_at IS NOT NULL AND instr(payload, ?1) > 0)
+  OR EXISTS (
+    SELECT 1 FROM cards WHERE vault_id = ?2
+      AND substr(payload, 1, 1) = '{' AND json_valid(payload) AND COALESCE(json_extract(payload, '$.viewOnce'), 0) != 0
+      AND instr(payload, ?1) > 0
+  )
+)`;
+
 export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => number) {
   app.get('/drive', async (c) => c.json({ configured: !!driveConfig(c, fetcher), ...(await driveStatus(c.env.DB, c.get('user').id)) }));
 
@@ -291,15 +305,19 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     )
       .bind(a.id, a.ownerId, a.vaultId, a.fileId, a.mime, a.size, a.width, a.height, a.duration, at, a.name, a.sealed ? 1 : 0, c.get('user').id)
       .first<{ id: string }>();
-    if (inserted) return 'recorded';
+    if (inserted) {
+      // Its entry may have come first, so the push couldn't mark it (`sync.ts`).
+      await c.env.DB.prepare(MARK_IF_EPHEMERAL).bind(a.id, a.vaultId).run();
+      return 'recorded';
+    }
     if (a.fileId) {
       // Never delete a Drive file that is already referenced by a live attachment row (e.g. concurrent resumable upload retry returning the same fileId).
       await c.env.DB.prepare(
-        `INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at)
-         SELECT ?1, ?2, ?3
+        `INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at, erase)
+         SELECT ?1, ?2, ?3, COALESCE((SELECT erase FROM attachments WHERE id = ?4), 0)
          WHERE NOT EXISTS (SELECT 1 FROM attachments WHERE owner_id = ?1 AND drive_file_id = ?2)`,
       )
-        .bind(a.ownerId, a.fileId, at)
+        .bind(a.ownerId, a.fileId, at, a.id)
         .run();
     }
     const existing = await c.env.DB.prepare(`SELECT vault_id FROM attachments WHERE id = ?`).bind(a.id).first<{ vault_id: string }>();
@@ -747,10 +765,10 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const claimed = await c.env.DB.prepare(
       `DELETE FROM attachments
        WHERE id = ? AND trashed_at IS NOT NULL AND vault_id IN (${EDITABLE_VAULTS}) AND NOT (${IN_A_CARD})
-       RETURNING owner_id, drive_file_id`,
+       RETURNING owner_id, drive_file_id, erase, drive_link IS NOT NULL AS linked`,
     )
       .bind(id, userId)
-      .first<{ owner_id: string; drive_file_id: string }>();
+      .first<{ owner_id: string; drive_file_id: string; erase: number; linked: number }>();
     if (!claimed) return c.json({ error: 'in_use' }, 409);
     await c.env.DB.batch(
       [
@@ -763,11 +781,11 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     if (shouldDeleteDrive && config) {
       const at = now();
       try {
-        await deleteFile(c.env.DB, config, claimed.owner_id, claimed.drive_file_id, at);
+        await deleteFile(c.env.DB, config, claimed.owner_id, claimed.drive_file_id, at, { erase: !!claimed.erase, linked: !!claimed.linked });
       } catch (err) {
         if (err instanceof DriveFailed) {
-          await c.env.DB.prepare(`INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at) VALUES (?, ?, ?)`)
-            .bind(claimed.owner_id, claimed.drive_file_id, at)
+          await c.env.DB.prepare(`INSERT OR IGNORE INTO drive_deletions (owner_id, drive_file_id, queued_at, erase, linked) VALUES (?, ?, ?, ?, ?)`)
+            .bind(claimed.owner_id, claimed.drive_file_id, at, claimed.erase, claimed.linked)
             .run();
           // DB deletion is already committed and Drive deletion is durably queued for background retry.
           return c.json({ ok: true });

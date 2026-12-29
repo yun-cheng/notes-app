@@ -85,7 +85,7 @@ export const FEATURE_META: readonly FeatureMeta[] = [
   {
     key: 'telegram_sync',
     title: 'Telegram Live Sync (global)',
-    description: 'Developer kill switch for Telegram live sync UI.',
+    description: 'Off stops every app writing to Telegram, within minutes: new messages, edits, reactions and deletes.',
     userToggleable: false,
   },
   {

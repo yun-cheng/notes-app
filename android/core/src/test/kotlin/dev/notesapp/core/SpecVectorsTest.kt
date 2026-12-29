@@ -619,6 +619,29 @@ class SpecVectorsTest {
     }
 
     @Test
+    fun matchesTelegramSendVectors() {
+        val v = loadVector("telegram-send.json")
+        val me = requireStr(v, "me", "telegram-send")
+        val since = requireLong(v, "since", "telegram-send")
+        val now = requireLong(v, "now", "telegram-send")
+        for (c in requireArray(v, "cases")) {
+            val name = requireStr(c, "name", "cases")
+            val card = Card("c", "v", now, c["deleted"].bool == true, 1L, assertNotNull(c["card"].obj, name))
+            val why = TelegramSendRule.whyNot(card, me, since, now, autoDelete = c["autoDelete"].bool == true)
+            assertEquals(c["expected"].str, why?.key, name)
+        }
+        for (w in requireArray(v, "waiting")) {
+            val waiting = requireArray(w.obj!!, "groups").flatMapIndexed { i, g ->
+                List(g["count"].long!!.toInt()) { n ->
+                    val payload = jobj("type" to j("note"), "createdAt" to j(g["createdAt"].long!!), "batch" to g["batch"].str?.let(::j))
+                    Card("$i-$n", "v", now, false, 1L, payload)
+                }
+            }
+            assertEquals(w["held"].long!!.toInt(), TelegramSendRule.heldAsTooMany(waiting, now).size, requireStr(w, "name", "waiting"))
+        }
+    }
+
+    @Test
     fun matchesSpacePickerVectors() {
         val v = loadVector("space-picker.json")
         fun ids(o: JsonObject, key: String) = assertNotNull(o[key], key).jsonArray.map { it.jsonPrimitive.content }

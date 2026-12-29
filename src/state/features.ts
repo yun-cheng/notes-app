@@ -81,6 +81,7 @@ export function forgetFeaturesCache(accountId: string): void {
 export function setFeaturesAccount(accountId: string | null): void {
   if (activeAccountId === accountId) return;
   activeAccountId = accountId;
+  askedAt = 0;
   currentState = accountId ? loadCached(accountId) : defaultState();
   emit();
   if (accountId) {
@@ -95,6 +96,24 @@ export function hydrateFeatures(accountId: string, state: UserFeaturesState): vo
     currentState = state;
     emit();
   }
+}
+
+/** How long an answer about the owner's switches is good for, before something that can't be taken back. */
+const ANSWER_GOOD_FOR = 5 * 60_000;
+let askedAt = 0;
+
+/**
+ * Whether a feature is on, asking the server again when its last answer is old: for what can't be taken back, such as
+ * writing to Telegram, so switching it off in /admin stops apps already open within minutes. Offline, the last answer
+ * holds.
+ */
+export async function stillAllowed(key: FeatureKey): Promise<boolean> {
+  if (Date.now() - askedAt > ANSWER_GOOD_FOR) {
+    askedAt = Date.now();
+    // Not held up by a server that doesn't answer.
+    await Promise.race([refreshFeatures(), new Promise((r) => setTimeout(r, 5_000))]);
+  }
+  return isFeatureEnabled(key);
 }
 
 /** Refreshes the active account's feature state from `GET /api/me/features`. */

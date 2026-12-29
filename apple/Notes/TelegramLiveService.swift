@@ -95,6 +95,7 @@ final class TelegramLiveService {
         var session: TelegramSessionState
         var linked: [TelegramLinkedChat]
         var pendingDeletes: [PendingTelegramDelete]? = nil
+        var held: [String: String]? = nil
     }
 
     private(set) var accountId: String = ""
@@ -152,6 +153,10 @@ final class TelegramLiveService {
     @ObservationIgnored private var sendRetryTask: Task<Void, Never>?
     @ObservationIgnored private var retryAfterByCard: [String: Date] = [:]
     @ObservationIgnored private var unsentReasons: [String: String] = [:]
+    /// Entries kept from Telegram for good, with why (`TelegramSendRule`): kept with the links, so each is told of once.
+    @ObservationIgnored private var held: [String: String] = [:]
+    /// Those of them not told of yet.
+    @ObservationIgnored private var heldToTell: Set<String> = []
     @ObservationIgnored private var justSentSecondaryIds: [String: Set<Int64>] = [:]
     @ObservationIgnored private var savedAuthKey: String?
     /// Isolated MTProto client used during interactive QR/phone sign-in so an abandoned handshake never overwrites a saved session.
@@ -168,6 +173,8 @@ final class TelegramLiveService {
     private static let mostUnsentPerChat = 50
     /// How long a failed Telegram send or delete waits before it's tried again.
     private static let retryDelay: TimeInterval = 30
+    /// How long until it's looked at again whether writing to Telegram has been switched back on.
+    private static let offRetryDelay: TimeInterval = 300
     /// Outgoing typing: sent again at most this often while typing, cleared after this long idle.
     private static let typingResendInterval: TimeInterval = 3.5
     private static let typingIdleTimeout: Duration = .milliseconds(4500)
@@ -244,6 +251,8 @@ final class TelegramLiveService {
         self.session = TelegramSessionState()
         self.savedAuthKey = nil
         self.linked = []
+        self.held = [:]
+        self.heldToTell = []
         resetWriteBackQueues()
         self.reconnectBackoff = 5
         self.nullSelfStreak = 0
@@ -275,6 +284,7 @@ final class TelegramLiveService {
                 }
                 self.session = decoded.session
                 self.linked = decoded.linked
+                self.held = decoded.held ?? [:]
                 self.pendingDeletes = Dictionary(
                     (decoded.pendingDeletes ?? []).map { ($0.cardId, $0) },
                     uniquingKeysWith: { _, latest in latest }
@@ -348,7 +358,8 @@ final class TelegramLiveService {
         let payload = PersistedState(
             session: redacted,
             linked: linked,
-            pendingDeletes: pendingDeletes.isEmpty ? nil : Array(pendingDeletes.values)
+            pendingDeletes: pendingDeletes.isEmpty ? nil : Array(pendingDeletes.values),
+            held: held.isEmpty ? nil : held
         )
         let url = storeURL(for: targetAccount)
         persistGen[targetAccount, default: 0] &+= 1
@@ -2268,25 +2279,44 @@ final class TelegramLiveService {
     func syncLocalSend(cardIds: [String], model: AppModel) {
         guard isConnected, !cardIds.isEmpty else { return }
         let cards = cardIds.compactMap { model.index.byId[$0] }.filter { card in
-            !model.lockedVaults.contains(card.vaultId)
-                && isUnsentTelegramCandidate(card)
-                && unsentReasons[card.id] == nil
-                && linkedChat(forVault: card.vaultId)?.unlinked == false
+            !model.lockedVaults.contains(card.vaultId) && mayBeSent(card, model: model)
         }
+        tellHeld(model)
         guard !cards.isEmpty else { return }
         Task { await sendCards(cards, model: model) }
     }
 
-    /// Whether `card` is a plain entry that can be mirrored to Telegram and hasn't been yet.
-    private func isUnsentTelegramCandidate(_ card: Card) -> Bool {
-        card.telegram == nil && !card.isService && !card.deleted && !card.template && card.call == nil && !isKeptCopy(card)
+    /// Whether an entry goes to its linked chat as a new message (`TelegramSendRule`).
+    private func mayBeSent(_ card: Card, model: AppModel) -> Bool {
+        guard unsentReasons[card.id] == nil, held[card.id] == nil,
+              let item = linkedChat(forVault: card.vaultId), !item.unlinked, let since = item.linkedAt else { return false }
+        let why = TelegramSendRule.whyNot(
+            card, me: model.accountId, since: since, now: Int64(Date().timeIntervalSince1970 * 1000),
+            autoDelete: (model.vault(card.vaultId)?.chat?.autoDeleteSeconds ?? 0) > 0
+        )
+        // Kept, so renaming a copy later doesn't make it new. A blank entry has nothing to say wasn't sent.
+        if let why, why == .copy || why == .old,
+           !TelegramToText.fromCard(card).text.isEmpty || card.location != nil || !TelegramMediaOut.extract(from: card).isEmpty { hold(card.id, why.rawValue) }
+        return why == nil
     }
 
-    /// Telegram has a conflict copy's words already, and renaming the copy later doesn't make them new.
-    private func isKeptCopy(_ card: Card) -> Bool {
-        if ConflictCopy.isOne(card) { unsentReasons[card.id] = "conflict_copy" }
-        return unsentReasons[card.id] == "conflict_copy"
+    private func hold(_ id: String, _ why: String) {
+        held[id] = why
+        heldToTell.insert(id)
     }
+
+    /// Keeps what was just held back, and says so.
+    private func tellHeld(_ model: AppModel) {
+        guard !heldToTell.isEmpty else { return }
+        let old = heldToTell.filter { held[$0] == TelegramSendRule.NotSent.old.rawValue }.count
+        let many = heldToTell.filter { held[$0] == Self.tooMany }.count
+        heldToTell = []
+        persist()
+        if old > 0 { model.say(TelegramSendRule.heldForAge(old)) }
+        if many > 0 { model.say(TelegramSendRule.heldForNumber(many)) }
+    }
+
+    private static let tooMany = "too-many"
 
     /// Retries sending `cardIds` to Telegram after `retryDelay`.
     private func retrySendLater(_ cardIds: [String]) {
@@ -2304,17 +2334,14 @@ final class TelegramLiveService {
 
     private func retryUnsentLocal() {
         guard isConnected, let model = boundModel else { return }
-        let me = model.accountId
         var cards: [Card] = []
         let now = Date()
         var soonestFutureRetry: Date? = nil
         for item in linked where !item.unlinked {
-            guard let since = item.linkedAt else { continue }
             var eligible: [Card] = []
-            for c in model.index.live {
-                guard c.vaultId == item.vaultId && c.isEntry && c.telegram == nil && !c.isService && !c.template && c.call == nil
-                    && c.author?.id == me && c.createdAt >= since
-                    && !isKeptCopy(c) && unsentReasons[c.id] == nil else { continue }
+            let waiting = model.index.live.filter { $0.vaultId == item.vaultId && mayBeSent($0, model: model) }
+            for c in TelegramSendRule.heldAsTooMany(waiting, now: Int64(now.timeIntervalSince1970 * 1000)) { hold(c.id, Self.tooMany) }
+            for c in waiting where held[c.id] == nil {
                 if let retryAt = retryAfterByCard[c.id], retryAt > now {
                     soonestFutureRetry = soonestFutureRetry.map { min($0, retryAt) } ?? retryAt
                     continue
@@ -2326,6 +2353,7 @@ final class TelegramLiveService {
                 .prefix(Self.mostUnsentPerChat)
             cards.append(contentsOf: unsent)
         }
+        tellHeld(model)
         if let soonest = soonestFutureRetry {
             scheduleSendRetry(afterSeconds: max(0.5, soonest.timeIntervalSince(now)))
         }
@@ -2350,14 +2378,23 @@ final class TelegramLiveService {
         }
     }
 
+    /// Whether the owner still lets the apps write to Telegram (the `telegram_sync` switch in /admin).
+    private func stillAllowed(_ model: AppModel) async -> Bool { await model.stillAllowed(FeatureFlags.telegramSync) }
+
     private func sendCards(_ cards: [Card], model: AppModel) async {
         let targetAccount = accountId
+        guard await stillAllowed(model) else {
+            // Nothing is lost: they're found again once it's back on.
+            scheduleSendRetry(afterSeconds: Self.offRetryDelay)
+            return
+        }
+        guard isConnected, accountId == targetAccount else { return }
         // Group pure visual batch entries (`card.batch` with ≥ 2 unsent entries) into Telegram media albums.
         var batchGroups: [String: (item: TelegramLinkedChat, entries: [(card: Card, media: TelegramMediaOut.OutgoingMedia, text: TelegramText)])] = [:]
         var singles: [(card: Card, item: TelegramLinkedChat)] = []
 
         for card in cards {
-            guard isUnsentTelegramCandidate(card), let item = linkedChat(forVault: card.vaultId), !item.unlinked else { continue }
+            guard mayBeSent(card, model: model), let item = linkedChat(forVault: card.vaultId), !item.unlinked else { continue }
             if let batch = card.batch, !batch.isEmpty, card.type == .note {
                 let extracted = TelegramMediaOut.extract(from: card)
                 if extracted.count == 1, TelegramMediaOut.isAlbumMedia(extracted[0]) {
@@ -2541,7 +2578,7 @@ final class TelegramLiveService {
     }
 
     private func sendLocal(_ card: Card, item: TelegramLinkedChat, model: AppModel) async {
-        guard isUnsentTelegramCandidate(card), unsentReasons[card.id] == nil else { return }
+        guard mayBeSent(card, model: model) else { return }
         let targetAccount = accountId
         let tgText = TelegramToText.fromCard(card)
         let media = TelegramMediaOut.extract(from: card)
@@ -2752,7 +2789,7 @@ final class TelegramLiveService {
             guard !Task.isCancelled, let self, self.accountId == targetAccount, self.isConnected,
                   self.linkedChat(forVault: item.vaultId)?.unlinked == false else { return }
             self.pendingEditTasks.removeValue(forKey: cardId)
-            guard self.lastSentEditHash[cardId] != nextKey else { return }
+            guard self.lastSentEditHash[cardId] != nextKey, await self.stillAllowed(model) else { return }
             do {
                 let c = try await self.ensureClient()
                 guard !Task.isCancelled, self.accountId == targetAccount, self.isConnected,
@@ -2781,6 +2818,7 @@ final class TelegramLiveService {
               tg.chat == item.chatId else { return }
         let mine = TelegramToText.myReactions(card.reactions, me: model.accountId)
         Task {
+            guard await stillAllowed(model) else { return }
             do {
                 let c = try await ensureClient()
                 try await c.sendReaction(
@@ -2877,6 +2915,11 @@ final class TelegramLiveService {
         flushingDeletes = true
         defer { flushingDeletes = false }
         let targetAccount = accountId
+        guard await stillAllowed(model) else {
+            scheduleDeleteFlush(after: .seconds(Self.offRetryDelay))
+            return
+        }
+        guard isConnected, accountId == targetAccount else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         var byChat: [String: (item: TelegramLinkedChat, entries: [PendingTelegramDelete])] = [:]
         var changed = false

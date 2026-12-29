@@ -78,7 +78,7 @@ object FeatureFlags {
         FeatureMeta(CALLS, "Voice & Video Calls (global)", "Developer kill switch for all voice and video calling.", false),
         FeatureMeta(AI_MCP, "AI & MCP Connector (global)", "Developer kill switch for MCP / AI app settings.", false),
         FeatureMeta(PHOTO_AI, "AI Photo Search (global)", "Developer kill switch for AI photo scanning and semantic search.", false),
-        FeatureMeta(TELEGRAM_SYNC, "Telegram Live Sync (global)", "Developer kill switch for Telegram live sync UI.", false),
+        FeatureMeta(TELEGRAM_SYNC, "Telegram Live Sync (global)", "Off stops every app writing to Telegram, within minutes: new messages, edits, reactions and deletes.", false),
         FeatureMeta(INTEGRATIONS, "External Integrations (global)", "Developer kill switch for Notion, Google Photos, and Calendar sync.", false),
     )
 

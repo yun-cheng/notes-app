@@ -123,6 +123,21 @@ describe('ranking posts that were scrolled past', () => {
     expect(after.map((c) => c.primary.card.id)).toEqual(['other', 's1']);
   });
 
+  it('keeps every unseen post above the passed ones, however many picks from outside your taste there are', () => {
+    for (const serendipity of [0.12, 0.22, 0.5]) {
+      for (let count = 6; count <= 24; count++) {
+        for (let seen = 1; seen < count; seen++) {
+          const cards = Array.from({ length: count }, (_, i) => post(`p${i}`, {}, 1 + i / 60));
+          const map = new Map(cards.map((c) => [c.id, ai(c.id, 4)]));
+          const passes = new Map(cards.slice(0, seen).map((c) => [c.id, passed(1)] as const));
+          const ranked = groupAndRankFeedCards(cards, map, { ...DEFAULT_FEED_TASTE_PROFILE, serendipity }, new Map(), NOW, { passes });
+          expect(ranked).toHaveLength(count);
+          expect(ranked.slice(-seen).every((c) => passes.has(c.primary.card.id)), `${seen} of ${count} passed, serendipity ${serendipity}`).toBe(true);
+        }
+      }
+    }
+  });
+
   it('never brings one back up as a pick from outside your taste', () => {
     const cards = Array.from({ length: 30 }, (_, i) => post(`p${i}`));
     const map = new Map(cards.map((c) => [c.id, ai(c.id, 4)]));

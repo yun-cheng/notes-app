@@ -1167,10 +1167,11 @@ export function groupAndRankFeedCards(
       ? pace.recommendedSerendipity
       : profile.serendipity;
   const serendipity = clampSerendipity(rawSerendipity);
-  if (serendipity > 0 && clusters.length >= 6 && !labelFilterKey) {
-    const targetExplore = Math.max(1, Math.min(4, Math.floor(clusters.length * serendipity)));
-    // Those scrolled past aren't picked, nor counted: at the end of the list, they'd leave nothing else to pick from there.
-    const unpassed = opts.passes?.size ? clusters.filter((c) => !passPenalty(c.primary)) : clusters;
+  // Picks are taken from, and spread over, the posts not scrolled past. Those passed are mostly at the end, where they'd leave
+  // nothing else to pick from, and a pick spaced out over them would end up below what's been seen.
+  const unpassed = opts.passes?.size ? clusters.filter((c) => !passPenalty(c.primary)) : clusters;
+  if (serendipity > 0 && unpassed.length >= 6 && !labelFilterKey) {
+    const targetExplore = Math.max(1, Math.min(4, Math.floor(unpassed.length * serendipity)));
     const mainCount = Math.min(unpassed.length, Math.max(4, Math.floor(unpassed.length * (1 - serendipity))));
     const tail = unpassed.slice(mainCount);
     const exploreCandidates = tail.filter((c) => {
@@ -1193,7 +1194,8 @@ export function groupAndRankFeedCards(
       const pickedIds = new Set(picked.map((p) => p.id));
       const base = clusters.filter((c) => !pickedIds.has(c.id));
       const desiredStep = Math.max(2, Math.floor(1 / Math.max(0.1, serendipity)));
-      const step = Math.min(desiredStep, Math.max(2, Math.floor(base.length / (picked.length + 1))));
+      const step = Math.min(desiredStep, Math.max(2, Math.floor((unpassed.length - picked.length) / (picked.length + 1))));
+      const lastUnpassed = unpassed.findLast((c) => !pickedIds.has(c.id));
       const merged: FeedStoryCluster[] = [];
       let pIdx = 0;
       for (let i = 0; i < base.length; i++) {
@@ -1201,8 +1203,8 @@ export function groupAndRankFeedCards(
         if ((i + 1) % step === 0 && pIdx < picked.length) {
           merged.push({ ...picked[pIdx++], exploratory: true });
         }
+        if (base[i] === lastUnpassed) while (pIdx < picked.length) merged.push({ ...picked[pIdx++], exploratory: true });
       }
-      while (pIdx < picked.length) merged.push({ ...picked[pIdx++], exploratory: true });
       return merged;
     }
   }

@@ -303,7 +303,7 @@ struct VoicePlayer: View {
                         .foregroundStyle(Theme.onAccent)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(playing ? "Pause" : "Play")
+                .accessibilityLabel(playing ? "Pause" : "Play \(file.name)")
                 Waveform(peaks: file.peaks, progress: total > 0 ? time / total : 0) { fraction in
                     playback.play(file, cardId: card?.id, vaultId: vaultId, model: model, at: fraction * total)
                 }
@@ -313,6 +313,7 @@ struct VoicePlayer: View {
                 Button(rateLabel(playback.rate)) { playback.faster() }
                     .buttonStyle(.plain).font(.caption).padding(.horizontal, 6).background(Capsule().stroke(Theme.line))
                     .help("Playback speed")
+                    .accessibilityLabel("Playback speed \(rateLabel(playback.rate))")
                 VolumeButton()
                 if file.transcript != nil || (canTranscribe && !working) {
                     Menu {
@@ -464,9 +465,12 @@ struct VolumeButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Theme.muted)
+        #if os(iOS)
+        .accessibilityLabel("Voice message volume")
+        .accessibilityValue(silent ? "Muted" : "\(Int((playback.volume * 100).rounded()))%")
+        #else
         .help(silent ? "Unmute" : "Mute")
         .accessibilityLabel(silent ? "Unmute voice messages" : "Mute voice messages")
-        #if os(macOS)
         .onHover { if $0 { open = true } }
         #endif
         .popover(isPresented: $open, arrowEdge: .bottom) {
@@ -510,7 +514,7 @@ struct VoiceBar: View {
                     }
                     .help("Show it")
                     Text("\(Doc.clipLength(playback.time)) / \(Doc.clipLength(playback.total))").font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
-                    Button(rateLabel(playback.rate)) { playback.faster() }.font(.caption).help("Playback speed")
+                    Button(rateLabel(playback.rate)) { playback.faster() }.font(.caption).help("Playback speed").accessibilityLabel("Playback speed \(rateLabel(playback.rate))")
                     VolumeButton()
                     Button { playback.stop() } label: { Image(systemName: "xmark") }.help("Stop and close").accessibilityLabel("Stop and close")
                 }

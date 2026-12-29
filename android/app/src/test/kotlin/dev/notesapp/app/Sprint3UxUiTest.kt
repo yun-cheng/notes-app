@@ -336,7 +336,7 @@ class Sprint3UxUiTest {
 
         val voiceBounds = composeRule.onNodeWithTag("voice-player-full").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(voiceBounds.width > 600.dp, "Expected VoicePlayer(fullWidth = true) to stretch (>600dp), got ${voiceBounds.width}")
-        composeRule.onNodeWithContentDescription("Play").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Play standup.m4a").assertIsDisplayed()
     }
 
     @Test

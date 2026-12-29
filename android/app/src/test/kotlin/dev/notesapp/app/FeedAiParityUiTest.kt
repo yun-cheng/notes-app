@@ -2,6 +2,9 @@ package dev.notesapp.app
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -237,6 +240,38 @@ class FeedAiParityUiTest {
         composeRule.waitForIdle()
         assertFalse(server.feedTasteProfile.autoSummarizeComments)
         assertFalse(FeedAutoSummarizeCache.peekPrefs(m.accountId)?.autoSummarizeComments == true)
+    }
+
+    @Test
+    fun switchesFlippedJustBeforeLeavingAreAllSaved() {
+        val vault = makeFeedVault()
+        server.vaults.add(vault)
+        server.feedTasteProfile = FeedTasteProfile(autoSummarizePosts = false, autoSummarizeComments = false)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        server.tasteGate = gate
+        val m = NotesUiTestEnv.createModel(context, server)
+        model = m
+        NotesUiTestEnv.waitUntil { m.vault(vault.id) != null }
+        var open by mutableStateOf(true)
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides m) {
+                    androidx.compose.foundation.layout.Column { if (open) FormScrollColumn { FeedSourcesSection(vault) } }
+                }
+            }
+        }
+        NotesUiTestEnv.waitUntilUi(composeRule) { composeRule.onAllNodesWithText("Post on open").fetchSemanticsNodes().isNotEmpty() }
+
+        // The second waits for the first, which is still on its way.
+        for (what in listOf("post", "comments")) {
+            composeRule.onNodeWithContentDescription("Auto-summarize $what on open for Dcard 科技業").performScrollTo().performClick()
+        }
+        NotesUiTestEnv.waitUntil { server.tasteRequests.size == 1 }
+        open = false
+        composeRule.waitForIdle()
+        gate.countDown()
+
+        NotesUiTestEnv.waitUntil { server.feedTasteProfile.autoSummarizePosts && server.feedTasteProfile.autoSummarizeComments }
     }
 
     @Test

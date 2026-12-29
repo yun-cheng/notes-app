@@ -340,7 +340,6 @@ fun BubbleReminderBadge(card: Card) {
     val canEdit = EntryReminders.canEditReminder(active, model.accountId, vault, model.viewOnly)
     val nowTick = rememberReminderTick()
     var menuOpen by remember(card.id) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
 
     Box {
         Row(
@@ -395,7 +394,7 @@ fun BubbleReminderBadge(card: Card) {
                         onClick = {
                             menuOpen = false
                             val nextAt = maxOf(System.currentTimeMillis(), active.remindAt) + minutes * 60_000L
-                            scope.launch {
+                            model.accountScope.launch {
                                 try {
                                     model.entryReminders.rescheduleReminder(active.id, remindAt = nextAt)
                                     model.say("Snoozed · ${EntryReminders.formatReminderTime(nextAt)}")
@@ -419,7 +418,7 @@ fun BubbleReminderBadge(card: Card) {
                     text = { Text("Clear reminder", color = Theme.alert) },
                     onClick = {
                         menuOpen = false
-                        scope.launch {
+                        model.accountScope.launch {
                             try {
                                 model.entryReminders.deleteReminder(active.id)
                                 model.say("Reminder cleared")
@@ -980,7 +979,6 @@ fun ScheduledBubbleItem(
 @Composable
 fun RemindersPage(openDrawer: (() -> Unit)?) {
     val model = LocalModel.current
-    val scope = rememberCoroutineScope()
     val nowTick = rememberReminderTick()
     LaunchedEffect(Unit) { model.entryReminders.refresh() }
 
@@ -1087,7 +1085,7 @@ fun RemindersPage(openDrawer: (() -> Unit)?) {
                             }
                             if (!locked && !readOnly) {
                                 TextButton(onClick = {
-                                    scope.launch {
+                                    model.accountScope.launch {
                                         try {
                                             model.entryReminders.sendScheduledNow(s.id)
                                             model.say("Sent")
@@ -1102,7 +1100,7 @@ fun RemindersPage(openDrawer: (() -> Unit)?) {
                                     Icon(Icons.Outlined.CalendarMonth, "Reschedule", Modifier.size(18.dp), tint = Theme.muted)
                                 }
                                 IconButton(onClick = {
-                                    scope.launch {
+                                    model.accountScope.launch {
                                         try {
                                             model.entryReminders.deleteScheduled(s.id)
                                             model.say("Scheduled message cancelled")
@@ -1163,7 +1161,7 @@ fun RemindersPage(openDrawer: (() -> Unit)?) {
                                     Icon(Icons.Outlined.CalendarMonth, "Change time", Modifier.size(18.dp), tint = Theme.muted)
                                 }
                                 IconButton(onClick = {
-                                    scope.launch {
+                                    model.accountScope.launch {
                                         try {
                                             model.entryReminders.deleteReminder(r.id)
                                             model.say("Reminder cleared")

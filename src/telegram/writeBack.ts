@@ -1,4 +1,5 @@
 import { Long, type InputMediaLike, type Message, type TelegramClient } from '@mtcute/web';
+import { isConflictCopy } from '../domain/conflictCopy';
 import { telegramCardId } from '../domain/telegramImport';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
 import { isSealed, type CardRepository } from '../storage/repository';
@@ -400,7 +401,7 @@ export function startWriteBack(
       const link = byVault.get(card.vaultId);
       if (!link || vaultSealed(card.vaultId) || isSealed(card)) continue;
       if (card.type !== 'note' || !card.batch || card.deleted || card.service || card.template || card.telegram) continue;
-      if (isEphemeral(card) || deps.isAutoDeleteVault?.(card.vaultId)) continue;
+      if (isEphemeral(card) || isConflictCopy(card) || deps.isAutoDeleteVault?.(card.vaultId)) continue;
       if (card.author?.id !== deps.accountId || card.createdAt < link.since || unsent[card.id]) continue;
       const items = extractOutgoingMedia(card);
       if (items.length !== 1 || !isAlbumMedia(items[0])) continue;
@@ -601,6 +602,11 @@ export function startWriteBack(
       if (!card.telegram) {
         if (!mine || card.createdAt < link.since || unsent[card.id]) continue;
         if (isEphemeral(card) || deps.isAutoDeleteVault?.(card.vaultId)) continue;
+        // Telegram has these words already, and renaming the copy later doesn't make them new.
+        if (isConflictCopy(card)) {
+          markUnsent(card.id, 'conflict_copy');
+          continue;
+        }
         const words = telegramText(card);
         const geoOnly = !words.text && !media.length && !!card.location;
         if (!words.text && !media.length && !geoOnly) continue;

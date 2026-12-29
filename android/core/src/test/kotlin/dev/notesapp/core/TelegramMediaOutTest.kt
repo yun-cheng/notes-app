@@ -61,6 +61,19 @@ class TelegramMediaOutTest {
     }
 
     @Test
+    fun `isNewFromMe takes only what this account wrote since linking, never a kept copy or an entry with no author`() {
+        val mine = cardWith(Doc.fromText("Lunch?"), tgChat = null)
+        fun isNew(card: Card) = TelegramMediaOut.isNewFromMe(card, "me", since = 1000L)
+        assertTrue(isNew(mine))
+        assertFalse(isNew(mine.copy(payload = mine.payload.with("author", null))))
+        assertFalse(isNew(mine.copy(payload = mine.payload.with("author", CardAuthor("telegram:user7", "Kim").json))))
+        assertFalse(isNew(mine.copy(payload = mine.payload.with("title", j("Untitled (conflict copy)")))))
+        assertFalse(isNew(mine.copy(payload = mine.payload.with("title", j("Untitled (rescued copy)")))))
+        assertFalse(isNew(mine.copy(payload = mine.payload.with("createdAt", j(999L)))))
+        assertFalse(isNew(mine.copy(payload = mine.payload.with("telegram", TelegramSource("42", 9L).json))))
+    }
+
+    @Test
     fun `canDeleteInTelegram allows own messages everywhere and peer messages in 1-on-1 chats`() {
         val dm = Vault("v1", "DM", "me", chat = VaultChatSettings(telegram = TelegramSpaceLink("100", personal = true)))
         val group = Vault("v2", "Group", "me", chat = VaultChatSettings(telegram = TelegramSpaceLink("100", personal = false)))

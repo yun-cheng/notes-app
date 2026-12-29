@@ -2279,7 +2279,13 @@ final class TelegramLiveService {
 
     /// Whether `card` is a plain entry that can be mirrored to Telegram and hasn't been yet.
     private func isUnsentTelegramCandidate(_ card: Card) -> Bool {
-        card.telegram == nil && !card.isService && !card.deleted && !card.template && card.call == nil
+        card.telegram == nil && !card.isService && !card.deleted && !card.template && card.call == nil && !isKeptCopy(card)
+    }
+
+    /// Telegram has a conflict copy's words already, and renaming the copy later doesn't make them new.
+    private func isKeptCopy(_ card: Card) -> Bool {
+        if ConflictCopy.isOne(card) { unsentReasons[card.id] = "conflict_copy" }
+        return unsentReasons[card.id] == "conflict_copy"
     }
 
     /// Retries sending `cardIds` to Telegram after `retryDelay`.
@@ -2308,7 +2314,7 @@ final class TelegramLiveService {
             for c in model.index.live {
                 guard c.vaultId == item.vaultId && c.isEntry && c.telegram == nil && !c.isService && !c.template && c.call == nil
                     && c.author?.id == me && c.createdAt >= since
-                    && unsentReasons[c.id] == nil else { continue }
+                    && !isKeptCopy(c) && unsentReasons[c.id] == nil else { continue }
                 if let retryAt = retryAfterByCard[c.id], retryAt > now {
                     soonestFutureRetry = soonestFutureRetry.map { min($0, retryAt) } ?? retryAt
                     continue

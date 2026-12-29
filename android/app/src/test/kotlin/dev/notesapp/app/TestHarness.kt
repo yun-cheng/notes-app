@@ -846,9 +846,9 @@ class FakeNotesHttpServer : AutoCloseable {
                 }
                 purePath == "/api/feeds/taste" && method == "PUT" -> {
                     val o = parseJson(body).obj ?: jobj()
-                    tasteRequests.add(o)
                     if (failNextTasteSave) {
                         failNextTasteSave = false
+                        tasteRequests.add(o)
                         Triple(500, "application/json", """{"error":"Temporary taste save failure"}""")
                     } else {
                         var next = feedTasteProfile
@@ -874,6 +874,8 @@ class FakeNotesHttpServer : AutoCloseable {
                             next = next.copy(learnedLabels = emptyMap(), learnedAuthors = emptyMap(), learnedKinds = emptyMap())
                         }
                         feedTasteProfile = next
+                        // Counted once it's saved, as tests wait for the count and then look at what was saved.
+                        tasteRequests.add(o)
                         val resp = dev.notesapp.core.FeedTasteResponse(profile = feedTasteProfile)
                         Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedTasteResponse.serializer(), resp))
                     }

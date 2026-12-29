@@ -96,6 +96,26 @@ describe('writing back to Telegram', () => {
     expect(client.sendText).toHaveBeenCalledTimes(1);
   });
 
+  it('never sends a conflict copy, nor one renamed since, nor an entry with no author', async () => {
+    const photo = (id: string) => ({ type: 'doc', content: [{ type: 'photo', attrs: { id } }] });
+    const { byId, client, pass } = setUp(
+      [
+        note('copy', 'Lunch?', { title: 'Untitled (conflict copy)' }),
+        note('album-1', '', { title: 'Photo (conflict copy)', content: photo('p1'), batch: 'b' } as Partial<Card>),
+        note('album-2', '', { title: 'Photo (conflict copy)', content: photo('p2'), batch: 'b' } as Partial<Card>),
+        note('whose', 'Written by someone', { author: undefined }),
+      ],
+      { p1: new Blob(['1'], { type: 'image/jpeg' }), p2: new Blob(['2'], { type: 'image/jpeg' }) },
+    );
+    await pass();
+    byId.set('copy', { ...byId.get('copy')!, title: '' } as Card);
+    await pass();
+    expect(client.sendText).not.toHaveBeenCalled();
+    expect(client.sendMedia).not.toHaveBeenCalled();
+    expect(client.sendMediaGroup).not.toHaveBeenCalled();
+    expect(byId.get('copy')!.telegram).toBeUndefined();
+  });
+
   it('edits one’s own message once its words change, and sends a reaction, not someone else’s words', async () => {
     const { byId, client, pass } = setUp([note('mine', 'Hi', { telegram: { chat: CHAT, id: 5 } }), note('theirs', 'Yo', { author: { id: 'telegram:user7', name: 'Kim' }, telegram: { chat: CHAT, id: 6 } })]);
     await pass();

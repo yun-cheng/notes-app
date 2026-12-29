@@ -3,6 +3,7 @@ import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, t
 import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, spaceName, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import type { Reactions } from '../domain/reactions';
+import { CONFLICT_COPY_SUFFIX, sameJson } from '../domain/conflictCopy';
 import { canRedo, canUndo, changedFields, isTextChange, revertCard, type Change, type ChangeEntry } from '../domain/changes';
 import { isBlank, storedPages } from '../domain/content';
 import { VaultSealed } from '../crypto/keyring';
@@ -1232,7 +1233,7 @@ export class CardRepository {
   private async writeConflictCopy(loser: Card, home: boolean): Promise<boolean> {
     const pages = storedPages(loser);
     const at = this.now();
-    const title = `${loser.title.trim() || 'Untitled'} (conflict copy)`;
+    const title = `${loser.title.trim() || 'Untitled'}${CONFLICT_COPY_SUFFIX}`;
     const common = {
       id: this.newId(),
       vaultId: home ? (await this.defaultVault()).id : loser.vaultId,
@@ -1244,6 +1245,8 @@ export class CardRepository {
       content: loser.content,
       ...(pages.length ? { pages } : {}),
       tags: loser.tags,
+      // Someone else's words stay theirs, even in a copy this device made.
+      ...(loser.author ? { author: loser.author } : {}),
     };
     try {
       await this.write(
@@ -1271,7 +1274,7 @@ export class CardRepository {
       if (home && this.codec.isEncrypted?.(loser.vaultId)) return;
       // Its other pages count too: an edit on page 2 is as much the losing side's words as one on page 1.
       const pages = storedPages(loser);
-      if (loser.title === winner.title && JSON.stringify([loser.content, pages]) === JSON.stringify([winner.content, storedPages(winner)])) return;
+      if (loser.title === winner.title && sameJson([loser.content, pages], [winner.content, storedPages(winner)])) return;
       await this.writeConflictCopy(loser, home);
     });
   }

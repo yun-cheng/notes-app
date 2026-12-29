@@ -58,6 +58,13 @@ object TelegramMediaOut {
     const val MAX_ALBUM_ITEMS = 10
     const val MAX_VIDEO_THUMB_BYTES = 200 * 1024
 
+    /**
+     * Whether an entry is this account's own, written since its chat was linked, and new to Telegram. One with no author
+     * may be someone else's words, so it isn't taken as one's own, and a kept copy's words are in Telegram already.
+     */
+    fun isNewFromMe(card: Card, accountId: String, since: Long): Boolean =
+        card.telegram == null && card.author?.id == accountId && card.createdAt >= since && !ConflictCopy.isOne(card)
+
     /** Extracts every attachment in an entry (across all pages), in document order. */
     fun extract(card: Card): List<OutgoingTelegramMedia> {
         val out = mutableListOf<OutgoingTelegramMedia>()

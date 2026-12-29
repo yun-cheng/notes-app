@@ -725,7 +725,10 @@ async function sendTabMessageWithRetry(tabId, message, attempts = 5) {
       waitedForCheck = true;
       const check = await waitForDcardCheck(tabId);
       if (check === 'stays') return res;
-      if (check === 'cut') return { ok: false, error: 'Dcard is still checking this browser. Try again in a moment.' };
+      // `blocked` stops the task here: the next page would only meet the check again.
+      if (check === 'cut') {
+        return { ok: false, blocked: true, checkCut: true, error: 'Dcard is still checking this browser. Try again in a moment.' };
+      }
       i--;
       continue;
     }
@@ -1275,7 +1278,7 @@ async function runHotPostsPrefetchSlice(runId, ownedTabId) {
       continue;
     }
     if (preRes?.rateLimited || preRes?.blocked || preRes?.throttled || !preRes?.ok || !preRes.item) {
-      if (preRes?.rateLimited || preRes?.blocked || preRes?.throttled) {
+      if (!preRes?.checkCut && (preRes?.rateLimited || preRes?.blocked || preRes?.throttled)) {
         hitBlock = true;
         hitRateLimit = !!preRes?.rateLimited;
         verifyErr = preRes.error || 'Dcard rate-limited background prefetch — paused for 45 minutes.';
@@ -1433,6 +1436,7 @@ async function handleDcardVerifyOrBlockResult(
     }
     return { ok: false, needsVerification: true, error: errMsg };
   }
+  if (res.checkCut) return { ok: false, blocked: true, error: res.error };
   if (res.rateLimited || res.blocked) {
     const isRl = !!res.rateLimited;
     const errMsg =

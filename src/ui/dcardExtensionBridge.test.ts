@@ -602,6 +602,7 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
     const onUpdated = new Set<TabUpdated>();
     let passesAfter = 0;
     let nextPageStays = false;
+    let navigations = 0;
     let boardReplies: Record<string, unknown>[] = [];
     let asked = 0;
     let fetches = 0;
@@ -622,7 +623,9 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
           return tab;
         },
         create: async () => ({ ...tab, id: 88 }),
-        update: async (id: number) => {
+        update: async (id: number, props: { url?: string }) => {
+          if (!props.url) return;
+          navigations++;
           for (const status of ['loading', 'complete']) for (const fn of [...onUpdated]) fn(id, { status }, tab);
         },
         onUpdated: {
@@ -700,6 +703,7 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
       const cut = await sync('256789203');
       expect(cut.needsVerification).toBeUndefined();
       expect(String(cut.error)).toContain('Try again in a moment');
+      expect(navigations).toBe(0);
       expect(await needsVerification()).toBe(false);
 
       // Dcard gives one board and refuses the next: what came is saved, and the rest isn't passed off as synced.
